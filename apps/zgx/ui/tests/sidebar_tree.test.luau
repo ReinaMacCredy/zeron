@@ -10,8 +10,9 @@ local function open(): any
 	return app
 end
 
-local function set(app: any, organize: { string })
+local function set(app: any, organize: { string }, compact: boolean)
 	app:set_state(`{K}shell_sidebar_organize`, organize)
+	app:set_state(`{K}shell_sidebar_compact`, compact)
 	app:set_state(`{K}shell_sidebar_folded`, {})
 	app:frames(40)
 end
@@ -75,52 +76,82 @@ end
 local function order(app: any): string
 	return table.concat((app:state("shell_sidebar_order") :: any) or {}, ",")
 end
+local function second(app: any, title: string): string
+	local out = {}
+	for line in app:tree(`{SIDE} >> role:button "{title}"`):gmatch("[^\n]+") do
+		local words = line:match(' text "([^"]*)"')
+		if words and not line:find(" hidden", 1, true) and words ~= title and not words:match("^%d+[smhdw]$") and words ~= "now" and not words:match("^%u$") then
+			table.insert(out, words)
+		end
+	end
+	return table.concat(out, " ")
+end
+
 local SETTINGS = {
 	{
 		name = "none",
 		organize = {},
 		rows = "Fix the build,Profile on the box,Write the docs,Tidy the tests,Ship the release,Answer the review",
 		order = "a1,a5,a2,a3,b1,b2",
+		second = "Atlas fix/build",
 	},
 	{
 		name = "project",
 		organize = { "project" },
 		rows = "Atlas,Fix the build,Profile on the box,Write the docs,Tidy the tests,Borealis,Ship the release,Answer the review",
 		order = "a1,a5,a2,a3,b1,b2",
+		second = "fix/build",
 	},
 	{
 		name = "device",
 		organize = { "device" },
 		rows = "MacBook Pro,Fix the build,Write the docs,Tidy the tests,devbox,Profile on the box,Ship the release,Answer the review",
 		order = "a1,a2,a3,a5,b1,b2",
+		second = "Atlas fix/build",
 	},
 	{
 		name = "project>device",
 		organize = { "project", "device" },
 		rows = "Atlas,MacBook Pro,Fix the build,Write the docs,Tidy the tests,devbox,Profile on the box,Borealis,devbox,Ship the release,Answer the review",
 		order = "a1,a2,a3,a5,b1,b2",
+		second = "fix/build",
 	},
 	{
 		name = "device>project",
 		organize = { "device", "project" },
 		rows = "MacBook Pro,Atlas,Fix the build,Write the docs,Tidy the tests,devbox,Atlas,Profile on the box,Borealis,Ship the release,Answer the review",
 		order = "a1,a2,a3,a5,b1,b2",
+		second = "fix/build",
 	},
 }
 
-test("every Organize setting: the tree's rows, levels and ⌘ order", function()
+test("every Organize setting, both densities: the tree's rows, levels, ⌘ order and second lines", function()
 	local app = open()
 	for _, st in SETTINGS do
-		set(app, st.organize)
-		expect(`{st.name}: {labels(app)}`).to_be(`{st.name}: {st.rows}`)
-		expect(`{st.name} ⌘: {order(app)}`).to_be(`{st.name} ⌘: {st.order}`)
+		for _, compact in { true, false } do
+			set(app, st.organize, compact)
+			local case = `{st.name} compact={compact}`
+			expect(`{case}: {labels(app)}`).to_be(`{case}: {st.rows}`)
+			expect(`{case} ⌘: {order(app)}`).to_be(`{case} ⌘: {st.order}`)
+			if not compact then
+				expect(`{case} second: {second(app, "Fix the build")}`).to_be(`{case} second: {st.second}`)
+			end
+			if #st.organize == 2 then
+				local outer = if st.organize[1] == "project" then "Atlas" else "MacBook Pro"
+				local inner = if st.organize[1] == "project" then "MacBook Pro" else "Atlas"
+				expect(`{case}: inner {lead(app, inner) > lead(app, outer)}`).to_be(`{case}: inner true`)
+				expect(`{case}: rows {lead(app, "Fix the build") > lead(app, inner)}`).to_be(`{case}: rows true`)
+			elseif #st.organize == 1 then
+				local outer = if st.organize[1] == "project" then "Atlas" else "MacBook Pro"
+				expect(`{case}: rows {lead(app, "Fix the build") > lead(app, outer)}`).to_be(`{case}: rows true`)
+			end
+		end
 	end
 end)
 
 test("folding at each level: an outer group's inner groups and sessions go, an inner group's sessions; working ones stay while kept", function()
 	local app = open()
-	app:set_state(`{K}shell_sidebar_keep_active`, true)
-	set(app, { "project", "device" })
+	set(app, { "project", "device" }, true)
 	app:click(`{SIDE} >> role:button "Atlas"`)
 	app:frames(40)
 	expect(labels(app)).to_be("Atlas,MacBook Pro,Fix the build,Borealis,devbox,Ship the release,Answer the review")
@@ -137,7 +168,7 @@ test("folding at each level: an outer group's inner groups and sessions go, an i
 	expect(order(app)).to_be("a5,b1,b2")
 	app:set_state(`{K}shell_sidebar_keep_active`, true)
 
-	set(app, { "device", "project" })
+	set(app, { "device", "project" }, true)
 	app:click(`{SIDE} >> role:button "devbox"`)
 	app:frames(40)
 	expect(labels(app)).to_be("MacBook Pro,Atlas,Fix the build,Write the docs,Tidy the tests,devbox,Borealis,Ship the release")
@@ -148,7 +179,7 @@ test("Show N more is per innermost group", function()
 	local app = open()
 	app:command("crowd_atlas")
 	app:frames(10)
-	set(app, { "project", "device" })
+	set(app, { "project", "device" }, true)
 	expect(app:has(`{SIDE} >> role:button "Show 4 more"`)).to_be(true)
 	expect(app:has(`{SIDE} >> role:button "Atlas 3"`)).to_be(false)
 	expect(app:has(`{SIDE} >> role:button "Profile on the box"`)).to_be(true)
@@ -177,7 +208,7 @@ end
 
 test("the view menu: both levels on at once, None off; their handles reorder the tree, dragged or with ⌥↑ ⌥↓", function()
 	local app = open()
-	set(app, { "project" })
+	set(app, { "project" }, true)
 	app:click('role:button "Sidebar view options"')
 	app:frames(20)
 	app:click('.view-submenu >> "Organize"')
@@ -232,7 +263,7 @@ end)
 
 test("with both levels on, pinning a session takes it out of its group", function()
 	local app = open()
-	set(app, { "project", "device" })
+	set(app, { "project", "device" }, true)
 	app:set_state("shell_places", { pinned = { "a2" }, sections = {} })
 	app:frames(40)
 	expect(rows(app)[1].label).to_be("Write the docs")
@@ -264,7 +295,7 @@ test("an outer group pages its inner groups as sessions are paged: its first fiv
 	local app = open()
 	app:command("many_projects")
 	app:frames(10)
-	set(app, { "device", "project" })
+	set(app, { "device", "project" }, true)
 	expect(shows(app, "Proj 4")).to_be(true)
 	expect(shows(app, "Proj 5")).to_be(false)
 	expect(shows(app, "Proj 6")).to_be(false)
@@ -291,7 +322,7 @@ test("an inner group with a session in a state, or the session open, shows past 
 	local app = open()
 	app:command("many_projects")
 	app:frames(10)
-	set(app, { "device", "project" })
+	set(app, { "device", "project" }, true)
 	app:command("proj6_asks")
 	app:frames(30)
 	expect(shows(app, "Proj 6")).to_be(true)
@@ -301,4 +332,20 @@ test("an inner group with a session in a state, or the session open, shows past 
 	app:frames(30)
 	expect(shows(app, "Proj 5")).to_be(true)
 	expect(shows(app, "Show 1 more")).to_be(false)
+end)
+
+test("a chat moved to pinned gains its project's tile, and moved back loses it, the row staying itself", function()
+	local app = mount("shell_fixture.luau")
+	app:resize(1400, 860)
+	app:frames(30)
+	local function tile(): boolean
+		return app:tree('#shell-sidebar >> role:button "Write the docs"'):find('text "A"', 1, true) ~= nil
+	end
+	expect(tile()).to_be(false)
+	app:set_state("shell_places", { pinned = { "a2" }, sections = {} })
+	app:frames(30)
+	expect(tile()).to_be(true)
+	app:set_state("shell_places", { pinned = {}, sections = {} })
+	app:frames(30)
+	expect(tile()).to_be(false)
 end)

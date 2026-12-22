@@ -1694,10 +1694,10 @@ M.Row = ui.component(function(props: { bind: any, tasks: any, waiting: boolean?,
 				end
 			elseif #rows >= 2 and #rows <= Threads.MENU_MAX then
 				toggle(threads_open)
-			elseif Threads.focused(id) then
+			elseif Threads.focused(id, "working") then
 				Threads.toggle(id)
 			else
-				Threads.focus(id)
+				Threads.focus(id, "working")
 			end
 		end,
 		P.Dots { frame = clock.frame },

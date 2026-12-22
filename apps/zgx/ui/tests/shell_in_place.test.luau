@@ -182,12 +182,12 @@ test("sessions put by hand go to the host and come back, the rows staying", func
 	expect(node(app, SIDE, "button", "Write the docs")).never.to_be_nil()
 	expect(docs).never.to_be_nil()
 
-	app:hover(`{SIDE} >> role:button "Tidy the tests"`)
+	app:hover(`{SIDE} >> role:button "Ship the release"`)
 	app:frames(10)
-	app:click(`{SIDE} >> role:button "Tidy the tests" >> role:button "Archive"`)
+	app:click(`{SIDE} >> role:button "Ship the release" >> role:button "Archive"`)
 	app:frames(30)
-	expect(app:state("calls")).to_contain("archive:a3")
-	expect(node(app, SIDE, "button", "Tidy the tests")).to_be_nil()
+	expect(app:state("calls")).to_contain("archive:b1")
+	expect(node(app, SIDE, "button", "Ship the release")).to_be_nil()
 end)
 
 test("a screen that fails shows so in its place, and the rest goes on", function()
@@ -327,7 +327,7 @@ end)
 
 test("the palette finds a session across projects and opens it", function()
 	local app = open()
-	app:command("shell.palette")
+	app:click(`{SIDE} >> role:button "Search"`)
 	app:frames(20)
 	expect(app:state("shell_palette_open")).to_be(true)
 	app:type('role:textbox "Search"', "Ship")
@@ -860,6 +860,33 @@ test("New chat starts where the chat last open was: its project", function()
 	app:command("shell.new_chat")
 	app:frames(30)
 	expect(app:state("shell_project")).to_be("atlas")
+end)
+
+test("a session's row shows its running subagents as Zeron's pill: how many, 99+ past that, none at none", function()
+	local app = open()
+	local function pill(): string?
+		for line in app:tree("#sidebar"):gmatch("[^\n]+") do
+			local n = line:match('"(%d+) subagents? running"')
+			if n then
+				return n
+			end
+		end
+		return nil
+	end
+	local function says(text: string): boolean
+		return app:tree("#sidebar"):find(`"{text}"`, 1, true) ~= nil
+	end
+	expect(pill()).to_be(nil)
+	app:command("subagents_3")
+	app:frames(20)
+	expect(pill()).to_be("3")
+	expect(says("3")).to_be(true)
+	app:command("subagents_120")
+	app:frames(20)
+	expect(says("99+")).to_be(true)
+	app:command("subagents_0")
+	app:frames(20)
+	expect(pill()).to_be(nil)
 end)
 
 test("the session details toggle is off by default: no button, no card", function()

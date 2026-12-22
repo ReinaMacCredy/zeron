@@ -47,17 +47,6 @@ struct Lead {
     unstarted: Option<(String, Vec<&'static str>)>,
     number: u32,
     closed: Vec<Closed>,
-    archived_count: usize,
-    archived: Vec<Archived>,
-}
-
-#[derive(Clone, Debug, PartialEq)]
-struct Archived {
-    chat: String,
-    title: String,
-    at: i64,
-    created: i64,
-    settled: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -100,15 +89,7 @@ struct Row {
     activity: Option<Activity>,
     note: Option<(String, i64)>,
     turn_started_at: Option<i64>,
-    created: Option<i64>,
-    branch: Option<String>,
-    kept: Option<String>,
-    archived: bool,
-    cut_off: bool,
-    reading: bool,
 }
-
-const ARCHIVED_SHOWN: usize = 300;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 struct Activity {
@@ -135,7 +116,6 @@ struct Inputs<'a> {
     now: chrono::DateTime<chrono::Utc>,
     steps: &'a [TaskStep],
     peers: &'a HashMap<String, Vec<String>>,
-    followed: &'a HashSet<String>,
     previews: &'a HashMap<String, (String, Option<Preview>)>,
     activity: &'a HashMap<String, Activity>,
 }
@@ -177,23 +157,7 @@ fn thread_row(chat: &Chat, kind: &'static str, state: ThreadState, step: Option<
         activity: None,
         note: chat.delegation.as_ref().filter(|d| d.is_running()).and_then(|d| d.progress.as_ref()).map(|p| (p.note.clone(), p.at.timestamp())),
         turn_started_at: None,
-        created: Some(chat.created_at.timestamp()),
-        branch: None,
-        kept: chat.delegation.as_ref().and_then(|d| d.kept.clone()),
-        archived: chat.archived,
-        cut_off: false,
-        reading: false,
     }
-}
-
-/// The engine archives a finished child when the lead's turn ends, a moment
-/// after the lead itself reads idle: `LAG` covers that gap and the wake's own.
-fn reading(chat: &Chat, lead: Option<&Session>, now: chrono::DateTime<chrono::Utc>) -> bool {
-    const LAG: chrono::Duration = chrono::Duration::seconds(30);
-    let Some((d, lead)) = chat.delegation.as_ref().zip(lead) else { return false };
-    let Some(done) = d.completed_at.filter(|_| d.auto_archive && d.kept.is_none() && d.status == zeron_proto::DelegationStatus::Completed && d.delivery != Some(zeron_proto::DelegationDelivery::Disposed)) else { return false };
-    crate::sessions::turn_running(lead)
-        || lead.last_turn_outcome.is_none_or(|o| o.status == zeron_proto::DoneStatus::Completed && now - o.finished_at.max(done) < LAG)
 }
 
 fn background(chat: &Chat, session: Option<&Session>, now: chrono::DateTime<chrono::Utc>) -> Vec<String> {
@@ -236,11 +200,9 @@ fn join(i: &Inputs) -> HashMap<String, Lead> {
         .collect();
     let indicator = |c: &Chat| indicator(c, (i.live)(&c.id).as_ref(), i.now);
     let mut children: HashMap<&str, Vec<&Chat>> = HashMap::new();
-    let mut put_away: HashMap<&str, Vec<&Chat>> = HashMap::new();
     for c in chats.values() {
-        if let Some(owner) = c.delegated_by() {
-            let to = if c.archived { &mut put_away } else { &mut children };
-            to.entry(owner).or_default().push(c);
+        if let Some(owner) = c.delegated_by().filter(|_| !c.archived) {
+            children.entry(owner).or_default().push(c);
         }
     }
     let mut out = HashMap::new();
@@ -300,12 +262,6 @@ fn join(i: &Inputs) -> HashMap<String, Lead> {
                             activity: None,
                             note: None,
                             turn_started_at: None,
-                            created: None,
-                            branch: None,
-                            kept: None,
-                            archived: false,
-                            cut_off: false,
-                            reading: false,
                         });
                     }
                 }
@@ -357,20 +313,6 @@ fn join(i: &Inputs) -> HashMap<String, Lead> {
             row.activity = row.chat.as_ref().and_then(|id| i.activity.get(id)).cloned();
             row.turn_started_at = row.chat.as_deref().and_then(i.live).and_then(|s| s.started_at).map(|at| at.timestamp());
         }
-        let lead_session = (i.live)(lead_id);
-        for row in rows.iter_mut() {
-            let Some(c) = row.chat.as_deref().and_then(|id| chats.get(id)) else { continue };
-            row.branch = c.live_work_tree().filter(|w| lead.live_work_tree().is_none_or(|own| own.path != w.path)).and_then(|w| w.branch.clone());
-            row.cut_off = row.state == ThreadState::WaitingOnYou && indicator(c) != ChatIndicator::AwaitingInput;
-            row.reading = row.state == ThreadState::ReadyForReview && reading(c, lead_session.as_ref(), i.now);
-        }
-        let mut gone: Vec<Archived> = Vec::new();
-        let away = put_away.get(lead_id).map(Vec::as_slice).unwrap_or_default();
-        if i.followed.contains(lead_id) {
-            gone = away.iter().map(|c| Archived { chat: c.id.clone(), title: c.display_title(), at: c.last_message_at.unwrap_or(c.created_at).timestamp(), created: c.created_at.timestamp(), settled: c.live_settle().is_some_and(|s| s.settled) }).collect();
-            gone.sort_by(|a, b| (b.at, &a.chat).cmp(&(a.at, &b.chat)));
-            gone.truncate(ARCHIVED_SHOWN);
-        }
         let roles = route_preview::preview_roles(&unstarted);
         out.insert(
             lead_id.to_owned(),
@@ -385,8 +327,6 @@ fn join(i: &Inputs) -> HashMap<String, Lead> {
                 unstarted: (!roles.is_empty() && !same_agents).then_some((key, roles)),
                 number: lead.plan_number(),
                 closed,
-                archived_count: away.len(),
-                archived: gone,
             },
         );
     }
@@ -425,12 +365,6 @@ fn row_value(r: &Row) -> Value {
         ("note", r.note.as_ref().map_or(Value::Nil, |(note, _)| Value::from(note.as_str()))),
         ("note_at", r.note.as_ref().map_or(Value::Nil, |(_, at)| Value::from(*at as f64))),
         ("turn_started_at", r.turn_started_at.map_or(Value::Nil, |at| Value::from(at as f64))),
-        ("created", r.created.map_or(Value::Nil, |at| Value::from(at as f64))),
-        ("branch", opt(&r.branch)),
-        ("kept", opt(&r.kept)),
-        ("archived", Value::Bool(r.archived)),
-        ("cut_off", Value::Bool(r.cut_off)),
-        ("reading", Value::Bool(r.reading)),
         ("turn", r.turn.map_or(Value::Nil, |t| {
             let mut facts = vec![("ms", Value::from(t.ms as f64)), ("tools", Value::from(t.tools as f64)), ("failed", Value::from(t.failed as f64))];
             if t.no_text {
@@ -497,20 +431,7 @@ fn lead_value(lead: &Lead) -> Value {
     } else {
         Value::Nil
     };
-    Value::record([
-        ("plan", plan),
-        ("rows", Value::List(lead.rows.iter().map(row_value).collect())),
-        ("archived_count", Value::from(lead.archived_count as f64)),
-        ("archived", Value::List(lead.archived.iter().map(|a| {
-            Value::record([
-                ("chat", Value::from(a.chat.as_str())),
-                ("title", Value::from(a.title.as_str())),
-                ("at", Value::from(a.at as f64)),
-                ("settled", Value::from(a.settled)),
-                ("created", Value::from(a.created as f64)),
-            ])
-        }).collect())),
-    ])
+    Value::record([("plan", plan), ("rows", Value::List(lead.rows.iter().map(row_value).collect()))])
 }
 
 fn leads_value(leads: &HashMap<String, Lead>) -> Value {
@@ -552,10 +473,9 @@ impl Threads {
             let peers = self.peers.borrow();
             let previews = self.previews.borrow();
             let activity = self.activity.borrow();
-            let followed: HashSet<String> = self.followed.borrow().keys().cloned().collect();
             crate::sessions::with_chats(|chats, live, now| {
                 self.follow_peers(chats);
-                join(&Inputs { chats, live, now, steps: &steps, peers: &peers, followed: &followed, previews: &previews, activity: &activity })
+                join(&Inputs { chats, live, now, steps: &steps, peers: &peers, previews: &previews, activity: &activity })
             })
         };
         self.fetch_previews(&leads);
@@ -778,7 +698,6 @@ pub(crate) fn join_for_tests(chats: Json, steps: Vec<TaskStep>) {
             now: chrono::Utc::now(),
             steps: &steps,
             peers: &HashMap::new(),
-            followed: &HashSet::new(),
             previews: &HashMap::new(),
             activity: &HashMap::new(),
         });
@@ -827,8 +746,7 @@ pub(crate) mod tests {
     }
 
     fn inputs<'a>(chats: &'a Json, steps: &'a [TaskStep], peers: &'a HashMap<String, Vec<String>>, previews: &'a HashMap<String, (String, Option<Preview>)>, live: &'a dyn Fn(&str) -> Option<Session>, activity: &'a HashMap<String, Activity>) -> Inputs<'a> {
-        static NONE: std::sync::LazyLock<HashSet<String>> = std::sync::LazyLock::new(HashSet::new);
-        Inputs { chats, live, now: chrono::Utc::now(), steps, peers, followed: &NONE, previews, activity }
+        Inputs { chats, live, now: chrono::Utc::now(), steps, peers, previews, activity }
     }
 
     fn joined(chats: Json, steps: &[TaskStep], peers: HashMap<String, Vec<String>>, live: &dyn Fn(&str) -> Option<Session>) -> HashMap<String, Lead> {

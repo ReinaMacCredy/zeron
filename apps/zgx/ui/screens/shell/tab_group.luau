@@ -14,7 +14,7 @@ local frame = require("@app/screens/shell/frame")
 local M = {}
 
 -- How much wider the count makes a tab.
-M.COUNT_W = 34
+M.COUNT_W = 70
 
 local W, ROWS, H = 300, 10, 24
 local SECTION: { [string]: string } = {
@@ -441,11 +441,14 @@ function M.Count(key: string, host: Host): Node
 		end,
 		shrink = 0,
 		h = H,
-		px = "$space.1",
+		px = ui.raw(6, "a count in a tab"),
+		gap = "$space.1",
 		items = "center",
+		rounded = "$radius.sm",
 		cursor = "pointer",
-		color = function(): string
-			return if hovered:get() or M.showing(key) then "$text.primary" else frame.strip_token("ink")
+		color = "$text.primary",
+		bg = function(): string
+			return frame.row_token(if hovered:get() or M.showing(key) then "selected" else "hover")
 		end,
 		on_hover = function(inside: boolean)
 			hovered:set(inside)
@@ -453,6 +456,11 @@ function M.Count(key: string, host: Host): Node
 		on_click = function()
 			M.show(key, el:peek())
 		end,
+		ui.presence(function(): string
+			return M.pressing(host.lead(), host.chat) or ""
+		end, function(kind: string): Node
+			return if kind == "" then ui.div {} else SessionRow.state(kind :: any)
+		end, { id = `session-tab-{key}-group-state`, shrink = 0 }),
 		ui.text {
 			function(): string
 				return tostring(#M.members(host.lead()))
@@ -460,6 +468,12 @@ function M.Count(key: string, host: Host): Node
 			literal = true,
 			tabular = true,
 			text_size = ui.raw(12, "Zeron's tab title, at any text size"),
+		},
+		ui.div {
+			rotate = motion.tween(ui.computed(function(): number
+				return if M.showing(key) then 180 else 0
+			end), { duration = 200, ease = "out(3)" }),
+			ds.Icon { name = "lucide-chevron-down", size = 12 },
 		},
 	}
 end

@@ -87,4 +87,4 @@ On macOS the menu bar has three menus:
 | **Edit** | **Undo**, **Redo**, **Cut**, **Copy**, **Paste**, **Select All** |
 | **Window** | **Minimize** (Cmd+M), **Zoom**, **Close Window** (Cmd+W), then your open windows |
 
-On Windows and Linux there is no **Window** menu, and **Check for updates** is in [Settings > About & updates](zeron://settings/updates). See [Updates and what's new](zeron://docs/updates).
+On Windows and Linux there is no **Window** menu, and **Check for updates** is in [Settings > Devices & updates > Updates](zeron://settings/updates). See [Updates and what's new](zeron://docs/updates).

@@ -2,36 +2,43 @@ Zeron updates itself and the agent CLIs it runs, and tells you what changed in e
 
 ## Updating the app
 
-Zeron checks for a new version shortly after launch and then every hour. When one is out, a dot appears on **Settings** in the app rail. Hover the button to read what waits; click it, and Settings opens on [About & updates](zeron://settings/updates), where **Updates** lists it:
+Zeron checks for a new version shortly after launch and then every hour. When one is out, a round download button appears in the app rail, just above **Settings**. Hover it to read its status:
 
-- Zeron downloads the new version in the background while you keep working.
-- **Restart to update** starts it. A version you did not restart for installs when you quit.
-- A download that failed says why and has **Retry**.
-- **Skip** takes this version off the list until the next one.
+- **Update available**: click to download in the background.
+- **Downloading**: keep working while it downloads. An arrow drops into a tray under a turning arc.
+- **Update ready — restart to apply**: click to restart into the new version. The button pops, shows a check, and turns into a restart arrow with a pulsing halo.
+- **Update failed**: click to try again.
+- **Restarting…**: Zeron is quitting to start the new version.
 
-On a copy that cannot replace itself, such as a source build or a Mac copy running from a disk image, clicking **Update** says why. On a Mac, move Zeron to your Applications folder and open it from there.
+Zeron downloads only when you click, and a downloaded update installs only when you restart from the button or the update dialog; quitting Zeron does not install it. Turn on **Automatic updates** in [Settings > Devices & updates > Updates](zeron://settings/updates) to have it download on its own and install when you quit. Setting `ZERON_AUTO_UPDATE` wins over the switch while it is set; see [Command line and servers](zeron://docs/command-line).
 
-## Settings > About & updates
+Some copies of Zeron cannot replace themselves, and the button says so:
 
-[Settings > About & updates](zeron://settings/updates) gathers every update in one page:
+- **Update available — v… · download from GitHub**: a copy no installer set up, such as a source build. Clicking opens the releases page and hides the button until the next version.
+- **Update available — v… · run `zeron update`**: install it from a terminal (see [Command line and servers](zeron://docs/command-line)). Clicking hides the button until the next version.
+- A copy without permission to replace itself, or a Mac copy running from a disk image or another temporary location, shows **Update available**, and clicking explains why. On a Mac, move Zeron to your Applications folder and reopen it.
 
-- The first block shows the version and build you run. **Copy** beside **Version info** copies them for a bug report.
-- **Updates** starts with Zeron's own row: **Check for updates**, or the version that waits with **Update**, **Restart to update** or **Retry**. **Get beta updates** switches to the beta channel.
-- Under it is each agent CLI with a new version, by device when several have one, with **Update** and **Skip**. A CLI Zeron cannot update has **View steps**. One you must update on another device has **Copy command**.
-- **Update all** opens a dialog that lists what will update, how many running chats it stops, and what is **Not included** and why. **Skip all** hides everything listed until there is a newer version.
-- **Devices** lists each paired device with the Zeron version it runs, and says **Update on that device** where one is behind.
+## Settings > Devices & updates > Updates
 
-![About & updates in Settings, with two agent updates waiting](updates-page.jpg)
+[Settings > Devices & updates > Updates](zeron://settings/updates) gathers every update in one page:
 
-To check by hand, click **Check for updates** there, or choose **Zeron > Check for Updates…** in the menu bar on macOS.
+- **This Mac**: **Version** shows the version you run and the same steps as the rail button: **Check for Updates**, **Checking…**, **Download**, **Downloading…**, **Restart to update**, or **Retry** when a check or download failed. **Automatic updates** downloads in the background and installs when Zeron quits.
+- **Agent CLIs**: each agent CLI installed on this Mac with its version and the new one, its **Update policy** (**Notify**, **Auto when idle**, or **Off**) and **Update**. **Update all** updates every agent that has one.
+- **Devices**: each paired device with the Zeron version it runs. Update another device on that device.
+
+**Update everything** in the page header opens a dialog that lists this Mac with what will update: Zeron itself, which restarts last, and its agent CLIs, with how many running threads will be interrupted. Other devices are listed under **skipped** with "update on that device". Click **Update** to start, or **Cancel**.
+
+![The Updates page in Settings > Devices & updates](updates-page.jpg)
+
+To check by hand, choose **Zeron > Check for Updates…** in the menu bar on macOS, or **Check for Updates** in [Settings > Devices & updates > Updates](zeron://settings/updates) on Windows and Linux. The dialog tells you whether **Zeron is up to date**, or offers **Download** and then **Restart to update**. **Later** closes it without restarting.
 
 From a terminal, `zeron update` checks and installs in one step, and `zeron update --check` only reports.
 
 ## Updating agents
 
-When agent CLIs (Claude, Codex, and others) have an update on any of your devices, the same dot shows on **Settings**, and [About & updates](zeron://settings/updates) lists them under Zeron's own row, by device. Each has **Update** and **Skip**, and **Update all** lists what it will do before it starts. On a new install, setup's **Your agents** step shows the same count with **Update all**.
+When agent CLIs (Claude, Codex, and others) have an update on any of your devices, the **Help** menu in the app rail shows **Agent updates** with how many; click it to open [Settings > Devices & updates > Updates](zeron://settings/updates), where each agent has **Update** and **Update all** updates every agent that has one. On a new install, setup's **Your agents** step shows the same count with **Update all**.
 
-Each agent's **Update policy** is in its settings in [Settings > Providers](zeron://settings/providers), and the refresh button in that page's header looks for new versions. With **Check for agent and plugin updates** off in [Settings > General](zeron://settings/general) under **Privacy**, Zeron looks only when you check yourself.
+[Settings > Devices & updates > Updates](zeron://settings/updates) sets each agent's **Update policy**: **Notify**, **Auto when idle**, or **Off**. The refresh button in the header of [Settings > Providers](zeron://settings/providers) looks for new versions. With **Check for agent and plugin updates** off in [Settings > General](zeron://settings/general) under **Privacy**, Zeron looks only when you check yourself.
 
 ## Resuming after a usage limit
 
@@ -53,8 +60,11 @@ On iPhone, the same card shows above the tabs after an update, and **Settings** 
 
 The question-mark button in the app rail (**Help**) opens a menu with:
 
+- **Docs**: opens these help pages. See [Getting around](zeron://docs/getting-around).
+- **What's New**: the latest release's highlights, with **Changelog** at the top for every release.
 - **Keyboard shortcuts**: opens [Settings > General > Shortcuts](zeron://settings/shortcuts).
 - **Star Zeron on GitHub**: opens the repository in your browser.
+- **Agent updates**, when an agent CLI has an update: how many, and a click opens [Settings > Devices & updates > Updates](zeron://settings/updates).
 
 ## One sheet per launch
 

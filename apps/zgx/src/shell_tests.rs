@@ -77,6 +77,7 @@ const BAR: &[&str] = &[
     "role:button \"Hide session details\"",
     "role:button \"Collapse panel\"",
     "#live-pill",
+    "#titlebar-threads",
     "\"Resize sidebar\"",
     "\"Resize files\"",
 ];
@@ -276,12 +277,9 @@ fn the_places_plugins_target_are_there() {
     for target in ["#shell", "#shell-sidebar", "#sidebar", "#sidebar-actions", "#titlebar", "#titlebar-actions"] {
         assert!(app.find(target).is_some(), "no {target}:\n{}", app.tree());
     }
-    for name in ["Search", "New chat"] {
-        assert!(app.find(&format!("#sidebar-actions >> role:button \"{name}\"")).is_none(), "{name} is the app rail's");
-    }
-    for name in ["Search", "Home"] {
-        assert!(app.find(&format!("#app-rail >> role:button \"{name}\"")).is_some(), "{name} isn't in #app-rail");
-    }
+    assert!(app.find("#sidebar-actions >> role:button \"Search\"").is_some(), "Search isn't in #sidebar-actions");
+    assert!(app.find("#sidebar-actions >> role:button \"New chat\"").is_none(), "New chat is the app rail's");
+    assert!(app.find("#app-rail >> role:button \"Home\"").is_some(), "Home isn't in #app-rail");
     assert!(app.find("#shell-sidebar >> #sidebar").is_some(), "#sidebar isn't the sidebar's");
     assert!(app.find("#rail").is_none(), "a rail with the rail off");
     app.click("#app-rail >> role:button \"Local\"");
@@ -554,7 +552,6 @@ fn cmd_clicked_sessions_are_picked_one_by_one() {
 #[test]
 fn a_shift_click_skips_what_is_folded_away() {
     let mut app = mount();
-    app.host.set_state("screens/shell/sidebar.luau::shell_sidebar_keep_active", zgx_script::Value::Bool(true)).unwrap();
     app.click("#sidebar >> role:button \"Answer the review\"");
     app.frames(20);
     app.click("#sidebar >> role:button \"Atlas\"");

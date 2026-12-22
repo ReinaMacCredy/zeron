@@ -128,7 +128,7 @@ fn tool_switch(method: &str, params: &Value) -> Option<&'static str> {
         methods::REQUEST_MCP_CHANGE | methods::GET_MCP_REQUEST => "request_mcp_change",
         methods::MUTATE => match params["op"].as_str()? {
             "renameChat" => "set_thread_title",
-            "setChatArchived" | "keepChat" => "set_thread_archived",
+            "setChatArchived" => "set_thread_archived",
             "setChatSettled" => "set_thread_settled",
             "changeSidebarPin" => "set_thread_group",
             "createTask" | "assignTask" | "deleteTask" | "updateTask" => "tasks",
@@ -381,7 +381,7 @@ impl EngineRpc {
                     }
                     Ok(params)
                 }
-                "renameChat" | "setChatArchived" | "keepChat" | "setChatSettled" | "markChatSeen" | "createTask" | "assignTask"
+                "renameChat" | "setChatArchived" | "setChatSettled" | "markChatSeen" | "createTask" | "assignTask"
                 | "deleteTask" | "updateTask" => Ok(params),
                 "changeSidebarPin"
                     if params["change"]["action"] == "section"

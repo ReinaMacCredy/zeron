@@ -75,7 +75,7 @@ test("the open list's headers stay as their sessions come and go", function()
 	expect(`Borealis @{node(app, "#wide", "button", "Borealis")}`).to_be(`Borealis @{borealis}`)
 end)
 
-test("every folded section's name starts on the same line", function()
+test("every folded section's count ends on the same line", function()
 	local app = mount("sidebar_fixture.luau")
 	app:resize(900, 700)
 	settle(app)
@@ -87,6 +87,18 @@ test("every folded section's name starts on the same line", function()
 		app:click(`{scope} >> "{title}"`)
 		settle(app)
 	end
+	app:hover("#rail")
+	settle(app)
+	local ends: { number } = {}
+	for line in app:tree(scope):gmatch("[^\n]+") do
+		local x, w = line:match('text "%d+" (%-?[%d%.]+),%-?[%d%.]+ ([%d%.]+)x')
+		if x and w then
+			table.insert(ends, tonumber(x) + tonumber(w))
+		end
+	end
+	expect(#ends >= 2).to_be(true)
+	expect(ends[1]).to_be(ends[2])
+	-- And their names start on one line, each row as tall.
 	local starts: { [string]: number } = {}
 	for line in app:tree(scope):gmatch("[^\n]+") do
 		for _, title in { "Pinned", "Later" } do

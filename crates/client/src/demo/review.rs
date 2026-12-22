@@ -165,8 +165,6 @@ fn child(spec: Child<'_>) -> Chat {
             route: None,
             compare: None,
             tandem: false,
-            auto_archive: false,
-            kept: None,
         }),
         ..spec.owner.clone()
     }

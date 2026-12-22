@@ -198,7 +198,7 @@ test("a setting found by its name opens Settings at its row, and each page added
 	end
 end)
 
-test("a row's keys follow Settings → Shortcuts, and it says its branch", function()
+test("a row's keys follow Settings → Shortcuts, and its branch and agent the sidebar's Show", function()
 	local app = open()
 	app:set_state("shell_keymap", { ["shell.new_chat"] = "cmd+shift+y" })
 	app:command("shell.palette")
@@ -217,6 +217,15 @@ test("a row's keys follow Settings → Shortcuts, and it says its branch", funct
 	app:type(FIELD, "fix the")
 	app:frames(20)
 	expect(app:tree(`{LIST} >> role:option "Fix the build"`)).to_contain("fix/build")
+	app:key("Escape")
+	app:frames(20)
+	app:set_state("shell_sidebar_show_branch", false)
+	app:frames(5)
+	app:command("shell.palette")
+	app:frames(20)
+	app:type(FIELD, "fix the")
+	app:frames(20)
+	expect(app:tree(`{LIST} >> role:option "Fix the build"`)).never.to_contain("fix/build")
 end)
 
 -- (The drop itself, on a composer, a split or the sidebar, needs frames while the pointer moves, which

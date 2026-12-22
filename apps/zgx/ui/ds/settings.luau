@@ -539,7 +539,7 @@ function M.Row(props: RowProps): Node
 	return ui.row(row)
 end
 
-export type NavItem = { value: any?, label: (string | Message)?, icon: Icon.Name?, tile: { label: string, hue: string?, svg: string? }?, heading: (string | Message)?, class: string?, dot: boolean? }
+export type NavItem = { value: any?, label: (string | Message)?, icon: Icon.Name?, tile: { label: string, hue: string?, svg: string? }?, heading: (string | Message)?, class: string? }
 export type NavProps = {
 	value: State<any>,
 	items: { NavItem } | State<{ NavItem }> | () -> { NavItem },
@@ -618,7 +618,6 @@ function M.Nav(props: NavProps): Node
 					elseif item.icon then ui.div { shrink = 0, y = -0.5, Icon { name = item.icon, size = 16 } }
 					else nil,
 				ui.text { item.label or "", literal = true, text_size = "$font.size.md" },
-				if item.dot then ui.div { class = "settings-nav-dot", ml = "auto", shrink = 0, w = 7, h = 7, rounded = "$radius.full", bg = "$accent" } else nil,
 			}
 		end
 	end
@@ -660,7 +659,7 @@ function M.Nav(props: NavProps): Node
 				return row(item, false)
 			end, {
 				key = function(item: NavItem): any
-					return if item.dot then `{item.value}\0dot` else item.value or `heading:{item.heading}`
+					return item.value or `heading:{item.heading}`
 				end,
 				w_full = true,
 				gap = "$zeron.list.gap",

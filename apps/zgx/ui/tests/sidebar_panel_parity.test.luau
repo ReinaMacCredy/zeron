@@ -53,31 +53,46 @@ local function row(app: any, scope: string, label: string, title: string?): Row?
 	return { h = h :: number, inside = table.concat(parts, " ") }
 end
 
-local function set(app: any, organize: any)
+local OPTIONS = { "harness", "project_icon", "location", "branch" }
+
+local function set(app: any, compact: boolean, organize: any, off: string?)
+	app:set_state(`{KEY}shell_sidebar_compact`, compact)
 	app:set_state(`{KEY}shell_sidebar_organize`, organize)
+	for _, o in OPTIONS do
+		app:set_state(`{KEY}shell_sidebar_show_{o}`, o ~= off)
+	end
 	app:frames(40)
 end
 
-test("every Organize setting groups the side chats as the sidebar's, with their rows there", function()
+test("every sidebar view option groups the side chats as the sidebar's, with their rows there", function()
 	local app = open()
-	for _, organize in { { "project" }, { "device" }, {}, { "project", "device" }, { "device", "project" } } do
-		set(app, organize)
-		local case = `organize={table.concat(organize, ">")}`
-		-- Its groups' headers at each level.
-		local NAME = { project = "Atlas", device = "MacBook Pro" }
-		for _, level in organize do
-			local group = NAME[level]
-			expect(`{case} {group} header {row(app, PANEL, group) ~= nil}`).to_be(`{case} {group} header true`)
-		end
-		if #organize == 0 then
-			expect(`{case} {app:has(`{PANEL} >> role:button "Atlas"`)}`).to_be(`{case} false`)
+	local checked = 0
+	for _, compact in { true, false } do
+		for _, organize in { { "project" }, { "device" }, {}, { "project", "device" }, { "device", "project" } } do
+			for _, off in { "", "harness", "project_icon", "location", "branch" } do
+				set(app, compact, organize, if off == "" then nil else off)
+				local case = `compact={compact} organize={table.concat(organize, ">")} off={off}`
+				-- Its groups' headers at each level: there or not, their tiles
+				-- shown or not, an inner one a step in.
+				local NAME = { project = "Atlas", device = "MacBook Pro" }
+				for _, level in organize do
+					local group = NAME[level]
+					local ph = row(app, PANEL, group)
+					expect(`{case} {group} header {ph ~= nil}`).to_be(`{case} {group} header true`)
+				end
+				if #organize == 0 then
+					expect(`{case} {app:has(`{PANEL} >> role:button "Atlas"`)}`).to_be(`{case} false`)
+				end
+				checked += 1
+			end
 		end
 	end
+	expect(checked).to_be(50)
 end)
 
 test("side chats follow the sidebar's sort: last updated, or created", function()
 	local app = open()
-	set(app, {})
+	set(app, true, {}, nil)
 	local function first(): string
 		local a = row(app, PANEL, "Open side chat Look into the flake") :: Row
 		local b = row(app, PANEL, "Open side chat Write the changelog") :: Row

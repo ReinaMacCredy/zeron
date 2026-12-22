@@ -153,8 +153,6 @@ async fn fork_is_frozen_durable_idempotent_and_has_an_independent_provider_sessi
         pane_facts: None,
         compare: None,
         tandem: false,
-        auto_archive: false,
-        kept: None,
         route: None,
     });
     core.workspace.import_chat_row(&owned).unwrap();

@@ -1,24 +1,27 @@
--- What there is to update, wherever: listed in Settings → About & updates (`M.List`), a dot on the rail's Settings and that page's row while something waits (`M.waiting`)
+-- What there is to update, wherever: on the top bar, beside the panel toggle, a button that only shows when there's something, wearing the marks of what's waiting
 
 local ds = require("@ds")
 local sessions = require("@account/sessions")
 local locale = require("@ds/locale")
+local Menu = require("@ds/menu")
 local toast = require("@ds/toast")
 local status = require("@ds/status")
 local route = require("@app/screens/shell/route")
 local host = require("@app/screens/settings/host")
-local boundary = require("@app/screens/shell/boundary")
-local motion = require("@ds/motion")
+local MarkStack = require("@ds/mark_stack")
 
 local M = {}
 
-local MARK, ACTION_H = 28, 26
+local MOST, GLYPH = MarkStack.MOST, MarkStack.GLYPH
+local WIDTH, MARK, ACTION_H = 340, 28, 26
+local MOST_LIST_H = 240
 local ROW_H = 52
+local HEAD_H = 44
 local EDGE_FADE = 20
+local TOP_ROOM = 8
 local REVIEW_ROW_H, REVIEW_MARK = 40, 24
 local REVIEW_LIST_H = 6 * REVIEW_ROW_H
 local DIALOG_GONE_MS = 150
-local DOT = 7
 
 local agents = ui.shared("updates", { rows = {} })
 local about = ui.shared("about", { app_version = "", available = false })
@@ -148,16 +151,9 @@ local rows = ui.computed(function(): { any }
 	return out
 end)
 
--- Zeron here has its own row on the page, unless it only waits to reopen.
-local listed = ui.computed(function(): { any }
-	local out: { any } = {}
-	for _, r in rows:get() do
-		if r.id ~= "here:zeron" or (about:get() :: any).moved_on_to ~= nil then
-			table.insert(out, r)
-		end
-	end
-	return out
-end)
+local function shown(): boolean
+	return #rows:get() > 0
+end
 
 function M.here(): any?
 	for _, r in rows:get() do
@@ -168,8 +164,47 @@ function M.here(): any?
 	return nil
 end
 
-local function mark_of(r: any, size: number): Node
+-- What the stack shows: each thing once (Zeron on three devices is one Zeron),
+-- three at most.
+local marks = ui.computed(function(): { any }
+	local out: { any } = {}
+	local seen: { [string]: boolean } = {}
+	for _, r in rows:get() do
+		local what = if r.kind == "zeron" then "zeron" else r.harness or r.id
+		if not seen[what] then
+			seen[what] = true
+			table.insert(out, r)
+			if #out == MOST then
+				break
+			end
+		end
+	end
+	return out
+end)
+
+function M.width(): number
+	return if shown() then MarkStack.width(#marks:get(), GLYPH) else 0
+end
+
+local function state(): string
+	local list = rows:get()
+	local all_done = #list > 0
+	for _, r in list do
+		if r.active then
+			return "working"
+		end
+		if r.phase ~= "updated" then
+			all_done = false
+		end
+	end
+	return if all_done then "done" else "download"
+end
+
+local function mark_of(r: any, size: number, bare: boolean?): Node
 	if r.kind == "zeron" then
+		if bare then
+			return ui.svg { src = "assets/icons/zeron-mark.svg", w = size, h = size, shrink = 0 }
+		end
 		return ui.row {
 			w = size,
 			h = size,
@@ -190,6 +225,7 @@ local function mark_of(r: any, size: number): Node
 		icon = r.agent_icon,
 		seed = r.harness,
 		size = size,
+		bare = bare,
 	}
 end
 
@@ -285,23 +321,21 @@ local function failed(what: string, err: any)
 	}
 end
 
--- (Kept over the restart: coming back on the same version says so.)
-function M.restarting(on: boolean)
-	local now: any = about:peek()
-	asked_this_run = on
-	restarted_from:set(if on and now then now.app_version else nil)
-end
-
 function M.apply_here(r: any)
-	M.restarting(r.action == "restart")
+	if r.action == "restart" then
+		local about_now: any = about:peek()
+		asked_this_run = true
+		restarted_from:set(about_now and about_now.app_version)
+	end
 	host.call("about.apply", {}):after(function() end, function(err: any)
-		M.restarting(false)
+		asked_this_run = false
+		restarted_from:set(nil)
 		failed(name_of(r), err)
 	end)
 end
 
 -- What pressing its action does.
-local function act(r: any)
+local function act(r: any, close: () -> ())
 	local a = r.action
 	if a == "copy" then
 		ui.clipboard.write(r.manual_command or "")
@@ -309,6 +343,7 @@ local function act(r: any)
 		return
 	end
 	if a == "steps" then
+		close()
 		pcall(ui.invoke, "agents.target", if r.here then nil else r.device)
 		route.settings("providers")
 		return
@@ -327,8 +362,8 @@ local function act(r: any)
 	end
 end
 
-local function action_button(r: any): Node
-	local primary = r.action == "restart" or (#listed:peek() == 1 and (r.action == "update" or r.action == "retry"))
+local function action_button(r: any, close: () -> ()): Node
+	local primary = r.action == "restart" or (#rows:peek() == 1 and (r.action == "update" or r.action == "retry"))
 	local enabled = r.connected or r.action == "steps" or r.action == "copy"
 	return ui.button {
 		id = `update-action-{r.id}`,
@@ -346,7 +381,7 @@ local function action_button(r: any): Node
 		hover = if not enabled then nil elseif primary then { opacity = 0.85 } else { color = "$text.primary" },
 		cursor = if enabled then "pointer" else nil,
 		on_click = function()
-			act(r)
+			act(r, close)
 		end,
 		ui.text { label_of(r), literal = true, text_size = "$font.size.xs", weight = "$font.weight.medium" },
 	}
@@ -376,12 +411,12 @@ local function skip_button(r: any): Node?
 	}
 end
 
-local function row(r: any): Node
+local function row(r: any, close: () -> ()): Node
 	return ui.row {
 		id = `update-row-{r.id}`,
 		w_full = true,
 		min_h = ui.raw(ROW_H, "a row of two lines and its room"),
-		px = "$space.4",
+		px = "$space.3",
 		py = "$space.2",
 		gap = "$space.3",
 		items = "center",
@@ -403,7 +438,7 @@ local function row(r: any): Node
 		if r.active then ui.div { shrink = 0, status.StatusIcon { kind = "working", size = 14 } } else nil,
 		if r.phase == "updated" then ui.div { shrink = 0, color = "$success", ds.Icon { name = "check", size = 14 } } else nil,
 		skip_button(r),
-		if r.action then action_button(r) else nil,
+		if r.action then action_button(r, close) else nil,
 	}
 end
 
@@ -464,14 +499,15 @@ end
 
 local function update_all()
 	local p = plan(rows:peek())
+	local function close() end
 	for _, r in p.agents do
-		act(r)
+		act(r, close)
 	end
 	for _, r in p.zerons do
-		act(r)
+		act(r, close)
 	end
 	if p.here then
-		act(p.here)
+		act(p.here, close)
 	end
 end
 
@@ -631,143 +667,152 @@ local function review(open: any): Node
 	}
 end
 
-function M.listed(): boolean
-	return #listed:get() > 0
-end
-
-M.List = ui.component(function(): Node
-	return ds.Settings.Group {
-		ui.presence(signature, function(_: string): Node
-			local groups = by_device(listed:peek())
-			local parts: { any } = { w_full = true, py = "$space.1" }
-			for _, g in groups do
-				if #groups > 1 then
-					table.insert(parts, ds.FadeText {
-						g.name,
-						literal = true,
-						w_full = true,
-						px = "$space.4",
-						pt = "$space.2",
-						text_size = "$font.size.xs",
-						color = "$text.tertiary",
-					})
-				end
-				for _, r in g.rows do
-					table.insert(parts, row(r))
-				end
+local function panel(open: any, anchor: any, reviewing: any): Node
+	local function close()
+		open:set(false)
+	end
+	return ui.popover(Menu.panel {
+		class = "updates-panel",
+		open = open,
+		anchor = anchor,
+		placement = { side = "bottom", align = "end", offset = 6 },
+		w = WIDTH,
+		build = function()
+			local offset = ui.use_state(0)
+			local function above(): number
+				return if can_update_all() then HEAD_H else TOP_ROOM
 			end
-			return ui.column(parts)
-		end, { w_full = true }),
-	}
-end)
-
-M.All = ui.component(function(): Node
-	local reviewing = ui.use_state(false)
-	return ui.row {
-		shrink = 0,
-		ui.show(can_update_all, ds.Button {
-			ui.t("shell.updates.update_all"),
-			id = "updates-all",
-			tone = "secondary",
-			size = "sm",
-			on_click = function()
-				reviewing:set(true)
-			end,
-		}),
-		review(reviewing),
-	}
-end)
-
-M.SkipHere = ui.component(function(): Node
-	return ui.presence(function(): string?
-		local r = M.here()
-		return if r and skip_token(r) then r.id else nil
-	end, function(_: string): Node
-		return skip_button(M.here()) or ui.div {}
-	end)
-end)
-
-function M.engine(): string
-	local update: any = boundary.load("@app/screens/engine/update")
-	local now = if update then update.which() else ""
-	return if now == "ours" or now == "theirs" then now else ""
-end
-
--- The engine this app may restart, or one it may not.
-M.Engine = ui.component(function(): Node
-	return ui.presence(function(): string?
-		local now = M.engine()
-		return if now ~= "" then now else nil
-	end, function(now: string): Node
-		local mine = now == "ours"
-		return ds.Settings.Group {
-			ds.Settings.Row {
-				label = ui.t("engine.update.out_of_date"),
-				description = ui.t(if mine then "engine.update.restart_tip" else "engine.update.theirs_tip"),
-				control = if mine
-					then ds.Button {
-						ui.t("engine.update.restart"),
-						id = "engine-update-restart",
-						tone = "accent",
-						size = "sm",
-						on_click = function()
-							local update: any = boundary.load("@app/screens/engine/update")
-							if update then
-								update.restart()
+			local content_h = ui.use_state(above() + #rows:peek() * ROW_H)
+			return ui.column {
+				w_full = true,
+				relative = true,
+				label = locale.s("shell.updates.title"),
+				ui.scroll {
+					w_full = true,
+					offset = offset,
+					h = function(): number
+						return math.min(content_h:get(), MOST_LIST_H)
+					end,
+					fade = function(): { number }
+						local o = offset:get()
+						local most = math.max(0, content_h:get() - MOST_LIST_H)
+						return { math.min(o, above() + EDGE_FADE), math.min(math.max(0, most - o), EDGE_FADE) }
+					end,
+					ui.column {
+						w_full = true,
+						shrink = 0,
+						pt = function(): any
+							return ui.raw(above(), "the room over the first row")
+						end,
+						pb = function(): any
+							return if can_update_all() then "$space.1" else ui.raw(TOP_ROOM, "as much as over them")
+						end,
+						on_resize = function(size: { w: number, h: number })
+							if math.abs(size.h - content_h:peek()) >= 0.5 then
+								content_h:set(size.h)
 							end
 						end,
+						ui.presence(signature, function(_: string): Node
+							local groups = by_device(rows:peek())
+							local parts: { any } = { w_full = true }
+							for _, g in groups do
+								if #groups > 1 then
+									table.insert(parts, ds.FadeText {
+										g.name,
+										literal = true,
+										w_full = true,
+										px = "$space.3",
+										pt = "$space.2",
+										text_size = "$font.size.xs",
+										color = "$text.tertiary",
+									})
+								end
+								for _, r in g.rows do
+									table.insert(parts, row(r, close))
+								end
+							end
+							return ui.column(parts)
+						end, { w_full = true }),
+					},
+				},
+				ui.show(
+					can_update_all,
+					ui.row {
+						absolute = true,
+						left = 0,
+						right = 0,
+						top = 0,
+						h = ui.raw(HEAD_H, "Update all's strip"),
+						on_press = function() end,
+						pl = "$space.3",
+						pr = "$space.2",
+						items = "center",
+						justify = "end",
+						ui.button {
+							id = "updates-all",
+							label = ui.t("shell.updates.update_all"),
+							h = ACTION_H,
+							px = ui.raw(10, "an action's inset"),
+							items = "center",
+							rounded = "$radius.full",
+							bg = "$text.primary",
+							color = "$background",
+							hover = { opacity = 0.85 },
+							cursor = "pointer",
+							on_click = function()
+								close()
+								reviewing:set(true)
+							end,
+							ui.text { ui.t("shell.updates.update_all"), text_size = "$font.size.xs", weight = "$font.weight.medium" },
+						},
 					}
-					else nil,
-			},
-		}
-	end, { w_full = true })
-end)
-
-local function here_says(): string?
-	local r = M.here()
-	local a: any = about:get()
-	if not r and a and a.blocker ~= nil and a.available == true then
-		r = { phase = "available", latest = a.latest }
-	end
-	if not r then
-		return nil
-	elseif r.phase == "downloading" then
-		return locale.s("shell.updates.downloading")
-	elseif r.phase == "ready" then
-		return locale.s("shell.updates.ready", { version = r.latest or "" })
-	elseif r.phase == "failed" then
-		return locale.s("shell.updates.failed")
-	end
-	return locale.s("shell.updates.version", { version = r.latest or "" })
-end
-
--- What waits, in a few words: this app's own first, then its engine's, then how many more.
-function M.waiting(): string?
-	local own = here_says()
-	if own then
-		return own
-	end
-	local engine = M.engine()
-	if engine ~= "" then
-		return locale.s(if engine == "ours" then "engine.update.restart" else "engine.update.out_of_date")
-	end
-	local n = #rows:get()
-	return if n > 0 then locale.s("shell.updates.button", { n = n }) else nil
-end
-
-function M.Dot(props: { [string]: any }): Node
-	return ui.presence(function(): string?
-		return if M.waiting() then "dot" else nil
-	end, function(_: string): Node
-		return ui.div { id = props.id, w = DOT, h = DOT, rounded = "$radius.full", bg = "$accent" }
-	end, {
-		absolute = props.absolute,
-		right = props.right,
-		top = props.top,
-		pointer_events = "none",
-		enter = motion.transition({ opacity = { 0, 1 }, duration = 150 }),
-		exit = motion.transition({ opacity = 0, duration = motion.FADE }),
+				),
+			}
+		end,
 	})
 end
+
+M.Button = ui.component(function(): Node
+	local open = ui.use_state(false)
+	local reviewing = ui.use_state(false)
+	local hovered = ui.use_state(false)
+	ui.effect(function()
+		if not shown() and open:peek() then
+			open:set(false)
+		end
+	end)
+	local trigger = MarkStack.Trigger {
+		id = "updates-button",
+		label = function(): string
+			return locale.s("shell.updates.button", { n = #rows:get() })
+		end,
+		open = open,
+		hovered = hovered,
+		on_click = function()
+			open:set(not open:peek())
+		end,
+		stack = MarkStack.Stack {
+			id = "updates-mark",
+			marks = function(): { any }
+				return marks:get()
+			end,
+			key = function(r: any): string
+				return r.id
+			end,
+			mark = function(r: any, size: number): Node
+				return mark_of(r, size, true)
+			end,
+		},
+		ui.presence(state, function(which: string): Node
+			if which == "working" then
+				return status.StatusIcon { kind = "working", size = GLYPH }
+			end
+			return ds.Icon { name = if which == "done" then "check" else "download", size = GLYPH }
+		end, { w = GLYPH, h = GLYPH, shrink = 0 }),
+	}
+	return ui.div { shrink = 0, panel(open, trigger, reviewing), review(reviewing) }
+end)
+
+M.shown = shown
 
 return M

@@ -2707,7 +2707,7 @@ fn sleep_of(chat: &Json, marks: SeenMarks, now: chrono::DateTime<chrono::Utc>) -
     }
 }
 
-pub(crate) fn turn_running(session: &Session) -> bool {
+fn turn_running(session: &Session) -> bool {
     matches!(session.status, zeron_proto::SessionStatus::Working | zeron_proto::SessionStatus::AwaitingInput)
         && !session.held_by_subagents
 }

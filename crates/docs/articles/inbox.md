@@ -4,7 +4,7 @@ The Inbox page is the day's history: what your agents asked, finished and failed
 
 ## Open the Inbox
 
-Click **Inbox** in the rail, or pick **Open inbox** in the Cmd+K palette. **History** at the foot of the Cmd+I tray opens it too. The rail button shows no count: what needs you is counted by the button at the right of the titlebar and listed in its tray. See [When an agent asks](zeron://docs/agent-questions).
+Click **Inbox** in the rail, or pick **Open inbox** in the Cmd+K palette. **History** at the foot of the Cmd+I tray opens it too. The rail button shows no count: what needs you is counted by the pill at the right of the titlebar and listed in its tray. See [When an agent asks](zeron://docs/agent-questions).
 
 The line under the title reads **History: what your agents asked, finished and failed. Live items wait in the ⌘I tray.** The day starts at 4 AM, so late-night work still counts toward the day before.
 
@@ -32,4 +32,4 @@ A short summary of the day: how many prompts you sent across how many chats, how
 
 Your plan limits are not on the Inbox. Hover the usage ring in the rail to see each account's limits, or click it for the [Usage](zeron://docs/usage) page.
 
-> The sidebar has its own Inbox mode: open the **...** menu above the sidebar (**Sidebar view options**) and pick **Inbox** to sort chats into **Inbox** and **Marked done**, plus **Working** when **Show > Working** is on. See [Sessions in the sidebar](zeron://docs/sessions-sidebar).
+> The sidebar has its own Inbox mode: open the **...** menu above the sidebar (**Sidebar view options**) and pick **Inbox** to sort chats into **Inbox** and **Settled**, plus **Working** when **Show > Working** is on. See [Sessions in the sidebar](zeron://docs/sessions-sidebar).

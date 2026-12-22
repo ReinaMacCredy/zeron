@@ -1142,8 +1142,6 @@ pub(crate) fn seed(
                     route,
                     compare: None,
                     tandem: false,
-                    auto_archive: false,
-                    kept: None,
                 }),
             settle: demo.settle.map(|(settled, ago)| SidebarSettle {
                 settled,

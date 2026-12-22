@@ -2477,48 +2477,6 @@ async fn stop_subagents_stops_an_owners_child_and_disposes_its_result() {
 }
 
 #[tokio::test]
-async fn a_read_child_is_archived_after_its_owners_turn_and_a_kept_one_stays() {
-    let rig = rig(Duration::from_millis(100));
-    let archived = |id: &str| rig.core.workspace.chat(id).unwrap().unwrap().archived;
-    let mut quiet = delegate("quiet job");
-    quiet.wake = Some(zeron_proto::DelegationWake::Never);
-    let host = &rig.core.doc_host;
-    let quiet = host
-        .delegate_task(quiet, Default::default())
-        .await
-        .unwrap()
-        .task_id;
-    let read = host
-        .delegate_task(delegate("read job"), Default::default())
-        .await
-        .unwrap()
-        .task_id;
-    let kept = host
-        .delegate_task(delegate("kept job"), Default::default())
-        .await
-        .unwrap()
-        .task_id;
-    rig.core
-        .workspace
-        .keep_chat(&kept, "Pick one of its two layouts")
-        .unwrap();
-    for child in [&quiet, &read, &kept] {
-        wait_for(
-            || !delegation(&rig.core, child).is_running(),
-            "a child to finish",
-        )
-        .await;
-    }
-    assert!(!archived(&read), "its owner has not read it yet");
-    wait_for(|| archived(&read), "the read child to be archived").await;
-    assert!(idle(&rig.core, "lead"));
-    tokio::time::sleep(Duration::from_millis(1200)).await;
-    assert!(!archived(&kept));
-    assert!(!archived(&quiet), "nobody was told of it");
-    rig.core.shutdown().await;
-}
-
-#[tokio::test]
 async fn an_archived_owner_gets_no_wake_and_stays_archived() {
     let rig = rig(Duration::from_millis(30));
     let child = rig
@@ -3129,7 +3087,7 @@ fn wakes(core: &EngineCore, chat_id: &str) -> Vec<String> {
 
 fn completed_wake(child: &str, title: &str, reply: &str) -> String {
     format!(
-        "Delegated task {child} (\"{title}\") completed.\n\n<agent-response>\n{reply}\n</agent-response>\n\nUse task_status with taskId {child} to read the result. Zeron archives a finished child when your turn ends; to leave one for the person to look at, call set_thread with its threadId and `keep`, one line saying why."
+        "Delegated task {child} (\"{title}\") completed.\n\n<agent-response>\n{reply}\n</agent-response>\n\nUse task_status with taskId {child} to read the result."
     )
 }
 

@@ -2,7 +2,7 @@ A mission is a chat that hands work out. Each piece it hands out runs on a threa
 
 A chat becomes a lead the moment its agent delegates a task, writes a plan, or starts another chat. Ask for that in your own words, or turn on **Mission** in the composer.
 
-![A lead chat and its Threads: the ones waiting on you, ready for review and stopped](mission-threads.jpg)
+![A lead chat and its Threads tab on Waiting on you: twelve numbered verify threads folded into one row, opened, with two of them picked](mission-threads.jpg)
 
 ## Ask for it
 
@@ -29,40 +29,42 @@ Mission and **Plan** are modes of their own, so one turns the other off: Plan is
 
 ## The Threads tab
 
-Open **Threads** from the panel's own page (its row, or the letter A), or with the pill above the composer, which says how many threads need you or are running.
+**Threads** is the first tab of the right panel. Open it with the **Threads** button in the titlebar, or with the **N Working** pill above the composer, which counts the threads that are running:
 
-It is one list, in the order that matters:
+- with one thread running, the pill opens that thread in the tab, and a second click hides the panel;
+- with 2 to 6 running, it opens a small menu, **N threads working**, that lists them with how long ago each changed; click one to open it, or **Show in Threads** for the list;
+- with more, it opens the list on the **Working** chip.
 
-| Group | Holds |
+The tab's head reads the number of threads and has a **Find a thread** field that keeps the threads whose titles hold what you type. Under it, a row of chips shows one group at a time, each with its count:
+
+| Chip | Holds |
 | --- | --- |
-| **Waiting on you** | Threads that stopped on a question |
-| **Ready for review** | Threads whose result is for you to look at |
-| **Stopped** | Threads that failed or were cut off |
 | **Working** | Threads whose agent is running |
-| **Planned** | Steps of the plan that have not started |
-| **Watching** | Chats the lead only watches; they are read-only here |
+| **Waiting on you** | Threads that stopped on a question, and threads that failed |
+| **Ready for review** | Threads that finished a run and wait for someone to look at the result |
+| **Planned** | Steps of the plan that have not started; the chip shows only while there are some |
+| **Done** | Threads marked done, and steps that were skipped or cancelled |
 
-A row is the thread's state, its title and how long ago it changed. A second line shows only when there is something to say: the question it asks, why it stopped, or the last thing it said.
+The tab opens on the first chip that has threads, in the order **Waiting on you**, **Ready for review**, **Working**, **Planned**, **Done**, and keeps the chip you click for that chat. A chip with nothing in it reads **No threads here.**
 
-Three or more threads whose titles differ only by a number at the end, such as **Verify batch 01** to **batch 60**, fold into one row with how many are done. Click it to open the fold.
+Each row is one line: the thread's state, its title, the last thing it said, how long ago it changed, and its agent's mark. A row in **Waiting on you** shows the question it asks. A step of the plan carries its number. The list shows 50 rows, then **Show N more**.
 
-The magnifier finds a thread by title.
+Three or more threads whose titles differ only by a number at the end, such as **Translate guides: verify batch 01** to **batch 60**, fold into one row: the shared title, how many there are, a bar colored by their states, and how long ago the newest changed. Click it to open the fold; it shows 10 threads, then **Show N more**.
 
-### Finished threads put themselves away
+A chat the lead watches with `watch_threads` is listed too, as a **Peer** row marked **read-only**. The agent's built-in subagents are not threads: they stay on the composer's agents pill and its roster.
 
-A thread that finished is archived by itself once the lead has read its report and ended its turn. Until then its row reads **Done, the lead is reading the report**. The agent can keep one for you, with a line that says why: **Kept for you:** and the reason. It then stays in **Ready for review** until you archive it.
-
-Threads that failed or were stopped, that you opened yourself, that run on another device, or whose step is not marked done stay too.
-
-**Archived**, at the foot of the list, holds the ones put away, by day. Hover one for **Bring back**; one you brought back is not archived again.
-
-With no threads yet, the panel reads **No threads yet. Hand work out in this chat and each piece becomes a thread.**
+With no threads yet, the tab reads **No threads yet. Hand work out in this chat and each piece becomes a thread.**
 
 ## Act on several threads at once
 
-Hover a row and click its archive button to put that one away, or hover a group's name for **Archive all**.
+Hover a row and tick the box that takes the place of its state, or click **Select all** at the top of the chip. While any row is picked, clicking a row picks it or lets it go, and a bar at the foot of the tab reads **N selected** with:
 
-To pick several, click the list button at the top right. A click on a row then picks it, **Select all** beside a group's name picks the group and turns into **Unselect all**, and the bar in the head reads **N selected** with **Archive**. Click the button again to stop selecting.
+- **Mark done**, which moves the picked threads and steps to **Done**
+- **Stop**, for picked threads that are working or waiting on you
+- **Archive**
+- **Clear**, which lets them all go
+
+Switching chips also lets the picked rows go. A **Peer** row cannot be picked.
 
 ## Open a thread
 
@@ -75,8 +77,9 @@ Right-click a row, or use its **…** button, for:
 - **Open thread**
 - **Stop**, while it is working
 - **Archive**
-- **Mark done** and **Skip**, for a plan's step
-- **Run again**, for a step whose thread is not working
+- **Mark done**, which moves it to **Done**, and **Reopen**, which brings it back
+- **Skip**, for a step that has not run
+- **Run again**, for a step that failed or was stopped
 
 ## A plan
 

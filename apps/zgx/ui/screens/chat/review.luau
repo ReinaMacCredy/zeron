@@ -1,11 +1,12 @@
 --!strict
--- The Review built-in (screens/plugins/builtins): the panel's Review and the findings block in the transcript; its look, scopes and findings are the host's (src/chat/review.rs, zeron_proto's `ChatReview`, gpui's review chip's).
+-- The Review built-in (screens/plugins/builtins): the chat header's Review button and the findings block in the transcript; its look, scopes and findings are the host's (src/chat/review.rs, zeron_proto's `ChatReview`, gpui's review chip's).
 
 local Icon = require("@ds/icon")
 local Tooltip = require("@ds/tooltip")
 local ContextMenu = require("@ds/context_menu")
 local Button = require("@ds/button")
-local PanelHome = require("@ds/panel_home")
+local IconButton = require("@ds/icon_button")
+local Reveal = require("@ds/reveal")
 local locale = require("@ds/locale")
 
 local M = {}
@@ -66,31 +67,17 @@ local SEVERITY: { [string]: { ink: string, wash: string } } = {
 	Nit = { ink = "$text.tertiary", wash = "$zeron.tone.neutral.wash" },
 }
 
-local watched: string? = nil
-function M.watch(id: string)
-	if id ~= watched and M.on() then
-		watched = id
-		call("review.watch", { chat = id })
-	end
-end
-
-function M.reviewable(id: string?): boolean
-	local now = M.of(id)
-	return M.on() and now ~= nil and now.reviewable == true
-end
-
-function M.start(id: string)
-	local now = M.of(id)
-	if now and now.busy ~= true then
-		call("review.start", { chat = id })
-	end
-end
-
--- The panel's Review: it runs Settings → Code review's reviewer over the chat's changes. Reviewing, it says so and takes no press. Its scopes on a secondary click.
-M.Choice = ui.component(function(props: { chat: string, key: string }): Node
-	local function chat(): string?
-		return props.chat
-	end
+-- The chat header's Review: there while the built-in is on and the chat has something to review; it runs Settings → Code review's reviewer over the chat's changes. Reviewing, it says so and takes no press. Its scopes on a secondary click.
+M.Button = ui.component(function(props: { chat: () -> string?, size: number }): Node
+	local chat = props.chat
+	local watched: string? = nil
+	ui.effect(function()
+		local id = chat()
+		if id and id ~= watched and M.on() then
+			watched = id
+			call("review.watch", { chat = id })
+		end
+	end)
 	local function r(): any
 		return M.of(chat())
 	end
@@ -132,34 +119,52 @@ M.Choice = ui.component(function(props: { chat: string, key: string }): Node
 	local function label(): string
 		return locale.s(if busy() then "chat.review.running" else "chat.review.button")
 	end
-	return ContextMenu {
-		label = locale.t("chat.review.menu"),
-		open = menu_open,
-		w_full = true,
-		items = function(): { ContextMenu.Entry }?
-			return entries()
+	return Reveal {
+		shown = function(): boolean
+			local now = r()
+			return M.on() and now ~= nil and now.reviewable == true
 		end,
-		ui.div {
-			w_full = true,
-			-- (Its tip says what a press does: the host's while it runs, else the review it starts.)
-			tooltip = Tooltip {
-				function(): string
-					local now = r()
-					if not now then
-						return ""
-					end
-					return if now.busy then now.tip or "" else now.start_label or ""
-				end,
-			},
-			tooltip_placement = { side = "left" },
-			PanelHome.Choice {
+		ContextMenu {
+			label = locale.t("chat.review.menu"),
+			open = menu_open,
+			items = function(): { ContextMenu.Entry }?
+				return entries()
+			end,
+			ui.button {
 				id = "chat-review",
-				icon = "checklist",
 				label = label,
-				key = props.key,
+				-- (Its tip says what a press does: the host's while it runs, else the review it starts.)
+				tooltip = Tooltip {
+					function(): string
+						local now = r()
+						if not now then
+							return ""
+						end
+						return if now.busy then now.tip or "" else now.start_label or ""
+					end,
+				},
+				tooltip_placement = IconButton.placement("bottom"),
+				disabled = busy,
+				h = props.size,
+				px = "$zeron.space.tight",
+				gap = ui.raw(5, "gpui's review chip"),
+				items = "center",
+				shrink = 0,
+				rounded = "$radius.lg",
+				color = "$text.secondary",
+				hover = { bg = "$hover", color = "$text.primary" },
 				on_click = function()
-					M.start(props.chat)
+					local id = chat()
+					if id and not busy() then
+						call("review.start", { chat = id })
+					end
 				end,
+				ui.presence(function(): string
+					return if busy() then "busy" else "idle"
+				end, function(k: string): Node
+					return Icon { name = if k == "busy" then "refresh" else "checklist", size = 14 } :: any
+				end),
+				ui.text { label, text_size = "$font.size.sm", weight = "$font.weight.medium", wrap = false },
 			},
 		},
 	}

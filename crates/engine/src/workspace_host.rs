@@ -1856,15 +1856,6 @@ impl WorkspaceHost {
         Ok(self.mutate(|doc| doc.set_chat_archived(chat_id, archived))?)
     }
 
-    /// Leaves a finished child in the person's lists, with its owner's reason.
-    pub fn keep_chat(&self, chat_id: &str, reason: &str) -> Result<bool, EngineError> {
-        let kept = self.update_chat_delegation(chat_id, |d| {
-            d.kept = Some(reason.to_owned());
-            true
-        })?;
-        Ok(kept.is_some() && self.set_chat_archived(chat_id, false)?)
-    }
-
     pub fn set_chat_settled(&self, chat_id: &str, settled: bool) -> Result<bool, EngineError> {
         let settle = zeron_proto::SidebarSettle {
             settled,

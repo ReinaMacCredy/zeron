@@ -12,7 +12,7 @@ Chips above the list filter it, each with its count:
 - **Plans**: tasks with a plan. See **Tasks with a plan** below.
 - **Trees**, in **List** only: chats that started other threads without a plan. Each row shows the tree's state, its title, a **Tree** badge, what it is doing (**Watching 2 agents**, **Idle**, or **Needs you** and who asks) and how many of its agents are done. Click a row to open the tree's page.
 
-What waits on you is not a chip here: the button at the right of the titlebar counts it, and its Cmd+I tray lists it, with a row for a task that was **Not sent** or is **Ready to review**. Click such a row to open the task.
+What waits on you is not a chip here: the pill at the right of the titlebar counts it, and its Cmd+I tray lists it, with a row for a task that was **Not sent** or is **Ready to review**. Click such a row to open the task.
 
 ![The Tasks list with its chips, a plan and a tree](tasks-list.jpg)
 
@@ -130,4 +130,4 @@ Agents can write tasks too, with Zeron's `tasks` tool: list them, add and edit t
 
 Drag a card to **Done** to finish it, or from **Done** back to **To do** to reopen it. **Working** and **Needs you** follow the chat, so you cannot drop cards there. A card stays in **Needs you** until you mark it done.
 
-The **Tasks** button in the rail counts only newly captured tasks (see **Quick capture** above). Tasks that need you are counted by the button at the right of the titlebar and listed in its Cmd+I tray.
+The **Tasks** button in the rail counts only newly captured tasks (see **Quick capture** above). Tasks that need you are counted by the pill at the right of the titlebar and listed in its Cmd+I tray.

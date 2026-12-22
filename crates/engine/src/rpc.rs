@@ -1312,8 +1312,6 @@ enum MutateParams {
     #[serde(rename_all = "camelCase")]
     SetChatArchived { chat_id: String, archived: bool },
     #[serde(rename_all = "camelCase")]
-    KeepChat { chat_id: String, reason: String },
-    #[serde(rename_all = "camelCase")]
     SetChatSettled { chat_id: String, settled: bool },
     /// Change one pin without replacing another device's edits.
     #[serde(rename_all = "camelCase")]
@@ -4056,21 +4054,9 @@ impl EngineRpc {
                     .map_err(failed)
                     .map(drop)
             }
-            MutateParams::SetChatArchived { chat_id, archived } => {
-                if !archived {
-                    // Brought back: its owner's next turn must not put it away again.
-                    self.workspace
-                        .update_chat_delegation(&chat_id, |d| std::mem::take(&mut d.auto_archive))
-                        .map_err(failed)?;
-                }
-                self.workspace
-                    .set_chat_archived(&chat_id, archived)
-                    .map_err(failed)
-                    .map(drop)
-            }
-            MutateParams::KeepChat { chat_id, reason } => self
+            MutateParams::SetChatArchived { chat_id, archived } => self
                 .workspace
-                .keep_chat(&chat_id, &reason)
+                .set_chat_archived(&chat_id, archived)
                 .map_err(failed)
                 .map(drop),
             MutateParams::SetChatSettled { chat_id, settled } => self

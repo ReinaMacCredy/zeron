@@ -297,7 +297,6 @@ pub(super) fn shell_with(items: Vec<Item>, github: World) -> (TestApp, Heard) {
         host
     });
     app.ui.scene.borrow_mut().resize(1200., 800.);
-    app.host.set_state("screens/shell/sidebar.luau::shell_sidebar_show_pr", zgx_script::Value::Bool(true)).unwrap();
     app.frames(30);
     (app, heard)
 }

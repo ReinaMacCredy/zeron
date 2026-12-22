@@ -19,31 +19,6 @@ description = "Ask for numbers, a comparison or how something works, and the cha
 details = "A visual can have tabs, sliders and toggles, or be a short quiz that Zeron grades in place; they respond once the visual is complete, and on your computer Reset puts it back as it started. Flows, lifecycles and how parts connect come as boxes and arrows that Zeron lays out. If a visual cannot be drawn, the reply shows its code instead. Free drawings and 3D scenes still arrive in one piece. The app on your phone needs this version too; an older one shows the code."
 visual = "reply-visual"
 
-[[entry.features]]
-id = "threads-tidy"
-title = "Finished threads put themselves away"
-description = "When a chat hands work to other chats, each one is archived once the chat that asked for it has read its report. The Threads list is left with what needs you: questions, threads that stopped, and the ones the agent kept for you to look at, with one line saying why."
-details = "Nothing is deleted: Archived in Threads lists them by day, and Bring back returns one. The agent keeps a thread by asking for it, for example when you have to choose between two layouts. Threads that finished before this version, ones you opened yourself and ones on another device stay until you archive them."
-visual = "threads-tidy"
-
-[[entry.improvements]]
-text = "The sidebar is simpler. Each group is a block of its own, a chat is one line, and the chats it handed work to fold under it. Hover a finished chat, or a group, for Mark done and Archive."
-
-[[entry.improvements]]
-text = "Threads is one list in order of what matters: waiting on you, ready for review, stopped, working. A batch of threads with numbered names folds into one row, and Select all turns into Unselect all."
-
-[[entry.improvements]]
-text = "Tabs have room for longer names. A tab shows the chat's state, its name and how many chats it delegated; the close button comes when you hover it. Pin tab and Mark done are in its right-click menu."
-
-[[entry.improvements]]
-text = "The top right corner has one status button. It reads 1 needs you and opens that chat, or lists them when there are several. Threads and Review are on the panel's own page, with A and R as their keys."
-
-[[entry.improvements]]
-text = "The rail is for getting around: the marks of open chats are gone from it. A dot on Settings says an update is waiting, and the updates for Zeron and your agents are listed in Settings, under About & updates."
-
-[[entry.improvements]]
-text = "What you have selected is tinted with your accent color everywhere, in place of a bright grey."
-
 [[entry.improvements]]
 text = "Tandem works when you turn it on in the middle of a chat. Before, the planner had no way to hand its plan over until the chat's agent started again."
 
