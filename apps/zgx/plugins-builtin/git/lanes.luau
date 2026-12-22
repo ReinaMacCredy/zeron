@@ -78,6 +78,7 @@ function M.refs_of(raw: { string }?, remotes: { string }?, every: boolean?): { R
 			locals[r] = true
 		end
 	end
+	local far: { Ref } = {}
 	for _, r in raw or {} do
 		local head = string.match(r, "^HEAD %-> (.+)$")
 		local tag = string.match(r, "^tag: (.+)$")
@@ -92,10 +93,14 @@ function M.refs_of(raw: { string }?, remotes: { string }?, every: boolean?): { R
 			if not every and remote_of and locals[remote_of] then
 				continue
 			end
-			table.insert(out, { kind = if is_remote(r) then "remote" else "branch", name = r })
+			if is_remote(r) then
+				table.insert(far, { kind = "remote", name = r })
+			else
+				table.insert(out, { kind = "branch", name = r })
+			end
 		end
 	end
-	return out
+	return table.move(far, 1, #far, #out + 1, out)
 end
 
 function M.is_head(raw: { string }?): boolean
