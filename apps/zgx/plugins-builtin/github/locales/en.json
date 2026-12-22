@@ -307,5 +307,16 @@
       "failing": "Checks failing",
       "running": "Checks running"
     }
+  },
+  "git_page": {
+    "mine": "Mine",
+    "to_review": "To review",
+    "all": "All open",
+    "new": "New pull request",
+    "none": "No open pull requests",
+    "none_to_review": "No one is waiting for your review",
+    "open_pr": "Open pull request #{number}",
+    "create_pr": "Create pull request",
+    "more": "{n} more on GitHub"
   }
 }

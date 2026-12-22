@@ -4,7 +4,8 @@ local zeron = require("./zeron")("git")
 local PanelHome = require("@ds/panel_home")
 local Repo = require("./repo")(zeron)
 local words = require("./words")(zeron)
-local View = require("./view")(zeron, Repo, words)
+local Target = require("./target")(zeron)
+local View = require("./view")(zeron, Repo, words, Target)
 
 zeron.tab(Repo.KINDS.changes, function(tab: any): Node
 	return View { tab = tab, view = "changes", panel = zeron.context("panel") }
@@ -18,6 +19,17 @@ end)
 zeron.tab("git", function(tab: any): Node
 	return View { tab = tab, view = if tab.data and tab.data.view == "history" then "history" else "changes", panel = zeron.context("panel") }
 end)
+
+local page: any = nil
+zeron.page {
+	id = "git",
+	title = zeron.t("page.title"),
+	icon = "git-branch",
+	build = function(_: any): Node
+		page = page or require("./page")(zeron, Repo, words, Target)
+		return page {}
+	end,
+}
 
 zeron.place {
 	at = "hook:panel.empty",

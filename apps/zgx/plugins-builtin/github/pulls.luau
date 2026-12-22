@@ -39,6 +39,7 @@ query($q: String!, $after: String) {
     pageInfo { hasNextPage endCursor }
     nodes { ... on PullRequest {
       number title url isDraft reviewDecision mergeable additions deletions
+      headRefName headRefOid isCrossRepository
       repository { nameWithOwner } author { login avatarUrl(size: 96) }
       commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }
     } }
@@ -162,6 +163,9 @@ local function item(pr: any): any
 		ci = { state = ci_of(state) },
 		additions = pr.additions,
 		deletions = pr.deletions,
+		headRefName = pr.headRefName,
+		sha = pr.headRefOid,
+		cross = pr.isCrossRepository == true,
 	}
 end
 
@@ -186,15 +190,15 @@ local function github_remote(url: string?): string?
 	return `{owner}/{name}`
 end
 
-local function remote_repository(listing: string?): string?
+-- The repository a checkout's pull requests are on, of its remotes' addresses.
+local function preferred(remotes: { [string]: string }): string?
 	local by_remote: { [string]: string } = {}
 	local distinct: { [string]: boolean } = {}
 	local count = 0
-	for line in string.gmatch(listing or "", "[^\n]+") do
-		local remote, url = string.match(line, "^(%S+)%s+(%S+)")
+	for remote, url in remotes do
 		local repo = github_remote(url)
-		if remote and repo then
-			by_remote[remote] = by_remote[remote] or repo
+		if repo then
+			by_remote[remote] = repo
 			if not distinct[repo] then
 				distinct[repo] = true
 				count += 1
@@ -213,12 +217,24 @@ local function remote_repository(listing: string?): string?
 	return nil
 end
 
+local function remote_repository(listing: string?): string?
+	local remotes: { [string]: string } = {}
+	for line in string.gmatch(listing or "", "[^\n]+") do
+		local remote, url = string.match(line, "^(%S+)%s+(%S+)")
+		if remote and url and not (remotes[remote] and github_remote(remotes[remote])) then
+			remotes[remote] = url
+		end
+	end
+	return preferred(remotes)
+end
+
 return function(zeron: any)
 	local gh = Gh(zeron)
 	local M = {}
 	M.task = gh.task
 	M.parse = parse
 	M.github_remote = github_remote
+	M.preferred = preferred
 	M.remote_repository = remote_repository
 
 	local function failed(why: string): Gh.Task
