@@ -481,8 +481,8 @@ fn whole_result(own: Option<&str>, part: &MessagePart) -> Option<String> {
 
 /// The last lines of a command's whole output, without its colour codes and
 /// with a rewritten line as it ended.
-fn command_lines(ctx: &mut Ctx, st: &Styles, text: &str) -> Option<DetailBlock> {
-    let text = zeron_proto::redact::strip_ansi(text);
+fn command_lines(ctx: &mut Ctx, st: &Styles, whole: &mcp::Whole) -> Option<DetailBlock> {
+    let text = zeron_proto::redact::strip_ansi(&whole.text);
     let lines: Vec<&str> = text
         .trim_end()
         .split('\n')
@@ -490,7 +490,9 @@ fn command_lines(ctx: &mut Ctx, st: &Styles, text: &str) -> Option<DetailBlock> 
         .collect();
     let earlier = lines.len().saturating_sub(FULL_OUTPUT_MAX_LINES);
     let mut shown = lines[earlier..].join("\n");
-    if earlier > 0 {
+    if whole.trimmed {
+        shown.insert_str(0, "… earlier output trimmed\n");
+    } else if earlier > 0 {
         shown.insert_str(0, &format!("… {earlier} earlier lines\n"));
     }
     capped_lines(ctx, st, &shown, None, FULL_OUTPUT_MAX_LINES + 1)
@@ -982,7 +984,7 @@ impl RowBuilder {
         let full = shown.as_ref().and_then(|(r, blob, _)| match blob {
             Blob::Ready(text) if r.ends_with(".diff") => serde_json::from_str::<zeron_proto::ToolDiff>(text).ok().and_then(|diff| diff_block(ctx, st, &diff)),
             Blob::Ready(text) => capped_lines(ctx, st, text, None, FULL_OUTPUT_MAX_LINES),
-            Blob::Whole(whole) => command_lines(ctx, st, &whole.text),
+            Blob::Whole(whole) => command_lines(ctx, st, whole),
             _ => None,
         });
         let mut offer = Vec::new();

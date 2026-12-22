@@ -39,6 +39,8 @@ const TEXT_CHARS: usize = 4_000;
 pub(crate) struct Whole {
     pub text: String,
     pub input: Option<Value>,
+    /// The host's journal kept only part of it: an MCP result's start, a command's end.
+    pub trimmed: bool,
     shape: Shape,
 }
 
@@ -67,7 +69,7 @@ impl From<ToolOutput> for Whole {
         } else {
             Shape::Text
         };
-        Self { text, input: output.input, shape }
+        Self { text, input: output.input, trimmed: output.trimmed, shape }
     }
 }
 
@@ -180,7 +182,13 @@ impl<'a, 'c, 'm> Builder<'a, 'c, 'm> {
         self.table(whole.and_then(|w| w.input.as_ref()).or(input));
         let above = self.items.len();
         match (whole, result) {
-            (Some(whole), _) => self.result(whole),
+            (Some(whole), _) => {
+                self.result(whole);
+                if whole.trimmed {
+                    let words = self.sans("… output trimmed", ColorRole::TextTertiary);
+                    self.items.push(Item::Note(words));
+                }
+            }
             (None, Some((Blob::Failed(miss), blob_ref))) => {
                 let words = self.sans(&miss.words("result"), ColorRole::TextSecondary);
                 self.items.push(Item::Note(words));
