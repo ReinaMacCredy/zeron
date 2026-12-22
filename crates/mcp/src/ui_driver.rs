@@ -9,9 +9,9 @@ use base64::Engine as _;
 use serde_json::{Map, Value, json};
 use zeron_proto::html_render::{CURRENT_FOLDER, workspace_page};
 use zeron_proto::ui_driver::{
-    DRAG_STEPS, DRIVE_ACTIONS, MAX_DRIVE_STEPS, MAX_WAIT_MS, OBSERVE_ACTIONS, PROCESS_ACTIONS,
-    STEP_CAP_MS, UiDriverBuild, UiDriverDescriptor, UiDriverEndpoint, UiDriverProtocol,
-    ZGX_DRIVE_COMMANDS, ZGX_INSPECT_COMMANDS, descriptor_pid, run_dir, socket_path,
+    DRAG_STEPS, DRIVE_ACTIONS, MAX_DRIVE_STEPS, MAX_WAIT_MS, PROCESS_ACTIONS, STEP_CAP_MS,
+    UiDriverBuild, UiDriverDescriptor, UiDriverEndpoint, UiDriverProtocol, ZGX_DRIVE_COMMANDS,
+    ZGX_INSPECT_COMMANDS, descriptor_pid, run_dir, socket_path,
 };
 
 pub const TOOL: &str = "app_inspect";
@@ -20,7 +20,6 @@ pub const DRIVE_TOOL: &str = "app_drive";
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
 const REPLY_SLACK: Duration = Duration::from_secs(10);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(1);
-const RECORDERS: &[&str] = &["frames", "track"];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tool {
@@ -52,13 +51,10 @@ impl Tool {
             Tool::Observe if args.get("path").is_some_and(|path| !path.is_null()) => Err(format!(
                 "{TOOL} never writes where the caller picks, so `{action}` takes no `path`: a snapshot is saved under ~/.zeron/run/shots and returned inline, or by path with `inline: false`; a recording is saved under ~/.zeron/run/recordings and its path returned. `zeron app snapshot` and `zeron app record` take `path`."
             )),
-            Tool::Drive if !drives && !process && !(during && RECORDERS.contains(&action)) => {
-                Err(format!(
-                    "{DRIVE_TOOL} takes a drive action ({}, {}), `launch` or `quit`, or `frames` or `track` with `during`; call {TOOL} for `{action}`",
-                    DRIVE_ACTIONS.join(", "),
-                    ZGX_DRIVE_COMMANDS.join(", ")
-                ))
-            }
+            Tool::Drive if !drives && !process => Err(format!(
+                "{DRIVE_TOOL} takes a drive action ({}), `launch` or `quit`; call {TOOL} for `{action}`",
+                ZGX_DRIVE_COMMANDS.join(", ")
+            )),
             _ => Ok(()),
         }
     }
@@ -66,21 +62,6 @@ impl Tool {
 
 fn fields() -> Vec<(&'static [Tool], &'static str, Value)> {
     let field = |kind: &str, description: &str| json!({ "type": kind, "description": description });
-    let end = |which: &str| {
-        json!({
-            "type": "object",
-            "properties": {
-                "x": { "type": "number" },
-                "y": { "type": "number" },
-                "ref": { "type": "string" },
-                "select": { "type": "string" },
-                "nth": { "type": "integer" },
-                "node": { "type": "string" }
-            },
-            "additionalProperties": false,
-            "description": format!("Drag {which}: a window point {{\"x\": 10, \"y\": 20}}, or an element {{\"ref\": \"e12\"}} or {{\"select\": \"Button \\\"Send\\\"\", \"nth\": 0}}, or on a zgx app {{\"node\": \"#done\"}}. The server also takes [x, y].")
-        })
-    };
     let (observe, drive, both) = (
         &[Tool::Observe][..],
         &[Tool::Drive][..],
@@ -89,59 +70,28 @@ fn fields() -> Vec<(&'static [Tool], &'static str, Value)> {
     [
         (observe, "target", field("string", "A pid or label from `list` (exact, or a unique substring such as `dev`), a socket path, or `self`. Defaults to the app serving this chat.")),
         (drive, "target", field("string", "The Zeron Dev bundle to drive or `quit`: a pid or label from `app_inspect` `list` (exact, or a unique substring such as `dev`), or a socket path. Never the app serving this chat. `launch` takes none.")),
-        (both, "window", field("integer", "Window id from `state`. Defaults to the frontmost window.")),
-        (drive, "x", field("number", "Window point in logical pixels.")),
-        (drive, "y", field("number", "Window point in logical pixels.")),
-        (both, "node", field("string", "On a zgx app, the node a command acts on: `#id`, `\"Name\"`, `role:button`, `@12` from `tree`, `a >> b`, `\"Copy\"[2]`. A zgx app takes this instead of `ref`, `select`, `x` and `y`.")),
-        (both, "ref", field("string", "Element ref from `tree`, such as `e12`.")),
-        (both, "select", field("string", "Selector: `#e12`, `Role`, `Role \"label\"` or `\"label\"`. An exact label match beats a substring match, which beats value, then placeholder or description.")),
-        (both, "nth", field("integer", "Which match of `select` when several match.")),
-        (observe, "text", field("string", "Text to wait for, or to wait until it is gone.")),
+        (both, "window", field("integer", "Window id from `windows`. Defaults to the main window.")),
+        (observe, "node", field("string", "The node a command reads: `#id`, `\"Name\"`, `role:button`, `@12` from `tree`, `a >> b`, `\"Copy\"[2]`.")),
+        (drive, "node", field("string", "The node a command acts on: `#id`, `\"Name\"`, `role:button`, `@12` from `app_inspect` `tree`, `a >> b`, `\"Copy\"[2]`. `hover`, `right-click`, `drag` and `scroll` also take a window point, `300,200`.")),
+        (observe, "text", field("string", "For `wait`: until the node's text or value holds this.")),
         (drive, "text", field("string", "Text to type.")),
-        (drive, "keys", json!({ "type": "array", "items": { "type": "string" }, "description": "Keystrokes, such as [\"cmd-k\"] or [\"down\", \"enter\"]. The server also takes one string of keystrokes separated by spaces." })),
-        (drive, "name", field("string", "gpui action name, for `action`; for `launch`, the app name (default `Zeron Beta Dev <n>`).")),
+        (drive, "keys", field("string", "One key for `key`, such as `Enter`, `cmd+k` or `alt+ArrowDown`. It goes where focus is.")),
+        (drive, "to", json!({ "type": "object", "properties": { "node": { "type": "string" }, "x": { "type": "number" }, "y": { "type": "number" } }, "additionalProperties": false, "description": "Where a `drag` ends: {\"node\": \"#done\"}, or a window point {\"x\": 10, \"y\": 20}." })),
+        (drive, "dx", field("number", "Horizontal scroll in points.")),
+        (drive, "dy", field("number", "Vertical scroll in points; down is positive.")),
+        (drive, "query", field("string", "For `search`: what to find in the window.")),
+        (drive, "name", field("string", "For `launch`, the app name (default `Zeron Beta Dev <n>`). For `set`, the named state, with its new value in `args`: {\"value\": true}.")),
         (drive, "n", field("integer", "For `launch`: the Dev number 60-99, which sets target/zgx-dev<n> and port 49800+n. Defaults to the lowest free one.")),
         (drive, "mock", field("boolean", "For `launch`: run the app with the mock harness (ZERON_HARNESS=mock).")),
-        (drive, "zgx", field("boolean", "For `launch`: optional, `launch` always starts apps/zgx on its own engine, port and data; `false` is refused.")),
         (drive, "appArgs", json!({ "type": "array", "items": { "type": "string" }, "description": "For `launch`: arguments passed to the app." })),
-        (drive, "args", field("object", "Arguments of the gpui action, for `action`; on a zgx app, the command's other fields as `zgx inspect` names them, such as {\"id\": \"new\"} for `command`.")),
-        (observe, "args", field("object", "On a zgx app, the command's other fields as `zgx inspect` names them, such as {\"n\": 5, \"since\": \"mark\"} for `frames`.")),
-        (observe, "rect", field("object", "Crop of a snapshot, or the region `compare` checks, in window points: {x, y, w, h}.")),
-        (observe, "html", field("string", "For `compare`: the approved mockup page. It is laid out in the target app's own web engine at the region's size and current theme, and its nodes are matched to the native ones by role and label.")),
-        (observe, "path", field("string", "For `compare`, instead of `html`: the mockup as an .html or .htm file in this chat's folder, relative to it or absolute, read the way html_preview reads `path`.")),
-        (observe, "width", field("number", "For `compare`: lay the mockup out at this width instead of the region's.")),
-        (observe, "threshold", field("number", "For `compare`: a matched node whose x, y, w or h differs by more than this many points is listed as moved. Defaults to 4.")),
-        (drive, "from", end("start")),
-        (drive, "to", end("end")),
-        (drive, "steps", field("integer", "For `drag`: pointer moves between `from` and `to`. Defaults to 12.")),
-        (drive, "holdMs", field("integer", "For `drag`: how long to hold the button at `to` before releasing.")),
-        (drive, "do", field("string", "For `press`: the accessibility action to perform, such as click (default), focus, setValue, increment, decrement, expand, collapse, showContextMenu or scrollIntoView. For `clock`: pause, resume or advance.")),
-        (drive, "value", field("string", "For `press` with `do: setValue`: the new value.")),
-        (observe, "do", json!({ "type": "string", "enum": ["start", "stop"], "description": "For `record`: start taps the window's real clicks, keys, typing and scrolls; stop writes them as a `zeron app scenario` file under ~/.zeron/run/recordings and returns {path, steps, fallbacks, redacted}. Text typed into a key, token, secret, password or API field is written as `<redacted>`. Never records the app serving this chat; ask the user to run `zeron app record` there." })),
-        (observe, "includeDriven", field("boolean", "For `record` start, debug builds only: also record input that `app_drive` injects.")),
-        (observe, "full", field("boolean", "For `tree`: show every node, without hoisting unnamed containers.")),
-        (drive, "during", field("object", "For `frames` and `track`, required: a drive request such as {\"action\": \"click\", \"select\": \"Button \\\"Settings\\\"\"} that runs once recording has started.")),
-        (both, "jumpPx", field("number", "For `track`: a per-frame move larger than this counts as a jump. Defaults to 40.")),
-        (drive, "dx", field("number", "Horizontal scroll in pixels.")),
-        (drive, "dy", field("number", "Vertical scroll in pixels.")),
-        (drive, "trackpad", field("boolean", "Scroll as a trackpad instead of a mouse wheel.")),
-        (drive, "button", json!({ "type": "string", "enum": ["left", "right", "middle"] })),
-        (drive, "count", field("integer", "Clicks; 2 double-clicks.")),
-        (drive, "modifiers", json!({ "type": "array", "items": { "type": "string", "enum": ["cmd", "shift", "alt", "ctrl"] } })),
-        (observe, "for", json!({ "type": "string", "enum": ["idle", "frame", "ms", "text", "select", "gone"], "description": "What `wait` waits for: `text` a node that holds `text`, `select` an element, `gone` an element (`ref` or `select`) or `text` that is no longer there." })),
-        (observe, "quietMs", field("integer", "For `wait` idle: how long no frame may draw.")),
-        (observe, "timeoutMs", field("integer", "Longest wait.")),
-        (observe, "ms", field("integer", "Duration of `wait` ms; the window of `frames` (default 1000, max 10000) and `track` (default 800, max 5000).")),
-        (drive, "ms", field("integer", "The window of `frames` (default 1000, max 10000) and `track` (default 800, max 5000). For `clock` with `do: advance`: how far to step animation time (max 60000).")),
-        (observe, "query", field("string", "Keep only `tree` lines that match this text.")),
-        (observe, "root", field("string", "Ref the `tree` starts from.")),
+        (observe, "args", field("object", "The command's other fields; `help` lists them all. {\"n\": 5, \"since\": \"mark\"} for `frames`, {\"gone\": true} for `wait`, {\"stop\": true} for `record`.")),
+        (drive, "args", field("object", "The command's other fields; `app_inspect` `help` lists them all. {\"id\": \"new\"} for `command`, {\"no_click\": true} for `type`.")),
         (observe, "depth", field("integer", "Levels of `tree` to print.")),
-        (observe, "json", field("boolean", "`tree` or `compare` as JSON instead of text lines.")),
+        (observe, "timeoutMs", field("integer", "Longest `wait`.")),
+        (observe, "ms", field("integer", "How long to `sleep`.")),
+        (observe, "width", field("integer", "For `snapshot`: the picture's largest width in pixels.")),
+        (observe, "json", field("boolean", "The command's data as JSON instead of text lines.")),
         (observe, "inline", field("boolean", "For `snapshot`: false returns only the path, no image. Defaults to true.")),
-        (observe, "native", field("boolean", "For `snapshot`: capture at the display's backing scale (2x on Retina) instead of 1 pixel per point; `rect` stays in points. Defaults to false.")),
-        (drive, "theme", json!({ "type": "string", "enum": ["light", "dark", "system"], "description": "For `set`: the appearance mode, as Settings > Appearance sets it (saved to the app's settings)." })),
-        (drive, "size", json!({ "type": "object", "properties": { "w": { "type": "number" }, "h": { "type": "number" } }, "required": ["w", "h"], "additionalProperties": false, "description": "For `set`: window content size {w, h} in points. The server also takes [w, h]." })),
-        (drive, "motionScale", field("number", "For `set`: animation duration multiplier, 1 is normal, 5 is five times slower. Applies to animations started afterwards; loaders, pulses and disclosure rows ignore it.")),
     ]
     .into_iter()
     .collect()
@@ -149,29 +99,16 @@ fn fields() -> Vec<(&'static [Tool], &'static str, Value)> {
 
 fn actions(tool: Tool) -> Vec<&'static str> {
     match tool {
-        Tool::Observe => unique(
-            std::iter::once(&"list")
-                .chain(OBSERVE_ACTIONS)
-                .chain(ZGX_INSPECT_COMMANDS),
-        ),
-        Tool::Drive => unique(
-            DRIVE_ACTIONS
-                .iter()
-                .chain(ZGX_DRIVE_COMMANDS)
-                .chain(RECORDERS)
-                .chain(PROCESS_ACTIONS),
-        ),
+        Tool::Observe => std::iter::once(&"list")
+            .chain(ZGX_INSPECT_COMMANDS)
+            .copied()
+            .collect(),
+        Tool::Drive => ZGX_DRIVE_COMMANDS
+            .iter()
+            .chain(PROCESS_ACTIONS)
+            .copied()
+            .collect(),
     }
-}
-
-fn unique(names: impl Iterator<Item = &'static &'static str>) -> Vec<&'static str> {
-    let mut seen = Vec::new();
-    for name in names {
-        if !seen.contains(name) {
-            seen.push(*name);
-        }
-    }
-    seen
 }
 
 pub fn reference() -> String {
@@ -222,12 +159,12 @@ pub fn tool(tool: Tool) -> Value {
         Tool::Observe => (
             TOOL,
             "Inspect the Zeron UI",
-            "Read a running Zeron app's UI from inside it. Private, for testing and running Zeron itself. Never clicks or types: app_drive does. `list` the apps; omit `target` for the app serving this chat. Prefer `tree` (cheap text lines, each with a `ref`; filter with `query`) over a `snapshot` PNG. Name an element by `ref` or `select` (`Button \"New chat\"` or `\"label\"`, plus `nth`). `wait` instead of sleeping; `frames` and `track` measure motion; `compare` checks against a mockup. Field details: docs tool, read id app_inspect.",
+            "Read a running Zeron app's UI from inside it. Private, for testing and running Zeron itself. Never clicks or types: app_drive does. `list` the apps; omit `target` for the app serving this chat. Prefer `tree` (cheap text lines) over a `snapshot` PNG, and `find` to search. Name an element with `node`: `#id`, `\"Name\"`, `role:button`, `@12` from `tree`, or `a >> b`. `wait` instead of sleeping; `frames` measures motion. Field details: docs tool, read id app_inspect.",
         ),
         Tool::Drive => (
             DRIVE_TOOL,
             "Drive the Zeron UI",
-            "Drive a Zeron Dev bundle's UI as a person would: click, drag, scroll, keys, type, accessibility `press`, gpui `action`, `set` theme, size or motion, `clock`, `launch` and `quit`. Refuses the app serving this chat: `target` is a Dev bundle's label or pid from app_inspect `list`. Address an element by `ref` or `select` from app_inspect, else `x`,`y` window points; it first waits up to 1 s for the element to settle (`unsettled: true` if not). Replies after the next frame. `frames` or `track` with `during` measure the transition it starts. Field details: docs tool, read id app_inspect.",
+            "Drive a Zeron Dev bundle's UI as a person would: click, hover, drag, scroll, key, type, `command`, `launch` and `quit`. Refuses the app serving this chat: `target` is a Dev bundle's label or pid from app_inspect `list`. Address an element with `node`, as app_inspect names it. A disabled control still answers `clicked`, so read the result with app_inspect. Field details: docs tool, read id app_inspect.",
         ),
     };
     json!({
@@ -894,11 +831,11 @@ mod tests {
                 .unwrap()
             {
                 let action = action.as_str().unwrap();
-                let args = match tool == Tool::Drive && RECORDERS.contains(&action) {
-                    true => during.clone(),
-                    false => Map::new(),
-                };
-                assert_eq!(tool.admits(action, &args), Ok(()), "{tool:?} {action}");
+                assert_eq!(
+                    tool.admits(action, &Map::new()),
+                    Ok(()),
+                    "{tool:?} {action}"
+                );
             }
         }
         for action in DRIVE_ACTIONS {
@@ -914,7 +851,7 @@ mod tests {
             );
             assert!(error.ends_with(DRIVE_TOOL), "{error}");
         }
-        for action in std::iter::once(&"list").chain(OBSERVE_ACTIONS) {
+        for action in std::iter::once(&"list").chain(ZGX_INSPECT_COMMANDS) {
             let error = Tool::Drive.admits(action, &Map::new()).unwrap_err();
             assert!(
                 error.ends_with(&format!("call {TOOL} for `{action}`")),
@@ -936,11 +873,12 @@ mod tests {
             assert_eq!(Tool::named(name), Some(tool));
             let schema = super::tool(tool);
             assert_eq!(schema["name"], name);
-            assert_eq!(
-                schema["inputSchema"]["properties"]["path"].is_null(),
-                tool == Tool::Drive,
-                "{name}"
-            );
+            for refused in ["path", "ref", "select", "nth", "x", "y", "rect", "during"] {
+                assert!(
+                    schema["inputSchema"]["properties"][refused].is_null(),
+                    "{name} {refused}"
+                );
+            }
             let hints = &schema["annotations"];
             assert_eq!(hints["readOnlyHint"], tool == Tool::Observe, "{name}");
             assert_eq!(hints["destructiveHint"], tool == Tool::Drive, "{name}");
