@@ -539,6 +539,10 @@ fn place_of(chat: &Json) -> Place {
     }
 }
 
+fn stands(chat: &Json) -> Option<(WorksFor, bool)> {
+    Links::of_row(chat).relation().map(|r| (r.works_for, r.goes_with))
+}
+
 // As crates/engine rpc.rs `chat_descendants`.
 fn deleted_with(chats: &[Json], root: &str) -> (u32, u32) {
     let on_cloud = |c: &Json| c["deviceId"].as_str().unwrap_or_default().starts_with("cloud-");
@@ -597,6 +601,8 @@ struct Layout {
     spaces: HashSet<String>,
     icons: u64,
     place: HashMap<String, Place>,
+    /// Whom each works for and whether it goes with the chat it came from: moves it in or out of the sidebar.
+    stands: HashMap<String, (WorksFor, bool)>,
     top: Vec<Value>,
     top_at: HashMap<String, usize>,
     gone: Vec<Value>,
@@ -634,6 +640,7 @@ impl Layout {
             spaces: known.iter().map(|s| s.to_string()).collect(),
             icons,
             place: HashMap::with_capacity(all.len()),
+            stands: HashMap::new(),
             top: Vec::new(),
             top_at: HashMap::new(),
             gone: Vec::new(),
@@ -683,6 +690,9 @@ impl Layout {
                 layout.kids[i].ids.push(id.to_owned());
             }
             layout.place.insert(id.to_owned(), place);
+            if let Some(stands) = stands(c) {
+                layout.stands.insert(id.to_owned(), stands);
+            }
         }
         for kids in &mut layout.kids {
             kids.sort(rows);
@@ -725,9 +735,10 @@ impl Layout {
         layout
     }
 
-    /// In a sidebar section: any chat but a side chat (the engine groups the chats an agent opens or delegates to).
+    /// In a sidebar section: any chat but one of the person's that goes with the chat it came from
+    /// (the engine groups the chats an agent opens or delegates to).
     fn stands_in_group(&self, c: &Json, id: &str) -> bool {
-        self.grouped.contains(id) && c["childKind"].as_str() != Some("side") && c["sidechatSourceChatId"].is_null()
+        self.grouped.contains(id) && Links::of_row(c).relation().is_none_or(|r| r.works_for == WorksFor::Lead || !r.goes_with)
     }
 
     /// The tiles of `id`'s side chats that run or ask, for its fan.
@@ -819,11 +830,6 @@ fn child_row(rows: &mut HashMap<String, Row>, c: &Json, id: &str, parent: &str, 
         ("preview", opt(c["lastMessagePreview"].as_str())),
         ("reply", opt(c["lastReplyPreview"].as_str())),
         ("last_message", c["lastMessageAt"].as_str().and_then(unix_seconds).map_or(Value::Nil, |at| Value::from(at as f64))),
-        ("expires", if c["sidechatSourceChatId"].is_string() {
-            Value::from((created + zeron_proto::sidechat::SIDECHAT_LIFETIME_HOURS * 3600) as f64)
-        } else {
-            Value::Nil
-        }),
         ("harness_name", opt(harness.map(crate::chat::known_harness_name))),
         // At work (or asking): since when, in Unix seconds.
         ("since", with.since.map_or(Value::Nil, |at| Value::from(at as f64))),
@@ -1728,7 +1734,10 @@ impl Sessions {
             if let Some(l) = layout.as_mut() {
                 let same = entry.is_some_and(|c| {
                     let place = place_of(c);
-                    place != Place::Gone && l.place.get(*id) == Some(&place) && l.continued.get(*id).map(String::as_str) == continues_as(c)
+                    place != Place::Gone
+                        && l.place.get(*id) == Some(&place)
+                        && l.stands.get(*id).copied() == stands(c)
+                        && l.continued.get(*id).map(String::as_str) == continues_as(c)
                 });
                 if !same {
                     *layout = None;
@@ -2044,15 +2053,11 @@ impl Sessions {
                 None => return Err("offline"),
             }
         }
-        // A side chat where its parent is, made as the Zeron app makes it, so
-        // that app lists it as one. (One of a side chat stays under it: the
-        // engine has no side chats of side chats.)
+        // A thread from a chat, where that chat is: the engine makes it, so that it reads the chat.
         let moved = ["project", "device", "branch", "cwd"].iter().any(|key| field(key).is_some())
             || args.field("no_project").is_some_and(Value::truthy);
         let source = field("parent").filter(|parent| {
-            !moved && self.chats.borrow().as_array().into_iter().flatten().any(|c| {
-                c["id"].as_str() == Some(parent) && c["sidechatSourceChatId"].is_null()
-            })
+            !moved && self.chats.borrow().as_array().into_iter().flatten().any(|c| c["id"].as_str() == Some(parent))
         });
         match source {
             Some(source) => {
@@ -2115,7 +2120,7 @@ impl Sessions {
 
     async fn fork(&self, args: Value) -> Result<Value, String> {
         let field = |key: &str| args.field(key).map(text).filter(|s| !s.is_empty());
-        let source = field("source").ok_or("Start a conversation before creating a side chat.")?;
+        let source = field("source").ok_or("Start a conversation before forking it.")?;
         let id = field("id").filter(|id| plain_id(id)).unwrap_or_else(new_id);
         let params = fork_params(&self.chats.borrow(), &id, &source, field("parent").as_deref());
         engine::get().call("ForkSideChat", params).await?;
@@ -2554,6 +2559,10 @@ impl<'a> Openers<'a> {
         let Some(id) = c["id"].as_str() else { return true };
         if c["archived"].as_bool().unwrap_or(false) {
             return !c["parentChatId"].is_null();
+        }
+        // (One the person kept in the sidebar stands there whatever group it is in.)
+        if Links::of_row(c).record.is_some_and(|r| !r.goes_with) {
+            return false;
         }
         // (A child of a child folds too: it is listed beside its parent, which is beside its own.)
         self.parents.get(id).is_some_and(|parent| self.listed.contains(parent))
@@ -3870,7 +3879,11 @@ mod bench {
                         let mut c = at.map_or_else(|| json!({ "id": chat, "deviceId": "dev-2", "createdAt": iso(now - 100) }), |at| chats[at].clone());
                         // (Mostly what a chat's entry does while it works: a
                         // message, a look.)
-                        match rng.next(17) {
+                        match rng.next(18) {
+                            17 => {
+                                c["thread"] = json!({ "from": c["parentChatId"].as_str().unwrap_or("x"), "startedWith": "context",
+                                    "worksFor": (["person", "lead"][rng.next(2) as usize]), "goesWith": rng.next(2) == 0 })
+                            }
                             16 => {
                                 c["moved"] = if rng.next(3) == 0 {
                                     Json::Null

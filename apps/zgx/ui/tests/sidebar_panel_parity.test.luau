@@ -79,10 +79,10 @@ test("side chats follow the sidebar's sort: last updated, or created", function(
 	local app = open()
 	set(app, {})
 	local function first(): string
-		local a = row(app, PANEL, "Open side chat Look into the flake") :: Row
-		local b = row(app, PANEL, "Open side chat Write the changelog") :: Row
-		local ay = app:tree(`{PANEL} >> role:button "Open side chat Look into the flake"`):match(" %-?%d+,(%-?%d+) ")
-		local by = app:tree(`{PANEL} >> role:button "Open side chat Write the changelog"`):match(" %-?%d+,(%-?%d+) ")
+		local a = row(app, PANEL, "Open thread Look into the flake") :: Row
+		local b = row(app, PANEL, "Open thread Write the changelog") :: Row
+		local ay = app:tree(`{PANEL} >> role:button "Open thread Look into the flake"`):match(" %-?%d+,(%-?%d+) ")
+		local by = app:tree(`{PANEL} >> role:button "Open thread Write the changelog"`):match(" %-?%d+,(%-?%d+) ")
 		local _ = a and b
 		return if tonumber(ay) < tonumber(by) then "flake" else "changelog"
 	end
@@ -96,7 +96,7 @@ end)
 
 test("a side chat's row archives from its corner under the pointer, as a sidebar row does", function()
 	local app = open()
-	app:hover(`{PANEL} >> role:button "Open side chat Write the changelog"`)
+	app:hover(`{PANEL} >> role:button "Open thread Write the changelog"`)
 	app:frames(10)
 	expect(app:has(`{PANEL} >> role:button "Archive"`)).to_be(true)
 	app:click(`{PANEL} >> role:button "Archive"`)

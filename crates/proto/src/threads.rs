@@ -38,6 +38,95 @@ pub struct Relation<'a> {
     /// Listed under `from` only, and deleted with it.
     pub goes_with: bool,
     pub started_with: StartedWith,
+    /// An agent opened it, not the person.
+    pub by_agent: bool,
+    /// The person took it over from the chat it worked for.
+    pub taken: bool,
+}
+
+/// A chat's relation as the row stores it, once someone answered for it: opened from a chat by the
+/// person, taken over, handed over, kept in the sidebar. A chat without one says it with [`Links`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ThreadRecord {
+    pub from: String,
+    pub works_for: WorksFor,
+    pub goes_with: bool,
+    pub started_with: StartedWith,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub by_agent: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub taken: bool,
+}
+
+impl ThreadRecord {
+    /// A thread the person opens from `chat`: it reads that chat, and goes with it.
+    pub fn opened_from(chat: &str) -> Self {
+        Self {
+            from: chat.to_owned(),
+            works_for: WorksFor::Person,
+            goes_with: true,
+            started_with: StartedWith::Context,
+            by_agent: false,
+            taken: false,
+        }
+    }
+
+    pub fn relation(&self) -> Relation<'_> {
+        Relation {
+            from: &self.from,
+            works_for: self.works_for,
+            goes_with: self.goes_with,
+            started_with: self.started_with,
+            by_agent: self.by_agent,
+            taken: self.taken,
+        }
+    }
+
+    /// The older fields that say the same, for the builds and the code that read only those: read
+    /// back through [`Links::relation`] they give these answers, or, where they cannot, ones that
+    /// delete nothing.
+    pub fn links(&self) -> Links<'_> {
+        let from = Some(self.from.as_str());
+        let copy = self.started_with == StartedWith::Copy;
+        let blank = Links { forked_from: from.filter(|_| copy), ..Links::default() };
+        match (self.works_for, self.goes_with) {
+            (WorksFor::Lead, _) => Links { created_by: from, child_kind: Some(ChildKind::Subagent), ..blank },
+            (WorksFor::Person, true) => match self.started_with {
+                StartedWith::Context => Links { sidechat_source: from, ..blank },
+                StartedWith::Copy => Links { created_by: from, ..blank },
+                StartedWith::Nothing => Links { created_by: from, child_kind: Some(ChildKind::Side), ..blank },
+            },
+            (WorksFor::Person, false) => Links { created_by: from.filter(|_| !copy), ..blank },
+        }
+    }
+
+    /// Sets the older fields of `chat` from its record, over whatever a device that had not seen
+    /// the record wrote there since.
+    pub fn mirror(&self, chat: &mut Chat) {
+        let links = self.links();
+        chat.created_by_chat_id = links.created_by.map(str::to_owned);
+        chat.child_kind = links.child_kind;
+        chat.sidechat_source_chat_id = links.sidechat_source.map(str::to_owned);
+        chat.forked_from_chat_id = links.forked_from.map(str::to_owned);
+        if self.works_for == WorksFor::Person || chat.delegated_by() != Some(self.from.as_str()) {
+            chat.delegation = None;
+        }
+    }
+}
+
+/// What the person changes about a thread, from its row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ThreadChange {
+    /// It works for the person from now on.
+    TakeOver,
+    /// It works for the chat it came from.
+    HandOver,
+    /// It stands in the sidebar, and stays when the chat it came from is deleted.
+    Keep,
+    /// Back under the chat it came from, and deleted with it.
+    PutBack,
 }
 
 /// What the line under one of the person's own threads says of where it began.
@@ -48,6 +137,7 @@ pub enum Origin {
     ForkOfThisChat,
     OpenedByTheAgent,
     StartedHere,
+    TakenOver,
 }
 
 impl Origin {
@@ -57,6 +147,7 @@ impl Origin {
             Self::ForkOfThisChat => "Fork of this chat",
             Self::OpenedByTheAgent => "Opened by the agent",
             Self::StartedHere => "Started here",
+            Self::TakenOver => "Taken over from the lead",
         }
     }
 }
@@ -64,17 +155,37 @@ impl Origin {
 impl Relation<'_> {
     pub fn origin(&self) -> Origin {
         match self.started_with {
+            _ if self.taken => Origin::TakenOver,
             StartedWith::Context => Origin::ReadsThisChat,
             StartedWith::Copy => Origin::ForkOfThisChat,
-            StartedWith::Nothing if self.goes_with => Origin::StartedHere,
-            StartedWith::Nothing => Origin::OpenedByTheAgent,
+            StartedWith::Nothing if self.by_agent => Origin::OpenedByTheAgent,
+            StartedWith::Nothing => Origin::StartedHere,
         }
+    }
+
+    /// The person started it, or made it theirs.
+    pub fn is_the_persons(&self) -> bool {
+        self.works_for == WorksFor::Person && (!self.by_agent || self.taken)
+    }
+
+    fn of_record(record: &'_ serde_json::Value) -> Option<Relation<'_>> {
+        let word = |key: &str| record[key].clone();
+        Some(Relation {
+            from: record["from"].as_str()?,
+            works_for: serde_json::from_value(word("worksFor")).ok()?,
+            goes_with: record["goesWith"].as_bool()?,
+            started_with: serde_json::from_value(word("startedWith")).ok()?,
+            by_agent: record["byAgent"].as_bool().unwrap_or(false),
+            taken: record["taken"].as_bool().unwrap_or(false),
+        })
     }
 }
 
-/// The fields a chat row says its relation with, as every build of Zeron writes them.
+/// The fields a chat row says its relation with. The record answers alone where there is one; the
+/// others are what every build of Zeron writes.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Links<'a> {
+    pub record: Option<Relation<'a>>,
     pub delegated_by: Option<&'a str>,
     pub sidechat_source: Option<&'a str>,
     pub created_by: Option<&'a str>,
@@ -86,6 +197,7 @@ impl<'a> Links<'a> {
     /// Of a chat row still in JSON.
     pub fn of_row(row: &'a serde_json::Value) -> Self {
         Self {
+            record: Relation::of_record(&row["thread"]),
             delegated_by: row["delegation"]["delegatedByChatId"].as_str(),
             sidechat_source: row["sidechatSourceChatId"].as_str(),
             created_by: row["createdByChatId"].as_str(),
@@ -96,13 +208,16 @@ impl<'a> Links<'a> {
 
     /// `None` for a chat that came from no other.
     pub fn relation(self) -> Option<Relation<'a>> {
+        if self.record.is_some() {
+            return self.record;
+        }
         let copy = self.forked_from.is_some();
         let made = if copy { StartedWith::Copy } else { StartedWith::Nothing };
         if let Some(from) = self.delegated_by {
-            return Some(Relation { from, works_for: WorksFor::Lead, goes_with: true, started_with: made });
+            return Some(Relation { from, works_for: WorksFor::Lead, goes_with: true, started_with: made, by_agent: true, taken: false });
         }
         if let Some(from) = self.sidechat_source {
-            return Some(Relation { from, works_for: WorksFor::Person, goes_with: true, started_with: StartedWith::Context });
+            return Some(Relation { from, works_for: WorksFor::Person, goes_with: true, started_with: StartedWith::Context, by_agent: false, taken: false });
         }
         if let Some(from) = self.created_by {
             return Some(Relation {
@@ -113,16 +228,19 @@ impl<'a> Links<'a> {
                 },
                 goes_with: copy || self.child_kind.is_some(),
                 started_with: made,
+                by_agent: !copy && self.child_kind != Some(ChildKind::Side),
+                taken: false,
             });
         }
         self.forked_from
-            .map(|from| Relation { from, works_for: WorksFor::Person, goes_with: false, started_with: StartedWith::Copy })
+            .map(|from| Relation { from, works_for: WorksFor::Person, goes_with: false, started_with: StartedWith::Copy, by_agent: false, taken: false })
     }
 }
 
 impl Chat {
     pub fn relation(&self) -> Option<Relation<'_>> {
         let links = Links {
+            record: self.thread.as_ref().map(ThreadRecord::relation),
             delegated_by: self.delegated_by(),
             sidechat_source: self.sidechat_source_chat_id.as_deref(),
             created_by: self.created_by_chat_id.as_deref(),
@@ -135,7 +253,7 @@ impl Chat {
     /// As [`Chat::relation`], where a plan step that runs in this chat makes it its lead's.
     pub fn relation_in<'a>(&'a self, steps: &[TaskStep]) -> Option<Relation<'a>> {
         let mut relation = self.relation()?;
-        if relation.works_for == WorksFor::Person && self.created_by_chat_id.is_some() {
+        if self.thread.is_none() && relation.works_for == WorksFor::Person && self.created_by_chat_id.is_some() {
             let bound = steps.iter().any(|step| {
                 !step.deleted
                     && step.owner_chat_id == relation.from
@@ -146,6 +264,130 @@ impl Chat {
             }
         }
         Some(relation)
+    }
+
+    /// The person took it from its lead: a plan step it ran is without a thread again.
+    pub fn left_its_step(&self) -> bool {
+        self.thread.as_ref().is_some_and(|record| record.works_for == WorksFor::Person)
+    }
+
+    /// Handed over, and its host has not taken note yet.
+    pub fn awaits_its_lead(&self) -> bool {
+        self.delegation.is_none() && self.thread.as_ref().is_some_and(|record| record.works_for == WorksFor::Lead)
+    }
+
+    /// A row of its own in the sidebar, whoever it works for.
+    pub fn stands_alone(&self) -> bool {
+        !self.is_system() && self.relation().is_none_or(|relation| !relation.goes_with)
+    }
+
+    /// What the person may change about the thread, in the order its menu lists it.
+    pub fn changes(&self, relation: Relation<'_>, from: Option<&Chat>) -> Vec<ThreadChange> {
+        [ThreadChange::TakeOver, ThreadChange::Keep, ThreadChange::PutBack, ThreadChange::HandOver]
+            .into_iter()
+            .filter(|change| self.changed(relation, from, *change).is_some())
+            .collect()
+    }
+
+    /// Opened by the person to ask on the side, and used within the day: a bare /btw goes back to it.
+    pub fn is_fresh_aside(&self, from: &str, now: DateTime<Utc>) -> bool {
+        !self.archived
+            && self.relation().is_some_and(|r| {
+                r.from == from && r.works_for == WorksFor::Person && r.goes_with && r.started_with == StartedWith::Context
+            })
+            && now.signed_duration_since(self.last_message_at.unwrap_or(self.created_at)) < chrono::Duration::hours(24)
+    }
+
+    /// The record `change` leaves the thread with; none where it does not apply. `from`: the chat
+    /// it came from, as it is now.
+    pub fn changed(&self, relation: Relation<'_>, from: Option<&Chat>, change: ThreadChange) -> Option<ThreadRecord> {
+        let mine = relation.works_for == WorksFor::Person;
+        let there = from.is_some_and(|chat| chat.id == relation.from && !chat.archived && !chat.is_system());
+        // Its record is what a review, a Compare answer or a Tandem executor is.
+        let plain = self
+            .delegation
+            .as_ref()
+            .is_none_or(|d| d.compare.is_none() && !d.tandem && !crate::review::is_review(d));
+        let applies = !self.archived
+            && match change {
+                ThreadChange::TakeOver => !mine && plain,
+                ThreadChange::HandOver => mine && there && self.last_message_at.is_some(),
+                ThreadChange::Keep => mine && relation.goes_with,
+                ThreadChange::PutBack => mine && !relation.goes_with && there,
+            };
+        applies.then(|| {
+            let mut record = ThreadRecord {
+                from: relation.from.to_owned(),
+                works_for: relation.works_for,
+                goes_with: relation.goes_with,
+                started_with: relation.started_with,
+                by_agent: relation.by_agent,
+                taken: relation.taken,
+            };
+            match change {
+                ThreadChange::TakeOver => (record.works_for, record.taken) = (WorksFor::Person, true),
+                ThreadChange::HandOver => {
+                    (record.works_for, record.goes_with, record.taken) = (WorksFor::Lead, true, false);
+                }
+                ThreadChange::Keep => record.goes_with = false,
+                ThreadChange::PutBack => record.goes_with = true,
+            }
+            record
+        })
+    }
+
+    /// A new thread the person opens from this chat: its project, folder and agent, and nothing it said.
+    pub fn thread_from(&self, id: String, now: DateTime<Utc>) -> Chat {
+        let record = ThreadRecord::opened_from(&self.id);
+        let mut chat = Chat {
+            id,
+            device_id: self.device_id.clone(),
+            title: None,
+            archived: false,
+            cwd: self.cwd.clone(),
+            branch: self.branch.clone(),
+            checkout_id: self.checkout_id.clone(),
+            source_context: None,
+            config: self.config.clone().map(|config| crate::entities::ChatConfig { mission: None, tandem: None, ..config }),
+            last_message_preview: None,
+            last_reply_preview: None,
+            last_message_at: None,
+            created_at: now,
+            harness_session_id: None,
+            harness_session_cwd: None,
+            harness_session_harness: None,
+            space_id: self.space_id.clone(),
+            last_seen_at: None,
+            room_gen: Some(2),
+            thread: None,
+            sidechat_source_chat_id: None,
+            created_by_chat_id: None,
+            child_kind: None,
+            forked_from_chat_id: None,
+            previous_harnesses: Vec::new(),
+            delegation: None,
+            settle: None,
+            unsettled_at: None,
+            work_tree: None,
+            sleep: None,
+            plan: None,
+            plan_pending: false,
+            moved: None,
+        };
+        record.mirror(&mut chat);
+        chat.thread = Some(record);
+        chat
+    }
+}
+
+impl ThreadChange {
+    pub fn words(self) -> &'static str {
+        match self {
+            Self::TakeOver => "Take it over",
+            Self::HandOver => "Hand to this chat",
+            Self::Keep => "Keep in the sidebar",
+            Self::PutBack => "Take out of the sidebar",
+        }
     }
 }
 
@@ -459,6 +701,70 @@ mod tests {
             assert_eq!(relation.map(|r| (r.works_for, r.goes_with, r.started_with)), expected, "{made_by}");
             assert!(relation.is_none_or(|r| r.from == "lead"), "{made_by}");
         }
+    }
+
+    #[test]
+    fn a_record_answers_alone_and_an_older_build_reads_the_same_from_the_fields_it_mirrors() {
+        use {StartedWith::*, WorksFor::*};
+        for works_for in [Person, Lead] {
+            for goes_with in [true, false] {
+                for started_with in [Nothing, Context, Copy] {
+                    let record = ThreadRecord { from: "lead".into(), works_for, goes_with, started_with, by_agent: false, taken: false };
+                    let mut chat = chat(serde_json::json!({}));
+                    chat.thread = Some(record.clone());
+                    record.mirror(&mut chat);
+                    assert_eq!(chat.relation(), Some(record.relation()));
+                    let row = serde_json::to_value(&chat).unwrap();
+                    assert_eq!(Links::of_row(&row).relation(), Some(record.relation()));
+                    chat.thread = None;
+                    let old = chat.relation().unwrap();
+                    let case = (works_for, goes_with, started_with);
+                    assert_eq!(old.works_for, works_for, "{case:?}");
+                    match case {
+                        // What works for a lead always went with it.
+                        (Lead, false, _) => {}
+                        _ => assert_eq!(old.goes_with, goes_with, "{case:?}"),
+                    }
+                    // No older field says "reads its chat, and stays"; a lead's never said it reads.
+                    if started_with != Context || (works_for, goes_with) == (Person, true) {
+                        assert_eq!(old.started_with, started_with, "{case:?}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_thread_changes_hands_and_a_late_write_of_its_old_lead_s_does_not_bring_it_back() {
+        let lead = Chat { id: "lead".into(), ..chat(serde_json::json!({})) };
+        let delegation = serde_json::json!({
+            "delegatedByChatId": "lead", "depth": 1, "anchor": "m", "wake": "always", "status": "running", "startedAt": "2026-12-22T10:00:00Z",
+        });
+        let mut thread = chat(serde_json::json!({
+            "createdByChatId": "lead", "childKind": "subagent", "delegation": delegation, "lastMessageAt": "2026-12-22T10:05:00Z",
+        }));
+        let change = |chat: &Chat, lead: &Chat, change| chat.changed(chat.relation().unwrap(), Some(lead), change);
+        assert_eq!(change(&thread, &lead, ThreadChange::Keep), None);
+        let late = thread.delegation.clone();
+        let taken = change(&thread, &lead, ThreadChange::TakeOver).unwrap();
+        thread.thread = Some(taken.clone());
+        thread.delegation = late;
+        taken.mirror(&mut thread);
+        assert_eq!((thread.delegated_by(), thread.relation().unwrap().origin()), (None, Origin::TakenOver));
+        assert!(thread.is_person_opened());
+        let kept = change(&thread, &lead, ThreadChange::Keep).unwrap();
+        kept.mirror(&mut thread);
+        thread.thread = Some(kept);
+        assert!(thread.stands_alone());
+        let gone = Chat { archived: true, ..lead.clone() };
+        assert_eq!(change(&thread, &gone, ThreadChange::HandOver), None);
+        assert_eq!(change(&thread, &gone, ThreadChange::PutBack), None);
+        let handed = change(&thread, &lead, ThreadChange::HandOver).unwrap();
+        assert_eq!((handed.works_for, handed.goes_with, handed.taken), (WorksFor::Lead, true, false));
+        handed.mirror(&mut thread);
+        thread.thread = Some(handed);
+        assert!(thread.awaits_its_lead());
+        assert_eq!(crate::entities::chat_state(&thread, ChatIndicator::Idle), ThreadState::Working);
     }
 
     #[test]

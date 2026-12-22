@@ -332,7 +332,7 @@ impl Mentions {
             let Some(chat) = client.chat(&row.id) else {
                 continue;
             };
-            if chat.child_kind.is_some() {
+            if chat.child_kind.is_some() || chat.sidechat_source_chat_id.is_some() {
                 continue;
             }
             let delegation = chat.delegation.as_ref().map(|d| d.status);

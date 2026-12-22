@@ -636,7 +636,6 @@ final class AppModel {
             pinned: r.pinned,
             sendFailed: r.sendState == .failed,
             settled: r.settled,
-            expired: r.sidechatExpired,
             waiting: r.indicator == .waiting,
             canStopWaiting: r.waitsOnProcess,
             waitingOn: r.waitingOn.first,
@@ -842,15 +841,38 @@ final class AppModel {
         }
     }
 
-    func createSideChat(parentId: String) -> String? {
+    func newThread(from chatId: String) -> String? {
         do {
-            let id = try client?.createSideChat(parentId: parentId)
+            let id = try client?.newThread(from: chatId)
             if let id { freshSideChats.insert(id) }
             refreshWorkspace()
             return id
         } catch {
-            NSLog("side chat failed: \(error)")
+            NSLog("new thread failed: \(error)")
             return nil
+        }
+    }
+
+    func openThread(from chatId: String, prompt: String?) -> String? {
+        do {
+            let id = try client?.openThread(from: chatId, prompt: prompt)
+            if prompt == nil, let id, rows[id]?.preview == nil { freshSideChats.insert(id) }
+            refreshWorkspace()
+            return id
+        } catch {
+            NSLog("open thread failed: \(error)")
+            return nil
+        }
+    }
+
+    func changeThread(_ chatId: String, _ change: ThreadChange) -> Bool {
+        do {
+            try client?.changeThread(chatId: chatId, change: change)
+            refreshWorkspace()
+            return true
+        } catch {
+            NSLog("change thread failed: \(error)")
+            return false
         }
     }
 

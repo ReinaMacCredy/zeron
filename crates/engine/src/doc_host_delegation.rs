@@ -1188,6 +1188,7 @@ impl DocHost {
             tandem: params.tandem,
             auto_archive: wake != DelegationWake::Never && !params.tandem && params.compare.is_none(),
             kept: None,
+            handed: false,
             route: params.route.clone(),
         };
         let (space_id, cwd) = match (params.space_id.as_deref(), cwd) {
@@ -1396,6 +1397,11 @@ impl DocHost {
                 .iter()
                 .find(|chat| &chat.id == child)
                 .and_then(|chat| chat.delegation.as_ref());
+            if delegation.is_some_and(|d| d.handed) {
+                lines.push(format!(
+                    "{child}: the person handed you this thread. It was theirs until now, so you gave it no task: read it with read_thread if its reply is not enough to go on."
+                ));
+            }
             let facts = delegation
                 .and_then(|d| turn_facts(&self.child_entries(child)?, &d.anchor))
                 .map(|facts| facts.line());
@@ -1472,8 +1478,18 @@ impl DocHost {
         self.reopen_for_owner(chat_id, from);
         let rows = workspace.merged_sessions(&sessions.watch_sessions());
         let registered = sessions.delegations().register(crate::delegation::NewTask {
-            parent_chat_id: from.to_string(),
-            parent_turn_id: crate::delegation::current_turn(self, from),
+            baseline: crate::delegation::baseline_of(&rows, &child),
+            ..self.follow_up_task(&child, from, crate::delegation::current_turn(self, from), message_id)
+        });
+        if let Err(err) = registered {
+            tracing::debug!(chat = %chat_id, error = %err, "a follow-up was not recorded as a task");
+        }
+    }
+
+    fn follow_up_task(&self, child: &Chat, parent: &str, turn: String, message_id: &str) -> crate::delegation::NewTask {
+        crate::delegation::NewTask {
+            parent_chat_id: parent.to_string(),
+            parent_turn_id: turn,
             child_chat_id: child.id.clone(),
             target_device_id: child.device_id.clone(),
             message_id: message_id.to_string(),
@@ -1492,10 +1508,77 @@ impl DocHost {
                 .collect(),
             mode: zeron_proto::DelegationMode::Async,
             completion_wake: Default::default(),
-            baseline: crate::delegation::baseline_of(&rows, &child),
-        });
-        if let Err(err) = registered {
-            tracing::debug!(chat = %chat_id, error = %err, "a follow-up was not recorded as a task");
+            baseline: Default::default(),
+        }
+    }
+
+    /// The task a thread the person handed to a chat of this device is to that chat.
+    pub(crate) fn handed_task(&self, child: &Chat, chats: &[Chat]) -> Option<crate::delegation::NewTask> {
+        let d = child.delegation.as_ref().filter(|d| d.handed && supervised(child))?;
+        let lead = chats.iter().find(|chat| chat.id == d.delegated_by_chat_id)?;
+        // (A turn of its own: the lead's last one may have been stopped, and it starts no more work.)
+        (lead.device_id == self.inner.config.device_id)
+            .then(|| self.follow_up_task(child, &lead.id, format!("handed:{}", d.anchor), &d.anchor))
+    }
+
+    /// Threads of this device the person handed to a chat: each gets the delegation that chat's own
+    /// call would have given it, for the last thing it was asked, and settles by the usual rules.
+    pub(crate) async fn adopt_handed(&self, chats: &[Chat]) {
+        let Some(workspace) = self.workspace() else {
+            return;
+        };
+        let mut adopted = false;
+        for child in chats
+            .iter()
+            .filter(|chat| chat.awaits_its_lead() && !chat.archived && chat.device_id == self.inner.config.device_id)
+        {
+            let Some(lead) = child
+                .relation()
+                .and_then(|relation| chats.iter().find(|chat| chat.id == relation.from))
+            else {
+                continue;
+            };
+            let anchor = self.child_entries(&child.id).and_then(|entries| {
+                entries
+                    .iter()
+                    .rfind(|entry| entry.role == MessageRole::User && entry.answers_request_id.is_none())
+                    .map(|entry| entry.id.clone())
+            });
+            let Some(anchor) = anchor else {
+                continue;
+            };
+            let delegation = Delegation {
+                delegated_by_chat_id: lead.id.clone(),
+                depth: lead.delegation.as_ref().map_or(0, |d| d.depth) + 1,
+                anchor,
+                client_request_id: None,
+                owner_turn_started_at: None,
+                wake: DelegationWake::Always,
+                status: DelegationStatus::Running,
+                cancel_requested: false,
+                delivery: None,
+                summary: None,
+                started_at: Utc::now(),
+                completed_at: None,
+                finding_outcomes: Default::default(),
+                findings_handed: Default::default(),
+                findings_announced: Default::default(),
+                route: None,
+                progress: None,
+                pane_facts: None,
+                compare: None,
+                tandem: false,
+                auto_archive: true,
+                kept: None,
+                handed: true,
+            };
+            match workspace.adopt_chat(&child.id, &delegation) {
+                Ok(done) => adopted |= done,
+                Err(err) => tracing::warn!(chat = %child.id, error = %err, "taking a handed thread in failed"),
+            }
+        }
+        if adopted {
+            self.settle_delegations(None).await;
         }
     }
 
@@ -3491,6 +3574,7 @@ impl DocHost {
                 d.delivery = None;
                 d.pane_facts = None;
                 d.kept = None;
+                d.handed = false;
                 true
             });
             if let Err(err) = reopened {
@@ -3574,6 +3658,7 @@ mod tests {
             tandem: false,
             auto_archive: false,
             kept: None,
+            handed: false,
             progress: None,
             route: None,
         }

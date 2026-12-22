@@ -1,6 +1,6 @@
 -- Text annotations, as Zeron's layer has them (crates/ui/src/annotations.rs),
 -- offered from upstream zgx's glass pill under the selection's end (Mention,
--- Add to chat, Ask in side chat; a scroll or Escape puts it away): Mention
+-- Add to chat, Ask in a thread; a scroll or Escape puts it away): Mention
 -- quoting into the draft at the caret, Add to chat opening a comment input on its first line,
 -- the comment kept on Enter or a click outside and the annotation dropped on
 -- Escape, a numbered badge on the annotated line, the composer's one chip and
@@ -80,8 +80,8 @@ test("annotations: the pill's three words stand under the selection's end; Add t
 	app:resize(960, 700)
 	open(app, "s2")
 	select(app, "Hi! What shall we work on?", "What shall we work on?", 420)
-	-- Upstream's pill, with ours: Mention, Add to chat, Ask in side chat; no Attach.
-	expect(table.concat(words_of(app), "|")).to_be("Mention|Add to chat|Ask in side chat")
+	-- Upstream's pill, with ours: Mention, Add to chat, Ask in a thread; no Attach.
+	expect(table.concat(words_of(app), "|")).to_be("Mention|Add to chat|Ask in a thread")
 	expect(app:has('#annotation-pill >> role:button "Attach"')).to_be(false)
 	-- Just under the selection's last line (6 clear), ending where it ends.
 	local line = box_of(app, "#transcript", "Hi! What shall we work on?") :: any
@@ -452,7 +452,7 @@ test("annotations: the pill leaves the keys where they were: Tab walks its words
 	expect(focused(app)).to_be("")
 end)
 
-test("annotations: Ask in side chat stages the text on a side chat's draft, with nothing to badge here", function()
+test("annotations: Ask in a thread stages the text on a side chat's draft, with nothing to badge here", function()
 	local app = mount("chat_fixture.luau")
 	app:resize(960, 700)
 	open(app, "s2")

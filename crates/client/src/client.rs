@@ -1470,6 +1470,7 @@ impl Client {
             space_id,
             last_seen_at: None,
             room_gen: Some(2),
+            thread: None,
             sidechat_source_chat_id: None,
             created_by_chat_id: None,
             child_kind: None,
@@ -1489,48 +1490,12 @@ impl Client {
         Ok(id)
     }
 
-    pub fn create_side_chat(&self, parent_id: &str) -> Result<String> {
-        let parent = self
-            .inner
-            .workspace
-            .chat(parent_id)
-            .ok_or_else(|| ClientError::NotFound(parent_id.to_owned()))?;
-        // One level deep: a side chat's own side chat hangs off the root.
-        let root = parent
-            .created_by_chat_id
-            .clone()
-            .filter(|_| parent.child_kind == Some(zeron_proto::ChildKind::Side))
-            .unwrap_or_else(|| parent.id.clone());
-        let mut chat = parent;
-        chat.id = crate::new_id();
-        chat.created_by_chat_id = Some(root);
-        chat.child_kind = Some(zeron_proto::ChildKind::Side);
-        chat.title = None;
-        chat.archived = false;
-        chat.created_at = Utc::now();
-        chat.last_message_at = None;
-        chat.last_message_preview = None;
-        chat.last_reply_preview = None;
-        chat.last_seen_at = None;
-        chat.harness_session_id = None;
-        chat.harness_session_cwd = None;
-        chat.harness_session_harness = None;
-        chat.room_gen = Some(2);
-        let id = chat.id.clone();
-        self.inner.registry_write(|doc| doc.upsert_chat(&chat))?;
-        Ok(id)
-    }
-
     pub async fn fork_side_chat(&self, source_id: &str) -> Result<String> {
         let source = self
             .inner
             .workspace
             .chat(source_id)
             .ok_or_else(|| ClientError::NotFound(source_id.to_owned()))?;
-        let parent = source
-            .created_by_chat_id
-            .clone()
-            .unwrap_or_else(|| source.id.clone());
         let chat_id = crate::new_id();
         let reply = self
             .inner
@@ -1540,7 +1505,7 @@ impl Client {
                 serde_json::json!({
                     "chatId": chat_id,
                     "sourceChatId": source.id,
-                    "parentChatId": parent,
+                    "parentChatId": source.id,
                 }),
             )
             .await?;

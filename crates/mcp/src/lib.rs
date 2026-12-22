@@ -3852,7 +3852,7 @@ impl ThreadTools {
     /// Returns the message id and whether that device took it; its refusal is
     /// the error, and a child's task then goes.
     async fn send_to_remote(&self, chat: &Chat, text: &str) -> Result<(String, bool), String> {
-        let child = chat.is_child_of(&self.chat_id);
+        let child = self.is_mine(chat);
         if !child {
             self.reach_host(chat).await?;
             let devices: Vec<zeron_proto::Device> =
@@ -4301,6 +4301,9 @@ impl ThreadTools {
                 )
                 .await;
         };
+        if self.peers().await?.1.iter().any(|chat| chat.id == task.task.child_chat_id && taken_over(chat)) {
+            return Err(format!("no task {key:?} of this chat: the person took that thread over"));
+        }
         self.update_task(&task.task.task_id, "cancel", None).await?;
         let child = task.task.child_chat_id;
         if let Err(error) = self
@@ -4331,9 +4334,7 @@ impl ThreadTools {
             .as_ref()
             .map_or_else(|| key.to_owned(), |t| t.task.child_chat_id.clone());
         let (chat, _) = self.peer_where(&child).await?;
-        if ![chat.created_by_chat_id.as_deref(), chat.delegated_by()]
-            .contains(&Some(self.chat_id.as_str()))
-        {
+        if !self.is_mine(&chat) {
             return Err(format!("no task {key:?} of this chat"));
         }
         if task.is_some_and(|t| t.task.status == zeron_proto::DelegatedStatus::Completed) {
@@ -4390,6 +4391,11 @@ impl ThreadTools {
         Ok(takeover["holder"] == self.chat_id && listed(&takeover, "managed", thread_id))
     }
 
+    /// A thread the person took over is theirs, wherever it came from.
+    fn is_mine(&self, chat: &Chat) -> bool {
+        chat.is_child_of(&self.chat_id) && !taken_over(chat)
+    }
+
     async fn ensure_within_reach(&self, chat: &Chat, args: &Value) -> Result<(), String> {
         match self.ensure_own(chat, args).await {
             Err(_) if self.manages(&chat.id).await? => Ok(()),
@@ -4401,7 +4407,7 @@ impl ThreadTools {
         if args["peer"] == true || self.delegation == Delegation::Off {
             return Ok(());
         }
-        if chat.id == self.chat_id || chat.is_child_of(&self.chat_id) {
+        if chat.id == self.chat_id || self.is_mine(chat) {
             return Ok(());
         }
         if self.delegation == Delegation::Child {
@@ -4432,7 +4438,7 @@ impl ThreadTools {
         let (chat, remote) = self.open_peer_where(thread_id).await?;
         self.ensure_within_reach(&chat, args).await?;
         // A child's stop waits in its synced transcript for its device, as before.
-        if remote && !chat.is_child_of(&self.chat_id) {
+        if remote && !self.is_mine(&chat) {
             self.reach_host(&chat).await?;
         }
         let queued = self
@@ -4464,7 +4470,7 @@ impl ThreadTools {
         if remote && for_run {
             return Err("scope run covers a thread on this device; answer once instead".into());
         }
-        if remote && !chat.is_child_of(&self.chat_id) {
+        if remote && !self.is_mine(&chat) {
             self.reach_host(&chat).await?;
         }
         let request_id = args["requestId"].as_str();
@@ -6920,6 +6926,10 @@ fn status_of(sessions: &[Session], chat_id: &str, now: DateTime<Utc>) -> &'stati
 
 fn updated_at(chat: &Chat) -> DateTime<Utc> {
     chat.last_message_at.unwrap_or(chat.created_at)
+}
+
+fn taken_over(chat: &Chat) -> bool {
+    chat.relation().is_some_and(|relation| relation.taken)
 }
 
 fn list_key(chat: &Chat) -> (std::cmp::Reverse<DateTime<Utc>>, &str) {

@@ -77,12 +77,14 @@ import uniffi.zeron_core.SessionHandle
 import uniffi.zeron_core.ShellRow
 import uniffi.zeron_core.SubagentRow
 import uniffi.zeron_core.SubagentState
+import uniffi.zeron_core.ThreadChange
 import uniffi.zeron_core.ThreadGroup
 import uniffi.zeron_core.ThreadLine
 import uniffi.zeron_core.ThreadList
 import uniffi.zeron_core.ThreadMark
 import uniffi.zeron_core.TerminalPhase
 import uniffi.zeron_core.UserInputAnswer
+import uniffi.zeron_core.threadChangeWords
 
 enum class CompanionSection(val title: String) { Agents("Agents"), Threads("Your threads"), Terminals("Terminals") }
 
@@ -202,7 +204,7 @@ fun CompanionsContent(
         dismissThen { onOpenSubagent(sub) }
     }
     fun newSideChat() {
-        val id = model.createSideChat(chatId) ?: return model.toast("Couldn't start a thread")
+        val id = model.newThread(chatId) ?: return model.toast("Couldn't start a thread")
         dismissThen { onOpenSideChat(id) }
     }
     fun fork() {
@@ -255,7 +257,7 @@ fun CompanionsContent(
                 is ChildAsk -> AskCard(r, i, rows.size, Modifier.animateItem()) { dismissThen { onOpenSideChat(r.chatId) } }
                 is ThreadLine -> {
                     val row = @Composable { modifier: Modifier ->
-                        ThreadRow(r, i, rows.size, now, modifier, onStop = { r.chatId?.let(model::interruptChat) }) {
+                        ThreadRow(r, i, rows.size, now, modifier, menu = threadMenu(model, r), onStop = { r.chatId?.let(model::interruptChat) }) {
                             val chat = r.chatId
                             if (r.batch.isNotEmpty()) unfolded = if (r.key in unfolded) unfolded - r.key else unfolded + r.key
                             else if (chat != null) dismissThen { onOpenSideChat(chat) }
@@ -527,7 +529,7 @@ fun rememberChildAsks(model: AppModel, chatIds: List<String>): Map<String, Child
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-private fun ThreadRow(t: ThreadLine, index: Int, count: Int, now: Long, modifier: Modifier, onStop: () -> Unit, onOpen: () -> Unit) {
+private fun ThreadRow(t: ThreadLine, index: Int, count: Int, now: Long, modifier: Modifier, menu: List<MenuAction>, onStop: () -> Unit, onOpen: () -> Unit) {
     val scheme = MaterialTheme.colorScheme
     val view = LocalView.current
     val said = when (t.mark) {
@@ -569,9 +571,33 @@ private fun ThreadRow(t: ThreadLine, index: Int, count: Int, now: Long, modifier
                         ZIcon(ZIcons.Stop, "Stop ${t.title}", Modifier.size(18.dp), tint = scheme.onSurfaceVariant)
                     }
                 }
+                if (menu.isNotEmpty()) {
+                    var open by remember { mutableStateOf(false) }
+                    Box {
+                        IconButton(onClick = { open = true }, modifier = Modifier.size(40.dp)) {
+                            ZIcon(ZIcons.More, "More for ${t.title}", Modifier.size(18.dp), tint = scheme.onSurfaceVariant)
+                        }
+                        ActionMenu(open, { open = false }, menu)
+                    }
+                }
             }
         },
     ) { Text(t.title, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+}
+
+/** What a thread's "..." changes about it; the core says which apply. */
+private fun threadMenu(model: AppModel, t: ThreadLine): List<MenuAction> {
+    val id = t.chatId ?: return emptyList()
+    if (t.batch.isNotEmpty()) return emptyList()
+    val changes = t.changes.map { change ->
+        val icon = when (change) {
+            ThreadChange.TAKE_OVER -> ZIcons.Chat
+            ThreadChange.HAND_OVER -> ZIcons.FolderTree
+            ThreadChange.KEEP, ThreadChange.PUT_BACK -> ZIcons.Menu
+        }
+        MenuAction(threadChangeWords(change), icon) { model.changeThread(id, change) }
+    }
+    return changes + listOfNotNull(if (t.canArchive) MenuAction("Archive", ZIcons.Archive) { model.archive(listOf(id)) } else null)
 }
 
 private const val ASK_HOLD_MS = 4_000L

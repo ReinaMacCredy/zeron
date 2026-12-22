@@ -3019,18 +3019,6 @@ impl SessionsEngine {
         })
     }
 
-    fn ensure_sidechat_active(&self, chat_id: &str) -> Result<(), EngineError> {
-        if let Some(workspace) = self.inner.workspace()
-            && let Some(chat) = workspace.chat(chat_id)?
-            && chat.sidechat_expired(chrono::Utc::now())
-        {
-            return Err(EngineError::Other(
-                "Sidechat expired after 24 hours. Create a new sidechat to continue.".into(),
-            ));
-        }
-        Ok(())
-    }
-
     /// Local experimental bootstrap. No Submit, empty user entry or title request.
     pub async fn start_idle(
         &self,
@@ -3145,7 +3133,6 @@ impl SessionsEngine {
                 "an outside client's chat runs no agent: the client reads what is sent to it".into(),
             ));
         }
-        self.ensure_sidechat_active(chat_id)?;
         // Project-less chats store a home-relative cwd (the creating device
         // can't know the host's home); expand it here, on the host, where the
         // run spawns, creating a new chat's scratch folder.
@@ -3994,7 +3981,6 @@ impl SessionsEngine {
         computer_control: Option<bool>,
         issued_at: i64,
     ) -> Result<SteerOutcome, EngineError> {
-        self.ensure_sidechat_active(chat_id)?;
         if self.tandem_bars_steer(chat_id) {
             return Ok(SteerOutcome::NotSteerable);
         }
@@ -7320,12 +7306,12 @@ impl Inner {
     /// typed message. `None` for an ordinary chat, which is every chat whose
     /// row names no source.
     fn sidechat_harness_prompt(&self, chat_id: &str, typed: &str) -> Option<String> {
-        let source_id = self
-            .workspace()?
-            .chat(chat_id)
-            .ok()
-            .flatten()?
-            .sidechat_source_chat_id?;
+        let chat = self.workspace()?.chat(chat_id).ok().flatten()?;
+        let source_id = chat
+            .relation()
+            .filter(|relation| relation.started_with == zeron_proto::threads::StartedWith::Context)?
+            .from
+            .to_owned();
         let host = self.doc_host()?;
         let handle = host.open(chat_id).ok()?;
         let mut contexts = lock(&self.sidechat_contexts);
@@ -8422,8 +8408,6 @@ impl Inner {
             {
                 zeron_mcp::Delegation::Child
             }
-            // A side chat is the person's conversation, and delegates to no one.
-            Some(chat) if chat.child_kind.is_some() => zeron_mcp::Delegation::Off,
             _ => zeron_mcp::Delegation::Parent,
         }
     }

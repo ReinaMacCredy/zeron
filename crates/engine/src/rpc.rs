@@ -1299,6 +1299,11 @@ enum MutateParams {
     #[serde(rename_all = "camelCase")]
     KeepChat { chat_id: String, reason: String },
     #[serde(rename_all = "camelCase")]
+    ChangeThread {
+        chat_id: String,
+        change: zeron_proto::threads::ThreadChange,
+    },
+    #[serde(rename_all = "camelCase")]
     SetChatSettled { chat_id: String, settled: bool },
     /// Change one pin without replacing another device's edits.
     #[serde(rename_all = "camelCase")]
@@ -4226,6 +4231,12 @@ impl EngineRpc {
                 .keep_chat(&chat_id, &reason)
                 .map_err(failed)
                 .map(drop),
+            MutateParams::ChangeThread { chat_id, change } => {
+                if !self.workspace.change_thread(&chat_id, change).map_err(failed)? {
+                    return Err(RpcError::Failed("That thread changed meanwhile".into()));
+                }
+                Ok(())
+            }
             MutateParams::SetChatSettled { chat_id, settled } => self
                 .workspace
                 .set_chat_settled(&chat_id, settled)
@@ -6435,7 +6446,7 @@ impl EngineRpc {
                 let p: CreateSidechatParams = parse_params(params)?;
                 let chat = self
                     .workspace
-                    .create_sidechat(&p.source_chat_id, &p.chat_id)
+                    .open_thread(&p.source_chat_id, &p.chat_id)
                     .map_err(|e| RpcError::Failed(e.to_string()))?;
                 RpcReply::value(&chat)
             }
@@ -6960,8 +6971,8 @@ impl EngineRpc {
                     chat_id: String,
                     source_chat_id: String,
                     /// Where the fork hangs in the tree. Defaults to the
-                    /// source; a side chat's own fork button passes the
-                    /// side chat's parent so the copy lists as a sibling.
+                    /// source; a thread's own fork button passes the
+                    /// thread's parent so the copy lists as a sibling.
                     #[serde(default, alias = "parentChatId")]
                     created_by_chat_id: Option<String>,
                     #[serde(default)]
@@ -7014,16 +7025,20 @@ impl EngineRpc {
                     }
                     None => entries.iter().rposition(complete).ok_or_else(|| {
                         RpcError::Failed(
-                            "Wait for a completed response before starting a side chat".into(),
+                            "Wait for a completed response before forking this chat".into(),
                         )
                     })?,
                 };
                 let mut chat = source.clone();
                 chat.id = p.chat_id;
-                chat.created_by_chat_id = Some(created_by_chat_id);
+                let record = zeron_proto::threads::ThreadRecord {
+                    started_with: zeron_proto::threads::StartedWith::Copy,
+                    ..zeron_proto::threads::ThreadRecord::opened_from(&created_by_chat_id)
+                };
+                record.mirror(&mut chat);
                 chat.forked_from_chat_id = Some(source.id.clone());
-                chat.delegation = None;
-                chat.title = None; // First side-chat turn receives its own generated title.
+                chat.thread = Some(record);
+                chat.title = None; // Its first turn receives its own generated title.
                 chat.archived = false;
                 chat.created_at = chrono::Utc::now();
                 chat.last_message_at = None;

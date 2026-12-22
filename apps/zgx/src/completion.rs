@@ -424,7 +424,7 @@ mod tests {
         let rows = menu(HarnessId::Codex, listed, None);
         let names: Vec<_> = rows.iter().map(|r| r.name.as_str()).collect();
         assert_eq!(names, vec!["btw", "compact", "review"]);
-        assert_eq!(rows[0].detail, "Side chat: ask about this chat without touching it \u{b7} <prompt>");
+        assert_eq!(rows[0].detail, "New thread: ask about this chat without touching it \u{b7} <prompt>");
         assert_eq!(rows[2].detail, "Review the diff \u{b7} <branch>");
     }
 

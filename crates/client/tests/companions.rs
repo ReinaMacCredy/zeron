@@ -6,6 +6,7 @@ use zeron_client::{
     Client, ClientConfig, Credentials, DemoOptions, MessageRole, MessageStatus,
     SessionMessageEntry, StreamSpeed, SubagentSink, SubagentState, TerminalSink, TerminalUpdate,
 };
+use zeron_proto::threads::{StartedWith, WorksFor};
 
 fn demo() -> (Client, tempfile::TempDir) {
     let dir = tempfile::tempdir().unwrap();
@@ -187,23 +188,29 @@ fn subagents_list_off_the_transcript_and_open_live_or_frozen() {
 }
 
 #[test]
-fn side_chats_start_fresh_or_fork_the_conversation() {
+fn a_thread_from_a_chat_reads_it_or_copies_it() {
     let (client, _dir) = demo();
-    let fresh = client.create_side_chat("chat-veil").unwrap();
+    let fresh = client.new_thread("chat-veil").unwrap();
     let ws = client.workspace();
     let row = ws.session(&fresh).unwrap();
     assert_eq!(row.parent_chat_id.as_deref(), Some("chat-veil"));
     assert_eq!(row.device_id, "dev-mac", "same host as its parent");
+    let chat = client.chat(&fresh).unwrap();
+    let relation = chat.relation().unwrap();
     assert_eq!(
-        client.chat(&fresh).unwrap().child_kind,
-        Some(zeron_proto::ChildKind::Side)
+        (
+            relation.works_for,
+            relation.goes_with,
+            relation.started_with
+        ),
+        (WorksFor::Person, true, StartedWith::Context)
     );
     assert!(
         !ws.front.recent.iter().any(|r| r.id == fresh),
-        "side chats stay off the front page"
+        "it goes with its chat, so it stays off the front page"
     );
 
-    let nested = client.create_side_chat(&fresh).unwrap();
+    let nested = client.new_thread(&fresh).unwrap();
     assert_eq!(
         client
             .workspace()
@@ -211,7 +218,7 @@ fn side_chats_start_fresh_or_fork_the_conversation() {
             .unwrap()
             .parent_chat_id
             .as_deref(),
-        Some("chat-veil")
+        Some(fresh.as_str())
     );
 
     let fork = block_on(client.fork_side_chat("chat-veil")).unwrap();

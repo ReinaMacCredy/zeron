@@ -7,7 +7,7 @@ end
 
 local function open_side(): any
 	local app = open()
-	app:click('#session-lanes >> role:button "Open side chat Looking at the tests"')
+	app:click('#session-lanes >> role:button "Open thread Looking at the tests"')
 	app:frames(30)
 	return app
 end
@@ -87,7 +87,7 @@ end)
 
 test("a new side chat's first message makes it and carries them", function()
 	local app = open()
-	app:click('#session-lanes >> role:button "New side chat"')
+	app:click('#session-lanes >> role:button "New thread"')
 	app:frames(30)
 	app:write_file("notes.txt", "words")
 	app:pick({ "notes.txt" })
@@ -150,10 +150,10 @@ test("a side chat's chips are its own: another's composer shows none", function(
 	local app = open_side()
 	app:drag("#carry-paths", ".side-chat-tab")
 	app:frames(10)
-	app:click('#session-lanes >> role:button "Open side chat New side chat"')
+	app:click('#session-lanes >> role:button "Open thread New thread"')
 	app:frames(30)
 	expect(app:has('#lane-composer-tab2 >> "lib.rs"')).to_be(false)
-	app:click('#session-lanes >> role:button "Open side chat Looking at the tests"')
+	app:click('#session-lanes >> role:button "Open thread Looking at the tests"')
 	app:frames(30)
 	expect(app:has('#lane-composer-tab1 >> "lib.rs"')).to_be(true)
 end)

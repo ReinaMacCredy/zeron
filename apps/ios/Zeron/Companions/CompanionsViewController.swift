@@ -273,6 +273,41 @@ final class CompanionsViewController: UIViewController, UICollectionViewDelegate
         }
     }
 
+    /// A thread's own menu, behind its "..." and a long press.
+    func threadMenu(_ item: Item) -> [UIMenuElement] {
+        let line: ThreadLine? = switch item {
+        case let .thread(key): lines[key]
+        case let .ask(id): chatLines[id]
+        default: nil
+        }
+        guard let line, line.batch.isEmpty, let id = line.chatId else { return [] }
+        let changes = line.changes.map { change in
+            UIAction(title: threadChangeWords(change: change), image: UIImage(systemName: Self.symbol(change))) { [weak self] _ in
+                guard let self else { return }
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                if !self.app.changeThread(id, change) { Toast.show("Couldn't change this thread", in: self.view.window) }
+            }
+        }
+        let stop = UIAction(title: "Stop", image: UIImage(systemName: "stop.circle")) { [weak self] _ in self?.stopThread(id) }
+        let archive = UIAction(title: "Archive", image: UIImage(systemName: "archivebox")) { [weak self] _ in self?.app.archive([id]) }
+        return changes + (line.canStop ? [stop] : []) + (line.canArchive ? [archive] : [])
+    }
+
+    private static func symbol(_ change: ThreadChange) -> String {
+        switch change {
+        case .takeOver: "person.crop.circle"
+        case .handOver: "list.bullet.indent"
+        case .keep, .putBack: "sidebar.left"
+        }
+    }
+
+    func collectionView(_ collectionView: UICollectionView, contextMenuConfigurationForItemsAt indexPaths: [IndexPath], point: CGPoint) -> UIContextMenuConfiguration? {
+        guard indexPaths.count == 1, let item = dataSource.itemIdentifier(for: indexPaths[0]) else { return nil }
+        let menu = threadMenu(item)
+        guard !menu.isEmpty else { return nil }
+        return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { _ in UIMenu(children: menu) }
+    }
+
     func stopThread(_ id: String) {
         guard let client = app.client else { return }
         let handle = askers[id]?.handle ?? client.session(chatId: id) ?? (try? client.openSession(chatId: id))
@@ -356,7 +391,7 @@ final class CompanionsViewController: UIViewController, UICollectionViewDelegate
     func perform(_ action: Action) {
         switch action {
         case .newThread:
-            guard let id = app.createSideChat(parentId: chatId) else {
+            guard let id = app.newThread(from: chatId) else {
                 return Toast.show("Couldn't start a thread", in: view.window)
             }
             openSideChat?(id)

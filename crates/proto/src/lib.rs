@@ -82,7 +82,6 @@ pub mod routing;
 pub mod run_errors;
 pub mod sidebar_pins;
 pub mod sidebar_view;
-pub mod sidechat;
 pub mod source_control;
 pub mod stats_view;
 pub mod tandem;

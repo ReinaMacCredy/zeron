@@ -1,8 +1,8 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use chrono::{DateTime, Utc};
 use zeron_doc::WorkspaceState;
-use zeron_proto::threads::{self, GoneThread, RowOf, ThreadRow, ThreadSection, WorksFor};
+use zeron_proto::threads::{self, GoneThread, RowOf, ThreadChange, ThreadRow, ThreadSection, WorksFor};
 use zeron_proto::{Chat, ChatIndicator, Session, TaskStep, ThreadState, route_preview};
 
 use super::view::WorkspaceSnapshot;
@@ -31,6 +31,8 @@ pub struct ThreadLine {
     pub yours: bool,
     pub can_stop: bool,
     pub can_archive: bool,
+    /// What its menu changes about it, in order.
+    pub changes: Vec<ThreadChange>,
     /// A batch's own threads; empty for a thread.
     pub batch: Vec<ThreadLine>,
 }
@@ -91,7 +93,11 @@ pub(crate) fn list(
     let mut known: Vec<Known> = Vec::new();
     let shown = threads::shown_at(&steps);
     for (ix, step) in steps.iter().enumerate() {
-        let chat = step.chat_id.as_deref().and_then(|id| state.chats.iter().find(|c| c.id == id));
+        let chat = step
+            .chat_id
+            .as_deref()
+            .and_then(|id| state.chats.iter().find(|c| c.id == id))
+            .filter(|c| !c.left_its_step());
         let place = zeron_proto::step_state(step, chat, chat.map(indicator));
         let key = format!("step:{}", step.id);
         match chat {
@@ -120,7 +126,7 @@ pub(crate) fn list(
     let mut children: Vec<(&Chat, WorksFor)> = state
         .chats
         .iter()
-        .filter(|c| !stepped.contains(c.id.as_str()))
+        .filter(|c| !stepped.contains(c.id.as_str()) || c.left_its_step())
         .filter_map(|c| Some((c, c.relation_in(&all).filter(|r| r.from == lead)?.works_for)))
         .collect();
     children.sort_by(|(a, _), (b, _)| (a.created_at, &a.id).cmp(&(b.created_at, &b.id)));
@@ -135,7 +141,7 @@ pub(crate) fn list(
                 continue;
             }
             WorksFor::Lead => RowOf::Lead,
-            WorksFor::Person if chat.archived || chat.sidechat_expired(now) => continue,
+            WorksFor::Person if chat.archived || chat.is_old_aside(now) => continue,
             WorksFor::Person => RowOf::Person,
         };
         let key = if of == RowOf::Person { format!("yours:{}", chat.id) } else { format!("owned:{}", chat.id) };
@@ -143,7 +149,13 @@ pub(crate) fn list(
     }
     let rows: Vec<ThreadRow> = known.iter().map(|k| k.row.clone()).collect();
     let by_key: HashMap<&str, &Known> = known.iter().map(|k| (k.row.key.as_str(), k)).collect();
-    let line = |section: ThreadSection, k: &Known| line(section, k, k.chat.and_then(|c| session(&c.id)));
+    let line = |section: ThreadSection, k: &Known| {
+        let changes = k
+            .chat
+            .and_then(|c| Some(c.changes(c.relation_in(&all).filter(|r| r.from == lead)?, plan)))
+            .unwrap_or_default();
+        ThreadLine { changes, ..line(section, k, k.chat.and_then(|c| session(&c.id))) }
+    };
     let groups = threads::arrange(&rows, &gone)
         .into_iter()
         .map(|(section, items)| ThreadGroup {
@@ -173,6 +185,7 @@ pub(crate) fn list(
                         yours: false,
                         can_stop: false,
                         can_archive: section != ThreadSection::Working,
+                        changes: Vec::new(),
                         batch,
                     })
                 })
@@ -236,6 +249,7 @@ fn line(section: ThreadSection, known: &Known, session: Option<&Session>) -> Thr
                 ThreadSection::Yours => !working,
                 _ => false,
             },
+        changes: Vec::new(),
         batch: Vec::new(),
     }
 }

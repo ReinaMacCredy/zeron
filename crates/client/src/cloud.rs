@@ -612,6 +612,7 @@ impl Client {
             space_id: Some(space_id.to_owned()),
             last_seen_at: None,
             room_gen: Some(2),
+            thread: None,
             sidechat_source_chat_id: Default::default(),
             created_by_chat_id: Default::default(),
             child_kind: None,

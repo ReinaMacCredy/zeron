@@ -7,7 +7,7 @@ use std::{
 use serde_json::{Value as Json, json};
 use zeron_proto::route_preview;
 use zeron_proto::routing::Preview;
-use zeron_proto::threads::{self, GoneThread, Origin, RowOf, ThreadItem, ThreadRow, ThreadSection, WorksFor};
+use zeron_proto::threads::{self, GoneThread, Origin, RowOf, ThreadChange, ThreadItem, ThreadRow, ThreadSection, WorksFor};
 use zeron_proto::{Chat, ChatIndicator, RouteTarget, Session, TaskStep, ThreadState};
 use zgx_desktop::WindowContext;
 use zgx_script::{ScriptHost, Shared, Value};
@@ -111,6 +111,7 @@ struct Row {
     reading: bool,
     origin: Option<(Origin, bool)>,
     unseen: bool,
+    changes: Vec<ThreadChange>,
 }
 
 impl Row {
@@ -214,6 +215,7 @@ fn thread_row(chat: &Chat, kind: &'static str, state: ThreadState, step: Option<
         reading: false,
         origin: None,
         unseen: false,
+        changes: Vec::new(),
     }
 }
 
@@ -272,7 +274,7 @@ fn join(i: &Inputs) -> HashMap<String, Lead> {
         let to = match relation.works_for {
             WorksFor::Lead if c.archived => &mut put_away,
             WorksFor::Lead => &mut children,
-            WorksFor::Person if c.archived || c.sidechat_expired(i.now) => continue,
+            WorksFor::Person if c.archived || c.is_old_aside(i.now) => continue,
             WorksFor::Person => &mut yours,
         };
         to.entry(relation.from).or_default().push(c);
@@ -282,7 +284,7 @@ fn join(i: &Inputs) -> HashMap<String, Lead> {
         let Some(lead) = chats.get(lead_id) else { continue };
         let all: Vec<&TaskStep> = route_preview::plan_steps(lead_id, i.steps);
         let plan: Vec<&TaskStep> = all.iter().copied().filter(|s| lead.in_current_plan(s)).collect();
-        let thread_of = |s: &TaskStep| s.chat_id.as_deref().and_then(|id| chats.get(id));
+        let thread_of = |s: &TaskStep| s.chat_id.as_deref().and_then(|id| chats.get(id)).filter(|c| !c.left_its_step());
         let states_of = |plan: &[&TaskStep]| -> Vec<ThreadState> { plan.iter().map(|s| zeron_proto::step_state(s, thread_of(s), thread_of(s).map(indicator))).collect() };
         let rows_of = |plan: &[&TaskStep], states: &[ThreadState], targets: &mut dyn Iterator<Item = Option<RouteTarget>>| -> Vec<Row> {
             let shows = threads::shown_at(plan);
@@ -336,6 +338,7 @@ fn join(i: &Inputs) -> HashMap<String, Lead> {
                             reading: false,
                             origin: None,
                             unseen: false,
+                            changes: Vec::new(),
                         });
                     }
                 }
@@ -407,6 +410,11 @@ fn join(i: &Inputs) -> HashMap<String, Lead> {
         });
         let mut own: Vec<Row> = own.collect();
         own.sort_by(|a, b| (b.updated, &a.key).cmp(&(a.updated, &b.key)));
+        for row in rows.iter_mut().chain(&mut own) {
+            let Some(c) = row.chat.as_deref().and_then(|id| chats.get(id)) else { continue };
+            let relation = c.relation_in(i.steps).filter(|r| r.from == lead_id);
+            row.changes = relation.map(|r| c.changes(r, Some(lead))).unwrap_or_default();
+        }
         let listed: Vec<ThreadRow> = rows.iter().chain(&own).map(Row::listed).collect();
         let put_away: Vec<GoneThread> = gone.iter().map(|a| GoneThread { key: a.chat.clone(), title: a.title.clone(), created: a.created }).collect();
         let sections = threads::arrange(&listed, &put_away);
@@ -475,6 +483,7 @@ fn row_value(r: &Row) -> Value {
         ("group", r.listed().section().map_or(Value::Nil, |s| Value::from(group(s)))),
         ("origin", r.origin.map_or(Value::Nil, |(origin, _)| Value::from(origin_word(origin)))),
         ("unseen", Value::Bool(r.unseen)),
+        ("changes", strings_value(&r.changes.iter().map(|change| change_word(*change)).collect::<Vec<_>>())),
         ("in_sidebar", Value::Bool(r.origin.is_some_and(|(_, goes_with)| !goes_with))),
         ("turn", r.turn.map_or(Value::Nil, |t| {
             let mut facts = vec![("ms", Value::from(t.ms as f64)), ("tools", Value::from(t.tools as f64)), ("failed", Value::from(t.failed as f64))];
@@ -499,12 +508,17 @@ fn group(section: ThreadSection) -> &'static str {
     }
 }
 
+fn change_word(change: ThreadChange) -> String {
+    serde_json::to_value(change).ok().and_then(|v| v.as_str().map(str::to_owned)).unwrap_or_default()
+}
+
 fn origin_word(origin: Origin) -> &'static str {
     match origin {
         Origin::ReadsThisChat => "reads",
         Origin::ForkOfThisChat => "fork",
         Origin::OpenedByTheAgent => "opened",
         Origin::StartedHere => "started",
+        Origin::TakenOver => "taken",
     }
 }
 
@@ -840,6 +854,11 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
     host.async_action("threads.mark", |args| { let allowed = crate::plugins::preview::refuse("threads.mark"); async move {
         allowed?;
         mutate(mark_params(&args)?).await
+    } });
+    host.async_action("threads.change", |args| { let allowed = crate::plugins::preview::refuse("threads.change"); async move {
+        allowed?;
+        let word = |key: &str| args.field(key).map(text).unwrap_or_default();
+        mutate(json!({ "op": "changeThread", "chatId": word("chat"), "change": word("change") })).await
     } });
     host.async_action("threads.retry", |args| { let allowed = crate::plugins::preview::refuse("threads.retry"); async move {
         allowed?;

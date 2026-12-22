@@ -920,6 +920,89 @@ async fn access_raised_from_another_device_reaches_the_running_turn_here() {
     rig.core.shutdown().await;
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_thread_taken_over_goes_on_for_the_person_and_one_handed_back_reports_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path(), true);
+    let tools =
+        zeron_mcp::ThreadTools::new(zeron_rpc::memory_client(rig.core.rpc_service()), "parent")
+            .with_delegation(zeron_mcp::Delegation::Parent);
+    rig.parent_working().await;
+    let started = tools
+        .call("create_chat", &json!({ "prompt": "hold a", "harness": "codex", "title": "Audit" }))
+        .await
+        .unwrap();
+    let child = started["chatId"].as_str().unwrap().to_owned();
+    rig.until("the child works", |r| r.status_of(&child) == Some(SessionStatus::Working)).await;
+    rig.parent_parked().await;
+    let change = |change: &str| {
+        rig.rpc(methods::MUTATE, json!({ "op": "changeThread", "chatId": child, "change": change }))
+    };
+    let chat = |r: &Rig| r.core.workspace.chat(&child).unwrap().unwrap();
+    change("takeOver").await.unwrap();
+    change("takeOver").await.expect_err("it is the person's already");
+    rig.finished().await;
+    let wakes = rig.wakes();
+    assert_eq!(wakes.len(), 1);
+    assert!(wakes[0].1.contains("The person took this thread over"), "{}", wakes[0].1);
+    assert_eq!(rig.status_of(&child), Some(SessionStatus::Working), "its turn goes on");
+    rig.stage.open("a");
+    rig.until("the child ends", |r| r.status_of(&child) == Some(SessionStatus::Idle)).await;
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    assert_eq!(rig.wakes().len(), 1, "what it says is the person's now");
+    assert!(!chat(&rig).archived);
+    assert!(tools.call("cancel_task", &json!({ "task": child })).await.is_err(), "it is no task of the lead's");
+    assert!(tools.call("resume_task", &json!({ "task": child })).await.is_err(), "nor one to run again");
+    let nudge = json!({ "threadId": child, "text": "go on" });
+    assert!(tools.call("send_message_to_thread", &nudge).await.unwrap_err().contains("isn't your child chat"));
+
+    change("handOver").await.unwrap();
+    rig.until("its last reply reaches the lead", |r| r.wakes().len() == 2).await;
+    let (_, body) = rig.wakes().remove(1);
+    assert!(body.contains("result a") && body.contains("the person handed you this thread"), "{body}");
+    rig.until("read, it is put away as any other", |r| chat(r).archived).await;
+    rig.core.shutdown().await;
+    let stage = rig.stage.clone();
+    drop(rig);
+    let rig = Rig::watch(assemble(dir.path(), &stage, true), stage);
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    assert_eq!(rig.wakes().len(), 2, "a restart hands it over no second time");
+    rig.core.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_thread_handed_over_on_another_device_wakes_its_lead_here() {
+    use zeron_proto::threads::ThreadChange;
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path(), true);
+    let mut far = rig.core.workspace.open_thread("parent", "far").unwrap();
+    far.device_id = "other-device".into();
+    far.last_message_at = Some(chrono::Utc::now());
+    rig.core.workspace.import_chat_row(&far).unwrap();
+    assert!(rig.core.workspace.change_thread("far", ThreadChange::HandOver).unwrap());
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let mut handed = rig.core.workspace.chat("far").unwrap().unwrap();
+    assert!(handed.awaits_its_lead(), "its own device takes note of it, not this one");
+
+    handed.delegation = Some(
+        serde_json::from_value(json!({
+            "delegatedByChatId": "parent", "depth": 1, "anchor": "asked", "wake": "always", "status": "running",
+            "startedAt": chrono::Utc::now(), "autoArchive": true, "handed": true,
+        }))
+        .unwrap(),
+    );
+    rig.core.workspace.record_session(&remote_row("far", None, SessionStatus::Working));
+    rig.core.workspace.import_chat_row(&handed).unwrap();
+    rig.until("the lead waits for it", |r| r.core.sessions.delegations().of_parent("parent").len() == 1).await;
+    rig.core.workspace.record_session(&remote_row("far", Some("turn-1"), SessionStatus::Idle));
+    handed.delegation.as_mut().unwrap().status = zeron_proto::DelegationStatus::Completed;
+    rig.core.workspace.import_chat_row(&handed).unwrap();
+    rig.until("it is told of the end", |r| r.wakes().len() == 1).await;
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    assert_eq!((rig.wakes().len(), rig.core.sessions.delegations().of_parent("parent").len()), (1, 1));
+    rig.core.shutdown().await;
+}
+
 fn remote_row(chat: &str, completed: Option<&str>, status: SessionStatus) -> Session {
     let now = chrono::Utc::now();
     Session {

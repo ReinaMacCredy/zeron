@@ -3351,9 +3351,14 @@ fn offers_mission(_harness: &str) -> bool {
     true
 }
 
+fn works_for_a_lead(chat: &Json) -> bool {
+    let relation = zeron_proto::threads::Links::of_row(chat).relation();
+    relation.is_some_and(|relation| relation.works_for == zeron_proto::threads::WorksFor::Lead)
+}
+
 fn mission_offered(chat: &Json, config: &Json) -> bool {
     let off = |tool: &str| config["disabledTools"].as_array().is_some_and(|tools| tools.iter().any(|t| t.as_str() == Some(tool)));
-    chat["parentChatId"].is_null()
+    !works_for_a_lead(chat)
         && config["harness"].as_str().is_none_or(offers_mission)
         && !off("mcp__zeron__plan")
         && !off("mcp__zeron__create_chat")
@@ -3368,9 +3373,9 @@ fn offered_mission_only(chat: &Json, config: &mut Json) {
     }
 }
 
-/// Tandem is the lead chat's own: a side chat or a delegated child plans for nobody.
+/// Tandem is the person's: a thread that works for a lead plans for nobody.
 fn tandem_offered(chat: &Json) -> bool {
-    chat["parentChatId"].is_null() && chat["delegation"].is_null() && chat["sidechatSourceChatId"].is_null()
+    !works_for_a_lead(chat)
 }
 
 /// The chat's Tandem executor as the script picks it: its model as "<harness>/<model>".
@@ -12167,7 +12172,12 @@ mod tests {
         assert!(super::resized(&chats, "large").is_empty());
         let off = zgx_script::Value::from_json(r#"{"mission":false}"#).unwrap();
         assert!(super::merged_config(&config, &off).get("mission").is_none());
-        assert!(!super::mission_offered(&row, &config), "a side chat offers no mission");
+        let child = {
+            let mut child = row.clone();
+            (child["createdByChatId"], child["childKind"]) = ("p".into(), "subagent".into());
+            child
+        };
+        assert!(!super::mission_offered(&child, &config), "a delegated thread offers no mission");
         let pair = zgx_script::Value::from_json(r#"{"tandem":{"model":"codex/gpt-6.1","effort":"low","device":"pc"},"plan":true}"#).unwrap();
         let paired = super::merged_config(&row["config"], &pair);
         assert_eq!(paired["tandem"], serde_json::json!({ "harness": "codex", "model": "gpt-6.1", "reasoning": "low", "device": "pc" }));
@@ -12183,7 +12193,7 @@ mod tests {
         assert_eq!(super::merged_config(&row["config"], &bare)["tandem"], serde_json::json!({ "harness": "codex" }), "an agent's default model is no model named");
         let unpaired = zgx_script::Value::from_json(r#"{"tandem":false}"#).unwrap();
         assert!(super::merged_config(&paired, &unpaired).get("tandem").is_none());
-        assert!(!super::tandem_offered(&row), "a child chat plans for nobody");
+        assert!(!super::tandem_offered(&child), "a delegated thread plans for nobody");
     }
 
     #[test]

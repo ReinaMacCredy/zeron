@@ -82,7 +82,7 @@ local function visual(clock: K.Clock, hero: boolean): Node
 		opacity = pill_in,
 		segment("Add to chat", pad),
 		ui.div { w = 1, h_full = true, bg = "$zeron.divider.line" },
-		segment("Ask in side chat", pad),
+		segment("Ask in a thread", pad),
 	}
 	local editor = float {
 		top = function(): number

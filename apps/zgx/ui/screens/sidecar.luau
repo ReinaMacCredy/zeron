@@ -188,15 +188,11 @@ local function row(entry: State<Entry>, surface: string, data: any, after: (() -
 	local trail_focused = ui.use_state(false)
 	local value = ui.computed(function(): any
 		local v = entry:get().value
-		if v and (v.since or v.expires) then
+		if v and v.since then
 			data.tick:get()
 			local now = os.time()
-			if v.expires and now >= v.expires then
-				return { kind = "dot", text = locale.s("sidecar.expired"), color = FAINT }
-			elseif v.since then
-				local words = short_elapsed(now - v.since)
-				return { kind = v.kind, color = v.color, text = if v.ago then locale.s("sidecar.ago", { time = words }) else words }
-			end
+			local words = short_elapsed(now - v.since)
+			return { kind = v.kind, color = v.color, text = if v.ago then locale.s("sidecar.ago", { time = words }) else words }
 		end
 		return v
 	end)
@@ -642,9 +638,6 @@ local function make_data(props: { session: () -> string?, open_panel: () -> () }
 			value = { kind = "dot", text = status.KINDS[k.status :: any].label, color = FAILED }
 		else
 			value = { kind = "dot", since = k.updated or k.created or os.time(), ago = true, color = FAINT }
-		end
-		if not opened[k.id] then
-			value.expires = k.expires
 		end
 		local icon: any = { name = "bot" }
 		if kind == "fork" then

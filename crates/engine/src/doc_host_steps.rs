@@ -78,6 +78,14 @@ impl DocHost {
             ));
         }
         let running = |thread: &str| {
+            if workspace
+                .chat(thread)
+                .ok()
+                .flatten()
+                .is_some_and(|chat| chat.left_its_step())
+            {
+                return false;
+            }
             live(
                 self.sessions()
                     .and_then(|sessions| sessions.session_status(thread))

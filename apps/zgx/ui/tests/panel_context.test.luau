@@ -53,7 +53,7 @@ test("panel context: an unsent side-chat tab carries no chat reference", functio
 	local app = open()
 	app:command("context.unsent")
 	app:frames(30)
-	app:drag('#panel-strip >> role:tab "New side chat"', '#chat-composer >> role:textbox')
+	app:drag('#panel-strip >> role:tab "New thread"', '#chat-composer >> role:textbox')
 	expect(#snapshot(app).main).to_be(0)
 	expect(app:error()).to_be_nil()
 end)

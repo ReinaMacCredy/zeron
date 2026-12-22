@@ -1803,7 +1803,7 @@ impl Tools {
         {
             let origin = self.zeron.resolve_chat(origin).await?;
             anyhow::ensure!(
-                origin.created_by_chat_id.is_none(),
+                !works_for_a_lead(&origin),
                 "A delegated chat can't create chats of its own. Do the work in this chat, or ask the chat that started you."
             );
             if let Some(config) = &origin.config {
@@ -1815,8 +1815,8 @@ impl Tools {
         if let Some(parent) = parent_chat_id.as_deref() {
             let parent = self.zeron.resolve_chat(parent).await?;
             anyhow::ensure!(
-                parent.created_by_chat_id.is_none(),
-                "{} is itself a delegated chat: only top-level chats have side chats.",
+                !works_for_a_lead(&parent),
+                "{} is itself a delegated chat: only the person's own chats have chats under them.",
                 parent.title.as_deref().unwrap_or(&parent.id)
             );
         }
@@ -2078,6 +2078,7 @@ impl Tools {
                 room_gen: None,
                 sleep: None,
                 last_reply_preview: None,
+                thread: None,
                 sidechat_source_chat_id: None,
                 forked_from_chat_id: None,
                 previous_harnesses: Vec::new(),
@@ -2688,6 +2689,10 @@ impl Tools {
     }
 }
 
+fn works_for_a_lead(chat: &Chat) -> bool {
+    chat.relation().is_some_and(|relation| relation.works_for == zeron_proto::threads::WorksFor::Lead)
+}
+
 fn default_harness(harnesses: &[HarnessInfo]) -> anyhow::Result<HarnessId> {
     let real = |h: &&HarnessInfo| h.id != HarnessId::Mock;
     harnesses
@@ -2796,6 +2801,7 @@ mod tests {
                         "id": "chat-beta-2", "deviceId": if self.beta_remote { "dev-remote" } else { "dev-local" }, "title": "Beta",
                         "parentChatId": self.beta_parent,
                         "createdByChatId": self.beta_parent,
+                        "childKind": self.beta_parent.as_ref().map(|_| "subagent"),
                         "archived": false, "spaceId": "space-1",
                         "createdAt": "2026-09-02T00:00:00Z"
                     }
@@ -2807,7 +2813,7 @@ mod tests {
                         ] {
                             chats.as_array_mut().unwrap().push(json!({
                                 "id": id, "deviceId": "dev-local", "title": title,
-                                "parentChatId": parent, "createdByChatId": parent, "archived": false, "spaceId": "space-1",
+                                "parentChatId": parent, "createdByChatId": parent, "childKind": "subagent", "archived": false, "spaceId": "space-1",
                                 "createdAt": "2026-09-03T00:00:00Z"
                             }));
                         }

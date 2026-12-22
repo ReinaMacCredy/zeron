@@ -25,7 +25,7 @@ pub mod model_switch;
 pub mod rpc;
 pub mod runtime;
 pub mod session;
-pub mod sidechat;
+mod open_thread;
 pub mod thread_mentions;
 pub mod subagents;
 pub mod terminal;

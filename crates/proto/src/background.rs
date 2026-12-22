@@ -436,6 +436,7 @@ mod tests {
                 tandem: false,
                 auto_archive: false,
                 kept: None,
+                handed: false,
                 route: None,
             });
             chat

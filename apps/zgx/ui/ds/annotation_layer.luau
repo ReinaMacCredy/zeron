@@ -2,7 +2,7 @@
 -- Zeron's annotation layer draws them (crates/ui/src/annotations.rs), offered
 -- from upstream zgx's selection pill (ds/transcript's Action): a selection
 -- settled shows a glass pill just under its end, "Mention", "Add to chat" and
--- "Ask in side chat", fading in with a small rise; a scroll takes it away
+-- "Ask in a thread", fading in with a small rise; a scroll takes it away
 -- and it fades where it stood. Mention quotes the text into the draft at its
 -- caret; Add to chat stages an annotation and opens a comment input over the
 -- first selected line, focused; a numbered badge then stands over the

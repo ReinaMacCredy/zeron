@@ -657,7 +657,7 @@ M.editing = ui.shared("chat.annotation.edit", nil :: any)
 
 -- What a transcript or a file's preview needs to annotate for chat `key()`
 -- (ds/annotation_layer's `Notes`): only what `source` drew (nil: the
--- conversation). `extra.side`: Ask in side chat; `extra.focus`: the
+-- conversation). `extra.side`: Ask in a thread; `extra.focus`: the
 -- composer that takes the keys after a comment (the chat page's by default);
 -- `extra.mention`: Mention (by default into chat `key()`'s draft, at the
 -- chat page's caret while it shows that chat).

@@ -123,11 +123,11 @@
       "actions": "Files actions"
     },
     "session_lanes": {
-      "open_side": "Open side chat {title}",
+      "open_side": "Open thread {title}",
       "open_subagent": "Open subagent {title}",
       "show_more": "Show {n} more",
-      "side_chats": "Side chats",
-      "new_side": "New side chat",
+      "side_chats": "Threads",
+      "new_side": "New thread",
       "fork": "Fork chat",
       "subagents": "Subagents",
       "collapse_finished": "Collapse {n} finished subagents",
@@ -809,8 +809,8 @@
       },
       "terminal": "Terminal",
       "resume": "Resume",
-      "side_chat": "Side chat",
-      "side_chat_tip": "Side chat (/btw): ask on the side, opens in the right pane",
+      "side_chat": "New thread",
+      "side_chat_tip": "New thread from this chat (/btw): ask on the side, opens in the right pane",
       "footer_removed": "· removed",
       "notice_error": "Error",
       "notice_warning": "Warning",
@@ -1655,7 +1655,7 @@
       "close": "Close",
       "kind": {
         "fork": "Fork",
-        "side_chat": "Side chat",
+        "side_chat": "Thread",
         "thread": "Thread",
         "delegated": "Delegated"
       },
@@ -1885,7 +1885,7 @@
     },
     "annotation": {
       "add_to_chat": "Add to chat",
-      "ask_side": "Ask in side chat",
+      "ask_side": "Ask in a thread",
       "comment": "Comment",
       "placeholder": "Add an optional comment...",
       "add": "Add annotation",
@@ -2813,8 +2813,8 @@
       },
       "native_subagents": {
         "label": "Native subagents",
-        "terms": "subagent delegate side chats tasks spawn",
-        "description": "Off, it delegates through side chats."
+        "terms": "subagent delegate threads tasks spawn",
+        "description": "Off, it delegates through Zeron's threads."
       },
       "code_mode": {
         "label": "Code mode",
@@ -4667,9 +4667,9 @@
         "will_delete": "“{title}” will be permanently deleted. This can’t be undone.",
         "will_delete_some": "{n, plural, one {# session} other {# sessions}} will be permanently deleted. This can’t be undone.",
         "will_delete_with": "{will} {also}",
-        "also_deletes_side": "{n, plural, one {This also deletes {of, plural, one {its} other {their}} side chat.} other {This also deletes {of, plural, one {its} other {their}} # side chats.}}",
+        "also_deletes_side": "{n, plural, one {This also deletes {of, plural, one {its} other {their}} thread.} other {This also deletes {of, plural, one {its} other {their}} # threads.}}",
         "also_deletes_subagents": "{n, plural, one {This also deletes {of, plural, one {its} other {their}} subagent.} other {This also deletes {of, plural, one {its} other {their}} # subagents.}}",
-        "also_deletes_both": "This also deletes {of, plural, one {its} other {their}} {subagents, plural, one {# subagent} other {# subagents}} and {sides, plural, one {# side chat} other {# side chats}}.",
+        "also_deletes_both": "This also deletes {of, plural, one {its} other {their}} {subagents, plural, one {# subagent} other {# subagents}} and {sides, plural, one {# thread} other {# threads}}.",
         "delete_title": "Delete session?",
         "delete_title_some": "{n, plural, one {Delete # session?} other {Delete # sessions?}}",
         "couldnt_delete": "Couldn’t delete “{title}”",
@@ -4769,7 +4769,7 @@
         "shell_reload_interface": "Reload interface",
         "shell_dictate": "Hold to dictate",
         "shell_random_wallpaper": "Random wallpaper",
-        "chat_side_chat": "Side chat",
+        "chat_side_chat": "New thread from this chat",
         "shell_about": "About Zeron",
         "shell_check_updates": "Check for Updates…",
         "shell_whats_new": "What's New…",
@@ -5218,7 +5218,7 @@
       "threads": "Threads",
       "opened_by": "Opened by",
       "previous": "Previous agents",
-      "side_chats": "Side chats",
+      "side_chats": "Threads",
       "show_more": "Show {n} more",
       "no_threads": "No threads yet",
       "running": "{n} running"
@@ -5351,8 +5351,8 @@
     },
     "lane_tab": {
       "subagent": "Subagent",
-      "side_chat": "Side chat",
-      "placeholder": "Ask the side chat…",
+      "side_chat": "Thread",
+      "placeholder": "Ask in this thread…",
       "didnt_send": "Your message didn't send",
       "file_too_large": "That file is too large to upload (24 MB max).",
       "couldnt_fork": "Couldn't fork this chat",
@@ -5361,7 +5361,7 @@
       "subagent_of": "Subagent of {title}",
       "open_parent": "Open parent",
       "this_chat": "this chat",
-      "sidechat_of": "Sidechat of {title} · source transcript copied as reference-only context",
+      "sidechat_of": "Reads {title} · changes no files unless you ask",
       "opened_by": "Opened by {title}",
       "agent_message": {
         "placeholder": "Message this agent",
@@ -5387,10 +5387,10 @@
     },
     "lanes": {
       "subagent": "Subagent",
-      "need_conversation": "Start a conversation before creating a side chat.",
-      "new_side_chat": "New side chat",
-      "side_chat": "Side chat",
-      "couldnt_create": "Couldn't create the side chat."
+      "need_conversation": "Start a conversation before opening a thread from it.",
+      "new_side_chat": "New thread",
+      "side_chat": "Thread",
+      "couldnt_create": "Couldn't open the thread."
     },
     "zeron_commands": {
       "model": "Zeron: choose agent, model, and reasoning",
@@ -5539,7 +5539,7 @@
       "compact_in_progress": "Compaction in progress",
       "compact_wait_turn": "Wait for the current turn to finish",
       "compact_needs_chat": "Start a chat before compacting its context.",
-      "sidechat_needs_chat": "Start a chat before opening a sidechat.",
+      "sidechat_needs_chat": "Start a chat before opening a thread from it.",
       "too_large_remote": "An attachment is too large to send to another device (24 MB max).",
       "linked_elsewhere": "{name} is too large to send to another device (24 MB max).",
       "too_large": "An attachment is too large (24 MB max).",
@@ -5567,7 +5567,6 @@
         "at": "at {time}",
         "waiting_compacts": "Waiting for the {name} reset: compacts, then resumes {at}."
       },
-      "expired": "Expired after 24 hours. Create a new sidechat to continue.",
       "steer_queues": "This agent can't be steered mid-turn. Your message will be queued and sent when the current turn finishes.",
       "queue_gone": "That message had already left the queue",
       "queue_remove_failed": "Couldn't remove the message: {err}",
@@ -5795,6 +5794,10 @@
       "menu": {
         "open": "Open thread",
         "stop": "Stop",
+        "takeOver": "Take it over",
+        "keep": "Keep in the sidebar",
+        "putBack": "Take out of the sidebar",
+        "handOver": "Hand to this chat",
         "done": "Mark done",
         "skip": "Skip",
         "retry": "Run again"
@@ -5854,7 +5857,8 @@
         "reads": "Reads this chat",
         "fork": "Fork of this chat",
         "opened": "Opened by the agent",
-        "started": "Started here"
+        "started": "Started here",
+        "taken": "Taken over from the lead"
       }
     },
     "config_panel": {
@@ -5978,7 +5982,6 @@
     "running": "{n} running",
     "open": "Open",
     "stopped": "Stopped",
-    "expired": "Expired",
     "ago": "{time} ago",
     "previous": "Previous ({n})",
     "failed": "{n} failed",
@@ -5993,7 +5996,7 @@
     "kind": {
       "agent": "Agent",
       "fork": "Fork",
-      "side_chat": "Side chat"
+      "side_chat": "Thread"
     },
     "elapsed": {
       "s": "{n}s",
@@ -6034,7 +6037,7 @@
       "files": "File viewer",
       "terminal": "Terminal",
       "title": "Open a tab",
-      "side_chat": "Side chat",
+      "side_chat": "New thread",
       "fork": "Fork chat",
       "device": "Device"
     },
@@ -6193,12 +6196,12 @@
       "import_named": "Import {name}",
       "side_chats": "Your threads",
       "subagents": "Subagents",
-      "open_side": "Open side chat {title}",
+      "open_side": "Open thread {title}",
       "open_subagent": "Open subagent {title}",
       "working_first": "Working first",
       "mark_all_read": "Mark all done as read",
-      "new_side_in": "New side chat in {name}",
-      "new_side_on": "New side chat on {name}",
+      "new_side_in": "New thread in {name}",
+      "new_side_on": "New thread on {name}",
       "editor": {
         "add_title": "Add action",
         "edit_title": "Edit action",
