@@ -166,7 +166,6 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
             guard let self else { return }
             self.list.quotes = self.composer.quotes
         }
-        composer.onQuoteOpen = { [weak self] quote in self?.list.reveal(quote) }
         list.onVisualSend = { [weak self] text in self?.sendFromVisual(text) ?? false }
         view.addSubview(list)
         still.translatesAutoresizingMaskIntoConstraints = false
@@ -1418,7 +1417,6 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
         composer.closed = c.closed
         composer.prediction = editingQueueId == nil ? c.prediction : nil
         composer.controls = c.controls
-        composer.speaker = app.row(chatId)?.harnessLabel ?? "The agent"
         composer.comments = c.comments
         composer.accessMenu = { [weak self] in self?.source.accessMenu() }
         if c.queue.isEmpty { queueOpen = false }

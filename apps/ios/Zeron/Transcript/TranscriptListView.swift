@@ -869,7 +869,7 @@ final class TranscriptListView: UIScrollView, RowViewDelegate, UIScrollViewDeleg
     }
 
     private func pageQuote(row key: UInt64) -> ((String) -> Void)? {
-        onQuote.map { quote in { quote(Quote(text: $0, user: false, whole: false, place: .init(key: key, words: nil))) } }
+        onQuote.map { quote in { quote(Quote(text: $0, whole: false, place: .init(key: key, words: nil))) } }
     }
 
     private func pageSource(deviceId: String, path: String) -> () async throws -> String {
@@ -922,18 +922,18 @@ extension TranscriptListView: UIContextMenuInteractionDelegate {
                 let image = UIImage(systemName: "text.quote")
                 if !block.isEmpty {
                     actions.append(UIAction(title: user ? "Quote message" : "Quote this paragraph", image: image) { _ in
-                        onQuote(Quote(text: block, user: user, whole: false, place: .init(key: model.display.key, words: block)))
+                        onQuote(Quote(text: block, whole: false, place: .init(key: model.display.key, words: block)))
                     })
                 }
                 if message != block {
                     actions.append(UIAction(title: user ? "Quote whole message" : "Quote whole reply", image: image) { _ in
-                        onQuote(Quote(text: message, user: user, whole: true, place: blocks.first.map { .init(key: $0.key, words: $0.text) }))
+                        onQuote(Quote(text: message, whole: true, place: blocks.first.map { .init(key: $0.key, words: $0.text) }))
                     })
                 }
             }
             if !message.isEmpty {
                 actions.append(UIAction(title: "Select Text", image: UIImage(systemName: "character.cursor.ibeam")) { [weak self] _ in
-                    self?.presentSelection(message, blocks: blocks, user: user)
+                    self?.presentSelection(message, blocks: blocks)
                 })
             }
             if let offer = frame.branch(index: index) {
@@ -965,7 +965,7 @@ extension TranscriptListView: UIContextMenuInteractionDelegate {
         return UITargetedPreview(view: row, parameters: params)
     }
 
-    private func presentSelection(_ text: String, blocks: [MessageBlock], user: Bool) {
+    private func presentSelection(_ text: String, blocks: [MessageBlock]) {
         guard let vc = findViewController() else { return }
         let sheet = SelectTextViewController(text: text)
         if let onQuote {
@@ -982,7 +982,7 @@ extension TranscriptListView: UIContextMenuInteractionDelegate {
                     }
                     start += length + 2
                 }
-                onQuote(Quote(text: selected, user: user, whole: false, place: place))
+                onQuote(Quote(text: selected, whole: false, place: place))
             }
         }
         vc.present(UINavigationController(rootViewController: sheet), animated: true)
