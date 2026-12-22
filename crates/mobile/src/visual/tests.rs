@@ -577,3 +577,35 @@ fn frames_are_premultiplied_for_core_graphics() {
     let image = image_of(2, 1, vec![200, 100, 50, 128, 10, 20, 30, 255]);
     assert_eq!(image.bgra, vec![100, 50, 25, 128, 10, 20, 30, 255]);
 }
+
+#[test]
+fn a_text_size_change_keeps_the_scripts_state_and_resizes_its_diagrams() {
+    const EDGES: &str = r#"edges = { { "Open the app", "Check the token", "valid" } }"#;
+    let open = open(
+        &format!(
+            r#"
+        local s = ui.state {{ n = 0 }}
+        local kept = ui.diagram {{ {EDGES} }}
+        return function()
+          return ui.column {{
+            ui.text {{ "Count " .. s.n }},
+            ui.button {{ label = "Add", on_click = function() s.n = s.n + 1 end }},
+            kept,
+            ui.diagram {{ {EDGES} }},
+          }}
+        end
+        "#
+        ),
+        357.0,
+    );
+    let (display, _) = open.ready();
+    let add = display.controls.iter().find(|c| c.label == "Add").unwrap();
+    open.session.activate(add.id);
+    let (before, _) = open.display_where(|d| text_of(d).contains("Count 1"));
+    open.hub.ensure(&open.slot, 42, 357.0, 1.4);
+    let (after, _) = open.display_where(|d| d.height > before.height);
+    assert!(text_of(&after).contains("Count 1"), "{}", text_of(&after));
+    for (small, large) in before.surfaces.iter().zip(&after.surfaces) {
+        assert!(large.h > small.h * 1.2, "{} then {}", small.h, large.h);
+    }
+}

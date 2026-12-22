@@ -2,12 +2,17 @@
 -- wrapped labels are settled here for the narrowest reply column, and the draw only spreads
 -- each rank across the width it gets.
 local ui, phone_text = ...
-local TEXT = phone_text or 1
 
-local NARROW, MAX_HEIGHT, MORE = 320, 720, 22 * TEXT
-local CHAR, CHAR_XS = 6.6 * TEXT, 5.9 * TEXT
-local PAD_X, PAD_Y, LINE, NOTE_LINE = 12, 8, 18 * TEXT, 16 * TEXT
-local MIN_CELLS, MIN_GAP = if TEXT > 1 then 5 else 10, 20 * TEXT
+local NARROW, MAX_HEIGHT = 320, 720
+local PAD_X, PAD_Y = 12, 8
+local TEXT, MORE, CHAR, CHAR_XS, LINE, NOTE_LINE, MIN_CELLS, MIN_GAP
+local function size(text)
+	TEXT, MORE = text, 22 * text
+	CHAR, CHAR_XS = 6.6 * text, 5.9 * text
+	LINE, NOTE_LINE = 18 * text, 16 * text
+	MIN_CELLS, MIN_GAP = if text > 1 then 5 else 10, 20 * text
+end
+size(phone_text or 1)
 local COL_GAP, MAX_NODES, MAX_EDGES = 20, 40, 80
 local PROPS = { nodes = true, edges = true, width = true, grow = true, key = true }
 local NODE = { "id", "label", "note", "color" }
@@ -89,7 +94,7 @@ local function known(entry, keys, what)
 	end
 end
 
-return function(props)
+local function lay_out(props)
 	if type(props) ~= "table" then
 		error("ui.diagram takes a table: ui.diagram { nodes = { ... }, edges = { ... } }", 3)
 	end
@@ -502,4 +507,26 @@ return function(props)
 		grow = props.grow,
 		key = props.key,
 	}
+end
+
+if not phone_text then
+	return lay_out
+end
+
+-- A phone's text changes size while the script runs, and the script may hold a diagram it made
+-- before that: each is laid out again in place.
+local made = setmetatable({}, { __mode = "k" })
+return function(props)
+	local node = lay_out(props)
+	made[node] = props
+	return node
+end, function(text)
+	size(text)
+	for node, props in made do
+		pcall(function()
+			for key, value in lay_out(props) do
+				node[key] = value
+			end
+		end)
+	end
 end

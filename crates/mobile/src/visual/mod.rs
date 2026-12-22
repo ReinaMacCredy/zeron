@@ -787,13 +787,11 @@ impl Worker {
                         let rescaled = (scale - self.scale).abs() > f32::EPSILON;
                         self.width = width;
                         self.scale = scale;
-                        if rescaled
-                            && self
-                                .script
-                                .as_ref()
-                                .is_some_and(|s| s.source.contains("diagram"))
-                        {
-                            self.start();
+                        if rescaled && let Some(visual) = self.visual.as_mut() {
+                            match visual.set_text_scale(scale) {
+                                Ok(()) => self.rerender(),
+                                Err(error) => self.error = Some(error.message),
+                            }
                         }
                         relayout = true;
                     }
