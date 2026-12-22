@@ -264,8 +264,8 @@ pub(crate) enum Blob {
     Failed(super::mcp::Miss),
 }
 
-/// What closed rows may keep of their results. Parsed, a 64 KiB one is 1 to
-/// 4 MB; a dropped one is asked for again as its row opens.
+/// What closed rows may keep of their results. Parsed, a 64 KiB one is about
+/// 1 MB; a dropped one is asked for again as its row opens.
 const CLOSED_BLOB_BYTES: usize = 8 << 20;
 
 impl Blob {

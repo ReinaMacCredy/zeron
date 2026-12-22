@@ -4,7 +4,9 @@
 
 use std::collections::HashMap;
 
-use serde_json::Value;
+use serde::Deserialize;
+use serde::de::{Deserializer, MapAccess, SeqAccess, Visitor};
+use serde_json::{Number, Value};
 use zeron_client::{ClientError, ToolOutput};
 use zeron_proto::capability_errors::{TOOL_OUTPUT_NOT_FINISHED, TOOL_OUTPUT_UNAVAILABLE};
 use zeron_text::WhiteSpace;
@@ -44,11 +46,12 @@ pub(crate) struct Whole {
     /// The host's journal kept only part of it: an MCP result's start, a command's end.
     pub trimmed: bool,
     shape: Shape,
+    bytes: usize,
 }
 
 enum Shape {
     Nothing,
-    Tree(Value),
+    Tree(Json),
     Prose,
     Text,
 }
@@ -71,35 +74,107 @@ impl From<ToolOutput> for Whole {
         } else {
             Shape::Text
         };
-        Self { text, input: output.input, trimmed: output.trimmed, shape }
+        let tree = if let Shape::Tree(root) = &shape { root.bytes() } else { 0 };
+        let input = output.input.as_ref().and_then(|input| Json::deserialize(input).ok()).map_or(0, |input| input.bytes());
+        Self { bytes: text.len() + tree + input, text, input: output.input, trimmed: output.trimmed, shape }
     }
 }
 
 impl Whole {
     /// About what it holds in memory.
     pub fn bytes(&self) -> usize {
-        let root = match &self.shape {
-            Shape::Tree(root) => value_bytes(root),
-            _ => 0,
-        };
-        self.text.len() + root + self.input.as_ref().map_or(0, value_bytes)
+        self.bytes
     }
 }
 
-fn value_bytes(value: &Value) -> usize {
-    /// A map's entry: the key, the value and its hash, with its slot in the index. Room is made for 4 at first.
-    const ENTRY: usize = std::mem::size_of::<(String, Value, u64)>() + 10;
-    std::mem::size_of::<Value>()
-        + match value {
-            Value::String(text) => text.len(),
-            Value::Array(items) => items.iter().map(value_bytes).sum(),
-            Value::Object(fields) => {
-                let room = fields.len().next_power_of_two().max(4) * ENTRY;
-                let beyond = |value| value_bytes(value) - std::mem::size_of::<Value>();
-                room + fields.iter().map(|(key, value)| key.len() + beyond(value)).sum::<usize>()
+/// A result's JSON with its objects in the order they were written. (serde_json's own `preserve_order`
+/// would change every map of the phone's core: cargo turns a feature on for all of them.)
+enum Json {
+    Null,
+    Bool(bool),
+    Number(Number),
+    String(String),
+    Array(Vec<Json>),
+    Object(Vec<(String, Json)>),
+}
+
+impl Json {
+    fn bytes(&self) -> usize {
+        // (The allocator hands out 16 at least.)
+        let heap = |text: &str| text.len().next_multiple_of(16);
+        std::mem::size_of::<Self>()
+            + match self {
+                Json::String(text) => heap(text),
+                Json::Array(items) => items.iter().map(Json::bytes).sum(),
+                Json::Object(fields) => fields.iter().map(|(key, value)| std::mem::size_of::<String>() + heap(key) + value.bytes()).sum(),
+                _ => 0,
             }
-            _ => 0,
+    }
+}
+
+impl<'de> Deserialize<'de> for Json {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        deserializer.deserialize_any(ReadJson)
+    }
+}
+
+struct ReadJson;
+
+impl<'de> Visitor<'de> for ReadJson {
+    type Value = Json;
+
+    fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str("JSON")
+    }
+
+    fn visit_unit<E>(self) -> Result<Json, E> {
+        Ok(Json::Null)
+    }
+
+    fn visit_bool<E>(self, v: bool) -> Result<Json, E> {
+        Ok(Json::Bool(v))
+    }
+
+    fn visit_i64<E>(self, v: i64) -> Result<Json, E> {
+        Ok(Json::Number(v.into()))
+    }
+
+    fn visit_u64<E>(self, v: u64) -> Result<Json, E> {
+        Ok(Json::Number(v.into()))
+    }
+
+    fn visit_f64<E>(self, v: f64) -> Result<Json, E> {
+        Ok(Number::from_f64(v).map_or(Json::Null, Json::Number))
+    }
+
+    fn visit_str<E>(self, v: &str) -> Result<Json, E> {
+        Ok(Json::String(v.to_owned()))
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Json, A::Error> {
+        let mut items = Vec::new();
+        while let Some(item) = seq.next_element()? {
+            items.push(item);
         }
+        items.shrink_to_fit();
+        Ok(Json::Array(items))
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Json, A::Error> {
+        let mut fields: Vec<(String, Json)> = Vec::new();
+        let mut at: HashMap<String, usize> = HashMap::new();
+        while let Some((key, value)) = map.next_entry::<String, Json>()? {
+            // A key written twice keeps its first place and its last value, as on the desktop.
+            if let Some(&i) = at.get(&key) {
+                fields[i].1 = value;
+            } else {
+                at.insert(key.clone(), fields.len());
+                fields.push((key, value));
+            }
+        }
+        fields.shrink_to_fit();
+        Ok(Json::Object(fields))
+    }
 }
 
 fn reads_like_prose(text: &str) -> bool {
@@ -296,7 +371,7 @@ impl<'a, 'c, 'm> Builder<'a, 'c, 'm> {
                 let before = self.items.len();
                 self.children(root, "$", 1, before);
                 if self.items.len() == before {
-                    let value = self.mono(if root.is_array() { "[]" } else { "{}" }, ColorRole::SyntaxPunctuation, WhiteSpace::Pre);
+                    let value = self.mono(if matches!(root, Json::Array(_)) { "[]" } else { "{}" }, ColorRole::SyntaxPunctuation, WhiteSpace::Pre);
                     let key = self.mono("", ColorRole::Text, WhiteSpace::Pre);
                     self.items.push(Item::Leaf { depth: 0, key, value, toggle: None });
                 }
@@ -339,10 +414,10 @@ impl<'a, 'c, 'm> Builder<'a, 'c, 'm> {
         (&text[..cut], Some(Item::More { depth: 0, label, toggle: next }))
     }
 
-    fn children(&mut self, value: &Value, path: &str, depth: usize, first: usize) {
-        let kids: Vec<(String, &Value)> = match value {
-            Value::Object(fields) => fields.iter().map(|(key, value)| (key.clone(), value)).collect(),
-            Value::Array(items) => items.iter().enumerate().map(|(i, value)| (i.to_string(), value)).collect(),
+    fn children(&mut self, value: &Json, path: &str, depth: usize, first: usize) {
+        let kids: Vec<(String, &Json)> = match value {
+            Json::Object(fields) => fields.iter().map(|(key, value)| (key.clone(), value)).collect(),
+            Json::Array(items) => items.iter().enumerate().map(|(i, value)| (i.to_string(), value)).collect(),
             _ => return,
         };
         let (pages, next) = self.pages(path);
@@ -357,18 +432,18 @@ impl<'a, 'c, 'm> Builder<'a, 'c, 'm> {
         }
     }
 
-    fn item(&mut self, key: &str, value: &Value, path: &str, depth: usize, first: usize) {
+    fn item(&mut self, key: &str, value: &Json, path: &str, depth: usize, first: usize) {
         let label = self.mono(&format!("{key}:"), ColorRole::SyntaxProperty, WhiteSpace::Pre);
         let count = match value {
-            Value::Object(fields) => fields.len(),
-            Value::Array(items) => items.len(),
+            Json::Object(fields) => fields.len(),
+            Json::Array(items) => items.len(),
             _ => 0,
         };
         if count > 0 {
             let (toggle, pressed) = self.flag(path);
             let short = self.items.len() - first + count <= OPEN_ROWS;
             let open = pressed.unwrap_or(depth <= OPEN_DEPTH && count <= PAGE && short);
-            let words = if value.is_object() { format!("{{{count}}}") } else { format!("[{count}]") };
+            let words = if matches!(value, Json::Object(_)) { format!("{{{count}}}") } else { format!("[{count}]") };
             let count = (!open).then(|| self.mono(&words, ColorRole::TextTertiary, WhiteSpace::Pre));
             self.items.push(Item::Node { depth, key: label, count, toggle, open });
             if open {
@@ -377,15 +452,15 @@ impl<'a, 'c, 'm> Builder<'a, 'c, 'm> {
             return;
         }
         let (text, color, toggle) = match value {
-            Value::String(text) => {
+            Json::String(text) => {
                 let (text, toggle) = self.clipped(path, text);
                 (format!("\"{text}\""), ColorRole::SyntaxString, toggle)
             }
-            Value::Number(n) => (n.to_string(), ColorRole::SyntaxNumber, None),
-            Value::Bool(b) => (b.to_string(), ColorRole::SyntaxKeyword, None),
-            Value::Null => ("null".into(), ColorRole::SyntaxComment, None),
-            Value::Array(_) => ("[]".into(), ColorRole::SyntaxPunctuation, None),
-            Value::Object(_) => ("{}".into(), ColorRole::SyntaxPunctuation, None),
+            Json::Number(n) => (n.to_string(), ColorRole::SyntaxNumber, None),
+            Json::Bool(b) => (b.to_string(), ColorRole::SyntaxKeyword, None),
+            Json::Null => ("null".into(), ColorRole::SyntaxComment, None),
+            Json::Array(_) => ("[]".into(), ColorRole::SyntaxPunctuation, None),
+            Json::Object(_) => ("{}".into(), ColorRole::SyntaxPunctuation, None),
         };
         let value = self.mono(&text, color, WhiteSpace::PreWrap);
         self.items.push(Item::Leaf { depth, key: label, value, toggle });
