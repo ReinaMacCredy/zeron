@@ -2,8 +2,13 @@
 # Verify a change to what they cover on the Mac, or in Windows CI for the
 # `windows_tests`, which the Mac never compiles.
 #   engine: cargo test -p zeron-engine --lib
-#   zgx: cargo test --bin zeron-zgx, in apps/zgx
-#   luau: apps/zgx/ui/tests, let through by scripts/pc-zgx-ui.ps1
+#   zgx: cargo test, in apps/zgx; the ones that fail with "no state named" are
+#     told apart by scripts/pc-cargo.ps1 and not listed
+#   zgx: diagonal_pointer_path_keeps_open_submenu_alive_and_keeps_gap
+zgx: no_debugging_left_in_src
+zgx: voice_page_downloads_the_default_model_on_first_turning_on_and_removes_it
+zgx: voice_page_turned_off_mid_download_cancels_it
+luau: apps/zgx/ui/tests, let through by scripts/pc-zgx-ui.ps1
 engine: instruction_drafts::tests::only_regular_top_level_files_are_gathered_in_order_and_capped
 engine: plugins::tests::plugins_entry_with_context_stays_bound_to_published_snapshot_root_and_epoch
 engine: plugins::tests::plugins_round22_journal_scrub_root_swap_probe_resign_and_reinstall_rollback
