@@ -65,17 +65,18 @@ While it holds the takeover, Zeron wakes that chat at once when a thread asks a 
 - answers what follows from the thread's own task, and puts everything else to you in its own chat, quoting the thread's question word for word with its options. Your answer there goes to the thread that asked.
 - approves, one action at a time, what can be undone. An approval that reads as a push, a merge, a delete or something sent out is yours, whatever access the chat runs at: Zeron refuses the chat's Yes when the request's wording shows one, and sends you what it cannot read, such as code a shell runs inline. The check reads the request's words for known ways of pushing, merging, deleting and sending, so it misses some: a file overwritten by a move, a redirect or a script can pass it.
 - sends a thread that stopped short back to its own goal, never to new work, and tells you after three nudges without progress.
-- settles a thread that is truly done and closes its tab. It never archives a chat, and never closes a pinned tab or the one you are looking at.
+- marks a thread that is truly done as done and closes its tab. It never archives a chat, and never closes a pinned tab or the one you are looking at.
 
 On the tab bar, the tabs it manages fold into small tiles inside one thin outline, and the Zeron logo at the end of the bar shows how many threads it manages. Click the logo for the list and **Hand back**. One chat holds the takeover at a time. It lasts across restarts, and ends when you say to hand the threads back, press **Hand back**, or archive that chat. Stop in that chat only stops its running turn.
 
-## Stop, rename, archive, settle and group
+## Stop, rename, archive, keep, mark done and group
 
 - `interrupt_thread` stops another chat's running turn, as its stop button does. An agent never stops its own chat this way.
 `set_thread` does one of these per call, each with its own switch in Settings > Context & tools > Tools:
 
 - With a title (`set_thread_title`), it renames a chat, the agent's own included.
 - With archived (`set_thread_archived`), it archives or unarchives one chat or several. A working chat cannot be archived, and archiving one never archives others.
+- With keep, one line saying why you should look at it, a finished thread the agent delegated stays in the list. Zeron archives the others once the agent has read their reports; see [Mission](zeron://docs/mission).
 - With settled (`set_thread_settled`), it marks chats done, as **Mark done** in the sidebar does, or brings them back. A chat that is working or waiting on a question cannot be settled, and a settled chat comes back with its next message. See [Sessions in the sidebar](zeron://docs/sessions-sidebar).
 - With a group (`set_thread_group`), it puts one chat or several in the sidebar group of that name, making the group if there is none, so related chats from different projects sit together; an empty name takes them out of their group. `list_threads` says which group each chat is in. A chat the agent did not open needs `peer: true`, as for archiving.
 

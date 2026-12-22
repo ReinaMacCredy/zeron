@@ -55,7 +55,7 @@ Archive with the hover button, the right-click menu, or Cmd+Shift+A for the open
 
 The **…** button at the sidebar's top edge (**Sidebar view options**) changes the layout:
 
-- **Organize**: **By device**, **By project**, **None**, or **Inbox**. The default, **None**, lists every session under one **Sessions** header; collapsing that header also takes its rows out of Cmd+1 to Cmd+9. **By device** puts this device's group first. **By project** gives each repository one group, even when it is checked out on several devices, and puts sessions without a project in **Chats** at the top.
+- **Organize**: **By device**, **By project**, **None**, or **Inbox**. The default, **None**, lists every session under one **Sessions** header, or, once you have groups, those in none of them under **Not in a group**. Collapsing a header also takes its rows out of Cmd+1 to Cmd+9. **By device** puts this device's group first. **By project** gives each repository one group, even when it is checked out on several devices, and puts sessions without a project in **Chats** at the top.
 - **Sort**: **Last updated** (the default) or **Created**. **Active first** is a separate check that combines with either and lifts every session showing a status (**Working**, **Asking**, **Failed**, or **Done**) above idle ones; it is off by default.
 - **Show**: checkmarks for **Pull request** (each chat's pull request number; off by default), **Active when collapsed** (a folded group keeps showing its chats at work; off by default), **Project filter**, **Working** (Inbox mode only), **Archived** and **Empty projects**.
 - **New group**: a named group you fill yourself, from any project. See Groups below.
