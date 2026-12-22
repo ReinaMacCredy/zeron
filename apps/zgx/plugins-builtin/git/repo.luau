@@ -35,6 +35,9 @@ export type File = {
 	binary: boolean?,
 }
 
+-- How many rows a history opens with, and the most it is read again with.
+local PAGE, PAGE_MOST = 200, 1000
+
 export type Commit = { sha: string, parents: { string }, author: string, email: string, at: number, refs: { string }, subject: string }
 
 export type Diff = { lines: { any }?, cut: boolean?, problem: Problem? }
@@ -88,12 +91,13 @@ return function(zeron: any)
 
 	local models: { [string]: any } = {}
 
-	function M.get(id: string): any
+	local function made(id: string, where: () -> (string?, string?), folder: boolean): any
 		if models[id] then
 			return models[id]
 		end
 		local m: any = {
 			id = id,
+			where = where,
 			status = ui.state(`git.{id}.status`, nil :: Status?),
 			problem = ui.state(`git.{id}.problem`, nil :: Problem?),
 			asked = ui.state(`git.{id}.asked`, false),
@@ -111,7 +115,9 @@ return function(zeron: any)
 			history = ui.state(`git.{id}.history`, nil :: { commits: { Commit }, more: boolean }?),
 			history_problem = ui.state(`git.{id}.history_problem`, nil :: Problem?),
 			history_head = "",
-			history_all = ui.state(`git.{id}.history_all`, false),
+			history_all = ui.state(`git.{id}.history_all`, folder),
+			tips = ui.state(`git.{id}.tips`, nil :: { string }?),
+			remotes = ui.state(`git.{id}.remotes`, true),
 			history_query = ui.state(`git.{id}.history_query`, ""),
 			history_chosen = ui.state(`git.{id}.history_chosen`, ""),
 			history_loading_state = ui.state(`git.{id}.history_loading`, false),
@@ -127,15 +133,6 @@ return function(zeron: any)
 			answered_at = 0,
 		}
 		models[id] = m
-
-		local function where(): (string?, string?)
-			local s = zeron.sessions()[id]
-			if not s then
-				return nil, nil
-			end
-			return s.device, s.cwd
-		end
-		m.where = where
 
 		function m.call(method: string, args: { [string]: any }?, timeout: number?): any
 			local device, cwd = where()
@@ -181,7 +178,7 @@ return function(zeron: any)
 			m.loading_changes = true
 			m.again = false
 			local scope = m.scope:peek()
-			m.call("changes", { scope = scope, base = m.base:peek(), chat = id }, 120):after(function(c: any)
+			m.call("changes", { scope = scope, base = m.base:peek(), chat = if folder then nil else id }, 120):after(function(c: any)
 				m.loading_changes = false
 				if scope == m.scope:peek() then
 					m.changes:set(c)
@@ -221,7 +218,7 @@ return function(zeron: any)
 					m.refresh(again_force)
 				end
 			end
-			m.call("status", { watch = true }, 90):after(function(s: Status)
+			m.call("status", { watch = true, refs = folder }, 90):after(function(s: Status)
 				local was = m.status:peek()
 				if not was or ui.json.encode(was) ~= ui.json.encode(s) then
 					m.status:set(s)
@@ -233,7 +230,7 @@ return function(zeron: any)
 					m.seen = key
 					m.load_changes()
 				end
-				if m.history:peek() and (s.oid or "") .. (s.branch or "") ~= m.history_head then
+				if m.history:peek() and M.head_of(s) ~= m.history_head then
 					m.load_history(false)
 				end
 				m.answered_at = ui.now()
@@ -420,7 +417,8 @@ return function(zeron: any)
 		local asked_for = ""
 		function m.load_history(more: boolean)
 			local all, query = m.history_all:peek(), m.history_query:peek()
-			local what = `{all}|{query}`
+			local tips, remotes = m.tips:peek(), m.remotes:peek()
+			local what = `{all}|{query}|{if tips then table.concat(tips, " ") else ""}|{remotes}`
 			if m.history_loading and what == asked_for and more then
 				return
 			end
@@ -429,9 +427,17 @@ return function(zeron: any)
 			asked_for = what
 			local have = m.history:peek()
 			local skip = if more and have then #have.commits else 0
-			local s = m.status:peek()
-			m.history_head = if s then (s.oid or "") .. (s.branch or "") else ""
-			m.call("history", { skip = skip, limit = 200, all = all, query = if query ~= "" then query else nil }, 60):after(function(h: any)
+			local limit = if not more and have and have.what == what then math.clamp(#have.commits, PAGE, PAGE_MOST) else PAGE
+			m.history_head = M.head_of(m.status:peek())
+			m.call("history", {
+				skip = skip,
+				limit = limit,
+				all = all,
+				query = if query ~= "" then query else nil,
+				tips = tips,
+				remotes = remotes,
+				unpushed = folder,
+			}, 60):after(function(h: any)
 				if asked_for ~= what then
 					return
 				end
@@ -441,7 +447,7 @@ return function(zeron: any)
 				for _, c in h.commits or {} do
 					table.insert(commits, c)
 				end
-				m.history:set({ commits = commits, more = h.more == true, query = query, all = all })
+				m.history:set({ commits = commits, more = h.more == true, query = query, all = all, what = what, unpushed = h.unpushed })
 				m.history_problem:set(nil)
 			end, function(err: any)
 				if asked_for ~= what then
@@ -470,14 +476,14 @@ return function(zeron: any)
 		end
 
 		m.commits = {} :: { [string]: any }
-		function m.commit_changes(sha: string, done: (c: any) -> (), failed: (p: Problem) -> (), base: string?)
-			local key = if base then `{base}..{sha}` else sha
+		function m.commit_changes(sha: string, done: (c: any) -> (), failed: (p: Problem) -> (), base: string?, fork: boolean?)
+			local key = if base then `{base}{if fork then "..." else ".."}{sha}` else sha
 			local known = m.commits[key]
 			if known then
 				done(known)
 				return
 			end
-			m.call("changes", { scope = "commit", sha = sha, base = base }, 60):after(function(c: any)
+			m.call("changes", { scope = "commit", sha = sha, base = base, fork = fork }, 60):after(function(c: any)
 				m.commits[key] = c
 				done(c)
 			end, function(err: any)
@@ -494,6 +500,28 @@ return function(zeron: any)
 		end
 
 		return m
+	end
+
+	-- What a history was read at: read again once this differs.
+	function M.head_of(s: any?): string
+		return if s then (s.oid or "") .. (s.branch or "") .. (s.refs or "") else ""
+	end
+
+	function M.get(id: string): any
+		return made(id, function(): (string?, string?)
+			local s = zeron.sessions()[id]
+			if not s then
+				return nil, nil
+			end
+			return s.device, s.cwd
+		end, false)
+	end
+
+	-- A folder's own model, with no chat behind it: the Git page's.
+	function M.at(device: string?, cwd: string): any
+		return made(`at:{device or ""}|{cwd}`, function(): (string?, string?)
+			return device, cwd
+		end, true)
 	end
 
 	M.KINDS = { changes = "git-changes", history = "git-history", commit = "git-commit" }

@@ -3,6 +3,7 @@ mod escrow;
 mod stdio;
 #[cfg(test)]
 mod tests;
+mod tree;
 pub use command::Command;
 pub use stdio::Stdio;
 pub type ChildStdout = tokio::fs::File;
@@ -39,7 +40,7 @@ const STDIN_CLOSE_WAIT: std::time::Duration = std::time::Duration::from_millis(2
 
 use crate::windows_process::Job;
 use std::io;
-use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+use std::os::windows::io::{AsHandle, AsRawHandle, FromRawHandle, OwnedHandle};
 use std::os::windows::process::ExitStatusExt;
 use std::process::{ExitStatus, Output};
 use std::sync::Arc;
@@ -67,7 +68,10 @@ pub struct Child {
 }
 impl Drop for Child {
     fn drop(&mut self) {
-        let _ = self.job.terminate();
+        let _ = match self.status {
+            None => self.start_kill(),
+            Some(_) => self.job.terminate(),
+        };
     }
 }
 impl Child {
@@ -93,6 +97,8 @@ impl Child {
         )
     }
     pub fn start_kill(&mut self) -> io::Result<()> {
+        // Before the job: its processes are links between this one and those outside it.
+        tree::end(self.pid, self.process.as_handle());
         self.job.terminate()
     }
     pub fn try_wait(&mut self) -> io::Result<Option<ExitStatus>> {
@@ -262,10 +268,14 @@ fn launch(
     after_create(&child)?;
     let process = child.process.try_clone()?;
     let cleanup_job = child.job.clone();
+    let (pid, outside) = (child.pid, !child.job.holds(child.process.as_handle()));
     std::thread::Builder::new()
         .name("agent-exit".into())
         .spawn(move || {
             unsafe { WaitForSingleObject(process.as_raw_handle(), INFINITE) };
+            if outside {
+                tree::end(pid, process.as_handle());
+            }
             let _ = cleanup_job.terminate();
             let _ = done.send(());
         })?;

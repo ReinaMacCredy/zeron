@@ -25,7 +25,7 @@ use std::sync::{Arc, Mutex, RwLock, Weak};
 
 use tokio::sync::watch;
 use zeron_doc::{
-    CommandBasedOn, MessagePart, MessageRole, MessageStatus, QueueDeliveryGate, QueuedMessage,
+    CommandBasedOn, MessagePart, MessageRole, MessageStatus, QueueDeliveryGate, QueueSendNow, QueuedMessage,
     SessionCommandEntry, SessionCommandPayload, SessionCommandStatus, SessionDoc,
     SessionMessageEntry,
 };
@@ -52,6 +52,8 @@ use crate::{lock, now_ms, read, write};
 
 const REFRESH_FRAME: std::time::Duration = std::time::Duration::from_millis(16);
 const LOAD_PATIENCE_MS: i64 = 20_000;
+/// Longer than a slice takes on a slow signal, and shorter than anyone watches a number stand still.
+const TRANSFER_STALLED_MS: i64 = 12_000;
 
 impl Drop for SessionCore {
     fn drop(&mut self) {
@@ -168,6 +170,11 @@ struct CoreState {
     pending: Vec<PendingSend>,
     grace_started: HashMap<String, i64>,
     upload_beat: i64,
+    /// When the share of the files that has landed last changed.
+    upload_moved: i64,
+    /// Rows this phone asked to go now, with their last edit then, and the ones the host left for the turn's end.
+    wished: HashMap<String, Option<i64>>,
+    left_for_later: HashSet<String>,
     queue_actions_pending: HashSet<String>,
     queue_error: Option<String>,
     last_submitted: Option<String>,
@@ -208,7 +215,6 @@ pub(crate) struct SessionCore {
     view_attached: AtomicBool,
     rate_watch: Mutex<Option<tokio_util::sync::CancellationToken>>,
     prediction_watch: Mutex<Option<tokio_util::sync::CancellationToken>>,
-    session_watch: Mutex<Option<tokio_util::sync::CancellationToken>>,
     output_watch: Mutex<Option<tokio_util::sync::CancellationToken>>,
     /// Last open/attach/detach (warm-set eviction order).
     touched_ms: std::sync::atomic::AtomicI64,
@@ -270,6 +276,9 @@ impl SessionCore {
                 pending: Vec::new(),
                 grace_started: HashMap::new(),
                 upload_beat: 0,
+                upload_moved: 0,
+                wished: HashMap::new(),
+                left_for_later: HashSet::new(),
                 queue_actions_pending: HashSet::new(),
                 queue_error: None,
                 last_submitted: None,
@@ -294,7 +303,6 @@ impl SessionCore {
             view_attached: AtomicBool::new(false),
             rate_watch: Mutex::new(None),
             prediction_watch: Mutex::new(None),
-            session_watch: Mutex::new(None),
             output_watch: Mutex::new(None),
             touched_ms: std::sync::atomic::AtomicI64::new(now_ms()),
         });
@@ -551,6 +559,7 @@ impl SessionCore {
             let change = st.tracker.refresh(self.doc.doc(), &dirty);
             if dirty.queue {
                 st.queue = self.doc.read_queue().unwrap_or_default();
+                follow_wishes(&mut st);
             }
             if dirty.commands {
                 st.commands = self.doc.read_commands().unwrap_or_default();
@@ -662,25 +671,6 @@ impl SessionCore {
         let device = workspace.device(&host_id);
         let capabilities =
             client.host_capabilities(&host_id, row.as_ref().and_then(|r| r.harness.as_deref()));
-        let queue = st
-            .queue
-            .iter()
-            .map(|item| {
-                let mut queued = queue_item(
-                    item,
-                    &client.config.device_id,
-                    &st.queue_actions_pending,
-                    &capabilities,
-                );
-                queued.from_label = zeron_proto::transcript::queue_from_label(
-                    &self.chat_id,
-                    item.from_chat_id.as_deref(),
-                    &item.text,
-                    |id| client.workspace.chat(id).and_then(|chat| chat.title),
-                );
-                queued
-            })
-            .collect();
         let indicator = row.as_ref().map_or(ChatIndicator::Idle, |r| r.indicator);
         let host_indicator = row
             .as_ref()
@@ -692,6 +682,30 @@ impl SessionCore {
         ) && !parked;
         let turn_running =
             (host_indicator == ChatIndicator::Working && !parked) || snapshot.streaming;
+        let mut held = held_reasons(&st.commands);
+        if turn_running {
+            held.extend(st.left_for_later.iter().map(|id| (id.as_str(), "waits for the turn to end")));
+        }
+        let queue = st
+            .queue
+            .iter()
+            .map(|item| {
+                let mut queued = queue_item(
+                    item,
+                    &client.config.device_id,
+                    &st.queue_actions_pending,
+                    &capabilities,
+                    held.get(item.id.as_str()).copied(),
+                );
+                queued.from_label = zeron_proto::transcript::queue_from_label(
+                    &self.chat_id,
+                    item.from_chat_id.as_deref(),
+                    &item.text,
+                    |id| client.workspace.chat(id).and_then(|chat| chat.title),
+                );
+                queued
+            })
+            .collect();
         let compacting = st.compacting || row.as_ref().is_some_and(|r| r.compacting);
         let compact_blocked = compaction::compact_blocked(compacting, busy || snapshot.streaming);
         let resume_compaction = compact_blocked
@@ -742,6 +756,8 @@ impl SessionCore {
             room,
             transfer_progress: st.transfer_progress,
             open_input: open_input(st.tracker.entries(), &st.commands, now_ms()),
+            transfer_stalled: st.transfer_progress.is_some()
+                && now_ms() - st.upload_moved >= TRANSFER_STALLED_MS,
             queue_error: st.queue_error.clone(),
             last_submitted_message_id: st.last_submitted.clone(),
             context_usage: st.context_usage,
@@ -811,7 +827,20 @@ impl SessionCore {
             if progress.is_some() {
                 st.upload_beat = now_ms();
             }
+            if progress != st.transfer_progress {
+                st.upload_moved = now_ms();
+            }
             st.transfer_progress = progress;
+        });
+    }
+
+    fn wish(&self, id: &str) {
+        self.update_state(|st| {
+            st.queue_error = None;
+            let row = st.queue.iter().find(|row| row.id == id);
+            if let Some(edited_at) = row.filter(|row| row.send_now.is_some()).map(|row| row.edited_at) {
+                st.wished.insert(id.to_owned(), edited_at);
+            }
         });
     }
 
@@ -972,13 +1001,10 @@ fn host_reason(err: ClientError) -> ClientError {
 /// where it gave any.
 fn queue_refusal(err: ClientError) -> String {
     match host_reason(err) {
-        ClientError::HostError(reason) => {
-            let mut letters = reason.chars();
-            match letters.next() {
-                Some(first) => first.to_uppercase().chain(letters).collect(),
-                None => "The chat's computer refused it.".to_owned(),
-            }
+        ClientError::HostError(reason) if reason.is_empty() => {
+            "The chat's computer refused it.".to_owned()
         }
+        ClientError::HostError(reason) => capitalized(&reason),
         ClientError::HostUnavailable(_) | ClientError::Network(_) => {
             "Can't reach the chat's computer. Check the connection and try again.".to_owned()
         }
@@ -1014,6 +1040,7 @@ fn empty_composer(chat_id: &str) -> ComposerState {
         delivery_degraded: false,
         room: RoomState::default(),
         transfer_progress: None,
+        transfer_stalled: false,
         open_input: None,
         queue_error: None,
         last_submitted_message_id: None,
@@ -1053,6 +1080,7 @@ fn queue_item(
     device_id: &str,
     pending: &HashSet<String>,
     caps: &HostCapabilities,
+    held: Option<&str>,
 ) -> QueueItem {
     let action_pending = pending.contains(&item.id);
     QueueItem {
@@ -1101,7 +1129,56 @@ fn queue_item(
             .iter()
             .find(|path| zeron_proto::attachment_mentions::is_image_path(path))
             .cloned(),
-        upload_label: item.awaiting_files.then(|| upload_label(item)),
+        waits_label: if item.awaiting_files {
+            Some(upload_label(item))
+        } else if item.send_now.is_some() {
+            Some("Sending".to_owned())
+        } else {
+            held.map(capitalized)
+        },
+    }
+}
+
+fn capitalized(words: &str) -> String {
+    let mut letters = words.chars();
+    match letters.next() {
+        Some(first) => first.to_uppercase().chain(letters).collect(),
+        None => String::new(),
+    }
+}
+
+/// Why the host put a message it had taken into the queue, by message: the words it settled the command with.
+fn held_reasons(commands: &[SessionCommandEntry]) -> HashMap<&str, &str> {
+    commands
+        .iter()
+        .filter(|c| c.status == SessionCommandStatus::Applied)
+        .filter_map(|c| Some((command_message(&c.payload)?, c.resolution.as_deref()?)))
+        .collect()
+}
+
+/// A mark that comes off a row still queued, and not for an edit, is the host's word that the agent
+/// can't take it now.
+fn follow_wishes(st: &mut CoreState) {
+    let queue = &st.queue;
+    let left = &mut st.left_for_later;
+    left.retain(|id| queue.iter().any(|row| row.id == *id && row.send_now.is_none()));
+    st.wished.retain(|id, edited_at| match queue.iter().find(|row| row.id == *id) {
+        Some(row) if row.send_now.is_some() => true,
+        Some(row) => {
+            if row.edited_at == *edited_at && row.delivery_gate.is_none() {
+                left.insert(id.clone());
+            }
+            false
+        }
+        None => false,
+    });
+}
+
+fn command_message(payload: &SessionCommandPayload) -> Option<&str> {
+    match payload {
+        SessionCommandPayload::Run { message_id, .. } => Some(message_id),
+        SessionCommandPayload::Steer { message_id, .. } => message_id.as_deref(),
+        _ => None,
     }
 }
 
@@ -1215,7 +1292,8 @@ fn derive_pending(
             } => (message_id, prompt, PendingKind::Steer),
             _ => continue,
         };
-        if st.tracker.contains_id(message_id) {
+        // The host may have taken it and put it in the queue, which then shows it and says why.
+        if st.tracker.contains_id(message_id) || st.queue.iter().any(|row| row.id == *message_id) {
             continue;
         }
         let expired = now >= command.effective_expiry();
@@ -1662,12 +1740,13 @@ impl SessionHandle {
                 self.core.sync_review(&client);
             }
             *lock(&self.core.prediction_watch) = prediction::start(&self.core);
-            *lock(&self.core.session_watch) = background::start(&self.core);
+            if let Ok(client) = self.core.client() {
+                self.core.hear_host_session(&client);
+            }
         }
         if !attached && was {
             for watch in [
                 &self.core.prediction_watch,
-                &self.core.session_watch,
                 &self.core.output_watch,
             ] {
                 if let Some(watch) = lock(watch).take() {
@@ -1745,10 +1824,11 @@ impl SessionHandle {
         let prompt_text = zeron_proto::comments::with_comments(request.text.trim_end(), &staged);
         let device_id = client.config.device_id.clone();
 
-        let steer = busy
+        // What the agent can do may not have been heard yet: the host then says so if it has to hold the steer.
+        let steers = busy
             && request.busy == BusyPolicy::Steer
-            && caps.mid_turn_steering == Some(true)
-            && refs.is_empty();
+            && caps.mid_turn_steering != Some(false);
+        let steer = steers && refs.is_empty();
         let outcome = if !steer
             && busy
             && caps.message_queue
@@ -1768,7 +1848,15 @@ impl SessionHandle {
                 &text,
                 refs.clone(),
                 request.busy == BusyPolicy::Queue,
+                (steers && caps.queue_send_now).then_some(QueueSendNow::Steer),
             )?;
+            if steers && !caps.queue_send_now {
+                self.core.update_state(|st| {
+                    st.queue_error = Some(
+                        "This computer's Zeron can't steer with a picture yet: your message waits in the queue.".to_owned(),
+                    );
+                });
+            }
             SendOutcome::Queued { queue_id: id }
         } else {
             let content = attachments::with_attachments(&prompt_text, &refs);
@@ -2132,10 +2220,12 @@ impl SessionHandle {
         text: &str,
         attachments: Vec<String>,
         hold_for_turn_end: bool,
+        send_now: Option<QueueSendNow>,
     ) -> Result<String> {
         let mut item = QueuedMessage::new(crate::new_id(), text, device_id);
         item.attachments = attachments;
         item.hold_for_turn_end = hold_for_turn_end;
+        item.send_now = send_now;
         item.issued_at = now_ms();
         item.computer_generation = Some(self.core.doc.computer_generation());
         let id = item.id.clone();
@@ -2155,6 +2245,9 @@ impl SessionHandle {
             self.hold(&client, &id, HeldBody::Row { item }, &refs)?;
         } else {
             self.core.write(|doc| doc.push_queued(&item))?;
+            if send_now.is_some() {
+                self.core.wish(&id);
+            }
         }
         Ok(id)
     }
@@ -2174,6 +2267,7 @@ impl SessionHandle {
             text,
             attachments,
             hold_for_turn_end,
+            None,
         )?;
         client.after_command(&self.core, false);
         Ok(id)
@@ -2319,22 +2413,44 @@ impl SessionHandle {
         }
     }
 
+    /// Send now, written into the chat for a host that reads it there: it arrives as the message itself
+    /// did, and waits with it while the host is away. A call to the host is lost with its link.
+    fn wish_sent(&self, id: &str, action: QueueAction) -> Result<bool> {
+        let how = match action {
+            QueueAction::SendNow => QueueSendNow::Interrupt,
+            QueueAction::Steer => QueueSendNow::Steer,
+            QueueAction::Remove => return Ok(false),
+        };
+        let client = self.core.client()?;
+        if client.is_demo() || !self.composer().host.capabilities.queue_send_now {
+            return Ok(false);
+        }
+        let marked = self.core.write(|doc| doc.set_queued_send_now(id, Some(how)))?;
+        if marked {
+            self.core.wish(id);
+            client.after_command(&self.core, false);
+        }
+        Ok(marked)
+    }
+
     async fn queue_action(&self, id: &str, action: QueueAction) -> Result<bool> {
         let send_now = action != QueueAction::Remove;
         {
-            let mut st = lock(&self.core.state);
+            let st = lock(&self.core.state);
             let Some(row) = st.queue.iter().find(|q| q.id == id) else {
                 return Ok(false);
             };
             if st.queue_actions_pending.contains(id) || (send_now && row.delivery_gate.is_some()) {
                 return Ok(false);
             }
+        }
+        if self.wish_sent(id, action)? {
+            return Ok(true);
+        }
+        self.core.update_state(|st| {
             st.queue_actions_pending.insert(id.to_owned());
             st.queue_error = None;
-        }
-        if let Ok(client) = self.core.client() {
-            self.core.recompute_composer(&client);
-        }
+        });
         let method = match action {
             QueueAction::SendNow => zeron_rpc::methods::SEND_QUEUED_MESSAGE_NOW,
             QueueAction::Steer => zeron_rpc::methods::STEER_QUEUED_MESSAGE_NOW,
@@ -2355,6 +2471,12 @@ impl SessionHandle {
                 Ok(true)
             }
             Ok(_) => Err("The message may have already left the queue.".to_owned()),
+            // The queue travels with the chat: the host takes the row off when that reaches it.
+            Err(ClientError::HostUnavailable(_) | ClientError::Network(_))
+                if !send_now && self.core.write(|doc| doc.remove_queued(id)).unwrap_or(false) =>
+            {
+                Ok(true)
+            }
             Err(err) => Err(queue_refusal(err)),
         };
         let id = id.to_owned();
@@ -2618,6 +2740,11 @@ impl SessionHandle {
             } else {
                 self.core
                     .queue_command(&device_id, attempt.payload.clone())?;
+                if let Some(live) = client.live() {
+                    for upload_id in &uploads {
+                        live.escorts.send_again(&client, upload_id);
+                    }
+                }
             }
         }
         self.core.refresh();
@@ -2644,6 +2771,9 @@ mod setup_placeholder_tests {
             pending: Vec::new(),
             grace_started: HashMap::new(),
             upload_beat: 0,
+            upload_moved: 0,
+            wished: HashMap::new(),
+            left_for_later: HashSet::new(),
             queue_actions_pending: HashSet::new(),
             queue_error: None,
             last_submitted: None,
@@ -2787,6 +2917,30 @@ mod setup_placeholder_tests {
         st.commands[0].status = SessionCommandStatus::Rejected;
         derive_pending(&mut st, "phone", false, true, late);
         assert_eq!(st.pending[0].state, SendState::Failed);
+
+        // Taken by the host and held there: the queue shows it and says why, not "Not delivered".
+        st.commands[0].status = SessionCommandStatus::Applied;
+        st.commands[0].resolution = Some("held until the turn ends".into());
+        let message = command_message(&st.commands[0].payload).unwrap().to_owned();
+        st.queue = vec![QueuedMessage::new(message.clone(), "Hello", "mac")];
+        derive_pending(&mut st, "phone", false, false, late);
+        assert!(st.pending.is_empty());
+        let held = held_reasons(&st.commands).get(message.as_str()).copied();
+        let row = queue_item(&st.queue[0], "phone", &HashSet::new(), &HostCapabilities::default(), held);
+        assert_eq!(row.waits_label.as_deref(), Some("Held until the turn ends"));
+
+        let wished = |st: &mut CoreState, mark, edited_at| {
+            st.queue[0].send_now = mark;
+            st.queue[0].edited_at = edited_at;
+            follow_wishes(st);
+            st.left_for_later.contains(&message)
+        };
+        st.wished.insert(message.clone(), None);
+        assert!(!wished(&mut st, Some(QueueSendNow::Steer), None), "on its way");
+        assert!(wished(&mut st, None, None), "the host took the mark off: it says it waits");
+        st.wished.insert(message.clone(), None);
+        st.left_for_later.clear();
+        assert!(!wished(&mut st, None, Some(5)), "an edit took it off");
     }
 }
 

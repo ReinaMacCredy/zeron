@@ -277,12 +277,8 @@ pub const IMAGES: &[(&str, &[u8])] = &[
         include_bytes!("../../../assets/whats_new/terminal-drawer.jpg"),
     ),
     (
-        "git-commit-panel.jpg",
-        include_bytes!("../../../assets/whats_new/git-commit-panel.jpg"),
-    ),
-    (
-        "git-commit.jpg",
-        include_bytes!("../../../assets/whats_new/git-commit.jpg"),
+        "git-page.jpg",
+        include_bytes!("../../../assets/whats_new/git-page.jpg"),
     ),
     (
         "tasks-card.jpg",

@@ -95,7 +95,7 @@ async fn handle_request(
     method: String,
     params: serde_json::Value,
 ) {
-    let result = service.handle(&method, params).await;
+    let result = crate::caller::with_request(id, service.handle(&method, params)).await;
     respond(out, id, method, result).await;
 }
 

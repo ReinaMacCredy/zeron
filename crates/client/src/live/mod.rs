@@ -1,5 +1,6 @@
 pub(crate) mod delivery;
 pub(crate) mod direct;
+pub(crate) mod direct_upload;
 pub(crate) mod escort;
 pub(crate) mod held;
 pub(crate) mod path_gate;

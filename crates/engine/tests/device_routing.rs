@@ -600,7 +600,8 @@ async fn unsupported_remote_change_request_watch_keeps_the_shared_device_link() 
     let mut link_config =
         LinkCacheConfig::new(relay_url, Arc::new(StaticToken("test-user".into())));
     link_config.probe_timeout = Duration::from_secs(5);
-    core.set_links(LinkCache::new(link_config));
+    let links = LinkCache::new(link_config);
+    core.set_links(links.clone());
     let client = zeron_rpc::memory_client(core.rpc_service());
 
     let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
@@ -645,9 +646,10 @@ async fn unsupported_remote_change_request_watch_keeps_the_shared_device_link() 
     assert_eq!(harnesses, serde_json::json!([]));
     assert_eq!(
         legacy.list_harnesses_calls.load(Ordering::Acquire),
-        2,
-        "one readiness probe and one forwarded call prove the existing link was reused"
+        1,
+        "the forwarded call; the relay answers the readiness probe itself"
     );
+    assert_eq!(*links.link_ups().borrow(), 1, "the existing link was reused");
 
     core.shutdown().await;
 }

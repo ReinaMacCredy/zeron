@@ -8,6 +8,7 @@ use tokio_util::sync::CancellationToken;
 use zeron_proto::{CheckoutChangeRequestStatus, LimitResumes, Session, SidebarSettings};
 use zeron_rpc::{LinkCache, LinkCacheConfig, PeerLiveness, RpcError, methods};
 
+use super::direct_upload::DirectUpload;
 use super::{Bearer, b64};
 use crate::client::ClientInner;
 use crate::error::{ClientError, Result};
@@ -16,9 +17,11 @@ use crate::{lock, now_ms};
 
 const CALL_TIMEOUT: Duration = Duration::from_secs(30);
 /// Only ever shrink it: a retry under a larger slice leaves an earlier try's higher seqs staged on the host.
-const UPLOAD_SLICE_BYTES: usize = 60_000;
-const UPLOAD_PARALLEL: usize = 4;
-const UPLOAD_WIDEN_AFTER: usize = 8;
+const UPLOAD_SLICE_BYTES: usize = 30_000;
+/// Slices on their way at once: two keep a slow uplink busy, and more join while they are answered quickly.
+const UPLOAD_START: usize = 2;
+const UPLOAD_PARALLEL: usize = 8;
+const UPLOAD_QUICK: Duration = Duration::from_secs(2);
 const UPLOAD_SLICE_TRIES: u32 = 3;
 const UPLOAD_COMMIT_TRIES: u32 = 3;
 /// A device with presence older than this reads Dark (no dial) once the
@@ -33,6 +36,8 @@ pub(crate) fn deadline(method: &str) -> Duration {
         methods::LIST_MODELS | methods::LIST_HARNESS_TOOLS | methods::RUN_CLAUDE_LOCAL_COMMAND => {
             Duration::from_secs(100)
         }
+        // A link that is dead says so by its silence; a slice that is only slow is on its way.
+        methods::UPLOAD_CHUNK => Duration::from_secs(120),
         methods::UPLOAD_COMMIT => Duration::from_secs(150),
         methods::CHECK_HARNESS_UPDATES => Duration::from_secs(4 * 60),
         methods::PREPARE_ACP_AGENT | methods::MOVE_CHAT => Duration::from_secs(15 * 60),
@@ -84,7 +89,7 @@ impl Landed {
     }
 }
 
-/// After a failure one slice at a time, widening again over clean slices: one missed deadline drops the link under every slice in flight.
+/// After a failure one slice at a time, widening again while they are answered quickly.
 async fn send_slices<F, Fut>(
     total: usize,
     have: &Landed,
@@ -99,39 +104,35 @@ where
     use futures::stream::{FuturesUnordered, StreamExt};
 
     let mut waiting = have.waiting(total, now());
-    let done = total - waiting.len();
-    if done > 0 {
-        landed(done);
-    }
+    landed(total - waiting.len());
     let mut flying = FuturesUnordered::new();
-    let mut window = if done > 0 { 1 } else { UPLOAD_PARALLEL };
-    let (mut failures, mut clean) = (0, 0);
+    let mut window = UPLOAD_START;
+    let mut failures = 0;
     loop {
         while flying.len() < window {
             let Some(seq) = waiting.pop_front() else {
                 break;
             };
-            let sent = now();
+            let (sent, began) = (now(), tokio::time::Instant::now());
             let call = send(seq);
-            flying.push(async move { (seq, sent, call.await) });
+            flying.push(async move { (seq, sent, call.await, began.elapsed()) });
         }
-        let Some((seq, sent, result)) = flying.next().await else {
+        let Some((seq, sent, result, took)) = flying.next().await else {
             waiting = have.waiting(total, now());
             if waiting.is_empty() {
                 return Ok(());
             }
             window = 1;
-            clean = 0;
             continue;
         };
         match result {
             Ok(_) => {
                 landed(have.add(seq, sent, now()));
                 failures = 0;
-                clean += 1;
-                if window < UPLOAD_PARALLEL && clean >= UPLOAD_WIDEN_AFTER {
-                    window += 1;
-                    clean = 0;
+                if took <= UPLOAD_QUICK {
+                    window = (window + 1).min(UPLOAD_PARALLEL);
+                } else if took > 3 * UPLOAD_QUICK {
+                    window = (window - 1).max(1);
                 }
             }
             Err(err @ (ClientError::Unsupported(_) | ClientError::HostError(_))) => {
@@ -140,7 +141,7 @@ where
             Err(err) => {
                 let mut again = vec![seq];
                 if window > 1 {
-                    while let Some((seq, sent, result)) = flying.next().await {
+                    while let Some((seq, sent, result, _)) = flying.next().await {
                         match result {
                             Ok(_) => landed(have.add(seq, sent, now())),
                             Err(
@@ -161,7 +162,6 @@ where
                     waiting.push_front(seq);
                 }
                 window = 1;
-                clean = 0;
             }
         }
     }
@@ -346,6 +346,9 @@ impl Relay {
         let weak = Arc::downgrade(inner);
         let started = now_ms();
         let mut config = LinkCacheConfig::new(edge, Arc::new(bearer));
+        // Someone is looking at the phone while it dials; a host known to be away is not dialed at all.
+        config.cooldown_base = Duration::from_secs(2);
+        config.cooldown_max = Duration::from_secs(10);
         config.liveness = Some(Arc::new(move |device_id: &str| {
             let Some(inner) = weak.upgrade() else {
                 return PeerLiveness::Unknown;
@@ -384,6 +387,19 @@ impl Relay {
     pub(crate) fn release(&self) {
         self.stop_watches();
         self.links.close_all();
+    }
+
+    pub(crate) fn link_ups(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.links.link_ups()
+    }
+
+    /// Back from the background: the sockets of before may be dead without a word, and a picture sent now would wait on them.
+    pub(crate) fn redial(&self) {
+        self.links.close_all();
+    }
+
+    pub(crate) fn path_changed(&self) {
+        self.links.check_all();
     }
 
     pub(crate) fn shutdown(&self) {
@@ -481,8 +497,19 @@ impl Relay {
         file_name: &str,
         data: &[u8],
         landed: &Landed,
+        direct: Option<Arc<dyn zeron_term_link::remote::Direct>>,
         progress: Option<ProgressFn>,
     ) -> Result<String> {
+        let direct = DirectUpload::new(direct, device_id);
+        let call = |method: &'static str, params: Value| {
+            let direct = &direct;
+            async move {
+                match direct.call(method, &params).await {
+                    Some(reply) => reply,
+                    None => self.call(device_id, method, params).await,
+                }
+            }
+        };
         let slices: Vec<&[u8]> = if data.is_empty() {
             vec![&[][..]]
         } else {
@@ -494,17 +521,15 @@ impl Relay {
                 progress((done as f64 / total as f64).min(0.99));
             }
         };
-        report(0);
         let path = send_whole(
             total,
             landed,
             |seq| {
                 let params = json!({ "uploadId": upload_id, "seq": seq, "data": b64::encode(slices[seq]) });
-                async move { self.call(device_id, methods::UPLOAD_CHUNK, params).await }
+                call(methods::UPLOAD_CHUNK, params)
             },
             || {
-                self.call(
-                    device_id,
+                call(
                     methods::UPLOAD_COMMIT,
                     json!({
                         "uploadId": upload_id,
@@ -640,6 +665,35 @@ impl Relay {
     }
 }
 
+/// A host's session list, kept up from what changed in it. An older host sends all of it each time.
+#[derive(Default)]
+struct HostSessions(std::collections::BTreeMap<String, Session>);
+
+impl HostSessions {
+    fn hear(&mut self, item: Value) -> Vec<Session> {
+        let rows = match item {
+            Value::Array(rows) => {
+                self.0.clear();
+                rows
+            }
+            Value::Object(mut frame) => {
+                for gone in frame.get("removed").and_then(Value::as_array).into_iter().flatten() {
+                    self.0.remove(gone.as_str().unwrap_or_default());
+                }
+                match frame.remove("changed") {
+                    Some(Value::Array(rows)) => rows,
+                    _ => Vec::new(),
+                }
+            }
+            _ => Vec::new(),
+        };
+        for session in rows.into_iter().filter_map(|row| serde_json::from_value::<Session>(row).ok()) {
+            self.0.insert(session.chat_id.clone(), session);
+        }
+        self.0.values().cloned().collect()
+    }
+}
+
 fn forget_host_sessions(weak: &Weak<ClientInner>, device_id: &str) {
     if let Some(inner) = weak.upgrade()
         && inner.workspace.drop_host_sessions(device_id)
@@ -692,13 +746,14 @@ async fn watch_host(weak: Weak<ClientInner>, device_id: &str, cancel: Cancellati
                 crate::crash::learn_host(&inner.config.data_dir, device_id, on);
             }
             client
-                .subscribe_checked(methods::WATCH_SESSIONS, json!({}))
+                .subscribe_checked(methods::WATCH_SESSIONS, json!({ "changes": true }))
                 .await
         };
         let subscription = tokio::select! {
             _ = cancel.cancelled() => return,
             result = result => result,
         };
+        let mut heard = HostSessions::default();
         match subscription {
             Ok(mut items) => loop {
                 let item = tokio::select! {
@@ -707,12 +762,14 @@ async fn watch_host(weak: Weak<ClientInner>, device_id: &str, cancel: Cancellati
                 };
                 let Some(item) = item else { break };
                 let Some(inner) = weak.upgrade() else { return };
-                let Ok(sessions) = serde_json::from_value::<Vec<Session>>(item) else {
-                    continue;
-                };
                 backoff = Duration::from_millis(500);
-                if inner.workspace.put_host_sessions(device_id, sessions) {
+                if inner.workspace.put_host_sessions(device_id, heard.hear(item)) {
                     inner.recompute_workspace();
+                    for core in inner.cores() {
+                        if core.view_attached() {
+                            core.hear_host_session(&inner);
+                        }
+                    }
                 }
             },
             Err(RpcError::UnknownMethod(_) | RpcError::Failed(_)) => return,
@@ -882,18 +939,18 @@ mod tests {
     use std::cell::{Cell, RefCell};
 
     #[tokio::test]
-    async fn slices_that_cant_cross_together_go_one_at_a_time_and_only_the_missing_ones() {
-        let (in_flight, sent) = (Cell::new(0), RefCell::new(Vec::new()));
+    async fn on_a_link_that_carries_one_slice_at_a_time_each_still_lands_once() {
+        let (in_flight, landed_at) = (Cell::new(0), RefCell::new(Vec::new()));
         let landed = RefCell::new(Vec::new());
         let send = |seq: usize| {
-            let (in_flight, sent) = (&in_flight, &sent);
+            let (in_flight, landed_at) = (&in_flight, &landed_at);
             async move {
                 in_flight.set(in_flight.get() + 1);
                 let first = in_flight.get() == 1;
                 tokio::task::yield_now().await;
                 in_flight.set(in_flight.get() - 1);
-                sent.borrow_mut().push(seq);
                 if first {
+                    landed_at.borrow_mut().push(seq);
                     Ok(Value::Null)
                 } else {
                     Err(ClientError::HostUnavailable("timed out".into()))
@@ -909,11 +966,30 @@ mod tests {
         )
         .await
         .unwrap();
-        let (mut together, alone) = (sent.borrow()[..4].to_vec(), sent.borrow()[4..].to_vec());
-        together.sort_unstable();
-        assert_eq!(together, [0, 1, 2, 3]);
-        assert_eq!(alone, [1, 2, 3, 4, 5, 6]);
-        assert_eq!(*landed.borrow(), [1, 2, 3, 4, 5, 6, 7]);
+        landed_at.borrow_mut().sort_unstable();
+        assert_eq!(*landed_at.borrow(), [0, 1, 2, 3, 4, 5, 6]);
+        assert_eq!(*landed.borrow(), [0, 1, 2, 3, 4, 5, 6, 7]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn more_slices_go_at_once_only_while_they_are_answered_quickly() {
+        for (answer, most) in [(50, UPLOAD_PARALLEL), (3_000, UPLOAD_START), (10_000, UPLOAD_START)] {
+            let (in_flight, peak, last) = (Cell::new(0), Cell::new(0), Cell::new(0));
+            let send = |_| {
+                let (in_flight, peak, last) = (&in_flight, &peak, &last);
+                async move {
+                    in_flight.set(in_flight.get() + 1);
+                    peak.set(peak.get().max(in_flight.get()));
+                    last.set(in_flight.get());
+                    tokio::time::sleep(Duration::from_millis(answer)).await;
+                    in_flight.set(in_flight.get() - 1);
+                    Ok(Value::Null)
+                }
+            };
+            send_slices(40, &Landed::default(), send, |_| {}, || 1).await.unwrap();
+            assert_eq!(peak.get(), most, "answered in {answer} ms");
+            assert_eq!(last.get() == 1, answer == 10_000, "a crawling link carries one");
+        }
     }
 
     #[tokio::test(start_paused = true)]
@@ -932,7 +1008,7 @@ mod tests {
             async { Err(ClientError::HostError("too large".into())) }
         };
         assert!(send_slices(4, &have, refused, |_| {}, now_ms).await.is_err());
-        assert_eq!(tries.get(), UPLOAD_PARALLEL);
+        assert_eq!(tries.get(), UPLOAD_START);
     }
 
     #[tokio::test(start_paused = true)]

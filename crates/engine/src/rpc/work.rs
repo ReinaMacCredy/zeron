@@ -152,6 +152,7 @@ const LAND_LIMIT: std::time::Duration = std::time::Duration::from_secs(20 * 60);
 // The receiver pulls the bundle read by read: a slow link is fine while reads keep coming.
 async fn while_read(
     receive: impl Future<Output = Result<RpcReply, RpcError>>,
+    device: &str,
     work_id: &str,
     bytes: u64,
 ) -> Result<RpcReply, RpcError> {
@@ -167,10 +168,14 @@ async fn while_read(
                     continue;
                 };
                 if read_to < bytes && read_at.elapsed() > READ_STALL {
-                    return Err(failed("That device stopped taking the code."));
+                    return Err(failed(format!(
+                        "{device} stopped fetching the code from this device, {} of {} KB in. Try again in a minute.",
+                        read_to / 1024,
+                        bytes.div_ceil(1024)
+                    )));
                 }
                 if read_to >= bytes && read_at.elapsed() > LAND_LIMIT {
-                    return Err(failed("That device took the code but didn't finish setting it up."));
+                    return Err(failed(format!("{device} took the code but didn't finish setting it up.")));
                 }
             }
         }
@@ -230,6 +235,56 @@ impl EngineRpc {
             .and_then(|devices| devices.into_iter().find(|d| d.id == device_id))
             .map(|device| device.name)
             .unwrap_or_else(|| "That device".to_string())
+    }
+
+    fn link_broke(&self, from: &str, to: &str, doing: &str, cause: &str, next: &str) -> RpcError {
+        let (from, named) = (self.device_named(from), self.device_named(to));
+        let cause = cause
+            .strip_prefix("transport: ")
+            .unwrap_or(cause)
+            .replace(&format!("peer {to}: "), "")
+            .replace(to, &named);
+        failed(format!(
+            "{from} could not reach {named} to {doing} ({cause}). {next}"
+        ))
+    }
+
+    /// This device's own call to that one never got an answer.
+    pub(super) fn unreached(
+        &self,
+        err: RpcError,
+        device_id: &str,
+        doing: &str,
+        next: &str,
+    ) -> RpcError {
+        match err {
+            RpcError::Transport(_) | RpcError::Closed => self.link_broke(
+                self.doc_host.device_id(),
+                device_id,
+                doing,
+                &err.to_string(),
+                next,
+            ),
+            err => err,
+        }
+    }
+
+    /// A link error that device answered with is about its own call back here.
+    pub(super) fn called_back(&self, err: RpcError, device_id: &str, next: &str) -> RpcError {
+        match err {
+            RpcError::Failed(cause)
+                if cause.starts_with("transport: ") || cause == "connection closed" =>
+            {
+                self.link_broke(
+                    device_id,
+                    self.doc_host.device_id(),
+                    "fetch the code",
+                    &cause,
+                    next,
+                )
+            }
+            err => err,
+        }
     }
 
     pub(super) fn work_refused(&self) -> Option<String> {
@@ -402,7 +457,12 @@ impl EngineRpc {
                 _ => None,
             }
             .filter(|data| !data.is_empty())
-            .ok_or_else(|| failed("The other device stopped sending the work."))?;
+            .ok_or_else(|| {
+                failed(format!(
+                    "{} stopped sending the code.",
+                    self.device_named(from_device_id)
+                ))
+            })?;
             file.write_all(&data).await.map_err(failed)?;
             offset += data.len() as u64;
         }
@@ -774,12 +834,19 @@ impl EngineRpc {
         .map_err(failed)?;
         let reply = while_read(
             Box::pin(self.forward(to_device_id, methods::RECEIVE_WORK, receive)),
+            &self.device_named(to_device_id),
             &work_id,
             package.bundle_bytes,
         )
         .await;
         bundles().remove(&work_id);
-        match reply? {
+        let next = match land {
+            Land::Keep => {
+                "The command did not run. That device still answers, so `sync: false` runs it on the code synced there last."
+            }
+            _ => "Try again in a minute.",
+        };
+        match reply.map_err(|err| self.called_back(err, to_device_id, next))? {
             RpcReply::Value(value) => Ok((value, package, work_id, checkout)),
             _ => Err(failed("That device answered the work with a stream.")),
         }
@@ -843,7 +910,16 @@ impl EngineRpc {
             .ok_or_else(|| failed("That device isn't one of yours."))?;
         let own = if device.supports(DEVICE_WORK_V1) {
             let (_, space_id, path, _) =
-                Box::pin(self.offer_work(device_id, source, false, harness)).await?;
+                Box::pin(self.offer_work(device_id, source, false, harness))
+                    .await
+                    .map_err(|err| {
+                        self.unreached(
+                            err,
+                            device_id,
+                            "ask about this project",
+                            "Try again in a minute.",
+                        )
+                    })?;
             space_id.zip(path)
         } else {
             source
@@ -914,9 +990,17 @@ impl EngineRpc {
                 "path": sent.remote_cwd, "key": key, "device": device.name,
             }));
         }
+        let next = match p.land {
+            Land::Keep => {
+                "The command did not run. Run it on this device, or try again in a minute if that one is online."
+            }
+            _ => "Try again in a minute, or once Zeron is open there.",
+        };
+        let unreached = |err| self.unreached(err, &p.to_device_id, "send it the code", next);
         let (space_id, path, haves) =
             Box::pin(self.place_on(&p.to_device_id, &cwd, p.harness, p.for_chat_id.as_deref()))
-                .await?;
+                .await
+                .map_err(unreached)?;
         if p.land == Land::None {
             return RpcReply::value(&serde_json::json!({
                 "spaceId": space_id, "path": path, "device": device.name,
@@ -930,7 +1014,8 @@ impl EngineRpc {
             &haves,
             p.for_chat_id.as_deref(),
         ))
-        .await?;
+        .await
+        .map_err(unreached)?;
         let landed: Landed = serde_json::from_value(value.clone()).map_err(failed)?;
         let key = match (p.land, &p.for_chat_id) {
             (Land::Keep, _) => Some(keep_key(&p.to_device_id, checkout.as_deref().unwrap_or(""))),
@@ -1010,7 +1095,17 @@ impl EngineRpc {
             job_id: Some(sent.work_id.clone()),
         })
         .map_err(failed)?;
-        let reply = Box::pin(self.forward(&sent.device_id, methods::PACK_WORK, pack)).await?;
+        let unreached = |err| {
+            self.unreached(
+                err,
+                &sent.device_id,
+                "bring back its changes",
+                "They are still there: fetch them again in a minute.",
+            )
+        };
+        let reply = Box::pin(self.forward(&sent.device_id, methods::PACK_WORK, pack))
+            .await
+            .map_err(unreached)?;
         let RpcReply::Value(value) = reply else {
             return Err(failed("That device answered with a stream."));
         };
@@ -1036,7 +1131,8 @@ impl EngineRpc {
                 .map_err(failed)?;
             let bundle = staging.path().join("back.bundle");
             self.pull_bundle(&sent.device_id, &id, packed.package.bundle_bytes, &bundle)
-                .await?;
+                .await
+                .map_err(unreached)?;
             let main = work::main_checkout(&repo).await.map_err(failed)?;
             let wanted = match &sent.back {
                 Some(back) => back.branch.clone(),

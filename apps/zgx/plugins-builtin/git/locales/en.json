@@ -2,7 +2,8 @@
   "loading": "Loading",
   "try_again": "Try again",
   "device": {
-    "unknown": "this chat's device"
+    "unknown": "this chat's device",
+    "its": "its device"
   },
   "tab": {
     "changes": "Changes",
@@ -221,7 +222,7 @@
   "code": {
     "not_a_repo": {
       "title": "Not a git repository",
-      "body": "This chat's folder isn't in a git repository, so there's nothing to compare."
+      "body": "This folder isn't in a git repository, so there's nothing to compare."
     },
     "no_checkout": {
       "title": "No folder",
@@ -249,7 +250,7 @@
     },
     "dirty": {
       "title": "Your changes are in the way",
-      "body": "Switching would overwrite them. Commit or discard them first."
+      "body": "This would overwrite them. Commit or discard them first."
     },
     "pull_conflicts": {
       "title": "Pulling would conflict",
@@ -276,8 +277,8 @@
       "body": "Push the branch first."
     },
     "bad_name": {
-      "title": "Not a branch name",
-      "body": "Branch names can't have spaces, \"..\", or end in \"/\" or \".lock\"."
+      "title": "git can't use that name",
+      "body": "A name can't have spaces, \"..\", or end in \"/\" or \".lock\"."
     },
     "exists": {
       "title": "That branch exists",
@@ -293,7 +294,7 @@
     },
     "git": {
       "title": "git couldn't do it",
-      "body": "Git stopped in this chat's folder on {device}. Try again; if it keeps happening, run the same there in a terminal to see all of it."
+      "body": "Git stopped in this folder on {device}. Try again; if it keeps happening, run the same there in a terminal to see all of it."
     },
     "no_ref": {
       "title": "There's no branch named {words} here",
@@ -306,6 +307,22 @@
     "locked": {
       "title": "Another git command is running here",
       "body": "Wait for it to finish, then try again. If nothing is running, remove .git/index.lock on {device}."
+    },
+    "unfinished": {
+      "title": "Something is unfinished here",
+      "body": "A merge or rebase is waiting on this checkout. Finish it, or undo it, first."
+    },
+    "nothing_new": {
+      "title": "Nothing new to add",
+      "body": "{branch} has those changes already."
+    },
+    "tag_exists": {
+      "title": "That tag exists",
+      "body": "There's a tag by that name already: choose another."
+    },
+    "branch_in_use": {
+      "title": "The branch is checked out",
+      "body": "A checkout is on it. Switch that one to another branch first."
     }
   },
   "home": {
@@ -322,5 +339,120 @@
     "edit": "Edit comment",
     "remove": "Remove comment",
     "save": "Save"
+  },
+  "page": {
+    "title": "Git",
+    "open": "Git page",
+    "open_tip": "Open this chat's checkout on the Git page",
+    "no_project_title": "No project yet",
+    "no_project_body": "Add a project to see its branches and changes here.",
+    "project": "Project",
+    "find_project": "Find a project…",
+    "checkout": "Checkout",
+    "main": "Main checkout",
+    "worktrees": "Worktrees of chats",
+    "find_chat": "Find a chat…",
+    "changes": "Changes",
+    "unstage_all": "Unstage all",
+    "nothing": "Nothing to commit",
+    "pulls": "Pull requests",
+    "graph": "Graph",
+    "shown": "Branches shown",
+    "branches": "{n} branches",
+    "show_remote": "Show remote branches",
+    "resize": "Resize",
+    "description": "Description",
+    "date": "Date",
+    "author": "Author",
+    "commit": "Commit",
+    "uncommitted": "Uncommitted changes ({n})",
+    "staged": "{n} staged",
+    "unpushed": "Not pushed yet",
+    "push_tip": "Push to {where}",
+    "pull_tip": "Pull from {where}",
+    "first_commit": "First commit",
+    "more_files": "{n, plural, one {# more file} other {# more files}}",
+    "ref_chat": "{name}, where the chat “{title}” works",
+    "show_in_graph": "Show in graph",
+    "check_out": "Check out",
+    "compare": "{from} against {base}",
+    "menu": {
+      "branch_here": "New branch from here…",
+      "tag": "Add tag…",
+      "checkout": "Check out this commit",
+      "pick": "Cherry-pick onto {branch}",
+      "revert": "Revert",
+      "merge": "Merge into {branch}…",
+      "rebase": "Rebase {branch} onto this…",
+      "reset": "Reset {branch} to here…",
+      "discard_all": "Discard all changes…",
+      "open_chat": "Open chat “{title}”",
+      "switch": "Switch to {name}",
+      "compare": "Compare with {branch}",
+      "only": "Show only this branch",
+      "delete": "Delete branch…"
+    },
+    "merge": {
+      "title": "Merge {from} into {branch}?",
+      "body": "Makes a merge commit on {branch}. If files conflict, the merge is undone and the files are listed.",
+      "confirm": "Merge",
+      "done": "Merged {from} into {branch}",
+      "already": "{branch} already has everything in {from}"
+    },
+    "rebase": {
+      "title": "Rebase {branch} onto {sha}?",
+      "body": "{n, plural, =0 {{branch} moves here: it has no commits of its own.} one {# commit gets a new id.} other {# commits get new ids.}}",
+      "confirm": "Rebase",
+      "done": "Rebased {branch} onto {sha}",
+      "stashed": "Rebased {branch}. Your uncommitted changes conflict with it, so git kept them in the stash."
+    },
+    "reset": {
+      "title": "Reset {branch} to {sha}?",
+      "body": "{n, plural, =0 {{branch} moves to this commit.} one {# commit after it leaves the branch.} other {# commits after it leave the branch.}} Your uncommitted changes stay.",
+      "confirm": "Reset",
+      "done": "{branch} is at {sha} now"
+    },
+    "already_pushed": "{n, plural, one {# of them is on the remote already, so the next push will be refused.} other {# of them are on the remote already, so the next push will be refused.}}",
+    "delete": {
+      "title": "Delete {name}?",
+      "chat": "The chat “{title}” works on this branch.",
+      "held": "Its commits stay where other branches hold them.",
+      "alone": "{n, plural, one {# commit is on no other branch, and goes with it.} other {# commits are on no other branch, and go with it.}}",
+      "confirm": "Delete",
+      "done": "Deleted {name}"
+    },
+    "pick": {
+      "done": "Cherry-picked {sha} onto {branch}"
+    },
+    "revert": {
+      "done": "Reverted {sha}"
+    },
+    "checkout_done": "Checked out {sha}. Make a branch before you commit.",
+    "conflict": {
+      "merge": "Nothing was merged",
+      "rebase": "Nothing was rebased",
+      "cherry_pick": "Nothing was picked",
+      "revert": "Nothing was reverted",
+      "body": "{n, plural, one {This file conflicts} other {These # files conflict}}, so {branch} is as it was.",
+      "more": "and {n} more",
+      "chat": "Start a chat",
+      "prompt": {
+        "merge": "Merge {what} into {branch}. These files conflict: {files}. Resolve each one, then commit the merge.",
+        "rebase": "Rebase {branch} onto commit {what}. These files conflict: {files}. Resolve each one and finish the rebase.",
+        "cherry_pick": "Cherry-pick commit {what} onto {branch}. These files conflict: {files}. Resolve each one and finish the cherry-pick.",
+        "revert": "Revert commit {what} on {branch}. These files conflict: {files}. Resolve each one and finish the revert."
+      }
+    },
+    "tag": {
+      "title": "Add a tag",
+      "body": "On commit {sha}.",
+      "name": "Tag name",
+      "placeholder": "v1.0.0",
+      "confirm": "Add tag",
+      "done": "Added {name}"
+    },
+    "new_branch": {
+      "body": "From commit {sha}. Switches to it; your changes come along."
+    }
   }
 }

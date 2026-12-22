@@ -1,13 +1,13 @@
 --!strict
 
 return function(zeron: any)
-	local function device_name(status: any?): string
+	local function device_name(status: any?, page: boolean?): string
 		local name = status and status.device
-		return if type(name) == "string" and name ~= "" then name else zeron.s("device.unknown")
+		return if type(name) == "string" and name ~= "" then name else zeron.s(if page then "device.its" else "device.unknown")
 	end
 
-	return function(p: any, status: any?): { title: string, body: string, retry: boolean }
-		local device = device_name(status)
+	return function(p: any, status: any?, page: boolean?): { title: string, body: string, retry: boolean }
+		local device = device_name(status, page)
 		local args = { device = device, branch = (status and status.branch) or "", remote = (status and status.remote) or "origin", words = p.words or "" }
 		local reason = p.reason
 		if reason ~= "failed" then
@@ -56,6 +56,10 @@ return function(zeron: any)
 			no_ref = false,
 			unsafe_dir = false,
 			locked = true,
+			unfinished = false,
+			nothing_new = false,
+			tag_exists = false,
+			branch_in_use = false,
 		}
 		if code and codes[code] ~= nil then
 			return {

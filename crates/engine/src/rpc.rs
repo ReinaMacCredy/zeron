@@ -1096,26 +1096,6 @@ struct CompleteAgentLoginParams {
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct UploadChunkParams {
-    upload_id: String,
-    data: String,
-    #[serde(default)]
-    seq: Option<u64>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct UploadCommitParams {
-    upload_id: String,
-    file_name: String,
-    #[serde(default)]
-    chunks: Option<u64>,
-    #[serde(default)]
-    bytes: Option<u64>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
 struct ReadAttachmentChunkParams {
     path: String,
     #[serde(default)]
@@ -3496,6 +3476,38 @@ impl EngineRpc {
         }
     }
 
+    async fn forward_command(
+        &self,
+        target: &str,
+        method: &str,
+        params: serde_json::Value,
+    ) -> Result<RpcReply, RpcError> {
+        self.forward(target, method, params).await.map_err(|err| {
+            // Any other link error came from dialing, before the call went out.
+            let sent = matches!(err, RpcError::Closed)
+                || matches!(&err, RpcError::Transport(cause) if cause.starts_with("no reply from device"));
+            let (doing, next) = match method {
+                methods::RUN_COMMAND if sent => (
+                    "hear how the command went",
+                    "It may have run there, or still be running: check before you run it again.",
+                ),
+                methods::RUN_COMMAND => (
+                    "run the command",
+                    "It did not run. Run it on this device, or try again in a minute if that one is online.",
+                ),
+                methods::STOP_COMMAND => (
+                    "stop the command",
+                    "It may still be running there: try again in a minute.",
+                ),
+                _ => (
+                    "read the command's output",
+                    "That does not stop the command: try again in a minute.",
+                ),
+            };
+            self.unreached(err, target, doing, next)
+        })
+    }
+
     fn show_command(&self, device: Option<&str>, started: &serde_json::Value) {
         let zeron_rpc::Caller::Agent { chat: Some(chat) } = zeron_rpc::caller() else {
             return;
@@ -5589,7 +5601,7 @@ impl RpcService for EngineRpc {
                 return self.forward_apply_update(&target, params).await;
             }
             if method == methods::RUN_COMMAND && params["background"] == true {
-                let started = self.forward(&target, method, params).await?;
+                let started = self.forward_command(&target, method, params).await?;
                 if let RpcReply::Value(started) = &started {
                     self.show_command(Some(&target), started);
                 }
@@ -5597,11 +5609,14 @@ impl RpcService for EngineRpc {
             }
             if matches!(method, methods::READ_COMMAND_OUTPUT | methods::STOP_COMMAND) {
                 let id = params["id"].as_str().unwrap_or_default().to_owned();
-                let read = self.forward(&target, method, params).await?;
+                let read = self.forward_command(&target, method, params).await?;
                 if let RpcReply::Value(status) = &read {
                     self.note_command_read(&id, status);
                 }
                 return Ok(read);
+            }
+            if method == methods::RUN_COMMAND {
+                return self.forward_command(&target, method, params).await;
             }
             return self.forward(&target, method, params).await;
         }
@@ -9716,37 +9731,13 @@ impl EngineRpc {
                 accounts.cancel_login(&p.login_id);
                 RpcReply::value(&serde_json::json!({ "ok": true }))
             }
-            methods::UPLOAD_CHUNK => {
-                let p: UploadChunkParams = parse_params(params)?;
-                let uploads = self.uploads.clone();
-                tokio::task::spawn_blocking(move || uploads.append(&p.upload_id, &p.data, p.seq))
-                    .await
-                    .map_err(|e| RpcError::Failed(e.to_string()))?
-                    .map_err(|e| RpcError::Failed(e.to_string()))?;
-                RpcReply::value(&serde_json::json!({ "ok": true }))
-            }
-            methods::UPLOAD_COMMIT => {
-                let p: UploadCommitParams = parse_params(params)?;
-                let uploads = self.uploads.clone();
-                let committed = tokio::task::spawn_blocking(move || match (p.chunks, p.bytes) {
-                    (Some(chunks), Some(bytes)) => {
-                        uploads.commit_whole(&p.upload_id, &p.file_name, chunks, bytes)
-                    }
-                    _ => uploads
-                        .commit(&p.upload_id, &p.file_name)
-                        .map(crate::uploads::UploadCommit::Whole),
-                })
+            methods::UPLOAD_CHUNK | methods::UPLOAD_COMMIT => {
+                crate::direct_uploads::UploadReceiver {
+                    uploads: self.uploads.clone(),
+                    doc_host: self.doc_host.clone(),
+                }
+                .handle(method, params)
                 .await
-                .map_err(|e| RpcError::Failed(e.to_string()))?
-                .map_err(|e| RpcError::Failed(e.to_string()))?;
-                let path = match committed {
-                    crate::uploads::UploadCommit::Whole(path) => path,
-                    crate::uploads::UploadCommit::Missing(missing) => {
-                        return RpcReply::value(&serde_json::json!({ "missing": missing }));
-                    }
-                };
-                self.doc_host.kick_drains();
-                RpcReply::value(&serde_json::json!({ "path": path }))
             }
             methods::GET_CHAT_WALLPAPER => {
                 let request: zeron_proto::chat_wallpaper::ChatWallpaperRequest =

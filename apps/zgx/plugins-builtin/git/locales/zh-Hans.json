@@ -2,7 +2,8 @@
   "loading": "正在加载",
   "try_again": "重试",
   "device": {
-    "unknown": "这个对话所在的设备"
+    "unknown": "这个对话所在的设备",
+    "its": "其设备"
   },
   "tab": {
     "changes": "更改",
@@ -221,7 +222,7 @@
   "code": {
     "not_a_repo": {
       "title": "不是 git 仓库",
-      "body": "这个对话的文件夹不在 git 仓库中，没有可比较的内容。"
+      "body": "此文件夹不在 git 仓库中，没有可比较的内容。"
     },
     "no_checkout": {
       "title": "没有文件夹",
@@ -249,7 +250,7 @@
     },
     "dirty": {
       "title": "你的更改挡住了",
-      "body": "切换会覆盖它们。请先提交或放弃。"
+      "body": "此操作会覆盖它们。请先提交或放弃。"
     },
     "pull_conflicts": {
       "title": "拉取会产生冲突",
@@ -276,8 +277,8 @@
       "body": "请先推送这个分支。"
     },
     "bad_name": {
-      "title": "不是有效的分支名",
-      "body": "分支名不能包含空格或“..”，也不能以“/”或“.lock”结尾。"
+      "title": "git 不能使用该名称",
+      "body": "名称不能包含空格或“..”，也不能以“/”或“.lock”结尾。"
     },
     "exists": {
       "title": "该分支已存在",
@@ -293,7 +294,7 @@
     },
     "git": {
       "title": "git 无法完成",
-      "body": "Git 在 {device} 上这个对话的文件夹里停了下来。请重试；如果一直这样，在那里的终端里运行同样的命令查看全部信息。"
+      "body": "Git 在 {device} 上的此文件夹里停了下来。请重试；如果一直这样，在那里的终端里运行同样的命令查看全部信息。"
     },
     "no_ref": {
       "title": "这里没有名为 {words} 的分支",
@@ -306,6 +307,22 @@
     "locked": {
       "title": "这里有另一个 git 命令正在运行",
       "body": "等它结束后重试。如果没有在运行，在 {device} 上删除 .git/index.lock。"
+    },
+    "unfinished": {
+      "title": "这里有未完成的操作",
+      "body": "此工作目录上有合并或变基尚未完成。请先完成或撤销它。"
+    },
+    "nothing_new": {
+      "title": "没有新内容",
+      "body": "{branch} 已包含这些更改。"
+    },
+    "tag_exists": {
+      "title": "该标签已存在",
+      "body": "已有同名标签：请换一个名称。"
+    },
+    "branch_in_use": {
+      "title": "该分支已被检出",
+      "body": "有工作目录正在使用它。请先将其切换到其他分支。"
     }
   },
   "home": {
@@ -322,5 +339,120 @@
     "edit": "编辑评论",
     "remove": "移除评论",
     "save": "保存"
+  },
+  "page": {
+    "title": "Git",
+    "open": "Git 页面",
+    "open_tip": "在 Git 页面打开此对话的工作目录",
+    "no_project_title": "还没有项目",
+    "no_project_body": "添加一个项目，即可在这里查看它的分支和更改。",
+    "project": "项目",
+    "find_project": "查找项目…",
+    "checkout": "工作目录",
+    "main": "主工作目录",
+    "worktrees": "对话的工作树",
+    "find_chat": "查找对话…",
+    "changes": "更改",
+    "unstage_all": "全部取消暂存",
+    "nothing": "没有可提交的更改",
+    "pulls": "拉取请求",
+    "graph": "图表",
+    "shown": "显示的分支",
+    "branches": "{n} 个分支",
+    "show_remote": "显示远程分支",
+    "resize": "调整大小",
+    "description": "说明",
+    "date": "日期",
+    "author": "作者",
+    "commit": "提交",
+    "uncommitted": "未提交的更改（{n}）",
+    "staged": "已暂存 {n}",
+    "unpushed": "尚未推送",
+    "push_tip": "推送到 {where}",
+    "pull_tip": "从 {where} 拉取",
+    "first_commit": "首个提交",
+    "more_files": "还有 {n} 个文件",
+    "ref_chat": "{name}，对话“{title}”在此工作",
+    "show_in_graph": "在图表中显示",
+    "check_out": "检出",
+    "compare": "{from} 对比 {base}",
+    "menu": {
+      "branch_here": "从这里新建分支…",
+      "tag": "添加标签…",
+      "checkout": "检出此提交",
+      "pick": "拣选到 {branch}",
+      "revert": "还原",
+      "merge": "合并到 {branch}…",
+      "rebase": "将 {branch} 变基到此处…",
+      "reset": "将 {branch} 重置到此处…",
+      "discard_all": "放弃所有更改…",
+      "open_chat": "打开对话“{title}”",
+      "switch": "切换到 {name}",
+      "compare": "与 {branch} 比较",
+      "only": "仅显示此分支",
+      "delete": "删除分支…"
+    },
+    "merge": {
+      "title": "将 {from} 合并到 {branch}？",
+      "body": "在 {branch} 上创建一个合并提交。如果文件有冲突，会撤销合并并列出这些文件。",
+      "confirm": "合并",
+      "done": "已将 {from} 合并到 {branch}",
+      "already": "{branch} 已包含 {from} 的全部内容"
+    },
+    "rebase": {
+      "title": "将 {branch} 变基到 {sha}？",
+      "body": "{n, plural, =0 {{branch} 会移动到这里：它没有自己的提交。} other {{n} 个提交会得到新的 ID。}}",
+      "confirm": "变基",
+      "done": "已将 {branch} 变基到 {sha}",
+      "stashed": "已变基 {branch}。你未提交的更改与其冲突，git 已将它们保存在 stash 中。"
+    },
+    "reset": {
+      "title": "将 {branch} 重置到 {sha}？",
+      "body": "{n, plural, =0 {{branch} 会移动到此提交。} other {其后的 {n} 个提交会离开该分支。}}未提交的更改会保留。",
+      "confirm": "重置",
+      "done": "{branch} 现在位于 {sha}"
+    },
+    "already_pushed": "其中 {n} 个已在远程上，因此下次推送会被拒绝。",
+    "delete": {
+      "title": "删除 {name}？",
+      "chat": "对话“{title}”正在此分支上工作。",
+      "held": "其他分支包含的提交会保留。",
+      "alone": "有 {n} 个提交不在其他分支上，会一起消失。",
+      "confirm": "删除",
+      "done": "已删除 {name}"
+    },
+    "pick": {
+      "done": "已将 {sha} 拣选到 {branch}"
+    },
+    "revert": {
+      "done": "已还原 {sha}"
+    },
+    "checkout_done": "已检出 {sha}。提交前请先新建分支。",
+    "conflict": {
+      "merge": "未合并任何内容",
+      "rebase": "未变基任何内容",
+      "cherry_pick": "未拣选任何内容",
+      "revert": "未还原任何内容",
+      "body": "{n, plural, other {这 {n} 个文件有冲突}}，因此 {branch} 保持原样。",
+      "more": "以及另外 {n} 个",
+      "chat": "开始对话",
+      "prompt": {
+        "merge": "将 {what} 合并到 {branch}。以下文件有冲突：{files}。请逐一解决冲突，然后提交合并。",
+        "rebase": "将 {branch} 变基到提交 {what}。以下文件有冲突：{files}。请逐一解决冲突并完成变基。",
+        "cherry_pick": "将提交 {what} 拣选到 {branch}。以下文件有冲突：{files}。请逐一解决冲突并完成拣选。",
+        "revert": "在 {branch} 上还原提交 {what}。以下文件有冲突：{files}。请逐一解决冲突并完成还原。"
+      }
+    },
+    "tag": {
+      "title": "添加标签",
+      "body": "在提交 {sha} 上。",
+      "name": "标签名称",
+      "placeholder": "v1.0.0",
+      "confirm": "添加标签",
+      "done": "已添加 {name}"
+    },
+    "new_branch": {
+      "body": "从提交 {sha} 新建，并切换过去；你的更改会一起带上。"
+    }
   }
 }
