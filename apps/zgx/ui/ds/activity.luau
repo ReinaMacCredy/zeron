@@ -38,8 +38,6 @@ export type Tool = {
 	call_raw: string?,
 	prose: boolean?,
 	live: boolean?,
-	-- When the call began (seconds since the epoch); absent on calls made before the engine stamped them.
-	called: number?,
 	added: number?,
 	removed: number?,
 	failed: boolean?,
