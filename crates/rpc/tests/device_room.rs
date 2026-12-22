@@ -531,6 +531,10 @@ async fn sign_out_closes_cached_peer_links() {
         .await
         .expect("link is live before sign-out");
 
+    // More than the cache's channel holds between two looks, as a phone's rooms coming back at once do.
+    for _ in 0..8 {
+        zeron_sync::wake::notify_online();
+    }
     token.clear();
 
     tokio::time::timeout(Duration::from_secs(5), async {

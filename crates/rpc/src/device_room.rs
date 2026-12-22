@@ -852,6 +852,12 @@ struct DialState {
     cooldown_until: Option<Instant>,
 }
 
+/// A burst of events only lags the channel: taking that for its end left the cache deaf for good, with
+/// neither dead links nor dial waits cleared again.
+fn ended(event: &Result<(), tokio::sync::broadcast::error::RecvError>) -> bool {
+    matches!(event, Err(tokio::sync::broadcast::error::RecvError::Closed))
+}
+
 pub struct LinkCache {
     config: LinkCacheConfig,
     revoked: AtomicBool,
@@ -894,14 +900,14 @@ impl LinkCache {
                 loop {
                     tokio::select! {
                         result = wake.recv() => {
-                            if result.is_err() { return; }
+                            if ended(&result) { return; }
                             let Some(cache) = weak.upgrade() else { return };
                             lock(&cache.links).clear();
                             lock(&cache.dial_state).clear();
                             tracing::info!("peer: links + cooldowns cleared after wake");
                         }
                         result = online.recv() => {
-                            if result.is_err() { return; }
+                            if ended(&result) { return; }
                             let Some(cache) = weak.upgrade() else { return };
                             lock(&cache.dial_state).clear();
                         }
