@@ -2027,7 +2027,6 @@ local function Transcript(props: Props): Node
 	local waits_live = false
 	local wait_last: any = nil
 	local wait_since = ui.now()
-	local wait_turn = 0
 	local wait_held = ui.use_state(false)
 	local handed = ui.use_state(false)
 	local handoffs: { [string]: Compaction.Handoff } = {}
@@ -2040,7 +2039,6 @@ local function Transcript(props: Props): Node
 			if not waits_live then
 				waits_live = true
 				wait_last = nil
-				wait_turn += 1
 				table.clear(handoffs)
 				handed:set(false)
 				wait_held:set(false)
@@ -2051,17 +2049,19 @@ local function Transcript(props: Props): Node
 			wait_last = w
 		elseif waits_live then
 			waits_live = false
-			wait_turn += 1
-			local turn = wait_turn
 			wait_held:set(true)
-			ui.after(WAIT_GRACE_MS, function()
-				if wait_turn == turn then
-					-- (A row landed out of view isn't built: shown later, it is settled.)
-					table.clear(handoffs)
-					wait_held:set(false)
-				end
-			end)
 		end
+	end)
+	-- (Its own effect: the one above runs again as the session says anything, which would end this timer.)
+	ui.effect(function()
+		if not wait_held:get() then
+			return
+		end
+		ui.after(WAIT_GRACE_MS, function()
+			-- (A row landed out of view isn't built: shown later, it is settled.)
+			table.clear(handoffs)
+			wait_held:set(false)
+		end)
 	end)
 	local function trailing_wait(): any
 		if handed:get() then
@@ -2106,32 +2106,55 @@ local function Transcript(props: Props): Node
 	local arrived: { [string]: number } = {}
 	local tail: string? = nil
 	local tail_read = false
+	local function hand_to(x: any)
+		if not x or x.role ~= "system" or x.line ~= "compaction" or handoffs[x.id] then
+			return
+		end
+		local xid = x.id
+		handoffs[xid] = {
+			phase = wait_last.phase,
+			since = wait_since,
+			held = function(): boolean
+				return session_wait() and true or false
+			end,
+			landed = function()
+				handoffs[xid] = nil
+			end,
+		}
+		handed:set(true)
+	end
+	-- (A compaction inside a prompt's turn lands above that prompt, the tail as it was.)
+	local over: string? = nil
+	local function over_prompts(at: number?): any
+		for i = at or 0, 1, -1 do
+			local x = messages:at(i)
+			if not x or (x.role ~= "user" and x.role ~= "wake") then
+				return x
+			end
+		end
+		return nil
+	end
 	ui.effect(function()
 		local n = count:get()
 		local last = if n > 0 then messages:at(n) else nil
 		local id = if last then last.id else nil
+		local waits = wait_last and (waits_live or wait_held:peek())
+		if tail_read and waits then
+			local x = over_prompts(if tail then messages:index_of("id", tail) else nil)
+			if x and x.id ~= over then
+				hand_to(x)
+			end
+		end
+		local x = over_prompts(n)
+		over = if x then x.id else nil
 		if tail_read and id == tail then
 			return
 		end
 		local was, first = tail, not tail_read
 		tail, tail_read = id, true
-		if not first and was and wait_last and (waits_live or wait_held:peek()) then
+		if not first and was and waits then
 			for i = (messages:index_of("id", was) or n) + 1, n do
-				local x = messages:at(i)
-				if x and x.role == "system" and x.line == "compaction" and not handoffs[x.id] then
-					local xid = x.id
-					handoffs[xid] = {
-						phase = wait_last.phase,
-						since = wait_since,
-						held = function(): boolean
-							return session_wait() and true or false
-						end,
-						landed = function()
-							handoffs[xid] = nil
-						end,
-					}
-					handed:set(true)
-				end
+				hand_to(messages:at(i))
 			end
 		end
 		if not first and was and last and last.from_chat ~= nil then

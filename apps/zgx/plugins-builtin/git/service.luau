@@ -134,6 +134,18 @@ local function check_rev(rev: any, what: string): string
 	return rev
 end
 
+local function check_new_name(cwd: string, name: any, args: { string }, kind: string): string
+	local wanted = if type(name) == "string" then trim(name) else ""
+	if wanted == "" then
+		error("bad_name: Give it a name", 0)
+	end
+	table.insert(args, (if kind == "tag" then "refs/tags/" else "") .. wanted)
+	if string.sub(wanted, 1, 1) == "-" or run(cwd, args).status ~= 0 then
+		error(`bad_name: "{wanted}" can't be a {kind}'s name`, 0)
+	end
+	return wanted
+end
+
 local held: { [string]: boolean } = {}
 local function exclusive<T>(cwd: string, fn: () -> T): T
 	while held[cwd] do
@@ -324,7 +336,7 @@ local function status_now(cwd: string): any
 	return head, files
 end
 
-local function status(cwd: string): any
+local function status(cwd: string, refs: boolean?): any
 	return exclusive(cwd, function(): any
 		local head, _files = status_now(cwd)
 		head.tree = snapshot(cwd, head.oid)
@@ -348,6 +360,10 @@ local function status(cwd: string): any
 		head.remote = string.match(remotes.stdout, "^([^\n]+)")
 		local remote = (head.upstream and string.match(head.upstream, "^([^/]+)/")) or head.remote
 		head.remote_url = remote and (repo(cwd).urls or {})[remote] or nil
+		head.remotes = repo(cwd).urls
+		if refs then
+			head.refs = checksum(git(cwd, { "for-each-ref", "--format=%(objectname) %(refname)" }))
+		end
 		return head
 	end)
 end
@@ -461,6 +477,12 @@ local function changes(args: any): any
 			local parents = string.split(trim(git(cwd, { "rev-list", "--parents", "-n", "1", "--end-of-options", sha })), " ")
 			out.a = if args.base ~= nil then check_oid(args.base, "The base") elseif parents[2] then parents[2] else r.empty
 			out.b = parents[1]
+			if args.fork then
+				local mb = run(cwd, { "merge-base", "--end-of-options", out.a, out.b })
+				if mb.status == 0 then
+					out.a = trim(mb.stdout)
+				end
+			end
 			out.files = diff_files(cwd, out.a, out.b)
 		else
 			error(`bad_scope: {scope}`, 0)
@@ -509,8 +531,23 @@ local function history(args: any): any
 		return { commits = {}, more = false }
 	end
 	local refs = { "HEAD" }
-	if args.all then
-		refs = { "HEAD", "--branches", "--remotes", "--tags" }
+	local tips: { string } = {}
+	if type(args.tips) == "table" and #args.tips > 0 then
+		local names: { string } = {}
+		for i, name in args.tips do
+			names[i] = "refs/heads/" .. check_rev(name, "The branch")
+		end
+		local found = exists(cwd, names)
+		for _, name in names do
+			if found[name] then
+				table.insert(tips, name)
+			end
+		end
+	end
+	if #tips > 0 then
+		refs = tips
+	elseif args.all then
+		refs = if args.remotes == false then { "HEAD", "--branches", "--tags" } else { "HEAD", "--branches", "--remotes", "--tags" }
 	else
 		local up = run(cwd, { "rev-parse", "-q", "--abbrev-ref", "--symbolic-full-name", "@{upstream}" })
 		if up.status == 0 and trim(up.stdout) ~= "" then
@@ -531,8 +568,17 @@ local function history(args: any): any
 		"--skip",
 		tostring(skip),
 	}
+	if args.remotes == false then
+		table.insert(cmd, "--decorate-refs-exclude=refs/remotes")
+	end
 	local query = if type(args.query) == "string" then trim(args.query) else ""
-	if query ~= "" then
+	local named = if #query >= 7 and #query <= 64 and string.match(query, "^%x+$")
+		then run(cwd, { "rev-parse", "-q", "--verify", query .. "^{commit}" })
+		else nil
+	if named and named.status == 0 then
+		table.insert(cmd, "--no-walk")
+		refs = { trim(named.stdout) }
+	elseif query ~= "" then
 		table.insert(cmd, "-i")
 		table.insert(cmd, "--fixed-strings")
 		table.insert(cmd, `--grep={query}`)
@@ -564,7 +610,14 @@ local function history(args: any): any
 	if more then
 		table.remove(commits)
 	end
-	return { commits = commits, more = more, refs = refs }
+	local unpushed: { string }? = nil
+	if args.unpushed and trim(run(cwd, { "remote" }).stdout) ~= "" then
+		unpushed = {}
+		for sha in string.gmatch(run(cwd, { "rev-list", "-n", "1000", "HEAD", "--not", "--remotes" }).stdout, "%x+") do
+			table.insert(unpushed, sha)
+		end
+	end
+	return { commits = commits, more = more, refs = refs, unpushed = unpushed }
 end
 
 local function branches(args: any): any
@@ -859,18 +912,11 @@ end
 
 local function switch(args: any): any
 	local cwd = check_cwd(args.cwd)
-	local name = args.branch
-	if type(name) ~= "string" or trim(name) == "" then
-		error("bad_name: Name the branch", 0)
-	end
-	name = trim(name)
-	local ok = if string.sub(name, 1, 1) == "-" then { status = 1 } else run(cwd, { "check-ref-format", "--branch", name })
-	if ok.status ~= 0 then
-		error(`bad_name: "{name}" can't be a branch's name`, 0)
-	end
+	local detach = if args.detach ~= nil then check_oid(args.detach, "The commit") else nil
+	local name = if detach then detach else check_new_name(cwd, args.branch, { "check-ref-format", "--branch" }, "branch")
 	local start = if type(args.start) == "string" and string.match(args.start, "^%x+$") then args.start else nil
 	return exclusive(cwd, function(): any
-		local cmd = if args.create then { "switch", "-c", name } else { "switch", name }
+		local cmd = if detach then { "switch", "--detach", detach } elseif args.create then { "switch", "-c", name } else { "switch", name }
 		if args.create and start then
 			table.insert(cmd, start)
 		end
@@ -891,6 +937,160 @@ local function switch(args: any): any
 		end
 		return { branch = name }
 	end)
+end
+
+-- What each joins the checkout with, and the file git leaves while it waits on a conflict.
+local JOINS: { [string]: { head: string, abort: { string } } } = {
+	merge = { head = "MERGE_HEAD", abort = { "merge", "--abort" } },
+	rebase = { head = "REBASE_HEAD", abort = { "rebase", "--abort" } },
+	cherry_pick = { head = "CHERRY_PICK_HEAD", abort = { "cherry-pick", "--abort" } },
+	revert = { head = "REVERT_HEAD", abort = { "revert", "--abort" } },
+}
+
+local function check_settled(cwd: string)
+	local waiting = exists(cwd, { "MERGE_HEAD", "REBASE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD" })
+	if next(waiting) ~= nil or run(cwd, { "diff", "--name-only", "--diff-filter=U" }).stdout ~= "" then
+		error("unfinished: Another merge or rebase is waiting here", 0)
+	end
+end
+
+-- Runs one of JOINS. On a conflict it is undone, and the answer names the files.
+local function join(cwd: string, kind: string, cmd: { string }): any
+	check_settled(cwd)
+	local r = run(cwd, cmd, { timeout = 240 })
+	if r.status == 0 then
+		return { oid = trim(git(cwd, { "rev-parse", "HEAD" })), already = string.find(r.stdout, "up to date", 1, true) ~= nil, stashed = string.find(r.stderr, "safe in the stash", 1, true) ~= nil }
+	end
+	local words = r.stdout .. "\n" .. r.stderr
+	if string.find(words, "already a rebase", 1, true) then
+		error("unfinished: Another merge or rebase is waiting here", 0)
+	end
+	local how = JOINS[kind]
+	local files: { string } = {}
+	for path in string.gmatch(run(cwd, { "diff", "--name-only", "--diff-filter=U", "-z" }).stdout, "[^%z]+") do
+		table.insert(files, path)
+	end
+	if #files > 0 or exists(cwd, { how.head })[how.head] then
+		git(cwd, how.abort)
+	end
+	if #files > 0 then
+		return { conflicts = files }
+	end
+	if string.find(words, "would be overwritten", 1, true) or string.find(words, "Please commit", 1, true) or string.find(words, "please commit", 1, true) then
+		error("dirty: " .. said(r), 0)
+	end
+	if string.find(words, "empty", 1, true) or string.find(words, "nothing to commit", 1, true) then
+		error("nothing_new: This branch has those changes already", 0)
+	end
+	if string.find(words, "Please tell me who you are", 1, true) or string.find(words, "user.email", 1, true) then
+		error("no_identity: git doesn't know who you are on " .. zeron.device.name, 0)
+	end
+	error(classified(said(r)), 0)
+end
+
+local function merge(args: any): any
+	local cwd = check_cwd(args.cwd)
+	local from = check_rev(args.from, "The branch")
+	return exclusive(cwd, function(): any
+		if run(cwd, { "symbolic-ref", "-q", "HEAD" }).status ~= 0 then
+			error("detached: There's no branch to merge into: HEAD is a commit of its own", 0)
+		end
+		return join(cwd, "merge", { "merge", "--no-ff", "--no-edit", from })
+	end)
+end
+
+local function rebase(args: any): any
+	local cwd = check_cwd(args.cwd)
+	local onto = check_oid(args.onto, "The commit")
+	return exclusive(cwd, function(): any
+		return join(cwd, "rebase", { "rebase", "--autostash", onto })
+	end)
+end
+
+local function pick(kind: string, verb: string): (args: any) -> any
+	return function(args: any): any
+		local cwd = check_cwd(args.cwd)
+		local sha = check_oid(args.sha, "The commit")
+		return exclusive(cwd, function(): any
+			local cmd = { verb }
+			if kind == "revert" then
+				table.insert(cmd, "--no-edit")
+			end
+			local parents = string.split(trim(git(cwd, { "rev-list", "--parents", "-n", "1", "--end-of-options", sha })), " ")
+			if #parents > 2 then
+				table.insert(cmd, "-m")
+				table.insert(cmd, "1")
+			end
+			table.insert(cmd, sha)
+			return join(cwd, kind, cmd)
+		end)
+	end
+end
+
+local function reset(args: any): any
+	local cwd = check_cwd(args.cwd)
+	local to = check_oid(args.to, "The commit")
+	return exclusive(cwd, function(): any
+		check_settled(cwd)
+		-- (--keep: uncommitted changes stay as they are, and git refuses where they'd be lost.)
+		local r = run(cwd, { "reset", "--keep", to }, { timeout = 60 })
+		if r.status ~= 0 then
+			local words = said(r)
+			if string.find(words, "not uptodate", 1, true) or string.find(words, "would be overwritten", 1, true) then
+				error("dirty: " .. words, 0)
+			end
+			error(classified(words), 0)
+		end
+		return true
+	end)
+end
+
+local function tag(args: any): any
+	local cwd = check_cwd(args.cwd)
+	local sha = check_oid(args.sha, "The commit")
+	local name = check_new_name(cwd, args.name, { "check-ref-format" }, "tag")
+	return exclusive(cwd, function(): any
+		local r = run(cwd, { "tag", "--no-sign", name, sha })
+		if r.status ~= 0 then
+			if string.find(said(r), "already exists", 1, true) then
+				error(`tag_exists: There's a tag {name} already`, 0)
+			end
+			error(classified(said(r)), 0)
+		end
+		return { name = name }
+	end)
+end
+
+local function delete_branch(args: any): any
+	local cwd = check_cwd(args.cwd)
+	local name = check_rev(args.branch, "The branch")
+	return exclusive(cwd, function(): any
+		local r = run(cwd, { "branch", "-D", name })
+		if r.status ~= 0 then
+			local words = said(r)
+			if string.find(words, "checked out at", 1, true) or string.find(words, "used by worktree", 1, true) then
+				error("branch_in_use: " .. words, 0)
+			end
+			error(classified(words), 0)
+		end
+		return true
+	end)
+end
+
+-- What a risky action is about to touch, for the words that ask first.
+local function reach(args: any): any
+	local cwd = check_cwd(args.cwd)
+	local function count(cmd: { string }): number
+		return tonumber(trim(git(cwd, cmd))) or 0
+	end
+	if args.branch ~= nil then
+		local name = check_rev(args.branch, "The branch")
+		return { alone = count({ "rev-list", "--count", "refs/heads/" .. name, "--not", "HEAD", `--exclude={name}`, "--branches", "--remotes", "--tags" }) }
+	end
+	local sha = check_oid(args.sha, "The commit")
+	local commits = count({ "rev-list", "--count", "--end-of-options", `{sha}..HEAD` })
+	local own = count({ "rev-list", "--count", `{sha}..HEAD`, "--not", "--remotes" })
+	return { commits = commits, pushed = commits - own }
 end
 
 local function turn_start(args: any): any
@@ -1151,7 +1351,7 @@ end
 
 zeron.serve("status", function(args: any): any
 	local cwd = check_cwd(args.cwd)
-	local s = status(cwd)
+	local s = status(cwd, args.refs == true)
 	if args.watch then
 		local ok, why = pcall(keep_watched, cwd)
 		if not ok then
@@ -1174,4 +1374,12 @@ zeron.serve("push", push)
 zeron.serve("pull", pull)
 zeron.serve("fetch", fetch)
 zeron.serve("switch", switch)
+zeron.serve("merge", merge)
+zeron.serve("rebase", rebase)
+zeron.serve("cherry_pick", pick("cherry_pick", "cherry-pick"))
+zeron.serve("revert", pick("revert", "revert"))
+zeron.serve("reset", reset)
+zeron.serve("tag", tag)
+zeron.serve("delete_branch", delete_branch)
+zeron.serve("reach", reach, { safe = true })
 zeron.serve("turn_start", turn_start)

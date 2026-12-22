@@ -13,7 +13,7 @@
 -- as its token and a space: a file by its name alone (as Zeron's chips name
 -- it), the shortest end of its path that tells it from another of that
 -- name; the path it stands for is kept beside the draft (`refs`). In a
--- draft with references (`opts.refs`), a file or folder lands as its chip
+-- draft with references (`opts.refs`), a file, folder or chat lands as its chip
 -- instead, its name whole whatever it holds (spaces, CJK), sent as its link.
 --
 -- A token in the draft is styled in type alone (zgx's text has no inline
@@ -309,11 +309,12 @@ function M.use(opts: Use)
 			elseif string.sub(key, 1, 6) == "skill:" then "skill"
 			elseif string.sub(key, 1, 8) == "command:" then "command"
 			elseif item.file or item.dir then "file"
+			elseif type((item :: any).link) == "string" and string.find((item :: any).link, "](zeron-chat:", 1, true) then "chat"
 			else nil
 		if opts.refs and kind and type((item :: any).link) == "string" and not (item :: any).consume then
 			local shown = references.add(opts.refs(), {
 				kind = kind,
-				name = if kind == "task" or kind == "file" then item.label else item.value,
+				name = if kind == "task" or kind == "file" or kind == "chat" then item.label else item.value,
 				link = (item :: any).link,
 				task = item.task,
 			})

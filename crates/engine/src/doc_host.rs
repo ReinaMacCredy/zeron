@@ -871,6 +871,18 @@ impl Drop for ChatDocHandle {
     }
 }
 
+/// How many prompts end the transcript with no reply under them yet.
+pub(crate) fn unanswered_prompts(
+    entries: &[impl std::borrow::Borrow<SessionMessageEntry>],
+) -> usize {
+    entries
+        .iter()
+        .rev()
+        .map(std::borrow::Borrow::borrow)
+        .take_while(|entry: &&SessionMessageEntry| entry.role == MessageRole::User)
+        .count()
+}
+
 pub(crate) fn latest_switch(
     entries: &[impl std::borrow::Borrow<SessionMessageEntry>],
 ) -> Option<Option<HarnessId>> {
@@ -1871,11 +1883,7 @@ impl ChatDocHandle {
                 .iter()
                 .rposition(|entry| entry.id == msg_id)
                 .map_or(0, |ix| entries.len() - ix),
-            None => entries
-                .iter()
-                .rev()
-                .take_while(|entry| entry.role == MessageRole::User)
-                .count(),
+            None => unanswered_prompts(&entries),
         };
         self.doc.insert_message_before_last(before, &SessionMessageEntry {
             id: id.clone(),

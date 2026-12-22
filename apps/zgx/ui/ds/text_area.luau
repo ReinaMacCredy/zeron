@@ -20,6 +20,10 @@ export type Props = {
 	on_key: ((e: any) -> boolean?)?,
 	highlight: any?,
 	mono: boolean?,
+	-- A 24 point control in the field's top right corner, its words kept clear of it.
+	trail: Node?,
+	-- Moved on, the keys come here.
+	take_focus: State<number>?,
 	w: number?,
 	w_full: boolean?,
 	grow: number?,
@@ -41,6 +45,20 @@ return ui.component(function(props: Props): Node
 	local line = ui.theme.get("zeron.field.line") :: number? or 20
 	local rows, max_rows = props.rows or 3, props.max_rows or 10
 	local font = if props.mono then "$font.mono" else nil
+	local trail_w = if props.trail then 28 else 0
+	if props.take_focus then
+		local asked = props.take_focus:peek()
+		ui.effect(function()
+			local now = (props.take_focus :: State<number>):get()
+			if now ~= asked then
+				asked = now
+				local el = input_ref:peek()
+				if el then
+					el:focus()
+				end
+			end
+		end)
+	end
 
 	local height = ui.computed(function(): number
 		local h = measure.height or line
@@ -142,12 +160,13 @@ return ui.component(function(props: Props): Node
 				el:focus()
 			end
 		end,
-		area,
+		if props.trail then ui.row { w_full = true, items = "stretch", ui.column { grow = 1, min_w = 0, area }, ui.div { w = trail_w, shrink = 0 } } else area,
+		if props.trail then ui.div { absolute = true, right = 4, top = 4, props.trail } else nil,
 		ui.text {
 			ref = measure,
 			absolute = true,
 			left = control.PAD_PT[size],
-			right = control.PAD_PT[size],
+			right = control.PAD_PT[size] + trail_w,
 			top = 0,
 			opacity = 0,
 			pointer_events = "none",

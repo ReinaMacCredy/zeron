@@ -872,7 +872,7 @@ fn thread_tool_list() -> Value {
         },
         {
             "name": "run_on_device",
-            "description": "Run a shell command on another of the person's devices, in the copy of this chat's folder Zeron keeps there. First that copy is synced to this chat's folder as it is now, uncommitted changes included (`sync: false` reuses it as the last command left it); what git ignores there (build output, installed dependencies) survives every sync, so a second build is warm. Then `command` runs in that folder under that device's shell (PowerShell on Windows) and returns `output`, `exitCode`, `timedOut`, `folder` and `changed`: whether it left files different there. `bringBack` fetches those changes as branch `zeron/<device>/<branch>` of this chat's repository, never merged or checked out. `background: true` starts a long command and returns `commandId` at once. With `wake: true` too, end your turn when nothing else is left to do: Zeron wakes this chat once, with the exit code and the end of the output, when the command ends (never for a server or a watcher, which don't). Don't poll it. `commandId` alone reads what it printed since the last read. Needs only Zeron on that device, no agent; this chat needs full access. To have an agent work there instead, use create_chat with `device`.",
+            "description": "Run a shell command on another of the person's devices, in the copy of this chat's folder Zeron keeps there. First that copy is synced to this chat's folder as it is now, uncommitted changes included (`sync: false` reuses it as the last command left it); what git ignores there (build output, installed dependencies) survives every sync, so a second build is warm. Then `command` runs in that folder under that device's shell (PowerShell on Windows) and returns `output`, `exitCode`, `timedOut`, `folder` and `changed`: whether it left files different there. `bringBack` fetches those changes as branch `zeron/<device>/<branch>` of this chat's repository, never merged or checked out. `background: true` starts a long command and returns `commandId` at once. With `wake: true` too, end your turn when nothing else is left to do: Zeron wakes this chat once, with the exit code and the end of the output, when the command ends (never for a server or a watcher, which don't). Don't poll it. `commandId` alone reads what it printed since the last read; with `stop: true` it ends that command and every process it started. Needs only Zeron on that device, no agent; this chat needs full access. To have an agent work there instead, use create_chat with `device`.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -883,7 +883,8 @@ fn thread_tool_list() -> Value {
                     "timeoutSeconds": { "type": "integer", "minimum": 1, "maximum": 600, "description": "Default 120." },
                     "background": { "type": "boolean" },
                     "wake": { "type": "boolean", "description": "Be woken when the background command ends. With `commandId`: for one already running." },
-                    "commandId": { "type": "string", "description": "A background command's id: read its output instead of running one." }
+                    "commandId": { "type": "string", "description": "A background command's id: read its output instead of running one." },
+                    "stop": { "type": "boolean", "description": "With `commandId`: stop it." }
                 },
                 "required": ["device"],
                 "additionalProperties": false
@@ -3104,18 +3105,29 @@ impl ThreadTools {
             .other_device(&caller, args["device"].as_str())
             .await?
             .ok_or("device names another of the person's devices (list_devices): a command on this one runs in this chat's own shell")?;
+        let stop = args["stop"] == true;
         if let Some(id) = args["commandId"].as_str().filter(|id| !id.is_empty()) {
-            if args["wake"] == true && self.wake_when_ended(id, &device.id).await? {
+            if !stop && args["wake"] == true && self.wake_when_ended(id, &device.id).await? {
                 return Ok(json!({ "device": device.name, "commandId": id, "note": WAKES_NOTE }));
             }
+            let method = if stop {
+                methods::STOP_COMMAND
+            } else {
+                methods::READ_COMMAND_OUTPUT
+            };
             let mut read = self
-                .work_call(
-                    methods::READ_COMMAND_OUTPUT,
-                    json!({ "id": id, "targetDeviceId": device.id }),
-                )
+                .work_call(method, json!({ "id": id, "targetDeviceId": device.id }))
                 .await?;
             read["device"] = json!(device.name);
+            if stop && read["status"] == "running" {
+                read["note"] = json!(
+                    "Told to stop, but it has not ended yet: pass commandId alone in a few seconds to see that it has."
+                );
+            }
             return Ok(read);
+        }
+        if stop {
+            return Err("stop needs the commandId of the background command to stop".into());
         }
         let command = args["command"]
             .as_str()
@@ -3147,7 +3159,7 @@ impl ThreadTools {
             let started = self.work_call(methods::RUN_COMMAND, run).await?;
             let id = started["id"].as_str().unwrap_or_default();
             let note = if args["wake"] != true {
-                "Started. To be woken when it ends, pass commandId and `wake: true`, then end your turn; commandId alone reads its output."
+                "Started. To be woken when it ends, pass commandId and `wake: true`, then end your turn; commandId alone reads its output, and with `stop: true` ends it."
             } else if self.wake_when_ended(id, &device.id).await? {
                 WAKES_NOTE
             } else {
@@ -3171,14 +3183,22 @@ impl ThreadTools {
             "timedOut": ran["timedOut"],
         });
         if args["bringBack"] == true {
-            let back = self
+            match self
                 .work_call(methods::FETCH_WORK, json!({ "key": kept["key"] }))
-                .await?;
-            result["changed"] = json!(back["unchanged"] != true);
-            if let Some(branch) = back["branch"].as_str() {
-                result["branch"] = json!(branch);
-                result["commit"] = back["commit"].clone();
-                result["note"] = json!(WORK_BACK_NOTE);
+                .await
+            {
+                Ok(back) => {
+                    result["changed"] = json!(back["unchanged"] != true);
+                    if let Some(branch) = back["branch"].as_str() {
+                        result["branch"] = json!(branch);
+                        result["commit"] = back["commit"].clone();
+                        result["note"] = json!(WORK_BACK_NOTE);
+                    }
+                }
+                // The command has run: losing its output here would have it run again.
+                Err(why) => {
+                    result["note"] = json!(format!("The command ran, but its changes did not come back: {why} To fetch them, call again with a command that changes nothing, `sync: false` and `bringBack`: a sync would discard them."));
+                }
             }
         } else if let Ok(status) = self
             .work_call(

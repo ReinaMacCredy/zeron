@@ -45,7 +45,7 @@ pub fn script_counts(commands: usize, tools: usize) -> String {
 pub fn device_read<'a>(tool: &str, input: &'a Value) -> Option<&'a str> {
     let reads = tool == "run_on_device"
         && !input["command"].is_string()
-        && input["wake"].as_bool() != Some(true);
+        && ["wake", "stop"].iter().all(|flag| input[flag].as_bool() != Some(true));
     input["commandId"].as_str().filter(|_| reads)
 }
 
@@ -189,6 +189,9 @@ pub fn zeron_said(
             };
             match arg("command") {
                 Some(command) => ("Ran", Some(on(&short_command(command))), None),
+                None if input["stop"].as_bool() == Some(true) => {
+                    ("Stopped a command", Some(on("")), None)
+                }
                 None if input["wake"].as_bool() == Some(true) => {
                     ("Asked to be woken", Some(on("by a command")), None)
                 }
