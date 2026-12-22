@@ -74,7 +74,7 @@ export type Props = {
 	-- Set for an agent's own reply, and only there: its `visual` fences are drawn as
 	-- visuals (ds/visual), each known by `id` and its block's number. A script's send
 	-- button speaks as the person, so anyone else's words keep theirs as code.
-	visuals: { id: string, on_send: ((text: string) -> boolean)?, live: (() -> boolean)? }?,
+	visuals: { id: string, on_send: ((text: string) -> boolean)?, live: (() -> boolean)?, hold: ((of: Ref, within: Ref, grows: boolean) -> ())? }?,
 }
 export type FindAt = { key: string, block: number, k: number }
 export type Find = {
@@ -312,7 +312,7 @@ type Ctx = {
 	source: (() -> string)?,
 	-- How many rendered markdown code blocks this one sits in.
 	depth: number?,
-	visuals: { id: string, on_send: ((text: string) -> boolean)?, live: (() -> boolean)? }?,
+	visuals: { id: string, on_send: ((text: string) -> boolean)?, live: (() -> boolean)?, hold: ((of: Ref, within: Ref, grows: boolean) -> ())? }?,
 }
 
 local orders: { [string]: { ReplyPicture.Entry } } = {}
@@ -2158,7 +2158,7 @@ local function block(b: MarkdownBlock, ink: string?, ctx: Ctx?, veil_id: string?
 				if key == "code" then
 					return code()
 				end
-				return Visual { id = `b:{at.id}:{n}`, source = text, writing = key == "writing", code = code, on_send = at.on_send }
+				return Visual { id = `b:{at.id}:{n}`, source = text, writing = key == "writing", code = code, on_send = at.on_send, hold = at.hold }
 			end, { w_full = true, min_w = 0 }),
 		}
 	elseif b.t == "code" then
