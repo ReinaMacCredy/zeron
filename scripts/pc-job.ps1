@@ -1,0 +1,46 @@
+# The PC's half of scripts/pc-run.sh: puts the snapshot in this checkout's folder and runs the command there.
+param([string]$Slug, [string]$Snap, [string]$Dir, [string]$Args64)
+$ErrorActionPreference = 'Stop'
+$PSNativeCommandUseErrorActionPreference = $false
+[Console]::OutputEncoding = [Text.Encoding]::UTF8
+. $PSScriptRoot/pc-queue.ps1
+$repo = 'D:\zeron-pc\repo.git'
+$tree = "D:\zeron-pc\wt\$Slug"
+$argv = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($Args64)).TrimEnd([char]0).Split([char]0)
+
+if (-not (Test-Path $repo)) {
+  git init -q --bare $repo
+  foreach ($pair in 'core.autocrlf=false', 'core.longpaths=true', 'gc.auto=0') { git -C $repo config $pair.Split('=')[0] $pair.Split('=')[1] }
+}
+if (Test-Path "$PSScriptRoot/snap.bundle") {
+  git -C $repo fetch -q "$PSScriptRoot/snap.bundle" "+refs/zeron-pc-out/*:refs/in/$Slug/*"
+  if ($LASTEXITCODE) { exit 90 }
+}
+git -C $repo cat-file -e "$Snap^{tree}" 2>$null
+if ($LASTEXITCODE) { exit 90 }
+git -C $repo update-ref "refs/snap/$Slug" $Snap
+git -C $repo for-each-ref --format='delete %(refname)' "refs/in/$Slug" | git -C $repo update-ref --stdin
+
+Enter-PcQueue "$Slug $($argv -join ' ')"
+if (-not (Test-Path "$tree\.git")) {
+  git -C $repo worktree prune
+  git -C $repo worktree add -q -f --detach $tree $Snap
+}
+git -C $tree checkout -q -f --detach $Snap
+if ($LASTEXITCODE) { exit $LASTEXITCODE }
+git -C $tree clean -fdq
+(Get-Item $tree).LastWriteTime = Get-Date
+Set-Location "$tree/$Dir"
+
+$rest = @($argv | Select-Object -Skip 1)
+$script = if ($argv[0] -eq 'ui') { 'pc-zgx-ui.ps1' } else { 'pc-cargo.ps1' }
+& "$PSScriptRoot/$script" @rest
+$code = $LASTEXITCODE
+$left = @(git -C $tree status --porcelain)
+if ($left) { "[pc] files the command changed, left on the PC in ${tree}:"; $left | Select-Object -First 10 }
+
+Set-Location D:\
+Get-ChildItem D:\zeron-pc\wt -Directory | Where-Object LastWriteTime -lt (Get-Date).AddDays(-3) | Remove-Item -Recurse -Force
+Get-ChildItem D:\zeron-pc\in -Directory | Where-Object LastWriteTime -lt (Get-Date).AddDays(-1) | Remove-Item -Recurse -Force
+Remove-Item $PSScriptRoot -Recurse -Force
+exit $code

@@ -68,6 +68,9 @@ pub struct ProfileParams {
     pub access: Option<AccessMode>,
     #[serde(default)]
     pub model_options: Option<serde_json::Map<String, serde_json::Value>>,
+    /// One of `model_options::CONTEXT_SIZES`, over whatever the options above or the creator's say.
+    #[serde(default)]
+    pub context: Option<String>,
     #[serde(default)]
     pub instructions: Option<String>,
     #[serde(default)]
@@ -900,6 +903,14 @@ impl DocHost {
             config
                 .get_or_insert_with(|| self.default_chat_config())
                 .model_options = options.clone();
+        }
+        if let Some(size) = &profile.context {
+            let config = config.get_or_insert_with(|| self.default_chat_config());
+            zeron_proto::model_options::set_context(
+                config.harness,
+                &mut config.model_options,
+                size,
+            );
         }
         if let Some(mode) = profile.access {
             let config = config.get_or_insert_with(|| self.default_chat_config());

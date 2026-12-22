@@ -343,21 +343,29 @@ class SessionListController: UIViewController, UICollectionViewDelegate {
         let present = Set(snapshot.itemIdentifiers)
         snapshot.reconfigureItems(changed.filter { present.contains($0) })
         // While the page slides in or out, a row's own move would play on top of it.
-        dataSource.apply(snapshot, animatingDifferences: animated && view.window != nil && transitionCoordinator == nil)
+        let live = animated && view.window != nil && transitionCoordinator == nil && !UIAccessibility.isReduceMotionEnabled
+        guard live, let move = ListMove(collectionView, dataSource, to: snapshot.itemIdentifiers) else {
+            return dataSource.apply(snapshot, animatingDifferences: live)
+        }
+        motion?.finish()
+        dataSource.apply(snapshot, animatingDifferences: false)
+        collectionView.layoutIfNeeded()
+        motion = move
+        move.play()
     }
 
     /// Alive as long as it moves.
-    private weak var fold: ListFold?
+    private weak var motion: ListMotion?
 
     /// Reloads for a fold the person tapped, moving from the row that holds it; a crossfade without one.
     fileprivate func refold(_ head: Item?) {
         UISelectionFeedbackGenerator().selectionChanged()
-        fold?.finish()
+        motion?.finish()
         let next = UIAccessibility.isReduceMotionEnabled ? nil : head.flatMap { ListFold(collectionView, dataSource, head: $0) }
         reload(animated: false)
         collectionView.layoutIfNeeded()
         guard let next else { return UIView.transition(with: collectionView, duration: 0.12, options: [.transitionCrossDissolve, .allowUserInteraction]) {} }
-        fold = next
+        motion = next
         next.play()
     }
 

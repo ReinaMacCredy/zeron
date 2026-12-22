@@ -2,6 +2,7 @@ use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
+use zeron_client::WorkspaceSnapshot;
 use zeron_doc::parts::{MessagePart, MessageStatus, SubagentStatus};
 use zeron_doc::schema::{MessageRole, SessionMessageEntry};
 use zeron_markdown::parser::{Block, InlineRun};
@@ -189,20 +190,66 @@ fn said_model(harness: Option<HarnessId>, model: &str) -> String {
     }
 }
 
-const KEEP_WHOLE: usize = 28;
+/// A chat a link names, whatever its place in the workspace.
+pub(crate) fn linked_chat(url: &str) -> Option<&str> {
+    url.strip_prefix("zeron-chat:")
+        .filter(|id| zeron_proto::chat_mentions::valid_chat_id(id))
+}
 
-pub(crate) fn label(title: &str) -> String {
-    if title.chars().count() > KEEP_WHOLE {
-        return title.to_owned();
+pub(crate) fn private_link(url: &str) -> bool {
+    url.starts_with("zeron-chat:") || url.starts_with("zeron-agent:")
+}
+
+/// What a laid-out piece drew as chips: it is laid out again once a mark or their room changed.
+#[derive(Default, Clone)]
+pub(crate) struct Drawn {
+    pub chips: bool,
+    pub marks: Vec<(String, String)>,
+}
+
+impl Drawn {
+    pub fn current(&self, workspace: Option<&WorkspaceSnapshot>) -> bool {
+        self.marks
+            .iter()
+            .all(|(id, mark)| chat_mark(workspace, id) == *mark)
     }
-    let mut out = String::with_capacity(title.len() + 8);
-    for c in title.chars() {
-        out.push(if c == ' ' { '\u{a0}' } else { c });
-        if c == '/' || c == '-' {
-            out.push('\u{2060}');
+
+    pub fn add(&mut self, other: &Drawn) {
+        self.chips |= other.chips;
+        self.marks.extend_from_slice(&other.marks);
+    }
+}
+
+/// The mark of the agent that runs a chat, or the plain thread mark for one the workspace does not list.
+pub(crate) fn chat_mark(workspace: Option<&WorkspaceSnapshot>, id: &str) -> String {
+    workspace
+        .and_then(|w| w.session(id))
+        .and_then(|row| {
+            let harness = serde_json::from_value(row.harness.clone()?.into()).ok()?;
+            Some(brand_icon(Some(harness), row.model.as_deref()))
+        })
+        .unwrap_or_else(|| "tool-chat-round-line".to_owned())
+}
+
+/// Runs that carry one link (a title with bold or code in it) as one run.
+pub(crate) fn joined_links(runs: &[InlineRun]) -> Option<Vec<InlineRun>> {
+    let same = |a: &InlineRun, b: &InlineRun| {
+        a.style.image.is_none()
+            && b.style.image.is_none()
+            && a.style.link == b.style.link
+            && a.style.link.as_deref().is_some_and(private_link)
+    };
+    if !runs.windows(2).any(|w| same(&w[0], &w[1])) {
+        return None;
+    }
+    let mut out: Vec<InlineRun> = Vec::with_capacity(runs.len());
+    for r in runs {
+        match out.last_mut() {
+            Some(last) if same(last, r) => last.text.push_str(&r.text),
+            _ => out.push(r.clone()),
         }
     }
-    out
+    Some(out)
 }
 
 fn chat_state(delegation: Option<DelegationStatus>, indicator: ChatIndicator) -> State {
@@ -499,10 +546,11 @@ impl Mentions {
     pub(crate) fn badge(
         &self,
         link: &str,
-    ) -> Option<(String, String, String, Option<(ColorRole, bool)>)> {
+    ) -> Option<(String, String, Option<String>, Option<(ColorRole, bool)>)> {
         let (reference, kid) = self.of(link)?;
         let end = kid.state.map(|s| (s.tint(), s == State::Working));
-        Some((label(&kid.title), kid.url(reference), kid.icon(), end))
+        let icon = (kid.kind != Kind::Thread).then(|| kid.icon());
+        Some((kid.title.clone(), kid.url(reference), icon, end))
     }
 
     pub(crate) fn folded(&self, entry: &SessionMessageEntry) -> Option<SessionMessageEntry> {

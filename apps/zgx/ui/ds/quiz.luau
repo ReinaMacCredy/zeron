@@ -17,6 +17,8 @@ export type Props = {
 	saved: (() -> any)?,
 	save: ((state: any) -> ())?,
 	on_send: ((text: string) -> boolean)?,
+	-- Told before a press changes what shows.
+	hold: (() -> ())?,
 }
 
 local LETTERS = { "A", "B", "C", "D", "E", "F", "G", "H" }
@@ -121,6 +123,9 @@ return ui.component(function(props: Props): Node
 		tick:get()
 	end
 	local function changed(keep: boolean?)
+		if props.hold then
+			props.hold()
+		end
 		tick:set(tick:peek() + 1)
 		if keep and props.save then
 			local answers = {}

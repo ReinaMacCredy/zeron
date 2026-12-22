@@ -4537,11 +4537,20 @@ impl SessionsEngine {
             .get(chat_id)
             .map(|h| h.compaction.clone());
         let focus = queued.and_then(|queued| lock(&queued).as_ref()?.note.focus.clone());
-        let note = self
+        // The hook reaches the agent inside its turn: cancelled anywhere else, its continueWith would be lost.
+        let cancelled = self
             .inner
-            .compacted_ledger(chat_id, focus.as_deref(), CLAUDE_LEDGER_CHARS)?;
+            .cancel_agent_compact(chat_id, "the chat compacted on its own")
+            .then(|| lock(&self.inner.compact_owed).remove(chat_id))
+            .flatten();
+        let room = CLAUDE_LEDGER_CHARS.saturating_sub(cancelled.as_ref().map_or(0, String::len));
+        let kept = self.inner.compacted_ledger(chat_id, focus.as_deref(), room);
+        let note: Vec<String> = cancelled.into_iter().chain(kept).collect();
+        if note.is_empty() {
+            return None;
+        }
         lock(&self.inner.compacted_told).insert(chat_id.to_string());
-        Some(note)
+        Some(note.join("\n\n"))
     }
 
     pub fn request_compact(
@@ -5034,6 +5043,7 @@ impl SessionsEngine {
                 note,
                 pre_tokens,
                 post_tokens,
+                0,
             )?;
             attach_compaction_summary(&self.inner, harness, handle.chat_id(), written);
         }
@@ -6785,13 +6795,16 @@ impl Inner {
     }
 
     /// A compaction already running is past cancelling.
-    fn cancel_agent_compact(&self, chat_id: &str, why: &str) {
+    fn cancel_agent_compact(&self, chat_id: &str, why: &str) -> bool {
         let pending = lock(&self.agent_compacts).get(chat_id).cloned();
         if let Some(request) = pending
             && !lock(&self.compacting).contains(chat_id)
         {
             self.drop_agent_compact(chat_id, &request, why);
+            tracing::info!(chat = %chat_id, why, "agent compaction cancelled");
+            return true;
         }
+        false
     }
 
     fn mission_brief(&self, chat_id: &str, user_entry_id: &str) -> Option<String> {
@@ -9589,6 +9602,7 @@ fn record_compaction(
     note: &CompactionNote,
     pre_tokens: Option<u64>,
     post_tokens: Option<u64>,
+    above: usize,
 ) -> Result<(String, zeron_doc::CompactionRecord), DocError> {
     // Read the window BEFORE clearing: the meter stores tokens and window
     // as one atomic value, so the clear takes the window with it.
@@ -9602,7 +9616,7 @@ fn record_compaction(
         summary: None,
         focus: note.focus.clone(),
     };
-    doc.push_message(&SessionMessageEntry {
+    doc.insert_message_before_last(above, &SessionMessageEntry {
         id: id.clone(),
         role: MessageRole::System,
         parts: vec![
@@ -12398,6 +12412,7 @@ async fn drive_run(
     // The user entry the harness is currently answering: the dispatch's
     // prompt, then each confirmed steer in turn. Anchors file under it.
     let mut current_user_id = resume_state.user_message_id.clone();
+    let mut turn_opener = current_user_id.clone();
     let mut dirty = false;
     let mut flush_at = tokio::time::Instant::now();
     let mut last_flush: Option<tokio::time::Instant> = None;
@@ -13452,21 +13467,30 @@ async fn drive_run(
                     clock.start(false, now);
                 }
             }
-            let note = queued_compaction(&inner, &chat_id, &run_id)
-                .and_then(|queued| {
-                    let mut queued = lock(&queued);
-                    let queued = queued.as_mut().filter(|queued| queued.started)?;
-                    queued.compacted = Some((*pre_tokens, *post_tokens));
-                    Some(queued.note.clone())
-                })
-                .unwrap_or(CompactionNote {
-                    label: COMPACTED_WINDOW_NOTE,
-                    started: compacting_since,
-                    focus: None,
-                });
+            let asked = queued_compaction(&inner, &chat_id, &run_id).and_then(|queued| {
+                let mut queued = lock(&queued);
+                let queued = queued.as_mut().filter(|queued| queued.started)?;
+                queued.compacted = Some((*pre_tokens, *post_tokens));
+                Some(queued.note.clone())
+            });
+            // The harness compacted on its own: this turn's prompts still waiting are answered from the compacted context, a stopped turn's are part of it.
+            let above = match &asked {
+                Some(_) => 0,
+                None => doc_ref.read_entries_shared().map_or(0, |entries| {
+                    let opened = entries
+                        .iter()
+                        .rposition(|entry| entry.id == turn_opener);
+                    crate::doc_host::unanswered_prompts(&entries[opened.unwrap_or(0)..])
+                }),
+            };
+            let note = asked.unwrap_or(CompactionNote {
+                label: COMPACTED_WINDOW_NOTE,
+                started: compacting_since,
+                focus: None,
+            });
             compacting_since = None;
             inner.owe_compacted_note(&chat_id, harness.id(), note.focus.as_deref());
-            match record_compaction(doc_ref, &device_id, &note, *pre_tokens, *post_tokens) {
+            match record_compaction(doc_ref, &device_id, &note, *pre_tokens, *post_tokens, above) {
                 Ok(written) => attach_compaction_summary(&inner, &harness, &chat_id, written),
                 Err(err) => {
                     tracing::warn!(chat = %chat_id, error = %err, "compaction note write failed")
@@ -14196,6 +14220,9 @@ async fn drive_run(
                     inner.computer_turn_ended(&chat_id, previous);
                 }
                 current_user_id = steer.message_id;
+                if !turn_was_active {
+                    turn_opener = current_user_id.clone();
+                }
             }
             continue;
         }
@@ -14431,6 +14458,13 @@ async fn drive_run(
         if let AgentEvent::UsageLimit { resets_at, model } = &event {
             turn_limit = Some(resets_at.or(turn_limit.flatten()));
             if resume_state.default_instance {
+                // Antigravity's error never says that only this model's group ran out.
+                let model = model.clone().or_else(|| {
+                    let ran_on = priced_model
+                        .as_deref()
+                        .filter(|_| harness_id == HarnessId::Antigravity)?;
+                    zeron_proto::plan_usage::limit_group(harness_id, ran_on)
+                });
                 match inner.run_account(&chat_id, &run_id, harness_id) {
                     Some(account) => inner.quota.note_limit_on(
                         harness_id,

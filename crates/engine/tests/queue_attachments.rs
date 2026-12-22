@@ -446,6 +446,39 @@ async fn an_interrupt_that_waited_out_its_turn_spares_the_next_one() {
 }
 
 #[tokio::test]
+async fn an_interrupt_pressed_again_is_for_the_turn_running_then() {
+    let rig = rig();
+    running(&rig).await;
+    let photo = queue(&rig, "look at this", vec![UPLOADING.to_string()]);
+    send_now(&rig, zeron_rpc::methods::SEND_QUEUED_MESSAGE_NOW, &photo).await;
+    let handle = rig.core.doc_host.open(CHAT).unwrap();
+    let mut other = QueuedMessage::new("other", "hold: the next turn", "another-device");
+    other.hold_for_turn_end = true;
+    handle.doc().push_queued(&other).unwrap();
+    rig.ledger.release.notify_one();
+    let mark = || rows(&rig)[0].send_now;
+    wait_for(
+        || read_for(&rig, "hold: the next turn").is_some() && mark().is_none(),
+        "the wish to end with its turn",
+    )
+    .await;
+
+    // As a phone presses it: written into the chat.
+    let again = Some(QueueSendNow::Interrupt);
+    handle.doc().set_queued_send_now(&photo, again).unwrap();
+    rig.core.doc_host.kick_drains();
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(mark(), again, "the second press stands");
+    land(&rig).await;
+    wait_for(
+        || read_for(&rig, "look at this").is_some(),
+        "it to interrupt the turn that would have gone on",
+    )
+    .await;
+    rig.core.sessions.shutdown().await;
+}
+
+#[tokio::test]
 async fn an_edit_or_a_stop_takes_back_a_send_now_that_waits() {
     let rig = rig();
     running(&rig).await;

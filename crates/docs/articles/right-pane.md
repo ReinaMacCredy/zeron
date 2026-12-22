@@ -60,7 +60,7 @@ The line under the header counts the changed files and added and removed lines. 
 - The document button on a file's header (**Open in file browser**) opens the file in an editor tab.
 - **Discard changes** (Working tree only) asks **Discard working tree changes?** and then puts tracked files back to the last commit and deletes untracked files. Ignored files are kept. This cannot be undone. The button is dimmed when there is nothing to discard or the diff is a partial snapshot.
 
-There is no staging here; stage and commit from the [Git](zeron://docs/git) tab.
+There is no staging here; stage and commit from the [Git](zeron://docs/git) page, which **Git page** at the top opens on this chat's checkout.
 
 Click a file name on a tool row in the transcript: if that file has uncommitted changes, **Changes** opens scrolled to it; otherwise the file opens in an editor tab.
 

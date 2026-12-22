@@ -1,0 +1,58 @@
+# Tests that fail on Reina's PC every time, main at 1ab160cbc (2026-12-22).
+# Verify a change to what they cover on the Mac, or in Windows CI for the
+# `windows_tests`, which the Mac never compiles.
+#   engine: cargo test -p zeron-engine --lib
+#   zgx: cargo test, in apps/zgx; the ones that fail with "no state named" are
+#     told apart by scripts/pc-cargo.ps1 and not listed
+zgx: diagonal_pointer_path_keeps_open_submenu_alive_and_keeps_gap
+zgx: no_debugging_left_in_src
+zgx: voice_page_downloads_the_default_model_on_first_turning_on_and_removes_it
+zgx: voice_page_turned_off_mid_download_cancels_it
+luau: apps/zgx/ui/tests, let through by scripts/pc-zgx-ui.ps1
+engine: instruction_drafts::tests::only_regular_top_level_files_are_gathered_in_order_and_capped
+engine: plugins::tests::plugins_entry_with_context_stays_bound_to_published_snapshot_root_and_epoch
+engine: plugins::tests::plugins_round22_journal_scrub_root_swap_probe_resign_and_reinstall_rollback
+engine: plugins::tests::plugins_round23_root_swap_key_rotation_pinned_sign_rollback_and_deferred_off
+engine: terminals::windows_tests::close_and_final_owner_drop_kill_conpty_children
+engine: terminals::windows_tests::conpty_cleanup_kills_descendants_on_close_shutdown_and_drop
+engine: terminals::windows_tests::conpty_close_joins_natural_cleanup_without_blocking_pool_capacity
+engine: terminals::windows_tests::conpty_final_output_is_drained_before_exit
+engine: terminals::windows_tests::conpty_unicode_cwd_resize_replay_and_exit
+engine: terminals::windows_tests::ctrl_c_interrupts_a_program_though_the_engine_ignores_it
+zgx: chat::code_links::tests::a_code_span_naming_a_file_in_the_folder_becomes_its_link
+zgx: composer_atoms_tests::lightbox_luau_suite_passes
+zgx: images::tests::only_absolute_paths_are_files_here
+zgx: menu_tests::every_menu_is_concentric_and_evenly_inset
+zgx: migration::tests::a_carried_draft_comes_back_each_launch_till_it_s_sent_or_cleared
+zgx: migration::tests::a_marker_that_can_t_be_written_says_so_and_copies_nothing_twice
+zgx: migration::tests::a_value_of_yours_stays_and_a_default_doesn_t
+zgx: migration::tests::drafts_come_across_with_the_files_still_there
+zgx: migration::tests::it_runs_once
+zgx: migration::tests::today_s_file_lands_whole
+zgx: plugins::examples_tests::github_shows_each_session_s_pull_request_beside_its_title
+zgx: plugins::tests::reconcile_list_preserves_unready_roots_across_engine_restart_without_forgetting
+zgx: script_limits_tests::luau_perf_regression_tests_pass
+zgx: script_limits_tests::luau_stability_batch2_regression_tests_pass
+zgx: settings::tests::a_wallpaper_folder_lists_its_pictures_alone
+zgx: shell_tests::a_tab_carried_off_its_strip_takes_no_room
+zgx: split_tests::a_divider_bounces_at_a_pane_s_least_and_double_clicked_evens_the_panes
+zgx: split_tests::a_dragged_edge_reflows_the_page_live_keeping_the_reading_place
+zgx: split_tests::a_dragged_sidebar_edge_builds_no_list
+zgx: split_tests::a_side_giving_way_steps_nothing
+zgx: split_tests::resizing_split_panes_costs_each_about_what_one_chat_does
+zgx: split_tests::the_shell_lays_out_no_screen_in_a_column_of_no_width
+zgx: split_tests::the_side_opened_wins_in_a_split
+zgx: split_tests::what_is_being_read_stands_still_at_every_frame_of_a_drag
+zgx: transcript_kinds_tests::a_cmd_click_on_a_file_link_opens_nothing_and_on_a_web_link_goes_to_the_browser
+luau: composer place: Work in submenus keep a slight gap from the parent dropdown
+luau: Import theme brings a VS Code theme in, under Yours, and a broken file says why
+luau: on a host from before the theme library, Import theme still brings a theme in, and the menu offers none of the library's actions
+luau: DatePicker: a time changes the time of day, keeping the day
+luau: DatePicker: a time between the steps is offered where it falls
+luau: a picture that can't be read is the gallery glyph and says it couldn't be loaded; opened, one not a picture and one gone each say which
+luau: a run judged away before it hears its own size keeps the height it was laid out at, not a guess
+luau: instructions: unsaved lines survive closing the dialog, the Sidecar row says so, and Save writes the file
+luau: instructions: Reload after a save conflict shows the file on disk and drops the edits; a deleted file says so, and Keep mine makes it again
+luau: instructions: a new file the agent made meanwhile is saved through the conflict question, and a first save that failed is completed by the next
+luau: instructions: a line removed just before Save is not written; an edit made while a save runs stays unsaved after it; a save that lands after its dialog closed leaves another chat's dialog open
+luau: Choose folder keeps the dialog's folder, and Shuffle shows with one

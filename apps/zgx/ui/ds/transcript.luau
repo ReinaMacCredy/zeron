@@ -937,6 +937,7 @@ type View = {
 	on_sign_in: (() -> ())?,
 	run_code: Markdown.RunCode?,
 	on_visual_send: ((text: string, title: string) -> boolean)?,
+	hold: ((of: Ref, within: Ref, grows: boolean) -> ())?,
 }
 
 local function thought_of(m: Message, now: () -> Message, draft: State<Draft>?): Activity.Writing
@@ -1171,6 +1172,7 @@ local function blocks_of(list: () -> { Block }, m: Message, now: () -> Message, 
 						return send(text, b.title or "")
 					end
 					else nil,
+				hold = if view then view.hold else nil,
 			}
 		end
 		if (b :: any).kind == "visual_pending" then
@@ -1328,6 +1330,7 @@ local function blocks_of(list: () -> { Block }, m: Message, now: () -> Message, 
 						return view.on_visual_send(text, "")
 					end
 					else nil,
+				hold = if view then view.hold else nil,
 			},
 		}
 	end
@@ -1824,6 +1827,8 @@ end
 local PAST_END = 1e9
 local GLIDE_MS = 380
 local GLIDE_CLEAR = 1
+-- How long a pressed control is held: the layouts its change runs, a frame or three.
+local HOLD_MS = 60
 local LANDING_MS = 2000
 local GO_MS = 500
 local function to_end(list: Ref, offset: State<number>, rows: number)
@@ -2027,7 +2032,6 @@ local function Transcript(props: Props): Node
 	local waits_live = false
 	local wait_last: any = nil
 	local wait_since = ui.now()
-	local wait_turn = 0
 	local wait_held = ui.use_state(false)
 	local handed = ui.use_state(false)
 	local handoffs: { [string]: Compaction.Handoff } = {}
@@ -2040,7 +2044,6 @@ local function Transcript(props: Props): Node
 			if not waits_live then
 				waits_live = true
 				wait_last = nil
-				wait_turn += 1
 				table.clear(handoffs)
 				handed:set(false)
 				wait_held:set(false)
@@ -2051,17 +2054,19 @@ local function Transcript(props: Props): Node
 			wait_last = w
 		elseif waits_live then
 			waits_live = false
-			wait_turn += 1
-			local turn = wait_turn
 			wait_held:set(true)
-			ui.after(WAIT_GRACE_MS, function()
-				if wait_turn == turn then
-					-- (A row landed out of view isn't built: shown later, it is settled.)
-					table.clear(handoffs)
-					wait_held:set(false)
-				end
-			end)
 		end
+	end)
+	-- (Its own effect: the one above runs again as the session says anything, which would end this timer.)
+	ui.effect(function()
+		if not wait_held:get() then
+			return
+		end
+		ui.after(WAIT_GRACE_MS, function()
+			-- (A row landed out of view isn't built: shown later, it is settled.)
+			table.clear(handoffs)
+			wait_held:set(false)
+		end)
 	end)
 	local function trailing_wait(): any
 		if handed:get() then
@@ -2106,32 +2111,55 @@ local function Transcript(props: Props): Node
 	local arrived: { [string]: number } = {}
 	local tail: string? = nil
 	local tail_read = false
+	local function hand_to(x: any)
+		if not x or x.role ~= "system" or x.line ~= "compaction" or handoffs[x.id] then
+			return
+		end
+		local xid = x.id
+		handoffs[xid] = {
+			phase = wait_last.phase,
+			since = wait_since,
+			held = function(): boolean
+				return session_wait() and true or false
+			end,
+			landed = function()
+				handoffs[xid] = nil
+			end,
+		}
+		handed:set(true)
+	end
+	-- (A compaction inside a prompt's turn lands above that prompt, the tail as it was.)
+	local over: string? = nil
+	local function over_prompts(at: number?): any
+		for i = at or 0, 1, -1 do
+			local x = messages:at(i)
+			if not x or (x.role ~= "user" and x.role ~= "wake") then
+				return x
+			end
+		end
+		return nil
+	end
 	ui.effect(function()
 		local n = count:get()
 		local last = if n > 0 then messages:at(n) else nil
 		local id = if last then last.id else nil
+		local waits = wait_last and (waits_live or wait_held:peek())
+		if tail_read and waits then
+			local x = over_prompts(if tail then messages:index_of("id", tail) else nil)
+			if x and x.id ~= over then
+				hand_to(x)
+			end
+		end
+		local x = over_prompts(n)
+		over = if x then x.id else nil
 		if tail_read and id == tail then
 			return
 		end
 		local was, first = tail, not tail_read
 		tail, tail_read = id, true
-		if not first and was and wait_last and (waits_live or wait_held:peek()) then
+		if not first and was and waits then
 			for i = (messages:index_of("id", was) or n) + 1, n do
-				local x = messages:at(i)
-				if x and x.role == "system" and x.line == "compaction" and not handoffs[x.id] then
-					local xid = x.id
-					handoffs[xid] = {
-						phase = wait_last.phase,
-						since = wait_since,
-						held = function(): boolean
-							return session_wait() and true or false
-						end,
-						landed = function()
-							handoffs[xid] = nil
-						end,
-					}
-					handed:set(true)
-				end
+				hand_to(messages:at(i))
 			end
 		end
 		if not first and was and last and last.from_chat ~= nil then
@@ -2559,6 +2587,57 @@ local function Transcript(props: Props): Node
 			end)
 		end)
 	end
+	-- A pressed control kept where it is on screen while what the press changed is laid out (`within`: what holds it, once it's gone itself).
+	local holding: { of: Ref, y: number, within: Ref, top: number, grows: boolean, offset: number, undone: boolean }? = nil
+	-- Room under the last row, for a held control that what's left under it no longer reaches the foot.
+	local room_under = ui.use_state({ id = "", h = 0 })
+	local function settle_hold()
+		local h = holding
+		if not h or not h.grows then
+			return
+		end
+		local el, at = h.of:peek(), h.y
+		if not el then
+			el, at = h.within:peek(), h.top
+		end
+		if not el or el.y == nil then
+			return
+		end
+		local off = (el.y :: number) - at
+		-- (Off the end by a point until a layout has seen it: put back before, the list goes on following it.)
+		if math.abs(off) >= 0.5 and not (at_end:peek() and math.abs(off) <= GLIDE_CLEAR) then
+			h.offset = math.max(0, offset:peek() + off)
+			offset:set(h.offset)
+		end
+	end
+	-- (A list brings what takes the focus clear of its edges, once its `on_focus` is heard: out from under the pointer, a click lost. Undone before a frame shows it.)
+	ui.effect(function()
+		local now, h = offset:get(), holding
+		if not h or h.undone or now == h.offset then
+			return
+		end
+		if now > h.offset and at_end:peek() then
+			h.offset = now
+		else
+			h.undone = true
+			offset:set(h.offset)
+		end
+	end)
+	local function own_height(id: string): number
+		local r = runways[id]
+		return if r then r.own() + TAIL + math.max(foot(), foot_held:peek(), foot_easing:peek()) else 0
+	end
+	local function fit_room()
+		local r, view = room_under:peek(), list:peek()
+		if r.id == "" or not view or view.y == nil then
+			return
+		end
+		local row = rows[r.id] and rows[r.id].outer:peek()
+		local h = if row and row.y ~= nil then (view.y :: number) + (view.height or 0) - (row.y :: number) else 0
+		if h < r.h - 0.5 then
+			room_under:set(if h > own_height(r.id) then { id = r.id, h = h } else { id = "", h = 0 })
+		end
+	end
 	local returning: { id: string, dy: number }? = nil
 	local function hold_on(at: { id: string, dy: number }): boolean
 		local r = rows[at.id]
@@ -2692,6 +2771,7 @@ local function Transcript(props: Props): Node
 	local going: any = nil
 	local function wheeled(): boolean?
 		wheeled_at = ui.now()
+		holding = nil
 		if going then
 			going:pause()
 			going = nil
@@ -2783,6 +2863,9 @@ local function Transcript(props: Props): Node
 	local function rested()
 		remember()
 		find_reading()
+		if not holding then
+			fit_room()
+		end
 		if not at_end:peek() and not gliding:peek() and (ui.now() >= resizing_until or wheeled_at >= resized_at) then
 			end_held = false
 		end
@@ -3230,6 +3313,44 @@ local function Transcript(props: Props): Node
 		offset:set(math.max(0, offset:peek() - GLIDE_CLEAR))
 		end_held = false
 		return true
+	end
+	-- (Its timers are this effect's: set in the visual's own, which asks for the hold, they'd go as that runs again.)
+	local holds = ui.use_state(0)
+	ui.effect(function()
+		if holds:get() == 0 then
+			return
+		end
+		ui.after(0, settle_hold)
+		ui.after(HOLD_MS, function()
+			settle_hold()
+			holding = nil
+			fit_room()
+		end)
+	end)
+	-- (`grows` false: a press alone, whose control takes the focus.)
+	local function hold_still(of: Ref, within: Ref, grows: boolean)
+		local whole, view = within:peek(), list:peek()
+		local el = of:peek() or whole
+		if gliding:peek() or not el or not whole or not view or el.y == nil or whole.y == nil or view.y == nil then
+			return
+		end
+		local y, top = el.y :: number, whole.y :: number
+		-- (Held still for what came before: from where it was then, a step off the end since not laid out.)
+		if holding and holding.grows and holding.of == of then
+			y, top = holding.y, holding.top
+		end
+		if y >= (view.y :: number) + (view.height or 0) or y + (el.height or 0) <= (view.y :: number) then
+			return
+		end
+		if grows then
+			step_off_end()
+			local last = messages:at(count:peek())
+			if last and runways[last.id] then
+				room_under:set { id = last.id, h = own_height(last.id) + (view.height or 0) }
+			end
+		end
+		holding = { of = of, y = y, within = within, top = top, grows = grows, offset = offset:peek(), undone = false }
+		holds:set(holds:peek() + 1)
 	end
 	local function phase_to(phase: MessageEdit.Phase)
 		local e = editing:peek()
@@ -3718,6 +3839,7 @@ local function Transcript(props: Props): Node
 				end
 				size_row(m.id, size.h)
 				put_back(m.id)
+				settle_hold()
 				local width_changed = row_w ~= nil and math.abs(size.w - (row_w :: number)) >= 0.5
 				row_w = size.w
 				if not end_held and reading and reading.row == m.id and (width_changed or ui.now() < resizing_until) then
@@ -3742,7 +3864,8 @@ local function Transcript(props: Props): Node
 				if p and f then
 					return if f.holds and last() then ((f.inners[m.id] or 0) + TURN_GAP) * (1 - p) + TAIL + math.max(foot(), foot_held:get(), foot_easing:get()) + f.lost * p else 0
 				end
-				return need()
+				local r = room_under:get()
+				return if r.id == m.id and last() then math.max(need(), r.h) else need()
 			end,
 			opacity = function(): number
 				local e = editing:get()
@@ -3991,7 +4114,7 @@ local function Transcript(props: Props): Node
 								end
 							end, handback = function(step: string): Threads.Handback?
 							return handbacks:get()[step]
-						end, plan_body = plan_body, plan_found = plan_found, find = find_for, working = props.working, wash = washed, pages = props.pages, page_selection = if props.annotate then page_selection else nil, page_mention = if props.annotate then page_mention else nil, on_secret = props.on_secret, ask_card = props.ask_card, on_computer = props.on_computer, computer_disclosure = props.computer_disclosure, on_computer_approved = props.on_computer_approved, on_computer_enable = props.on_computer_enable, file_link = props.file_link, open_file = tool_open, file_opens = tool_opens, on_sign_in = props.on_sign_in, actions = branch_actions(m, state), run_code = props.run_code, on_visual_send = props.on_visual_send })),
+						end, plan_body = plan_body, plan_found = plan_found, find = find_for, working = props.working, wash = washed, pages = props.pages, page_selection = if props.annotate then page_selection else nil, page_mention = if props.annotate then page_mention else nil, on_secret = props.on_secret, ask_card = props.ask_card, on_computer = props.on_computer, computer_disclosure = props.computer_disclosure, on_computer_approved = props.on_computer_approved, on_computer_enable = props.on_computer_enable, file_link = props.file_link, open_file = tool_open, file_opens = tool_opens, on_sign_in = props.on_sign_in, actions = branch_actions(m, state), run_code = props.run_code, on_visual_send = props.on_visual_send, hold = hold_still })),
 				-- The wait for a compaction after the last row (the agent's,
 				-- once its turn ended): in the trailer's place.
 				ui.presence(function(): string?
@@ -4144,7 +4267,7 @@ local function Transcript(props: Props): Node
 			glide:pause()
 			glide = nil
 		end
-		here, waiting, returning, reading = nil, nil, nil, nil
+		here, waiting, returning, reading, holding = nil, nil, nil, nil, nil
 		sizes, known, seen_n = {}, 0, 0
 		last_w, last_h = nil, nil
 		end_held = not restoring
@@ -4155,6 +4278,7 @@ local function Transcript(props: Props): Node
 			at_end:set(not restoring)
 			placing:set(restoring)
 			held:set { id = "", h = 0 }
+			room_under:set { id = "", h = 0 }
 			gliding:set(false)
 			pin:set { id = "", h = 0 }
 			hover:set("")

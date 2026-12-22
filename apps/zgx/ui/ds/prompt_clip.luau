@@ -12,7 +12,7 @@ local written: { mark: string, clip: Clip }? = nil
 local copies = 0
 
 function M.content(plain: string, text: string, files: { File }): any
-	if #files == 0 then
+	if #files == 0 and text == plain then
 		return plain
 	end
 	copies += 1

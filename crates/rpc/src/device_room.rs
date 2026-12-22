@@ -11,7 +11,7 @@ use tokio_tungstenite::tungstenite::Message as WsMessage;
 use crate::{RpcClient, RpcError, RpcService, serve_connection};
 
 mod outbox;
-use outbox::Outbox;
+use outbox::{Outbox, Urgent};
 
 pub const RELAY_KIND: &str = " relay";
 pub const NUDGE_KIND: &str = "nudge";
@@ -37,6 +37,8 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 const PING_INTERVAL: Duration = Duration::from_secs(10);
 const SILENCE_LEASE: Duration = Duration::from_secs(25);
 const ECHO_KIND: &str = "echo";
+/// A device's own echo carries nothing.
+const ECHO_PAYLOAD_MAX: usize = 128;
 const ECHO_DEADLINE: Duration = Duration::from_secs(20);
 /// How long a link may stay silent once something says it may be dead.
 const CHECK_PATIENCE: Duration = Duration::from_secs(8);
@@ -484,6 +486,7 @@ async fn host_session(
         on_connected();
     }
     let outbox = Outbox::new();
+    let _session = outbox::Session(outbox.clone());
     let (out_tx, out_rx) = mpsc::channel::<Vec<u8>>(1);
     let (in_tx, mut in_rx) = mpsc::channel::<Vec<u8>>(1);
     let feed = async {
@@ -545,10 +548,12 @@ async fn handle_host_frame(
         return;
     }
     if header.k == ECHO_KIND {
-        if let Some(from) = header.from {
-            let reply = DeviceFrameHeader::new(ECHO_KIND, ECHO_KIND).with_to(from);
+        if let Some(from) = header.from
+            && payload.len() <= ECHO_PAYLOAD_MAX
+        {
+            let reply = DeviceFrameHeader::new(ECHO_KIND, ECHO_KIND).with_to(from.clone());
             match encode_device_frame(&reply, &payload) {
-                Ok(frame) => outbox.urgent(frame),
+                Ok(frame) => outbox.urgent(Urgent::Echo(from), frame),
                 Err(err) => tracing::error!(error = %err, "device-room: echo encode failed"),
             }
         }
@@ -569,7 +574,7 @@ async fn handle_host_frame(
                         &DeviceFrameHeader::new(&nudge.chat_id, "nudgeAck"),
                         &payload,
                     ) {
-                        outbox.urgent(frame);
+                        outbox.urgent(Urgent::Nudge(nudge.chat_id), frame);
                     }
                 }
             }

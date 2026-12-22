@@ -4554,6 +4554,20 @@ ui.command {
 	end,
 }
 ui.command {
+	id = "push_rows_above",
+	title = "Push the test's rows above the last one",
+	run = function()
+		local all = {}
+		for i = 1, store.messages:len() do
+			table.insert(all, store.messages:at(i))
+		end
+		for _, m in test_rows:peek() do
+			table.insert(all, #all, m)
+		end
+		store.messages:set(all)
+	end,
+}
+ui.command {
 	id = "put_rows",
 	title = "Publish the test's rows over those with their ids",
 	run = function()

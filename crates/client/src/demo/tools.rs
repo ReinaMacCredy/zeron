@@ -11,6 +11,8 @@ use crate::error::{ClientError, Result};
 pub(crate) const CHAT: &str = "chat-tools";
 /// Commands on another device, read again and again.
 pub(crate) const READS: &str = "chat-reads";
+/// Long enough that a phone has no room for it beside a row's count.
+const DEVICE: &str = "REINAMACCREDYPC";
 
 fn scripted(mut part: MessagePart, message: &str, label: &str, failed: bool) -> MessagePart {
     if let MessagePart::Tool {
@@ -185,11 +187,11 @@ pub(crate) fn reads(host: &str, now: i64) -> Vec<SessionMessageEntry> {
         )
     };
     let start = |id: &str, command: &str| {
-        let input = json!({ "device": "PC", "command": command });
+        let input = json!({ "device": DEVICE, "command": command });
         zeron(id, "run_on_device", input)
     };
     let read = |id: String, command: &str| {
-        let input = json!({ "device": "PC", "commandId": command });
+        let input = json!({ "device": DEVICE, "commandId": command });
         zeron(&id, "run_on_device", input)
     };
     let mut settled = vec![start("p0", "cargo test -p zeron-engine --lib")];
@@ -197,7 +199,7 @@ pub(crate) fn reads(host: &str, now: i64) -> Vec<SessionMessageEntry> {
     settled.push(zeron(
         "p11",
         "run_on_device",
-        json!({ "device": "PC", "commandId": "cmd-engine", "wake": true }),
+        json!({ "device": DEVICE, "commandId": "cmd-engine", "wake": true }),
     ));
     settled.push(text(
         "t1",
@@ -208,6 +210,10 @@ pub(crate) fn reads(host: &str, now: i64) -> Vec<SessionMessageEntry> {
     settled.extend((3..=8).map(|i| {
         let command = ["cmd-client", "cmd-mobile"][i % 2];
         read(format!("q{i}"), command)
+    }));
+    settled.extend((1..=10).map(|i| {
+        let label = "Wait for the release build";
+        scripted(read(format!("s{i}"), "cmd-release"), "s3", label, false)
     }));
     settled.push(text("t2", "Both checks are clean."));
     let mut parts = vec![start("r0", "cargo test -p zeron-mobile --lib")];
@@ -265,12 +271,12 @@ pub(crate) fn output(device_id: &str, params: &Value) -> Result<Value> {
             lines.push("test result: ok. 212 passed; 0 failed".into());
             (lines.join("\n"), Value::Null)
         }
-        id if let Some(at) = id.strip_prefix(['p', 'q', 'r']).and_then(|n| n.parse::<u32>().ok()) => (
+        id if let Some(at) = id.strip_prefix(['p', 'q', 'r', 's']).and_then(|n| n.parse::<u32>().ok()) => (
             json!({
-                "device": "PC", "running": at < 10, "output": format!("test case_{at:02}1 ... ok\ntest case_{at:02}2 ... ok"),
+                "device": DEVICE, "running": at < 10, "output": format!("test case_{at:02}1 ... ok\ntest case_{at:02}2 ... ok"),
             })
             .to_string(),
-            json!({ "device": "PC", "commandId": "cmd-engine" }),
+            json!({ "device": DEVICE, "commandId": "cmd-engine" }),
         ),
         _ => (
             issues().to_string(),

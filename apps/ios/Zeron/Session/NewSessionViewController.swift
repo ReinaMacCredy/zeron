@@ -99,6 +99,7 @@ final class NewSessionViewController: UIViewController, UIGestureRecognizerDeleg
         self.draft = seed ?? app.lastDraft
         super.init(nibName: nil, bundle: nil)
         // Pick up where the page was left (closed without sending).
+        composer.chipSource = { [weak app] in app?.client?.composerChips(text: $0) ?? [] }
         composer.text = prompt ?? (seeded ? "" : app.newSessionText)
         composer.images = seeded ? [] : app.newSessionImages
     }
@@ -285,7 +286,10 @@ final class NewSessionViewController: UIViewController, UIGestureRecognizerDeleg
         }
         #endif
         cloudToken = app.cloud.observe { [weak self] in self?.loadModels() }
-        appToken = app.observe { [weak self] in self?.showPlace() }
+        appToken = app.observe { [weak self] in
+            self?.showPlace()
+            self?.composer.refreshChips()
+        }
         if app.cloud.info == nil { app.cloud.refresh() }
         loadModels()
     }

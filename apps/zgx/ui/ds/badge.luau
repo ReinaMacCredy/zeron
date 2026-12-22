@@ -23,13 +23,15 @@ export type Props = {
 	size: Size?,
 	shape: ("rounded" | "pill")?,
 	icon: (Icon.Name | () -> Icon.Name)?,
+	-- A mark of the caller's own, where the icon stands.
+	lead: Node?,
 	dot: boolean?,
 	tabular: boolean?,
 	mono: boolean?,
 	tooltip: (string | Message | Node | (() -> string) | false)?,
 	class: string?,
 	tooltip_delay: number?,
-	max_w: number?,
+	max_w: (number | (() -> number))?,
 	label: Label?,
 	lit: (() -> boolean)?,
 }
@@ -99,7 +101,9 @@ function M.Badge(props: Props): Node
 	if props.dot then
 		table.insert(children, ui.div { w = 6, h = 6, shrink = 0, rounded = "$radius.full", bg = fg })
 	end
-	if props.icon then
+	if props.lead then
+		table.insert(children, props.lead)
+	elseif props.icon then
 		table.insert(children, ui.div { shrink = 0, y = -0.5, Icon { name = props.icon, size = size.icon } })
 	end
 	if text then

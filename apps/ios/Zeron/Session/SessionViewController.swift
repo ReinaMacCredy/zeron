@@ -115,7 +115,10 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
             self.presentCompanion(SubagentViewController(app: self.app, parentId: self.chatId, docId: doc, title: title, running: running))
         }
         list.onOpenChat = { [weak self] id in
-            guard let self, id != self.chatId else { return }
+            guard let self else { return }
+            let refusal = id == self.chatId ? "You're already in this thread"
+                : self.app.row(id) == nil ? "Can't open this thread: it was deleted or isn't in your workspace" : nil
+            if let refusal { return Toast.show(refusal, in: self.view.window, above: self.bottom) }
             if !self.embedded, self.mainShell != nil, let nav = self.navigationController {
                 guard let session = SessionViewController(app: self.app, chatId: id) else { return }
                 nav.pushViewController(session, animated: true)
@@ -237,6 +240,7 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
             return self.picks.compose(words)
         }
         composer.onPicksSent = { [weak self] in self?.picks.sent() }
+        composer.chipSource = { [weak self] in self?.app.client?.composerChips(text: $0) ?? [] }
         composer.text = Drafts.load(chatId)
         composer.images = Drafts.images(chatId)
         composer.onDraftChange = { [weak self] in self?.saveDraft() }
@@ -396,7 +400,10 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
         companionTokens = [
             app.observeSession(chatId) { [weak self] in self?.scheduleCompanionSync() },
             app.observe { [weak self] in self?.scheduleCompanionSync() },
-            app.observeWorkspace { [weak self] in self?.engine.workspaceChanged() },
+            app.observeWorkspace { [weak self] in
+                self?.engine.workspaceChanged()
+                self?.composer.refreshChips()
+            },
             app.terminals.observe { [weak self] chat in
                 guard let self, chat == self.chatId else { return }
                 self.scheduleCompanionSync()

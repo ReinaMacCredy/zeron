@@ -17,7 +17,16 @@ pub(super) const PIECE_BYTES: usize = 8 << 10;
 const SMALL_BYTES: usize = 4 << 10;
 /// Small answers in a row before a big one gets its next piece.
 const SMALL_RUN: u32 = 8;
+/// Urgent frames in a row before anything else waiting gets the wire.
+const URGENT_RUN: u32 = 8;
 const WAITING_MAX: usize = 256;
+
+/// What an urgent frame answers. One of each waits at a time: a newer one says all the older did.
+#[derive(PartialEq)]
+pub(super) enum Urgent {
+    Echo(String),
+    Nudge(String),
+}
 
 struct Waiting {
     frames: VecDeque<Vec<u8>>,
@@ -32,7 +41,8 @@ struct Lane {
 
 #[derive(Default)]
 struct State {
-    urgent: VecDeque<Vec<u8>>,
+    urgent: VecDeque<(Urgent, Vec<u8>)>,
+    urgent_run: u32,
     lanes: HashMap<String, Lane>,
     small_turn: VecDeque<String>,
     big_turn: VecDeque<String>,
@@ -43,9 +53,17 @@ struct State {
 
 impl State {
     fn take(&mut self) -> Option<Vec<u8>> {
-        if let Some(frame) = self.urgent.pop_front() {
-            return Some(frame);
+        if self.urgent_run >= URGENT_RUN || self.urgent.is_empty() {
+            self.urgent_run = 0;
+            if let Some(frame) = self.take_answer() {
+                return Some(frame);
+            }
         }
+        self.urgent_run += 1;
+        self.urgent.pop_front().map(|(_, frame)| frame)
+    }
+
+    fn take_answer(&mut self) -> Option<Vec<u8>> {
         if (self.small_run < SMALL_RUN || self.big_turn.is_empty())
             && let Some(frame) = self.take_small()
         {
@@ -118,8 +136,18 @@ impl Outbox {
         frame
     }
 
-    pub(super) fn urgent(&self, frame: Vec<u8>) {
-        lock(&self.state).urgent.push_back(frame);
+    pub(super) fn urgent(&self, answers: Urgent, frame: Vec<u8>) {
+        {
+            let mut state = lock(&self.state);
+            match state
+                .urgent
+                .iter_mut()
+                .find(|(waiting, _)| *waiting == answers)
+            {
+                Some((_, waiting)) => *waiting = frame,
+                None => state.urgent.push_back((answers, frame)),
+            }
+        }
         self.moved.send_replace(());
     }
 
@@ -132,6 +160,9 @@ impl Outbox {
         {
             let mut state = lock(&self.state);
             state.lanes.remove(conn);
+            state
+                .urgent
+                .retain(|(urgent, _)| !matches!(urgent, Urgent::Echo(c) if c == conn));
             state.small_turn.retain(|c| c != conn);
             state.big_turn.retain(|c| c != conn);
             state.owed.retain(|(c, _)| c != conn);
@@ -214,6 +245,17 @@ impl Outbox {
     }
 }
 
+/// Held by the host's session, however it ends: with it goes all that waits, and whoever waits for room.
+/// Those tasks hold the outbox themselves, so nothing else would ever wake them.
+pub(super) struct Session(pub(super) Arc<Outbox>);
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        *lock(&self.0.state) = State::default();
+        self.0.moved.send_replace(());
+    }
+}
+
 /// The request a stream item answers, read off the frame as [`crate::ServerFrame`] writes it.
 pub(super) fn item_of(text: &str) -> Option<u64> {
     let rest = text.strip_prefix("{\"id\":")?;
@@ -222,4 +264,87 @@ pub(super) fn item_of(text: &str) -> Option<u64> {
         .starts_with(",\"item\":")
         .then(|| rest[..end].parse().ok())
         .flatten()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::*;
+    use crate::{RpcError, RpcReply, RpcService};
+
+    struct Answers;
+
+    #[async_trait::async_trait]
+    impl RpcService for Answers {
+        async fn handle(&self, _: &str, _: serde_json::Value) -> Result<RpcReply, RpcError> {
+            Ok(RpcReply::Value(serde_json::json!("done")))
+        }
+    }
+
+    #[tokio::test]
+    async fn a_session_that_ends_frees_the_answers_it_never_sent() {
+        let outbox = Outbox::new();
+        let session = Session(outbox.clone());
+        let conn = super::super::make_virtual_conn(
+            Arc::new(Answers),
+            "c1".into(),
+            None,
+            true,
+            outbox.clone(),
+        );
+        for id in 0..WAITING_MAX * 3 {
+            let call = serde_json::json!({ "id": id, "method": "Echo", "params": {} });
+            conn.in_tx.send(call.to_string()).await.unwrap();
+        }
+        let waiting = || lock(&outbox.state).lanes["c1"].small.len();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while waiting() < WAITING_MAX {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("a full lane");
+
+        let kept = Arc::downgrade(&outbox);
+        drop((conn, session, outbox));
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while kept.strong_count() > 0 {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("a task still waits for room in it");
+    }
+
+    #[tokio::test]
+    async fn a_device_that_floods_echoes_keeps_one_waiting_and_starves_nobody() {
+        let outbox = Outbox::new();
+        outbox.open("c1");
+        outbox.open("c2");
+        assert!(outbox.push("c2", vec![b"answer".to_vec()], None).await);
+        let flood = |n: u32| {
+            for i in 0..100 {
+                outbox.urgent(Urgent::Echo("c1".into()), (n + i).to_be_bytes().to_vec());
+            }
+        };
+        let mut before = 0;
+        loop {
+            flood(before);
+            assert_eq!(lock(&outbox.state).urgent.len(), 1);
+            let frame = outbox.next().await;
+            if frame == b"answer" {
+                break;
+            }
+            assert_eq!(frame, (before + 99).to_be_bytes(), "the newest");
+            before += 1;
+            assert!(before <= URGENT_RUN, "the answer starves");
+        }
+        flood(0);
+        outbox.close("c1");
+        assert!(
+            lock(&outbox.state).urgent.is_empty(),
+            "it went with its device"
+        );
+    }
 }

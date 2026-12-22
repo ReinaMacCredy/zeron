@@ -32,8 +32,10 @@ A turn cut off by its own engine stopping isn't over: its row's outcome says `re
 With no project, device or folder named, a child works in its parent's folder. `worktree: true` gives it a new linked
 worktree of that folder's repository instead (`start_child`: `Repos::create_worktree` off the folder's HEAD commit, the
 chat row's cwd and branch stamped before its first turn; this device only), and the task's view then carries the
-child's `cwd` and `branch`, as it does for any child whose folder is not its parent's. When to hand work over, and to
-how many children, is `zeron_proto::delegation::JOB_SHAPES`: part of `orchestrator_capabilities`' `guidance` and of a
+child's `cwd` and `branch`, as it does for any child whose folder is not its parent's. `context` (200k to 1m) sets how
+much the child holds before it compacts, through `model_options::set_context`: Claude Code's window and auto-compact
+picks, or Codex's `model_context_window`. Left out, a child on its parent's harness keeps the parent's. When to hand
+work over, and to how many children, is `zeron_proto::delegation::JOB_SHAPES`: part of `orchestrator_capabilities`' `guidance` and of a
 Bot's instructions (`Inner::bot_identity`). The message a parent sends a child tells
 it that its final reply goes back by itself; messaging the parent to report is refused unless the child says it must
 (`peer: true`).

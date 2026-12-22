@@ -12,7 +12,12 @@ export type Row = { col: number, color: number, lines: { Line }, lanes: number }
 
 local M = {}
 
-function M.layout(commits: { { sha: string, parents: { string } } }): ({ Row }, number)
+-- How many hues the lanes go round.
+M.HUES = 6
+
+-- With `head` (the commit checked out), its lane is the first color from there down,
+-- and the uncommitted changes' ("*") has none of its own: -1.
+function M.layout(commits: { { sha: string, parents: { string } } }, head: string?): ({ Row }, number)
 	local lanes: { string | false } = {}
 	local colors: { number } = {}
 	local next_color = 0
@@ -27,6 +32,9 @@ function M.layout(commits: { { sha: string, parents: { string } } }): ({ Row }, 
 		return #lanes + 1
 	end
 	local function new_color(): number
+		if head and next_color % M.HUES == 0 then
+			next_color += 1
+		end
 		local c = next_color
 		next_color += 1
 		return c
@@ -43,7 +51,7 @@ function M.layout(commits: { { sha: string, parents: { string } } }): ({ Row }, 
 		end
 		if col == nil then
 			col = free_slot()
-			colors[col :: number] = new_color()
+			colors[col :: number] = if head and c.sha == "*" then -1 elseif c.sha == head then 0 else new_color()
 		end
 		local here = col :: number
 		for j = 1, math.max(n, here) do
@@ -58,6 +66,9 @@ function M.layout(commits: { { sha: string, parents: { string } } }): ({ Row }, 
 			if lanes[j] == c.sha then
 				lanes[j] = false
 			end
+		end
+		if head and (c.sha == head or (colors[here] == -1 and c.sha ~= "*")) then
+			colors[here] = 0
 		end
 		local color = colors[here]
 		local parents = c.parents

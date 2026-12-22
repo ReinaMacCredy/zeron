@@ -13,6 +13,7 @@ local Menu = require("@self/menu")
 local Skeleton = require("@self/skeleton")
 local control = require("@self/control")
 local locale = require("@self/locale")
+local status = require("@self/status")
 local EditorMenu = require("@self/editor_menu")
 
 export type Item = {
@@ -22,6 +23,8 @@ export type Item = {
 	svg: string?,
 	svg_seed: string?,
 	icon: Icon.Name?,
+	-- A chat's status, a dot where the icon stands (one at rest: any other word).
+	dot: string?,
 	hue: string?,
 	project: string?,
 	src: string?,
@@ -210,6 +213,18 @@ local function text(label: string | Message | () -> string, tone: string?): Node
 end
 
 local function tile(item: Item): Node
+	if item.dot then
+		return ui.div {
+			w = 18,
+			h = 18,
+			shrink = 0,
+			items = "center",
+			justify = "center",
+			if status.KINDS[item.dot]
+				then status.StatusDot { kind = item.dot, size = 6 }
+				else ui.div { w = 6, h = 6, rounded = "$radius.full", bg = "$text.tertiary" },
+		}
+	end
 	if item.private then
 		return Avatar { seed = item.label, size = 18, label = locale.t("ds.provider_card.account") }
 	end

@@ -871,6 +871,18 @@ impl Drop for ChatDocHandle {
     }
 }
 
+/// How many prompts end the transcript with no reply under them yet.
+pub(crate) fn unanswered_prompts(
+    entries: &[impl std::borrow::Borrow<SessionMessageEntry>],
+) -> usize {
+    entries
+        .iter()
+        .rev()
+        .map(std::borrow::Borrow::borrow)
+        .take_while(|entry: &&SessionMessageEntry| entry.role == MessageRole::User)
+        .count()
+}
+
 pub(crate) fn latest_switch(
     entries: &[impl std::borrow::Borrow<SessionMessageEntry>],
 ) -> Option<Option<HarnessId>> {
@@ -1871,11 +1883,7 @@ impl ChatDocHandle {
                 .iter()
                 .rposition(|entry| entry.id == msg_id)
                 .map_or(0, |ix| entries.len() - ix),
-            None => entries
-                .iter()
-                .rev()
-                .take_while(|entry| entry.role == MessageRole::User)
-                .count(),
+            None => unanswered_prompts(&entries),
         };
         self.doc.insert_message_before_last(before, &SessionMessageEntry {
             id: id.clone(),
@@ -6405,9 +6413,15 @@ impl DocHost {
         if lock(&handle.interrupts).get(id).copied().flatten() == Some(running) {
             return false;
         }
+        self.drop_send_now(handle, id);
+        true
+    }
+
+    /// The mark and what it was for go together: pressed again, it is for the turn running then.
+    fn drop_send_now(&self, handle: &Arc<ChatDocHandle>, id: &str) {
+        lock(&handle.interrupts).remove(id);
         let _ = handle.doc.set_queued_send_now(id, None);
         handle.publish_queue();
-        true
     }
 
     pub(crate) fn sends_once_files_land(&self, chat_id: &str, id: &str) -> bool {
@@ -6430,12 +6444,11 @@ impl DocHost {
         // A mark another device wrote into the chat is for the turn running as it arrives.
         let running = self.turn_running(&handle.chat_id);
         {
+            let marked = |row: &&QueuedMessage| row.send_now == Some(QueueSendNow::Interrupt);
             let mut interrupts = lock(&handle.interrupts);
-            interrupts.retain(|id, _| queue.iter().any(|row| row.id == *id));
-            for row in &queue {
-                if row.send_now == Some(QueueSendNow::Interrupt) {
-                    interrupts.entry(row.id.clone()).or_insert(running);
-                }
+            interrupts.retain(|id, _| queue.iter().filter(marked).any(|row| row.id == *id));
+            for row in queue.iter().filter(marked) {
+                interrupts.entry(row.id.clone()).or_insert(running);
             }
         }
         let mut landed = Vec::new();
@@ -6476,8 +6489,7 @@ impl DocHost {
             if let Err(err) = sent {
                 tracing::warn!(chat = %handle.chat_id, row = %id, error = %err,
                     "a row sent now stays queued: it couldn't go once its files landed");
-                let _ = handle.doc.set_queued_send_now(&id, None);
-                handle.publish_queue();
+                self.drop_send_now(handle, &id);
             }
         }
     }
@@ -7055,7 +7067,7 @@ impl DocHost {
         lock(&handle.steered_rows).clear();
         for row in handle.doc.read_queue().unwrap_or_default() {
             if row.send_now.is_some() {
-                let _ = handle.doc.set_queued_send_now(&row.id, None);
+                self.drop_send_now(handle, &row.id);
             }
         }
         handle.publish_queue();
@@ -7756,6 +7768,7 @@ impl DocHost {
                 .copied()
                 .filter(|(_, sent)| zeron_rpc::upload_acks_fresh(*sent, now_ms()))
                 .unwrap_or((0, now_ms()));
+            let resumed = seq > 0;
             let mut start = (seq as usize * TRANSFER_CHUNK_B64).min(b64.len());
             let done = ((start as u64) * 3 / 4).min(total);
             self.transfer_progress_set(&transfer.upload_id, &transfer.file_name, done, total);
@@ -7815,6 +7828,11 @@ impl DocHost {
                 }
                 Ok(Err(zeron_rpc::RpcError::Failed(err))) => {
                     reached(None);
+                    // An older host no longer has what an earlier try sent, perhaps because that try's
+                    // commit went through and only its answer was lost. All of it again settles both.
+                    if resumed {
+                        return Err(Transient(format!("host refused a resumed commit: {err}")));
+                    }
                     return Err(Permanent(format!("host refused commit: {err}")));
                 }
                 Ok(Err(err)) => {

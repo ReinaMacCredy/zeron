@@ -38,6 +38,7 @@ use zeron_text::WidthCache;
 use display::{DisplayBuilder, MathFace, RowDisplay};
 use markdown::{Ctx, MathFailures, MathSettings, Px};
 pub use html::html_render_document;
+pub(crate) use rows::draft_chips;
 pub use rows::{PendingUser, RowKind, TranscriptInput};
 use rows::{Gap, Placed, RowBuilder, RowCore, place_row};
 pub use style::{FaceRole, StyleDesc};
@@ -639,7 +640,7 @@ fn fetch_blob(client: Option<zeron_client::Client>, tx: Sender<Msg>, key: String
     });
 }
 
-struct SubagentInput(Mutex<Sender<Msg>>, String);
+struct SubagentInput(Mutex<Sender<Msg>>, String, std::sync::Weak<crate::client_ffi::CoreClient>);
 
 impl zeron_client::SubagentSink for SubagentInput {
     fn transcript(&self, entries: Vec<Arc<SessionMessageEntry>>) {
@@ -651,6 +652,7 @@ impl zeron_client::SubagentSink for SubagentInput {
             working_since_ms: None,
             streaming: live,
             chat_id: Some(self.1.clone()),
+            workspace: self.2.upgrade().map(|client| client.client().workspace()),
             ..Default::default()
         };
         let _ = self.0.lock().unwrap().send(Msg::Input(input));
@@ -757,7 +759,7 @@ impl TranscriptView {
         frozen: bool,
     ) -> bool {
         *self.client.lock().unwrap() = Some(client.client().clone());
-        let sink = Arc::new(SubagentInput(Mutex::new(self.tx.lock().unwrap().clone()), doc_id.clone()));
+        let sink = Arc::new(SubagentInput(Mutex::new(self.tx.lock().unwrap().clone()), doc_id.clone(), Arc::downgrade(&client)));
         let follow = crate::client_ffi::companions::follow_subagent(&client, &chat_id, &doc_id, frozen, sink);
         let attached = follow.is_some();
         *self.subagent.lock().unwrap() = follow;
@@ -1042,6 +1044,7 @@ impl Worker {
 
     pub(crate) fn pass(&mut self) -> Arc<LayoutFrame> {
         let started = Instant::now();
+        let chip_room = rows::column_width(Px(self.typo.scale), self.width) * 0.78;
         let placed: Vec<Placed> = {
             let mut ctx = Ctx {
                 typo: &mut self.typo,
@@ -1052,6 +1055,9 @@ impl Worker {
                 math_area: 0.0,
                 mentions: None,
                 named: false,
+                workspace: self.input.workspace.clone(),
+                chip_room,
+                drawn: Default::default(),
             };
             self.builder.build(&mut ctx, &self.input)
         };
