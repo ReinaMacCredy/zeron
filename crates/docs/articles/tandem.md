@@ -3,7 +3,7 @@ Tandem pairs two models in one chat: the chat's own model plans, and a second mo
 ## Turn it on
 
 1. In the composer, open the **+** menu and choose **Tandem** under **Mode**. Its hint names the pair, such as "Fable 5.2 plans, Haiku 5.5 runs". A **Tandem** token sits at the start of the draft.
-2. A row of options opens over the draft. **Runs on** is the model that runs each plan, with its effort: open it to pick any model of any agent you have set up. It starts on another model of the chat's own agent, or on the one you picked last.
+2. A row of options opens over the draft. **Runs on** is the model that runs each plan, with its effort: open it to pick any model of any agent you have set up, the chat's own model included. It starts on another model of the chat's own agent, or on the one you picked last.
 3. **on** is the device that runs the plan: **This computer**, or another of your devices that takes work and has the project or can clone it.
 4. Send as usual.
 
