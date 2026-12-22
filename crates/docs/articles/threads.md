@@ -76,7 +76,7 @@ On the tab bar, the tabs it manages fold into small tiles inside one thin outlin
 
 - With a title (`set_thread_title`), it renames a chat, the agent's own included.
 - With archived (`set_thread_archived`), it archives or unarchives one chat or several. A working chat cannot be archived, and archiving one never archives others.
-- With settled (`set_thread_settled`), it moves chats to the **Settled** shelf of the sidebar's Inbox view, as **Settle** does, or brings them back. A chat that is working or waiting on a question cannot be settled, and a settled chat comes back with its next message. See [Sessions in the sidebar](zeron://docs/sessions-sidebar).
+- With settled (`set_thread_settled`), it marks chats done, as **Mark done** in the sidebar does, or brings them back. A chat that is working or waiting on a question cannot be settled, and a settled chat comes back with its next message. See [Sessions in the sidebar](zeron://docs/sessions-sidebar).
 - With a group (`set_thread_group`), it puts one chat or several in the sidebar group of that name, making the group if there is none, so related chats from different projects sit together; an empty name takes them out of their group. `list_threads` says which group each chat is in. A chat the agent did not open needs `peer: true`, as for archiving.
 
 ## Point an agent at a chat

@@ -2,7 +2,7 @@ The command palette finds threads, files, and commands from one search box. The 
 
 ## Open the palette
 
-Press Cmd+K, or click **Search** at the top of the sidebar. Press Cmd+K again, press Escape, or click outside to close it. The search box reads **Search sessions, commands and files…**.
+Press Cmd+K, or click **Search** in the app rail. Press Cmd+K again, press Escape, or click outside to close it. The search box reads **Search sessions, commands and files…**.
 
 ![The command palette](palette-all.jpg)
 
