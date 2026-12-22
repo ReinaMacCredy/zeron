@@ -626,6 +626,9 @@ async fn create_chat_wakes_its_parent_once_and_stop_subagents_ends_its_working_c
     )
     .unwrap();
     rig.core.workspace.upsert_device_row(&studio);
+    while !tools.call("list_devices", &json!({})).await.unwrap().to_string().contains("Studio") {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
     let far = tools
         .call(
             "create_chat",
