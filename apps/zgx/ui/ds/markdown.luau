@@ -427,7 +427,7 @@ local function chip_icon(icon: { [string]: any }): { [string]: any }
 end
 
 -- A mention in a prompt (Zeron's `[name](zeron-file:path)`, a chat's
--- `zeron-chat:`): a chip in the line, as Zeron's sent bubble draws it
+-- `zeron-chat:`, a task's `zeron-task:`): a chip in the line, as Zeron's sent bubble draws it
 -- (transcript.rs `user_bubble_text`, composer/chip.rs `paint_chip`): its
 -- name in the body's ink on the composer chip's wash, corner 5, its file's
 -- icon (or a chat's) before it. Its click is the document's `open`.
@@ -460,6 +460,7 @@ local function mention_chip(span: { [any]: any }, target: string, name: string, 
 		elseif mention and mention.kind == "subagent" then chip_icon { src = "assets/icons/ui/bot.svg", tint = "$zeron.chip.glyph" }
 		elseif mention and mention.kind == "thread" then chip_icon { src = "assets/icons/ui/chat-round-line.svg", tint = "$zeron.chip.glyph" }
 		elseif chat then chip_icon { src = "assets/icons/ui/side-chat.svg", tint = "$zeron.chip.glyph" }
+		elseif string.match(target, "^zeron%-task:") then chip_icon { src = "assets/icons/ui/check-circle.svg", tint = "$zeron.chip.glyph" }
 		else chip_icon { src = FileIcon.src(if string.find(file, ".", 1, true) or dir then file else name, dir, dark) }
 	if mention then
 		span.icon_end = Mentions.end_icon(mention)
@@ -856,6 +857,7 @@ local function runs_now(list: { MarkdownRun }, style: { [string]: any }?, ctx: C
 					mention
 					or string.match(r.a, "^zeron%-file:")
 					or string.match(r.a, "^zeron%-chat:")
+					or string.match(r.a, "^zeron%-task:")
 					or (chip and chip.file)
 				then
 					mention_chip(span, r.a, r.x, ctx, mention)
@@ -891,7 +893,7 @@ local function runs_now(list: { MarkdownRun }, style: { [string]: any }?, ctx: C
 					span.href = target
 					-- (⌘-click on a file opens nothing, as gpui's `activate_session_link` refuses External.)
 					span.on_click = function(keys: any?): boolean
-						if not (keys and keys.cmd) or string.match(target, "^zeron%-chat:") then
+						if not (keys and keys.cmd) or string.match(target, "^zeron%-chat:") or string.match(target, "^zeron%-task:") then
 							open(target)
 						end
 						return true

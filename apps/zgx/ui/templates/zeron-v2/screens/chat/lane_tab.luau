@@ -22,6 +22,7 @@ local FileLinks = require("@app/screens/chat/file_links")
 local RowProps = require("@app/screens/chat/row_props")
 local LinkChips = require("@app/screens/chat/link_chips")
 local LinkMenu = require("@app/screens/chat/link_menu")
+local OwnLinks = require("@app/screens/chat/own_links")
 local Shared = require("@app/screens/chat/shared")
 local Draft = require("@ds/draft_text")
 local Completions = require("@app/screens/chat/completions")
@@ -1630,9 +1631,7 @@ M.Tab = ui.component(function(props: { tab: any, panel_key: string? }): Node
 		return if s then s.id else nil
 	end
 	local function open_link(target: string)
-		local other = string.match(target, "^zeron%-chat:([%w%-_]+)$")
-		if other then
-			route.open_session(other)
+		if OwnLinks.open(target) then
 			return
 		end
 		local s = RowProps.folder(chat, view.session:peek())
