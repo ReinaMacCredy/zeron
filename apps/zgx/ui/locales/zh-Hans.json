@@ -4731,8 +4731,7 @@
       "hide_details": "隐藏会话详情",
       "show_details": "显示会话详情",
       "panel": "面板",
-      "panel_tooltip": "面板  {key}",
-      "threads": "线程"
+      "panel_tooltip": "面板  {key}"
     },
     "page": {
       "plugin": "插件",
@@ -4892,7 +4891,7 @@
       "installing": "正在安装…",
       "manual": "需要手动更新",
       "not_applied": "Zeron 未更新",
-      "not_applied_body": "它以相同版本重新启动了。你可以通过更新按钮重试。",
+      "not_applied_body": "它以相同版本重新启动了。你可以在“设置 > 关于与更新”中重试。",
       "offline": "离线",
       "on_that_device": "请在该设备上更新",
       "plan_agents": "智能体会等正在运行的任务完成",
@@ -4904,7 +4903,6 @@
       "retry": "重试更新",
       "stops_chats": "{n, plural, other {将停止 # 个运行中的聊天，之后会继续}}",
       "this_device": "此设备",
-      "title": "更新",
       "update": "更新",
       "update_all": "全部更新",
       "update_anyway": "仍然更新",
@@ -4927,6 +4925,7 @@
       "skip_hint": "有新版本之前不再显示"
     },
     "live": {
+      "all_done": "全部完成",
       "needs": "{n} 个需要你",
       "working": "{n} 个进行中",
       "tooltip": "需要你的和正在运行的 · {key}",
@@ -4981,9 +4980,6 @@
     },
     "rail": {
       "label": "应用侧栏",
-      "tabs": "打开的对话",
-      "hide_tabs": "隐藏打开的对话",
-      "show_tabs": "{n, plural, other {显示 # 个打开的对话}}",
       "with_key": "{label} · {key}",
       "close_settings": "关闭设置",
       "help": "帮助",
@@ -5766,31 +5762,51 @@
       "peer": "同级线程",
       "skipped": "已跳过",
       "cancelled": "已取消",
-      "more": "{title} 的更多操作",
       "failed": "无法更新线程：{err}",
       "find": "查找线程",
       "select_all": "全选",
       "select": "选择 {title}",
       "picked": "{n, plural, other {已选 # 个}}",
-      "clear": "清除",
       "show_more": "{n, plural, other {再显示 # 个}}",
       "none_here": "这里没有线程。",
-      "cluster": "{title}，{n, plural, other {# 个线程}}",
       "menu_head": "{n, plural, other {# 个线程进行中}}",
       "show_all": "在线程中查看",
+      "kept": "留给你看：{why}",
+      "reading": "已完成，主线程正在读报告",
+      "cut_off": "中途断开：{line}",
+      "cut_off_bare": "未完成就断开了",
+      "archive_all": "全部归档",
+      "unselect_all": "取消全选",
+      "find_close": "关闭搜索",
+      "pick": "选择线程",
+      "pick_close": "结束选择",
+      "archived": "已归档",
+      "bring_back": "放回列表",
+      "quiet": "没有需要你处理的。",
+      "quiet_more": "已完成的聊天在“已归档”里。",
+      "batch": {
+        "all": "{n, plural, other {# 个全部完成}}",
+        "some": "已完成 {done}/{total}",
+        "failed": "{n, plural, other {# 个失败}}",
+        "cut_off": "{n, plural, other {# 个断开}}"
+      },
+      "day": {
+        "today": "今天",
+        "yesterday": "昨天"
+      },
       "group": {
         "review": "待审阅",
         "waiting": "等你处理",
         "working": "进行中",
         "planned": "已计划",
-        "done": "已完成"
+        "stopped": "已停止",
+        "watching": "关注中"
       },
       "menu": {
         "open": "打开线程",
         "stop": "停止",
         "done": "标记为完成",
         "skip": "跳过",
-        "reopen": "重新打开",
         "retry": "重新运行"
       },
       "placeholder": "给这个线程发消息…",

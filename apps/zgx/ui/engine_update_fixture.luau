@@ -1,5 +1,5 @@
--- The engine's update (screens/engine/update) as the app rail's entry and the
--- sidebar foot's chip say it, over a made-up host:
+-- The engine's update (screens/engine/update) as the rail's dot, About & updates'
+-- row and the sidebar foot's chip say it, over a made-up host:
 -- `engine.update` as the test sets it, the restart noted in
 -- `test_engine_restarts`, the sessions' chats as `test_engine_chats` says.
 -- Driven by tests/engine_update.test.luau.
@@ -9,6 +9,7 @@ local ds = require("@ds")
 ds.setup()
 local Update = require("@app/screens/engine/update")
 local rail = require("@app/screens/shell/rail")
+local updates = require("@app/screens/shell/updates")
 local sessions = require("@account/sessions") :: any
 
 ui.actions {
@@ -35,4 +36,5 @@ return ui.row {
 		Update.Watch(),
 		Update.Notice(),
 	},
+	ui.column { w = 500, p = "$space.2", updates.Engine {} },
 }

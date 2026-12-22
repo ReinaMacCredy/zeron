@@ -1485,9 +1485,6 @@ M.Panel = ui.component(function(props: Props): Node
 							return "close"
 						elseif dirty() then
 							return "dirty"
-						elseif tab.kind == "threads" and Threads then
-							local n = #Threads.rows(tab.chat)
-							return if n > 0 then `count:{n}` else ""
 						end
 						return (if tab.kind == "side_chat" and Lanes and Lanes.state then Lanes.state(tab) else nil) or ""
 					end, function(which: string): Node
@@ -1508,16 +1505,6 @@ M.Panel = ui.component(function(props: Props): Node
 									close(id)
 								end,
 								Icon { name = "close", size = 12 },
-							}
-						elseif string.sub(which, 1, 6) == "count:" then
-							return ui.text {
-								string.sub(which, 7),
-								id = `panel-tab-{id}-count`,
-								literal = true,
-								text_size = "$font.size.xs",
-								color = "$text.tertiary",
-								tabular = true,
-								wrap = false,
 							}
 						elseif which == "dirty" then
 							return ui.div {
@@ -1650,6 +1637,15 @@ M.Panel = ui.component(function(props: Props): Node
 			end
 		end
 	end)
+	local function active_threads(): Tab?
+		local id = active()
+		for _, t in tabs() do
+			if t.id == id and t.kind == "threads" then
+				return t
+			end
+		end
+		return nil
+	end
 	local function new_tab_button(): Node
 		return IconButton {
 			label = ui.t("panel.strip.new_tab"),
@@ -1699,35 +1695,52 @@ M.Panel = ui.component(function(props: Props): Node
 		pr = STRIP_START,
 		items = "center",
 		window_drag = true,
-		strip.Frame(ui.scroll_x {
-			ref = strip_ref,
-			offset = strip_offset,
+		ui.row {
+			relative = true,
 			grow = 1,
 			min_w = 0,
 			h = CHIP_H,
-			fade_x = { STRIP_FADE, STRIP_FADE },
-			fade_overflow = true,
+			items = "center",
 			ui.row {
-				ref = strip_content,
-				relative = true,
-				gap = "$zeron.space.hair",
+				grow = 1,
+				min_w = 0,
 				items = "center",
-				strip.Highlight(),
-				ui.each(tab_motion.list, chip, {
-					key = function(t: Tab): string
-						return t.id
-					end,
-					direction = "row",
-					gap = "$zeron.space.hair",
-					animate = motion.layout(motion.DRAG_SLIDE),
+				opacity = ui.tween(ui.computed(function(): number
+					return if Threads and Threads.covers(active_threads()) then 0 else 1
+				end), { duration = motion.FADE }),
+				strip.Frame(ui.scroll_x {
+					ref = strip_ref,
+					offset = strip_offset,
+					grow = 1,
+					min_w = 0,
+					h = CHIP_H,
+					fade_x = { STRIP_FADE, STRIP_FADE },
+					fade_overflow = true,
+					ui.row {
+						ref = strip_content,
+						relative = true,
+						gap = "$zeron.space.hair",
+						items = "center",
+						strip.Highlight(),
+						ui.each(tab_motion.list, chip, {
+							key = function(t: Tab): string
+								return t.id
+							end,
+							direction = "row",
+							gap = "$zeron.space.hair",
+							animate = motion.layout(motion.DRAG_SLIDE),
+						}),
+						ui.show(function(): boolean
+							return #tabs() > 0 and not new_pinned:get()
+						end, new_tab_button()),
+						ui.row { hook = "panel.strip", items = "center", gap = "$space.1" },
+					},
 				}),
-				ui.show(function(): boolean
-					return #tabs() > 0 and not new_pinned:get()
-				end, new_tab_button()),
-				ui.row { hook = "panel.strip", items = "center", gap = "$space.1" },
+				ui.show(new_pinned, ui.div { shrink = 0, ml = "$space.1", new_tab_button() }),
+				if Threads then Threads.Tools { tab = active_threads } else nil,
 			},
-		}),
-		ui.show(new_pinned, ui.div { shrink = 0, ml = "$space.1", new_tab_button() }),
+			if Threads then Threads.Bar { tab = active_threads } else nil,
+		},
 	})
 
 	local function open_kind(kind: state.Kind)

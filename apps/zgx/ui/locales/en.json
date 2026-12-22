@@ -4731,8 +4731,7 @@
       "hide_details": "Hide session details",
       "show_details": "Show session details",
       "panel": "Panel",
-      "panel_tooltip": "Panel  {key}",
-      "threads": "Threads"
+      "panel_tooltip": "Panel  {key}"
     },
     "page": {
       "plugin": "Plugin",
@@ -4892,7 +4891,7 @@
       "installing": "Installing…",
       "manual": "needs doing by hand",
       "not_applied": "Zeron didn't update",
-      "not_applied_body": "It restarted on the same version. You can try again from the update button.",
+      "not_applied_body": "It restarted on the same version. You can try again from Settings, About & updates.",
       "offline": "Offline",
       "on_that_device": "updates from that device",
       "plan_agents": "Agents wait for what's running to finish",
@@ -4904,7 +4903,6 @@
       "retry": "Retry update",
       "stops_chats": "{n, plural, one {Stops # running chat, which picks up again after} other {Stops # running chats, which pick up again after}}",
       "this_device": "This device",
-      "title": "Updates",
       "update": "Update",
       "update_all": "Update all",
       "update_anyway": "Update anyway",
@@ -4927,6 +4925,7 @@
       "skip_hint": "Hide until there's a newer version"
     },
     "live": {
+      "all_done": "All done",
       "needs": "{n, plural, one {# needs you} other {# need you}}",
       "working": "{n} working",
       "tooltip": "What needs you and what is running · {key}",
@@ -4981,9 +4980,6 @@
     },
     "rail": {
       "label": "App rail",
-      "tabs": "Open chats",
-      "hide_tabs": "Hide open chats",
-      "show_tabs": "{n, plural, one {Show # open chat} other {Show # open chats}}",
       "with_key": "{label} · {key}",
       "close_settings": "Close settings",
       "help": "Help",
@@ -5766,31 +5762,51 @@
       "peer": "Peer",
       "skipped": "Skipped",
       "cancelled": "Cancelled",
-      "more": "More for {title}",
       "failed": "Couldn't update the thread: {err}",
       "find": "Find a thread",
       "select_all": "Select all",
       "select": "Select {title}",
       "picked": "{n, plural, one {# selected} other {# selected}}",
-      "clear": "Clear",
       "show_more": "{n, plural, one {Show # more} other {Show # more}}",
       "none_here": "No threads here.",
-      "cluster": "{title}, {n, plural, one {# thread} other {# threads}}",
       "menu_head": "{n, plural, one {# thread working} other {# threads working}}",
       "show_all": "Show in Threads",
+      "kept": "Kept for you: {why}",
+      "reading": "Done, the lead is reading the report",
+      "cut_off": "Cut off: {line}",
+      "cut_off_bare": "Cut off before it finished",
+      "archive_all": "Archive all",
+      "unselect_all": "Unselect all",
+      "find_close": "Close search",
+      "pick": "Select threads",
+      "pick_close": "Done selecting",
+      "archived": "Archived",
+      "bring_back": "Bring back",
+      "quiet": "Nothing needs you.",
+      "quiet_more": "Finished chats are in Archived.",
+      "batch": {
+        "all": "{n, plural, one {# done} other {All # done}}",
+        "some": "{done} of {total} done",
+        "failed": "{n, plural, one {# failed} other {# failed}}",
+        "cut_off": "{n, plural, one {# cut off} other {# cut off}}"
+      },
+      "day": {
+        "today": "Today",
+        "yesterday": "Yesterday"
+      },
       "group": {
         "review": "Ready for review",
         "waiting": "Waiting on you",
         "working": "Working",
         "planned": "Planned",
-        "done": "Done"
+        "stopped": "Stopped",
+        "watching": "Watching"
       },
       "menu": {
         "open": "Open thread",
         "stop": "Stop",
         "done": "Mark done",
         "skip": "Skip",
-        "reopen": "Reopen",
         "retry": "Run again"
       },
       "placeholder": "Message this thread…",
