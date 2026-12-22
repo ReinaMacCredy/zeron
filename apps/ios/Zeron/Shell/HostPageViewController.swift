@@ -131,13 +131,19 @@ final class HostPageViewController: UIViewController, UICollectionViewDelegate {
         if case let .action(destructive) = row.kind {
             c.textProperties.color = destructive ? Palette.danger : Palette.accent
         }
+        // Beside the title only while both fit; an accessory never gives way and would push the title out.
+        let inline = row.isText || row.subtitle != nil ? nil : row.value
+        if let inline {
+            c.secondaryText = inline
+            c.secondaryTextProperties.font = Fonts.ui(.sans, 15)
+        }
         if row.id.hasPrefix("accent:#"), let hex = UInt32(row.id.dropFirst(8), radix: 16) {
             c.image = UIImage(systemName: "circle.fill")
             c.imageProperties.tintColor = UIColor(hex: hex)
         }
         cell.contentConfiguration = c
         var accessories: [UICellAccessory] = []
-        if let value = row.value, !row.isText {
+        if let value = row.value, !row.isText, inline == nil {
             accessories.append(.label(text: value, options: .init(tintColor: Palette.secondary, font: Fonts.ui(.sans, 15))))
         }
         switch row.kind {

@@ -84,12 +84,12 @@ final class ProvidersViewController: UIViewController, UICollectionViewDelegate 
 
         let cell = UICollectionView.CellRegistration<UICollectionViewListCell, Row> { [weak self] cell, _, row in
             guard let self else { return }
-            var c = UIListContentConfiguration.subtitleCell()
+            var c = row.id == "device" ? UIListContentConfiguration.valueCell() : UIListContentConfiguration.subtitleCell()
             c.text = row.title
             c.textProperties.font = Fonts.ui(.sansMedium, 16)
             c.textProperties.color = row.dimmed ? Palette.tertiary : Palette.text
-            c.secondaryText = row.subtitle
-            c.secondaryTextProperties.font = Fonts.ui(.sans, 13)
+            c.secondaryText = row.id == "device" ? self.targetName : row.subtitle
+            c.secondaryTextProperties.font = row.id == "device" ? Fonts.ui(.sansMedium, 15) : Fonts.ui(.sans, 13)
             c.secondaryTextProperties.color = Palette.secondary
             if let harness = row.harness {
                 let mark = BrandMarks.image(for: harness, side: 20)
@@ -110,11 +110,6 @@ final class ProvidersViewController: UIViewController, UICollectionViewDelegate 
                 if !menu.children.isEmpty {
                     accessories.append(.popUpMenu(menu, displayed: .always, options: .init(tintColor: Palette.text)))
                 }
-                let name = UILabel()
-                name.text = self.targetName
-                name.font = Fonts.ui(.sansMedium, 15)
-                name.textColor = Palette.secondary
-                accessories.insert(.customView(configuration: .init(customView: name, placement: .trailing(displayed: .always), reservedLayoutWidth: .actual)), at: 0)
             } else if row.signIn, !row.busy {
                 let button = CloudRow.rowButton("Sign in") { [weak self] in
                     guard let harness = row.harness, let agent = CloudStore.agents.first(where: { $0.harness == harness }) else { return }

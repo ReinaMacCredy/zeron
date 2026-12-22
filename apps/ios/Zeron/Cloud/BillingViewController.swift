@@ -287,6 +287,8 @@ final class BillingViewController: UIViewController, SFSafariViewControllerDeleg
         c.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { a in
             var a = a
             a.font = Fonts.ui(.sansMedium, 14)
+            // The system's own disabled color is dark on the solid button's dark fill.
+            a.foregroundColor = tone == .solid ? Palette.background : Palette.text
             return a
         }
         let button = UIButton(configuration: c, primaryAction: UIAction { _ in action() })
