@@ -333,6 +333,7 @@ pub(crate) struct VisualHub {
     source: Mutex<Option<Source>>,
     sessions: Mutex<HashMap<String, Arc<VisualSession>>>,
     changed: Arc<dyn Fn(u64) + Send + Sync>,
+    menus: std::sync::atomic::AtomicBool,
 }
 
 impl VisualHub {
@@ -343,7 +344,12 @@ impl VisualHub {
             source: Mutex::new(None),
             sessions: Mutex::new(HashMap::new()),
             changed,
+            menus: std::sync::atomic::AtomicBool::new(false),
         }
+    }
+
+    pub fn set_menus(&self, menus: bool) {
+        self.menus.store(menus, Ordering::Relaxed);
     }
 
     pub fn set_source(&self, client: zeron_client::Client, device: String, pixel_scale: f32) {
@@ -391,6 +397,7 @@ impl VisualHub {
                     row_key,
                     source,
                     self.changed.clone(),
+                    self.menus.load(Ordering::Relaxed),
                 )
             })
             .clone();
@@ -481,13 +488,18 @@ impl VisualSession {
         row_key: u64,
         source: Source,
         changed: Arc<dyn Fn(u64) + Send + Sync>,
+        menus: bool,
     ) -> Arc<Self> {
         let (tx, rx) = mpsc::channel();
         let title = slot.title.clone();
         let text = text.clone();
         std::thread::Builder::new()
             .name("zeron-visual".into())
-            .spawn(move || Worker::new(&text, rx, slot, row_key, source, changed).run())
+            .spawn(move || {
+                let mut worker = Worker::new(&text, rx, slot, row_key, source, changed);
+                worker.held.menus = menus;
+                worker.run()
+            })
             .expect("spawn visual thread");
         Arc::new(Self {
             tx: Mutex::new(tx),

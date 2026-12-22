@@ -140,6 +140,8 @@ impl QuizState {
 #[derive(Default)]
 pub(crate) struct Held {
     pub can_send: bool,
+    /// Whether the app opens a native menu over a select.
+    pub menus: bool,
     folds: HashMap<String, (bool, bool)>,
     pub data: HashSet<String>,
     pub quizzes: HashMap<String, QuizState>,
@@ -153,6 +155,7 @@ impl Held {
     pub fn reset(&mut self) {
         *self = Self {
             can_send: self.can_send,
+            menus: self.menus,
             revisions: self.revisions + 1,
             ..Self::default()
         };

@@ -384,7 +384,7 @@ impl<'a, 'b> Layouter<'a, 'b> {
                 let sent = send.as_ref().map_or(0.0, |_| self.button_width(SENT));
                 Some(self.button_width(label).max(sent))
             }
-            NodeKind::Tabs { options, .. } if many(options) => {
+            NodeKind::Tabs { options, .. } if self.held.menus && many(options) => {
                 Some(self.select_width(options.iter().map(String::as_str)))
             }
             NodeKind::Tabs { options, .. } => Some(self.tabs_width(options)),
@@ -639,7 +639,8 @@ impl<'a, 'b> Layouter<'a, 'b> {
                 value,
                 on_change,
             } => {
-                if many(options) || self.tabs_width(options) > width + 0.5 {
+                let long = many(options) || self.tabs_width(options) > width + 0.5;
+                if long && self.held.menus {
                     self.select(
                         &key,
                         "",

@@ -268,6 +268,7 @@ final class TranscriptListView: UIScrollView, RowViewDelegate, UIScrollViewDeleg
             self?.pool.forEach { $0.removeFromSuperview() }
             self?.pool.removeAll()
         }
+        engine.setVisualMenus(menus: true)
         MathSettings.apply(to: engine)
         mathObserver = NotificationCenter.default.addObserver(forName: MathSettings.didChange, object: nil, queue: .main) { [weak self] _ in
             guard let self else { return }

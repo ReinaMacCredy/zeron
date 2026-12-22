@@ -666,6 +666,11 @@ impl TranscriptView {
         self.send(Msg::Visual(None));
     }
 
+    /// The app opens a native menu over a visual's select. Without one, long tabs stay a row of tabs.
+    pub fn set_visual_menus(&self, menus: bool) {
+        self.visuals.set_menus(menus);
+    }
+
     pub fn set_html_height(&self, id: String, height: f32) {
         if height.is_finite() && height >= 0.0 {
             self.send(Msg::HtmlHeight { id, height });
