@@ -3947,6 +3947,62 @@ impl EngineRpc {
         RpcReply::value(&serde_json::json!({ "ok": true }))
     }
 
+    async fn delegate_task_reply(&self, params: serde_json::Value) -> Result<RpcReply, RpcError> {
+        let mut p: crate::doc_host::DelegateTaskParams = parse_params(params)?;
+        p.task = zeron_proto::agent_messages::quote_forwards(&p.task);
+        if p.forward {
+            let said = self
+                .doc_host
+                .last_person_message(&p.owner_chat_id)
+                .map_err(|e| RpcError::Failed(e.to_string()))?
+                .filter(|said| !said.is_empty())
+                .ok_or_else(|| {
+                    RpcError::Failed(
+                        "invalid_request: this chat has no message from the person to forward; write the task in prompt".into(),
+                    )
+                })?;
+            if p.title.as_deref().is_none_or(|title| title.trim().is_empty()) {
+                p.title = said.lines().find(|line| !line.trim().is_empty()).map(str::to_owned);
+            }
+            let owner = self.workspace.chat(&p.owner_chat_id).ok().flatten();
+            p.task = zeron_proto::agent_messages::forwarded_message(
+                &agent_gate::label(owner.as_ref(), &p.owner_chat_id),
+                &p.owner_chat_id,
+                &said,
+                &p.task,
+            );
+        }
+        if p
+            .client_request_id
+            .as_deref()
+            .is_some_and(|id| id.starts_with(crate::review::REQUEST_PREFIX))
+        {
+            return Err(RpcError::Failed(format!(
+                "invalid_request: clientRequestId prefix {} is reserved for review_changes",
+                crate::review::REQUEST_PREFIX
+            )));
+        }
+        let p = if self.doc_host.delegated_before(&p) {
+            p
+        } else if p.step_id.is_some() {
+            self.step_delegation(p)?
+        } else {
+            self.doc_host
+                .refuse_unapproved_mission(&p.owner_chat_id)
+                .map_err(|e| RpcError::Failed(e.to_string()))?;
+            match self.route_delegation(p, None)? {
+                Ok(p) => p,
+                Err(native) => return Ok(RpcReply::Value(native)),
+            }
+        };
+        let view = self
+            .doc_host
+            .delegate_task(p, self.registry.delegation_settings())
+            .await
+            .map_err(|e| RpcError::Failed(e.to_string()))?;
+        RpcReply::value(&view)
+    }
+
     async fn mutate(&self, params: MutateParams) -> Result<(), RpcError> {
         let failed = |e: crate::EngineError| RpcError::Failed(e.to_string());
         match params {
@@ -5740,6 +5796,9 @@ impl RpcService for EngineRpc {
         if method == methods::MUTATE {
             return Box::pin(self.mutate_reply(params)).await;
         }
+        if method == methods::DELEGATE_TASK {
+            return Box::pin(self.delegate_task_reply(params)).await;
+        }
         if crate::plugins::handles(method) {
             let Some(plugins) = self.plugins.clone() else {
                 return Err(RpcError::Failed("Plugins aren't available here".into()));
@@ -6464,61 +6523,6 @@ impl EngineRpc {
                     .set_thread_watches_for(&p.chat_id, &p.add, &p.remove)
                     .map_err(|e| RpcError::Failed(e.to_string()))?;
                 RpcReply::value(&serde_json::json!({ "watching": watching }))
-            }
-            methods::DELEGATE_TASK => {
-                let mut p: crate::doc_host::DelegateTaskParams = parse_params(params)?;
-                p.task = zeron_proto::agent_messages::quote_forwards(&p.task);
-                if p.forward {
-                    let said = self
-                        .doc_host
-                        .last_person_message(&p.owner_chat_id)
-                        .map_err(|e| RpcError::Failed(e.to_string()))?
-                        .filter(|said| !said.is_empty())
-                        .ok_or_else(|| {
-                            RpcError::Failed(
-                                "invalid_request: this chat has no message from the person to forward; write the task in prompt".into(),
-                            )
-                        })?;
-                    if p.title.as_deref().is_none_or(|title| title.trim().is_empty()) {
-                        p.title = said.lines().find(|line| !line.trim().is_empty()).map(str::to_owned);
-                    }
-                    let owner = self.workspace.chat(&p.owner_chat_id).ok().flatten();
-                    p.task = zeron_proto::agent_messages::forwarded_message(
-                        &agent_gate::label(owner.as_ref(), &p.owner_chat_id),
-                        &p.owner_chat_id,
-                        &said,
-                        &p.task,
-                    );
-                }
-                if p
-                    .client_request_id
-                    .as_deref()
-                    .is_some_and(|id| id.starts_with(crate::review::REQUEST_PREFIX))
-                {
-                    return Err(RpcError::Failed(format!(
-                        "invalid_request: clientRequestId prefix {} is reserved for review_changes",
-                        crate::review::REQUEST_PREFIX
-                    )));
-                }
-                let p = if self.doc_host.delegated_before(&p) {
-                    p
-                } else if p.step_id.is_some() {
-                    self.step_delegation(p)?
-                } else {
-                    self.doc_host
-                        .refuse_unapproved_mission(&p.owner_chat_id)
-                        .map_err(|e| RpcError::Failed(e.to_string()))?;
-                    match self.route_delegation(p, None)? {
-                        Ok(p) => p,
-                        Err(native) => return Ok(RpcReply::Value(native)),
-                    }
-                };
-                let view = self
-                    .doc_host
-                    .delegate_task(p, self.registry.delegation_settings())
-                    .await
-                    .map_err(|e| RpcError::Failed(e.to_string()))?;
-                RpcReply::value(&view)
             }
             methods::TASK_STATUS => {
                 let p: TaskParams = parse_params(params)?;
