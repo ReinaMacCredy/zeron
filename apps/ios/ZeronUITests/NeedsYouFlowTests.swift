@@ -231,7 +231,7 @@ final class NeedsYouFlowTests: XCTestCase {
         shown.tap()
         let card = app.buttons["composer-quote"]
         XCTAssertTrue(card.waitForExistence(timeout: 5))
-        XCTAssertTrue(card.label.contains("Pair a host"))
+        XCTAssertTrue(card.label.hasPrefix("Quote 1, Claude Code: "), card.label)
         snapshot(app, "quote-card")
     }
 
