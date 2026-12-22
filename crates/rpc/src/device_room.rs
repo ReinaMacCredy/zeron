@@ -10,6 +10,9 @@ use tokio_tungstenite::tungstenite::Message as WsMessage;
 
 use crate::{RpcClient, RpcError, RpcService, serve_connection};
 
+mod outbox;
+use outbox::{Outbox, Urgent};
+
 pub const RELAY_KIND: &str = " relay";
 pub const NUDGE_KIND: &str = "nudge";
 pub const RPC_KIND: &str = "rpc";
@@ -18,7 +21,7 @@ const RPC_CHUNKS_STREAM: &str = "rpc.chunks";
 const RPC_CHUNK_KIND: &str = "rpc-chunk";
 const CHUNK_MORE: &str = "more";
 const CHUNK_LAST: &str = "last";
-const RPC_CHUNK_BYTES: usize = 512 << 10;
+const RPC_CHUNK_BYTES: usize = outbox::PIECE_BYTES;
 const MAX_UNCHUNKED_REPLY_BYTES: usize = (16 << 20) - 4096;
 const MAX_REASSEMBLED_BYTES: usize = 512 << 20;
 
@@ -34,7 +37,11 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 const PING_INTERVAL: Duration = Duration::from_secs(10);
 const SILENCE_LEASE: Duration = Duration::from_secs(25);
 const ECHO_KIND: &str = "echo";
+/// A device's own echo carries nothing.
+const ECHO_PAYLOAD_MAX: usize = 128;
 const ECHO_DEADLINE: Duration = Duration::from_secs(20);
+/// How long a link may stay silent once something says it may be dead.
+const CHECK_PATIENCE: Duration = Duration::from_secs(8);
 
 static CLIENT_PING_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 static CLIENT_ECHO_DEADLINE_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -246,6 +253,8 @@ impl HostRelayConfig {
 struct RelayGuard {
     inner: Arc<dyn RpcService>,
     device: Option<String>,
+    conn: String,
+    outbox: Arc<Outbox>,
 }
 
 #[async_trait::async_trait]
@@ -262,8 +271,18 @@ impl RpcService for RelayGuard {
                 format!("{method}: only this device's own window can do that")
             }));
         }
+        // Every dial waits on this answer and none reads it.
+        if method == crate::methods::LIST_HARNESSES && is_liveness_probe(method, &params) {
+            return Ok(crate::RpcReply::Value(serde_json::json!([])));
+        }
         let caller = crate::Caller::Peer { device: self.device.clone() };
-        crate::with_caller(caller, self.inner.handle(method, params)).await
+        let reply = crate::with_caller(caller, self.inner.handle(method, params)).await?;
+        Ok(match (reply, crate::caller::request()) {
+            (crate::RpcReply::Stream(stream), Some(id)) => {
+                crate::RpcReply::Stream(self.outbox.paced(&self.conn, id, stream))
+            }
+            (reply, _) => reply,
+        })
     }
 }
 
@@ -420,23 +439,33 @@ fn make_virtual_conn(
     conn_id: String,
     device: Option<String>,
     chunks: bool,
-    host_out: mpsc::Sender<Vec<u8>>,
+    outbox: Arc<Outbox>,
 ) -> VirtualConn {
-    let service: Arc<dyn RpcService> = Arc::new(RelayGuard { inner: service, device: device.clone() });
+    outbox.open(&conn_id);
+    let service: Arc<dyn RpcService> = Arc::new(RelayGuard {
+        inner: service,
+        device: device.clone(),
+        conn: conn_id.clone(),
+        outbox: outbox.clone(),
+    });
     let (in_tx, in_rx) = mpsc::channel::<String>(256);
     let (srv_out_tx, mut srv_out_rx) = mpsc::channel::<String>(256);
     tokio::spawn(serve_connection(service, srv_out_tx, in_rx));
     tokio::spawn(async move {
         while let Some(text) = srv_out_rx.recv().await {
+            let item_of = outbox::item_of(&text);
             match reply_frames(&conn_id, chunks, text) {
                 Ok(frames) => {
-                    for frame in frames {
-                        if host_out.send(frame).await.is_err() {
-                            return;
-                        }
+                    if !outbox.push(&conn_id, frames, item_of).await {
+                        return;
                     }
                 }
-                Err(err) => tracing::error!(error = %err, "device-room: frame encode failed"),
+                Err(err) => {
+                    tracing::error!(error = %err, "device-room: frame encode failed");
+                    if let Some(id) = item_of {
+                        outbox.settle(&conn_id, id);
+                    }
+                }
             }
         }
     });
@@ -449,15 +478,22 @@ async fn host_session(
     on_nudge: &NudgeHandler,
     on_connected: Option<&Arc<dyn Fn() + Send + Sync>>,
 ) -> Result<(), RpcError> {
-    let ws = zeron_sync::dial::connect_ws(url)
+    let (ws, _) = zeron_sync::dial::connect_link(url)
         .await
         .map_err(|e| RpcError::Transport(format!("device room unreachable: {e}")))?;
     tracing::info!("device-room: host connected");
     if let Some(on_connected) = on_connected {
         on_connected();
     }
-    let (out_tx, out_rx) = mpsc::channel::<Vec<u8>>(256);
+    let outbox = Outbox::new();
+    let _session = outbox::Session(outbox.clone());
+    let (out_tx, out_rx) = mpsc::channel::<Vec<u8>>(1);
     let (in_tx, mut in_rx) = mpsc::channel::<Vec<u8>>(1);
+    let feed = async {
+        while let Ok(room) = out_tx.reserve().await {
+            room.send(outbox.next().await);
+        }
+    };
     let transport = zeron_sync::socket::pump_with_timing(
         ws,
         out_rx,
@@ -470,12 +506,13 @@ async fn host_session(
     let mut conns: HashMap<String, VirtualConn> = HashMap::new();
     let dispatch = async {
         while let Some(bytes) = in_rx.recv().await {
-            handle_host_frame(&bytes, &mut conns, service, &out_tx, on_nudge).await;
+            handle_host_frame(&bytes, &mut conns, service, &outbox, on_nudge).await;
         }
     };
     tokio::select! {
         _ = transport => {},
         _ = dispatch => {},
+        _ = feed => {},
     }
     Ok(())
 }
@@ -491,7 +528,7 @@ async fn handle_host_frame(
     bytes: &[u8],
     conns: &mut HashMap<String, VirtualConn>,
     service: &Arc<dyn RpcService>,
-    out_tx: &mpsc::Sender<Vec<u8>>,
+    outbox: &Arc<Outbox>,
     on_nudge: &NudgeHandler,
 ) {
     let (header, payload) = match decode_device_frame(bytes) {
@@ -506,16 +543,17 @@ async fn handle_host_frame(
         if let Some(conn_id) = header.from.as_deref().or(header.to.as_deref()) {
             tracing::debug!(conn = %conn_id, %code, "device-room: client conn torn down");
             conns.remove(conn_id);
+            outbox.close(conn_id);
         }
         return;
     }
     if header.k == ECHO_KIND {
-        if let Some(from) = header.from {
-            let reply = DeviceFrameHeader::new(ECHO_KIND, ECHO_KIND).with_to(from);
+        if let Some(from) = header.from
+            && payload.len() <= ECHO_PAYLOAD_MAX
+        {
+            let reply = DeviceFrameHeader::new(ECHO_KIND, ECHO_KIND).with_to(from.clone());
             match encode_device_frame(&reply, &payload) {
-                Ok(frame) => {
-                    let _ = out_tx.send(frame).await;
-                }
+                Ok(frame) => outbox.urgent(Urgent::Echo(from), frame),
                 Err(err) => tracing::error!(error = %err, "device-room: echo encode failed"),
             }
         }
@@ -536,7 +574,7 @@ async fn handle_host_frame(
                         &DeviceFrameHeader::new(&nudge.chat_id, "nudgeAck"),
                         &payload,
                     ) {
-                        let _ = out_tx.send(frame).await;
+                        outbox.urgent(Urgent::Nudge(nudge.chat_id), frame);
                     }
                 }
             }
@@ -558,7 +596,7 @@ async fn handle_host_frame(
             from,
             device.clone(),
             chunks,
-            out_tx.clone(),
+            outbox.clone(),
         )
     });
     if conn.device != device {
@@ -576,6 +614,7 @@ pub struct DeviceLink {
     closed_rx: watch::Receiver<Option<String>>,
     pump: tokio::task::JoinHandle<()>,
     last_used: Arc<Mutex<tokio::time::Instant>>,
+    check: Arc<tokio::sync::Notify>,
 }
 
 impl DeviceLink {
@@ -584,7 +623,7 @@ impl DeviceLink {
     }
 
     async fn connect_seen(url: &str) -> Result<(Self, Option<String>), RpcError> {
-        let (ws, headers) = zeron_sync::dial::connect_ws_with_headers(url)
+        let (ws, headers) = zeron_sync::dial::connect_link(url)
             .await
             .map_err(|e| RpcError::Transport(format!("device room unreachable: {e}")))?;
         let stamped = headers
@@ -605,6 +644,8 @@ impl DeviceLink {
         let (closed_tx, closed_rx) = watch::channel::<Option<String>>(None);
         let last_used = Arc::new(Mutex::new(tokio::time::Instant::now()));
         let used = last_used.clone();
+        let check = Arc::new(tokio::sync::Notify::new());
+        let checked = check.clone();
 
         let pump = tokio::spawn(async move {
             let transport = zeron_sync::socket::pump_with_timing(
@@ -624,12 +665,25 @@ impl DeviceLink {
                 let echo_frame =
                     encode_device_frame(&DeviceFrameHeader::new(ECHO_KIND, ECHO_KIND), &[])
                         .unwrap_or_default();
-                if !echo_frame.is_empty() {
-                    let _ = wire_tx.send(echo_frame.clone()).await;
-                }
+                // Written out of turn with reading: an answer already here must not lose to the
+                // deadline while a slice of a picture is still going out.
+                let mut outgoing = std::collections::VecDeque::from([echo_frame.clone()]);
+                let mut echo_waits = true;
+                let mut answer_by = None;
                 loop {
+                    let deadline = last_echo + client_echo_deadline();
+                    let deadline = answer_by.map_or(deadline, |by| deadline.min(by));
                     tokio::select! {
-                        frame = out_rx.recv() => match frame {
+                        room = wire_tx.reserve(), if !outgoing.is_empty() => {
+                            let Ok(room) = room else {
+                                break "connection lost".to_string();
+                            };
+                            if let Some(frame) = outgoing.pop_front() {
+                                room.send(frame);
+                            }
+                            echo_waits = false;
+                        }
+                        frame = out_rx.recv(), if outgoing.len() < 2 => match frame {
                             Some(text) => {
                                 *lock(&used) = tokio::time::Instant::now();
                                 let header = DeviceFrameHeader::new(RPC_CHUNKS_STREAM, RPC_KIND);
@@ -640,9 +694,7 @@ impl DeviceLink {
                                         continue;
                                     }
                                 };
-                                if wire_tx.send(encoded).await.is_err() {
-                                    break "connection lost".to_string();
-                                }
+                                outgoing.push_back(encoded);
                             }
                             None => {
                                 break "closed".to_string();
@@ -650,6 +702,7 @@ impl DeviceLink {
                         },
                         message = wire_out.recv() => match message {
                             Some(bytes) => {
+                                answer_by = None;
                                 match decode_device_frame(&bytes) {
                                     Ok((header, payload)) if header.k == RELAY_KIND => {
                                         let code = relay_error_code(&payload)
@@ -694,13 +747,19 @@ impl DeviceLink {
                             }
                         },
                         _ = ping.tick() => {
-                            if !echo_frame.is_empty()
-                                && wire_tx.send(echo_frame.clone()).await.is_err()
-                            {
-                                break "connection lost".to_string();
+                            if !echo_waits {
+                                outgoing.push_front(echo_frame.clone());
+                                echo_waits = true;
                             }
                         }
-                        _ = tokio::time::sleep_until(last_echo + client_echo_deadline()), if echo_seen => {
+                        _ = checked.notified() => {
+                            if !echo_waits {
+                                outgoing.push_front(echo_frame.clone());
+                                echo_waits = true;
+                            }
+                            answer_by = Some(tokio::time::Instant::now() + CHECK_PATIENCE);
+                        }
+                        _ = tokio::time::sleep_until(deadline), if echo_seen && wire_out.is_empty() => {
                             tracing::warn!("device-room: host echo silent past deadline; link suspect");
                             break "host echo silent".to_string();
                         }
@@ -719,6 +778,7 @@ impl DeviceLink {
             closed_rx,
             pump,
             last_used,
+            check,
         }
     }
 
@@ -814,11 +874,18 @@ struct DialState {
     cooldown_until: Option<Instant>,
 }
 
+/// A burst of events only lags the channel: taking that for its end left the cache deaf for good, with
+/// neither dead links nor dial waits cleared again.
+fn ended(event: &Result<(), tokio::sync::broadcast::error::RecvError>) -> bool {
+    matches!(event, Err(tokio::sync::broadcast::error::RecvError::Closed))
+}
+
 pub struct LinkCache {
     config: LinkCacheConfig,
     revoked: AtomicBool,
     links: Mutex<HashMap<String, Arc<DeviceLink>>>,
     linked: Arc<tokio::sync::Notify>,
+    dialed: watch::Sender<u64>,
     dial_state: Mutex<HashMap<String, DialState>>,
     dial_locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
 }
@@ -836,6 +903,7 @@ impl LinkCache {
             revoked: AtomicBool::new(false),
             links: Mutex::new(HashMap::new()),
             linked: Arc::new(tokio::sync::Notify::new()),
+            dialed: watch::channel(0).0,
             dial_state: Mutex::new(HashMap::new()),
             dial_locks: Mutex::new(HashMap::new()),
         });
@@ -856,14 +924,14 @@ impl LinkCache {
                 loop {
                     tokio::select! {
                         result = wake.recv() => {
-                            if result.is_err() { return; }
+                            if ended(&result) { return; }
                             let Some(cache) = weak.upgrade() else { return };
                             lock(&cache.links).clear();
                             lock(&cache.dial_state).clear();
                             tracing::info!("peer: links + cooldowns cleared after wake");
                         }
                         result = online.recv() => {
-                            if result.is_err() { return; }
+                            if ended(&result) { return; }
                             let Some(cache) = weak.upgrade() else { return };
                             lock(&cache.dial_state).clear();
                         }
@@ -937,6 +1005,7 @@ impl LinkCache {
                     links.insert(device_id.to_string(), link.clone());
                     drop(links);
                     self.linked.notify_one();
+                    self.dialed.send_modify(|links| *links = links.wrapping_add(1));
                     self.spawn_evictor(device_id.to_string(), &link);
                     tracing::info!(device = %device_id, "peer: connected via device room");
                     return Ok(link.client());
@@ -973,8 +1042,24 @@ impl LinkCache {
         }
     }
 
+    /// Changes each time a link comes up, for whoever waits to try again.
+    pub fn link_ups(&self) -> watch::Receiver<u64> {
+        self.dialed.subscribe()
+    }
+
+    /// The network changed under the links: one that stays silent is replaced in seconds, not at its next deadline.
+    pub fn check_all(&self) {
+        for link in lock(&self.links).values() {
+            link.check.notify_one();
+        }
+    }
+
+    /// A call over the link failed or ran out of time. That call may have used an earlier link, or the host
+    /// may be slow at it: the one in use carries others' calls, so it goes only if it stays silent.
     pub fn invalidate(&self, device_id: &str) {
-        lock(&self.links).remove(device_id);
+        if let Some(link) = self.cached(device_id) {
+            link.check.notify_one();
+        }
     }
 
     pub fn disconnect_all(&self) {
@@ -997,7 +1082,7 @@ impl LinkCache {
     fn cached(&self, device_id: &str) -> Option<Arc<DeviceLink>> {
         let mut links = lock(&self.links);
         match links.get(device_id) {
-            Some(link) if !link.is_closed() => Some(link.clone()),
+            Some(link) if !link.is_closed() && !link.client.is_closed() => Some(link.clone()),
             Some(_) => {
                 links.remove(device_id);
                 None
@@ -1122,6 +1207,19 @@ impl LinkCache {
 
 #[cfg(test)]
 mod tests {
+    fn guard(inner: std::sync::Arc<dyn crate::RpcService>) -> super::RelayGuard {
+        super::RelayGuard { inner, device: None, conn: "c1".into(), outbox: super::Outbox::new() }
+    }
+
+    #[test]
+    fn a_stream_item_is_told_from_an_answer_as_the_server_writes_them() {
+        let text = |frame: &crate::ServerFrame| serde_json::to_string(frame).unwrap();
+        let item = crate::ServerFrame { id: 42, item: Some(serde_json::json!([1])), ..Default::default() };
+        assert_eq!(super::outbox::item_of(&text(&item)), Some(42));
+        let answer = crate::ServerFrame { id: 42, ok: Some(serde_json::json!({ "item": 1 })), ..Default::default() };
+        assert_eq!(super::outbox::item_of(&text(&answer)), None);
+    }
+
     #[test]
     fn a_rejoin_jitters_within_what_its_relay_allows() {
         for _ in 0..200 {
@@ -1150,7 +1248,7 @@ mod tests {
         }
 
         let reached = Arc::new(AtomicUsize::new(0));
-        let guard = super::RelayGuard { inner: Arc::new(Echo(reached.clone())), device: None };
+        let guard = guard(Arc::new(Echo(reached.clone())));
         assert!(crate::local_only(methods::ACCESS_TOKEN));
         match guard
             .handle(methods::ACCESS_TOKEN, serde_json::json!({}))
@@ -1198,7 +1296,7 @@ mod tests {
         }
 
         let seen = Arc::new(Mutex::new(Vec::new()));
-        let guard = super::RelayGuard { inner: Arc::new(Seen(seen.clone())), device: None };
+        let guard = guard(Arc::new(Seen(seen.clone())));
         let hash = "ab".repeat(32);
         for (method, params) in [
             (methods::REVIEW_TEMPLATE, serde_json::json!({"pending": "x", "hash": hash})),
@@ -1368,7 +1466,7 @@ mod tests {
 
         let seen = Arc::new(Mutex::new(Vec::new()));
         let service: Arc<dyn RpcService> = Arc::new(Seen(seen.clone()));
-        let (out_tx, _out_rx) = mpsc::channel::<Vec<u8>>(16);
+        let outbox = Outbox::new();
         let on_nudge: NudgeHandler = Arc::new(|_| true);
         let mut conns = HashMap::new();
         let frame = |from: &str, device: Option<&str>, id: u64| {
@@ -1378,9 +1476,9 @@ mod tests {
             let call = serde_json::json!({"id": id, "method": "ListPlugins", "params": {}}).to_string();
             encode_device_frame(&header, call.as_bytes()).unwrap()
         };
-        handle_host_frame(&frame("c1", Some("device-a"), 1), &mut conns, &service, &out_tx, &on_nudge).await;
-        handle_host_frame(&frame("c2", None, 1), &mut conns, &service, &out_tx, &on_nudge).await;
-        handle_host_frame(&frame("c1", Some("device-b"), 2), &mut conns, &service, &out_tx, &on_nudge).await;
+        handle_host_frame(&frame("c1", Some("device-a"), 1), &mut conns, &service, &outbox, &on_nudge).await;
+        handle_host_frame(&frame("c2", None, 1), &mut conns, &service, &outbox, &on_nudge).await;
+        handle_host_frame(&frame("c1", Some("device-b"), 2), &mut conns, &service, &outbox, &on_nudge).await;
         for _ in 0..50 {
             if seen.lock().unwrap().len() >= 2 {
                 break;

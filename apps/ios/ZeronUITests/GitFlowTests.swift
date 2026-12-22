@@ -28,6 +28,11 @@ final class GitFlowTests: XCTestCase {
         XCTAssertTrue(element.isHittable)
     }
 
+    private func scrollBack(to element: XCUIElement, in list: XCUIElement) {
+        for _ in 0..<12 where !element.isHittable { list.swipeDown() }
+        XCTAssertTrue(element.isHittable)
+    }
+
     func testNeedsYouListsPullRequestsNeedingAttention() {
         let app = launch("drawer")
         let row = app.cells["needs-you-prs"]
@@ -59,13 +64,14 @@ final class GitFlowTests: XCTestCase {
         app = launch("pr:\(pull)")
         XCTAssertTrue(app.staticTexts["pr-title"].waitForExistence(timeout: 20))
         snapshot(app, "git-ios-pr-summary")
-        let tabs = app.segmentedControls["pr-tabs"]
-        tabs.buttons.element(boundBy: 1).tap()
+        app.buttons["pr-tab-code"].tap()
         XCTAssertTrue(app.cells.matching(NSPredicate(format: "identifier BEGINSWITH 'diff-file-'")).firstMatch.waitForExistence(timeout: 10))
         snapshot(app, "git-ios-pr-code")
         scrollTo(app.buttons["Unresolve"].firstMatch, in: app.tables["pr-detail"])
         snapshot(app, "git-ios-pr-code-threads")
-        tabs.buttons.element(boundBy: 2).tap()
+        app.tables["pr-detail"].swipeDown(velocity: .fast)
+        scrollBack(to: app.buttons["pr-tab-activity"], in: app.tables["pr-detail"])
+        app.buttons["pr-tab-activity"].tap()
         XCTAssertTrue(app.cells.matching(NSPredicate(format: "identifier BEGINSWITH 'pr-activity-'")).firstMatch.waitForExistence(timeout: 10))
         snapshot(app, "git-ios-pr-activity")
 
@@ -84,9 +90,9 @@ final class GitFlowTests: XCTestCase {
 
     func testACommentIsPosted() {
         let app = launch("pr:\(pull)")
-        let tabs = app.segmentedControls["pr-tabs"]
-        XCTAssertTrue(tabs.waitForExistence(timeout: 20))
-        tabs.buttons.element(boundBy: 2).tap()
+        XCTAssertTrue(app.staticTexts["pr-title"].waitForExistence(timeout: 20))
+        app.buttons["pr-more"].tap()
+        app.buttons["Add comment"].tap()
         let input = app.textViews["pr-comment"]
         XCTAssertTrue(input.waitForExistence(timeout: 20))
         input.tap()
@@ -136,7 +142,7 @@ final class GitFlowTests: XCTestCase {
         let app = launch("pr:\(pull)")
         let detail = app.tables["pr-detail"]
         XCTAssertTrue(detail.waitForExistence(timeout: 20))
-        let merge = app.cells["pr-merge-squash"]
+        let merge = app.buttons["pr-merge"]
         scrollTo(merge, in: detail)
         snapshot(app, "git-ios-merge-before")
         merge.tap()

@@ -1,193 +1,267 @@
 import UIKit
 
 final class QuestionPanel: UIView, UITextFieldDelegate, UITextViewDelegate {
-    var onSubmit: (([(questionId: String, labels: [String])]) -> Void)?
-    var onHeightChange: (() -> Void)?
-    var onOpenThread: (() -> Void)? {
-        didSet { other.placeholder = onOpenThread == nil ? "Other…" : "Type my own…" }
-    }
-    var quickAnswer = true { didSet { render() } }
+    typealias Answers = [(questionId: String, labels: [String])]
+
+    /// No answers at all is a skip. False: it did not go out, and the panel stays open for another try.
+    var onSubmit: ((Answers) -> Bool)?
+    var onResize: (() -> Void)?
+    /// Folds the panel away without answering; without it there is no chevron.
+    var onFold: (() -> Void)? { didSet { fold.isHidden = onFold == nil } }
+    var onOpenThread: (() -> Void)?
+    var quickAnswer = true
 
     private let card = Glass.surface(radius: 26)
+    private let dots = UIStackView()
     private let header = UILabel()
+    private let fold = UIButton(type: .system)
+    private let scroll = UIScrollView()
+    private let body = UIStackView()
     private let question = UILabel()
     private let options = UIStackView()
     private let other = UITextField()
     private let editor = UITextView()
-    private let back = UIButton(type: .system)
-    private let nextButton = UIButton(type: .system)
-    private let close = UIButton(type: .system)
-    private var items: [SessionChrome.Question] = []
+    private let footer = UIStackView()
+    private let rule = UIView()
+    private let skip = UIButton(type: .system)
+    private let openThread = UIButton(type: .system)
+    private lazy var send = AskButton(.solid, radius: nil) { [weak self] in self?.advance() }
+    private let verdict = UIStackView()
+    private lazy var deny = AskButton(.soft, radius: 14) { [weak self] in self?.decide(allow: false) }
+    private lazy var allow = AskButton(.solid, radius: 14) { [weak self] in self?.decide(allow: true) }
+    private var rows: [AskOption] = []
+
+    private(set) var ask: SessionChrome.Ask?
     private var page = 0
     private var picks: [String: Set<String>] = [:]
     private var custom: [String: String] = [:]
 
     override init(frame: CGRect) {
         super.init(frame: frame)
-        card.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(card)
-        header.font = Fonts.ui(.sansMedium, 12.5)
+        build()
+        registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) { (self: QuestionPanel, _) in self.render() }
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    private func build() {
         header.textColor = Palette.secondary
-        question.font = Fonts.ui(.sansSemibold, 17)
         question.textColor = Palette.text
         question.numberOfLines = 0
-        options.axis = .vertical
-        options.spacing = 6
-        other.placeholder = "Other…"
-        other.font = Fonts.ui(.sans, 16)
-        other.borderStyle = .none
-        other.backgroundColor = Palette.chip.withAlphaComponent(0.6)
-        other.layer.cornerRadius = 12
-        other.leftView = UIView(frame: CGRect(x: 0, y: 0, width: 12, height: 1))
+        dots.spacing = 5
+        dots.alignment = .center
+        for v in [options, body] {
+            v.axis = .vertical
+            v.spacing = 7
+        }
+        for v in [other, editor] as [UIView] {
+            v.backgroundColor = Palette.controlFill
+            v.layer.cornerRadius = 14
+            v.layer.cornerCurve = .continuous
+        }
+        other.textColor = Palette.text
+        other.tintColor = Palette.accent
+        other.leftView = UIView(frame: CGRect(x: 0, y: 0, width: 13, height: 1))
         other.leftViewMode = .always
+        other.rightView = UIView(frame: CGRect(x: 0, y: 0, width: 13, height: 1))
+        other.rightViewMode = .always
         other.returnKeyType = .done
         other.delegate = self
-        other.addAction(UIAction { [weak self] _ in self?.customChanged() }, for: .editingChanged)
-        other.heightAnchor.constraint(equalToConstant: 44).isActive = true
+        other.addAction(UIAction { [weak self] _ in self?.typed(self?.other.text) }, for: .editingChanged)
         other.accessibilityIdentifier = "question-other"
-
-        editor.font = Fonts.ui(.sans, 16)
         editor.textColor = Palette.text
-        editor.backgroundColor = Palette.chip.withAlphaComponent(0.6)
-        editor.layer.cornerRadius = 12
+        editor.tintColor = Palette.accent
         editor.textContainerInset = UIEdgeInsets(top: 12, left: 8, bottom: 12, right: 8)
         editor.delegate = self
-        editor.heightAnchor.constraint(equalToConstant: 140).isActive = true
         editor.accessibilityIdentifier = "question-editor"
 
-        var backConfig = UIButton.Configuration.plain()
-        backConfig.title = "Back"
-        backConfig.baseForegroundColor = Palette.secondary
-        back.configuration = backConfig
-        back.addAction(UIAction { [weak self] _ in
-            guard let self else { return }
-            if self.page == 0, let open = self.onOpenThread { open() } else { self.go(-1) }
-        }, for: .touchUpInside)
-        var nextConfig = UIButton.Configuration.prominentGlass()
-        nextConfig.title = "Next"
-        nextConfig.baseBackgroundColor = Palette.text
-        nextConfig.baseForegroundColor = Palette.background
-        nextConfig.cornerStyle = .capsule
-        nextButton.configuration = nextConfig
-        nextButton.accessibilityIdentifier = "question-next"
-        nextButton.addAction(UIAction { [weak self] _ in self?.advance() }, for: .touchUpInside)
-        var closeConfig = UIButton.Configuration.glass()
-        closeConfig.image = UIImage(systemName: "xmark", withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .semibold))
-        closeConfig.baseForegroundColor = Palette.secondary
-        closeConfig.cornerStyle = .capsule
-        close.configuration = closeConfig
-        close.accessibilityLabel = "Close without answering"
-        close.accessibilityIdentifier = "question-close"
-        close.translatesAutoresizingMaskIntoConstraints = false
-        close.addAction(UIAction { [weak self] _ in self?.dismissUnanswered() }, for: .touchUpInside)
+        var chevron = UIButton.Configuration.filled()
+        chevron.image = UIImage(systemName: "chevron.down", withConfiguration: UIImage.SymbolConfiguration(pointSize: 12.5, weight: .semibold))
+        chevron.baseForegroundColor = Palette.secondary
+        chevron.baseBackgroundColor = Palette.controlFill
+        chevron.cornerStyle = .capsule
+        chevron.contentInsets = .zero
+        fold.configuration = chevron
+        fold.isHidden = true
+        fold.accessibilityLabel = "Hide question"
+        fold.accessibilityIdentifier = "question-fold"
+        fold.addAction(UIAction { [weak self] _ in self?.onFold?() }, for: .touchUpInside)
 
-        let buttons = UIStackView(arrangedSubviews: [back, UIView(), nextButton])
-        buttons.axis = .horizontal
-        func clearOfClose(_ label: UILabel) -> UIView {
-            let row = UIView()
-            label.translatesAutoresizingMaskIntoConstraints = false
-            row.addSubview(label)
-            NSLayoutConstraint.activate([
-                label.topAnchor.constraint(equalTo: row.topAnchor),
-                label.leadingAnchor.constraint(equalTo: row.leadingAnchor),
-                label.trailingAnchor.constraint(equalTo: row.trailingAnchor, constant: -36),
-                label.bottomAnchor.constraint(equalTo: row.bottomAnchor),
-            ])
-            return row
+        skip.addAction(UIAction { [weak self] _ in
+            guard let self else { return }
+            if self.page > 0 { self.go(-1) } else { self.submit([]) }
+        }, for: .touchUpInside)
+        openThread.accessibilityIdentifier = "question-open-thread"
+        openThread.addAction(UIAction { [weak self] _ in self?.onOpenThread?() }, for: .touchUpInside)
+        send.accessibilityIdentifier = "question-next"
+        for b in [skip, openThread] {
+            b.configuration = .plain()
+            b.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         }
-        let questionRow = clearOfClose(question)
-        let stack = UIStackView(arrangedSubviews: [clearOfClose(header), questionRow, options, other, editor, buttons])
-        stack.axis = .vertical
-        stack.spacing = 10
-        stack.setCustomSpacing(14, after: questionRow)
-        stack.setCustomSpacing(14, after: other)
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        card.contentView.addSubview(stack)
-        card.contentView.addSubview(close)
+        send.setContentCompressionResistancePriority(.required, for: .horizontal)
+        let gap = UIView()
+        gap.setContentHuggingPriority(UILayoutPriority(1), for: .horizontal)
+        for v in [skip, openThread, gap, send] as [UIView] { footer.addArrangedSubview(v) }
+        footer.spacing = 8
+        footer.alignment = .center
+        footer.isLayoutMarginsRelativeArrangement = true
+        footer.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 9, leading: 16, bottom: 12, trailing: 12)
+        rule.backgroundColor = Palette.hairline
+        rule.translatesAutoresizingMaskIntoConstraints = false
+        footer.addSubview(rule)
+        verdict.spacing = 8
+        verdict.distribution = .fillEqually
+        verdict.isLayoutMarginsRelativeArrangement = true
+        verdict.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 2, leading: 16, bottom: 12, trailing: 16)
+        for v in [deny, allow] { verdict.addArrangedSubview(v) }
+
+        for v in [question, options, other, editor] as [UIView] { body.addArrangedSubview(v) }
+        body.setCustomSpacing(12, after: question)
+        scroll.showsVerticalScrollIndicator = false
+        scroll.alwaysBounceVertical = false
+        scroll.keyboardDismissMode = .interactive
+        scroll.contentInsetAdjustmentBehavior = .never
+        scroll.addSubview(body)
+
+        let head = UIStackView(arrangedSubviews: [dots, header])
+        head.spacing = 8
+        head.alignment = .center
+        let foot = UIStackView(arrangedSubviews: [verdict, footer])
+        foot.axis = .vertical
+        let content = card.contentView
+        addSubview(card)
+        for v in [scroll, head, foot, fold] as [UIView] { content.addSubview(v) }
+        for v in [card, head, scroll, body, foot, fold] as [UIView] { v.translatesAutoresizingMaskIntoConstraints = false }
+        // The question and its answers give way first; what is above and below them stays in view.
+        let whole = scroll.frameLayoutGuide.heightAnchor.constraint(equalTo: scroll.contentLayoutGuide.heightAnchor)
+        whole.priority = UILayoutPriority(500)
         NSLayoutConstraint.activate([
             card.topAnchor.constraint(equalTo: topAnchor),
             card.leadingAnchor.constraint(equalTo: leadingAnchor),
             card.trailingAnchor.constraint(equalTo: trailingAnchor),
             card.bottomAnchor.constraint(equalTo: bottomAnchor),
-            stack.topAnchor.constraint(equalTo: card.contentView.topAnchor, constant: 16),
-            stack.leadingAnchor.constraint(equalTo: card.contentView.leadingAnchor, constant: 16),
-            stack.trailingAnchor.constraint(equalTo: card.contentView.trailingAnchor, constant: -16),
-            stack.bottomAnchor.constraint(equalTo: card.contentView.bottomAnchor, constant: -12),
-            close.topAnchor.constraint(equalTo: card.contentView.topAnchor, constant: 8),
-            close.trailingAnchor.constraint(equalTo: card.contentView.trailingAnchor, constant: -8),
-            close.widthAnchor.constraint(equalToConstant: 36),
-            close.heightAnchor.constraint(equalToConstant: 36),
+            head.topAnchor.constraint(equalTo: content.topAnchor, constant: 13),
+            head.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 16),
+            head.trailingAnchor.constraint(lessThanOrEqualTo: fold.leadingAnchor, constant: -8),
+            fold.centerYAnchor.constraint(equalTo: head.centerYAnchor),
+            fold.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -10),
+            fold.widthAnchor.constraint(equalToConstant: 36),
+            fold.heightAnchor.constraint(equalToConstant: 36),
+            scroll.topAnchor.constraint(equalTo: head.bottomAnchor),
+            scroll.leadingAnchor.constraint(equalTo: content.leadingAnchor),
+            scroll.trailingAnchor.constraint(equalTo: content.trailingAnchor),
+            whole,
+            body.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor, constant: 6),
+            body.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor, constant: -12),
+            body.leadingAnchor.constraint(equalTo: scroll.frameLayoutGuide.leadingAnchor, constant: 16),
+            body.trailingAnchor.constraint(equalTo: scroll.frameLayoutGuide.trailingAnchor, constant: -16),
+            foot.topAnchor.constraint(equalTo: scroll.bottomAnchor),
+            foot.leadingAnchor.constraint(equalTo: content.leadingAnchor),
+            foot.trailingAnchor.constraint(equalTo: content.trailingAnchor),
+            foot.bottomAnchor.constraint(equalTo: content.bottomAnchor),
+            rule.topAnchor.constraint(equalTo: footer.topAnchor),
+            rule.leadingAnchor.constraint(equalTo: footer.leadingAnchor),
+            rule.trailingAnchor.constraint(equalTo: footer.trailingAnchor),
+            rule.heightAnchor.constraint(equalToConstant: 0.75),
+            other.heightAnchor.constraint(greaterThanOrEqualToConstant: 46),
+            editor.heightAnchor.constraint(equalToConstant: 140),
+            send.heightAnchor.constraint(greaterThanOrEqualToConstant: 40),
+            deny.heightAnchor.constraint(greaterThanOrEqualToConstant: 46),
         ])
     }
 
-    required init?(coder: NSCoder) { fatalError() }
-
-    func setGlassVisible(_ visible: Bool, animated: Bool) {
-        Glass.setVisible(card, visible, animated: animated)
-    }
-
-    func configure(_ questions: [SessionChrome.Question]) {
-        guard questions != items else { return }
-        items = questions
-        page = 0
-        submitted = false
-        picks = [:]
-        custom = Dictionary(questions.map { ($0.id, $0.prefill ?? "") }, uniquingKeysWith: { first, _ in first })
+    /// Keyed by the request: the same words asked again are a new question, and what was picked for a
+    /// request stays while it is open.
+    func configure(_ next: SessionChrome.Ask) {
+        guard next != ask else { return }
+        if next.id != ask?.id {
+            page = 0
+            picks = [:]
+            custom = [:]
+            scroll.contentOffset = .zero
+        }
+        for q in next.questions where custom[q.id] == nil { custom[q.id] = q.prefill ?? "" }
+        ask = next
+        page = min(page, next.questions.count - 1)
         render()
     }
+
+    /// The question on screen, for the bar the panel folds into.
+    var headline: String { current?.text ?? "" }
+
+    private var items: [SessionChrome.Question] { ask?.questions ?? [] }
 
     private var current: SessionChrome.Question? { items.indices.contains(page) ? items[page] : nil }
 
     private func render() {
         guard let q = current else { return }
-        header.text = items.count > 1 ? "\(q.header.isEmpty ? "Question" : q.header) · \(page + 1) of \(items.count)" : (q.header.isEmpty ? "Question" : q.header)
-        question.text = q.text
-        options.arrangedSubviews.forEach { $0.removeFromSuperview() }
-        let chosen = picks[q.id] ?? []
-        for (i, option) in q.options.enumerated() {
-            var c = UIButton.Configuration.plain()
-            c.title = option
-            c.image = UIImage(systemName: chosen.contains(option) ? (q.multiSelect ? "checkmark.square.fill" : "checkmark.circle.fill") : "\(i + 1).circle")
-            c.imagePadding = 10
-            c.baseForegroundColor = chosen.contains(option) ? Palette.accent : Palette.text
-            c.contentInsets = NSDirectionalEdgeInsets(top: 11, leading: 12, bottom: 11, trailing: 12)
-            c.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { a in
-                var a = a
-                a.font = Fonts.ui(.sansMedium, 16)
-                return a
-            }
-            c.titleAlignment = .leading
-            c.background.backgroundColor = chosen.contains(option) ? Palette.accent.withAlphaComponent(0.12) : Palette.chip.withAlphaComponent(0.55)
-            c.background.cornerRadius = 14
-            let b = UIButton(configuration: c)
-            b.contentHorizontalAlignment = .leading
-            b.accessibilityIdentifier = "question-option-\(i)"
-            b.addAction(UIAction { [weak self] _ in self?.pick(option) }, for: .touchUpInside)
-            options.addArrangedSubview(b)
-        }
+        header.font = Fonts.ui(.sansMedium, TypeScale.size(12.5))
+        question.font = Fonts.ui(.sansSemibold, TypeScale.size(17))
+        other.font = Fonts.ui(.sans, TypeScale.size(15.5))
+        editor.font = Fonts.ui(.sans, TypeScale.size(15.5))
+        other.attributedPlaceholder = NSAttributedString(string: "Type my own…", attributes: [.foregroundColor: Palette.tertiary])
+        let name = q.header.isEmpty ? "Question" : q.header
+        header.text = items.count > 1 ? "\(name) · \(page + 1) of \(items.count)" : name
+        renderDots()
         // A typed answer would cross the relay in the chat document, so a secret is entered on the Mac.
-        if q.secret {
-            header.text = q.header
-            question.text = "\(q.text)\n\nEnter it on your Mac. It stays out of chat."
+        question.text = q.secret ? "\(q.text)\n\nEnter it on your Mac. It stays out of chat." : q.text
+
+        let approval = quickAnswer ? ask?.approval : nil
+        let answerable = quickAnswer && !q.secret && approval == nil
+        rows.forEach { $0.removeFromSuperview() }
+        rows = !answerable ? [] : q.options.enumerated().map { i, option in
+            let row = AskOption(option, square: q.multiSelect)
+            row.setPicked(picks[q.id]?.contains(option) == true, animated: false)
+            row.accessibilityIdentifier = "question-option-\(i)"
+            row.addAction(UIAction { [weak self] _ in self?.pick(option) }, for: .touchUpInside)
+            options.addArrangedSubview(row)
+            return row
         }
-        options.isHidden = !quickAnswer || q.secret
-        other.isHidden = q.multiline || !quickAnswer || q.secret
-        editor.isHidden = !q.multiline || !quickAnswer || q.secret
-        nextButton.isHidden = !quickAnswer || q.secret
-        close.isHidden = q.secret
-        other.text = custom[q.id]
-        editor.text = custom[q.id]
-        let opens = page == 0 && onOpenThread != nil
-        back.isHidden = page == 0 && !opens
-        var b = back.configuration
-        b?.title = opens ? "Open thread" : "Back"
-        back.configuration = b
-        back.accessibilityIdentifier = opens ? "question-open-thread" : nil
-        var n = nextButton.configuration
-        n?.title = page == items.count - 1 ? (onOpenThread == nil ? "Submit" : "Send") : "Next"
-        nextButton.configuration = n
-        nextButton.isEnabled = answered(q)
-        onHeightChange?()
+        options.isHidden = rows.isEmpty
+        other.isHidden = !answerable || q.multiline
+        editor.isHidden = !answerable || !q.multiline
+        if other.text != custom[q.id] { other.text = custom[q.id] }
+        if editor.text != custom[q.id] { editor.text = custom[q.id] }
+
+        deny.setTitle("Deny", size: 15.5)
+        allow.setTitle("Allow", size: 15.5)
+        verdict.isHidden = approval == nil
+        if let approval {
+            deny.accessibilityIdentifier = "question-option-\(approval.deny)"
+            allow.accessibilityIdentifier = "question-option-\(approval.allow)"
+        }
+        send.isHidden = !answerable
+        send.setTitle(page == items.count - 1 ? "Send" : "Next", size: 15)
+        send.setReady(answered(q), animated: false)
+        skip.isHidden = page == 0 && !answerable
+        setTitle(skip, page > 0 ? "Back" : "Skip")
+        skip.accessibilityIdentifier = page > 0 ? "question-back" : "question-skip"
+        openThread.isHidden = onOpenThread == nil
+        setTitle(openThread, "Open thread")
+        footer.isHidden = skip.isHidden && openThread.isHidden && send.isHidden
+    }
+
+    private func renderDots() {
+        dots.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        dots.isHidden = items.count < 2
+        guard items.count > 1 else { return }
+        for i in items.indices {
+            let dot = UIView()
+            dot.backgroundColor = i == page ? Palette.accent : Palette.controlFillStrong
+            dot.layer.cornerRadius = 3
+            dot.heightAnchor.constraint(equalToConstant: 6).isActive = true
+            dot.widthAnchor.constraint(equalToConstant: i == page ? 16 : 6).isActive = true
+            dots.addArrangedSubview(dot)
+        }
+    }
+
+    private func setTitle(_ button: UIButton, _ text: String) {
+        var title = AttributedString(text)
+        title.font = Fonts.ui(.sansMedium, TypeScale.size(14.5))
+        button.configuration?.attributedTitle = title
+        button.configuration?.baseForegroundColor = Palette.secondary
+        button.configuration?.titleLineBreakMode = .byTruncatingTail
+        button.configuration?.contentInsets = NSDirectionalEdgeInsets(top: 9, leading: 0, bottom: 9, trailing: 10)
     }
 
     private func answered(_ q: SessionChrome.Question) -> Bool {
@@ -204,43 +278,60 @@ final class QuestionPanel: UIView, UITextFieldDelegate, UITextViewDelegate {
             set = [option]
         }
         picks[q.id] = set
-        render()
-        if !q.multiSelect {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.22) { [weak self] in self?.advance() }
-        }
+        for (row, text) in zip(rows, q.options) { row.setPicked(set.contains(text), animated: true) }
+        send.setReady(answered(q), animated: true)
     }
 
-    private func customChanged() {
+    private func typed(_ text: String?) {
         guard let q = current else { return }
-        custom[q.id] = other.text
-        nextButton.isEnabled = answered(q)
+        custom[q.id] = text
+        if send.isEnabled != answered(q) { send.setReady(answered(q), animated: true) }
     }
 
-    func textViewDidChange(_ textView: UITextView) {
-        guard let q = current else { return }
-        custom[q.id] = textView.text
-        nextButton.isEnabled = answered(q)
-    }
+    func textViewDidChange(_ textView: UITextView) { typed(textView.text) }
 
     func textFieldShouldReturn(_ textField: UITextField) -> Bool {
         advance()
         return true
     }
 
-    private func go(_ delta: Int) {
-        page = max(0, min(items.count - 1, page + delta))
-        UIView.transition(with: card, duration: 0.2, options: [.transitionCrossDissolve, .allowUserInteraction]) { self.render() }
+    private var field: UIView? { [other, editor].first { $0.isFirstResponder } }
+
+    private var laidOutHeight: CGFloat = 0
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        guard bounds.height != laidOutHeight else { return }
+        laidOutHeight = bounds.height
+        card.layoutIfNeeded()
+        reveal()
     }
 
-    private var submitted = false
+    func textFieldDidBeginEditing(_ textField: UITextField) { reveal() }
+    func textViewDidBeginEditing(_ textView: UITextView) { reveal() }
+
+    private func reveal() {
+        guard let field else { return }
+        let end = field.convert(field.bounds, to: scroll).maxY + 12
+        let top = end - scroll.bounds.height
+        if top > scroll.contentOffset.y { scroll.contentOffset.y = top }
+    }
+
+    private func go(_ delta: Int) {
+        endEditing(true)
+        page = max(0, min(items.count - 1, page + delta))
+        UIView.transition(with: card.contentView, duration: UIAccessibility.isReduceMotionEnabled ? Ease.reduced : 0.2, options: [.transitionCrossDissolve, .allowUserInteraction]) {
+            self.render()
+            self.scroll.contentOffset = .zero
+            UIView.performWithoutAnimation { self.body.layoutIfNeeded() }
+        }
+        onResize?()
+    }
 
     private func advance() {
-        guard !submitted, let q = current, !q.secret, answered(q) else { return }
-        if page < items.count - 1 {
-            go(1)
-            return
-        }
-        let answers = items.map { q -> (questionId: String, labels: [String]) in
+        guard let q = current, !q.secret, answered(q) else { return }
+        if page < items.count - 1 { return go(1) }
+        submit(items.map { q in
             var labels = q.options.filter { (picks[q.id] ?? []).contains($0) }
             if q.multiline {
                 labels.append(custom[q.id] ?? "")
@@ -248,16 +339,17 @@ final class QuestionPanel: UIView, UITextFieldDelegate, UITextViewDelegate {
                 labels.append(c)
             }
             return (q.id, labels)
-        }
-        submitted = true
-        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-        onSubmit?(answers)
+        })
     }
 
-    private func dismissUnanswered() {
-        guard !submitted else { return }
-        submitted = true
-        onSubmit?([])
+    private func decide(allow: Bool) {
+        guard let approval = ask?.approval, let q = current else { return }
+        submit([(q.id, [q.options[Int(allow ? approval.allow : approval.deny)]])])
+    }
+
+    private func submit(_ answers: Answers) {
+        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        if onSubmit?(answers) == false { UINotificationFeedbackGenerator().notificationOccurred(.error) }
     }
 }
 
@@ -289,10 +381,6 @@ final class QueuePanel: UIView {
     }
 
     required init?(coder: NSCoder) { fatalError() }
-
-    func setGlassVisible(_ visible: Bool, animated: Bool) {
-        Glass.setVisible(card, visible, animated: animated)
-    }
 
     func configure(_ items: [SessionChrome.QueuedItem]) {
         guard items != self.items else { return }

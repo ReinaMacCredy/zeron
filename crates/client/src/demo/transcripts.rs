@@ -265,13 +265,13 @@ fn edit(id: &str, path: &str, additions: u64, deletions: u64) -> MessagePart {
     part
 }
 
-fn exec(command: &str) -> ToolCall {
+pub(crate) fn exec(command: &str) -> ToolCall {
     ToolCall::Exec {
         command: command.into(),
     }
 }
 
-fn read(path: &str) -> ToolCall {
+pub(crate) fn read(path: &str) -> ToolCall {
     ToolCall::ReadFile { path: path.into() }
 }
 
@@ -301,7 +301,7 @@ fn user(id: &str, at: i64, body: &str) -> SessionMessageEntry {
     entry(id, MessageRole::User, PHONE, at, vec![text("t0", body)])
 }
 
-fn assistant(id: &str, host: &str, at: i64, parts: Vec<MessagePart>) -> SessionMessageEntry {
+pub(crate) fn assistant(id: &str, host: &str, at: i64, parts: Vec<MessagePart>) -> SessionMessageEntry {
     entry(id, MessageRole::Assistant, host, at, parts)
 }
 
@@ -957,15 +957,50 @@ fn visuals(host: &str, now: i64) -> Vec<SessionMessageEntry> {
             assistant("m2", host, now - 290_000, parts),
         ];
     }
+    use super::visuals::{DEMO_VISUALS, FENCE, captioned, faulty, part};
     vec![
+        user(
+            "q1",
+            now - 600_000,
+            "Quiz me on git, then plan the trip.",
+        ),
+        assistant(
+            "q2",
+            host,
+            now - 590_000,
+            vec![
+                text("q0", FENCE),
+                captioned(
+                    DEMO_VISUALS[4],
+                    Some("Three questions, graded on this phone."),
+                ),
+                part(5),
+                part(6),
+                part(7),
+                faulty(0),
+                faulty(1),
+            ],
+        ),
+        user(
+            "q3",
+            now - 400_000,
+            "Explain the quiz questions I got wrong: 2.\n\n(Sent from \"Quick check\", not typed.)",
+        ),
+        assistant(
+            "q4",
+            host,
+            now - 390_000,
+            vec![text(
+                "q5",
+                "`git reset --hard` and `git checkout -- <path>` both write over files you never committed.",
+            )],
+        ),
         user("m1", now - 300_000, "Show me what visuals can do."),
         assistant(
             "m2",
             host,
             now - 290_000,
             vec![
-                text("th", "Three treatments of the onboarding card:"),
-                super::pages::part(),
                 text("t0", "A canvas that follows your finger:"),
                 super::visuals::part(1),
                 text(
@@ -975,6 +1010,8 @@ fn visuals(host: &str, now: i64) -> Vec<SessionMessageEntry> {
                 super::visuals::part(2),
                 text("t2", "A shader; drag to move the light."),
                 super::visuals::part(3),
+                text("th", "Three treatments of the onboarding card:"),
+                super::pages::part(),
                 text(
                     "t3",
                     "And a dashboard: switch the range, scrub the chart, and toggle the table.",
@@ -1381,6 +1418,25 @@ fn agents(host: &str, now: i64) -> Vec<SessionMessageEntry> {
                     "The checklist moved to a thread of its own: [Draft the release checklist](zeron-chat:chat-checklist) is writing it now.\n\nTab bar hit targets\n\n[Flaky e2e on CI](zeron-chat:chat-devin) is still going, **Review the edge worker** is reading the worker code, and Edge cache headers failed, so I'll hand it out again.",
                 ),
             ],
+        ),
+    ]
+}
+
+fn thread_links(host: &str, now: i64) -> Vec<SessionMessageEntry> {
+    vec![
+        user(
+            "m1",
+            now - 300_000,
+            "Ask [Changelog draft](zeron-chat:chat-hermes) and [Build iOS App Install](zeron-chat:chat-lead-ios) how far they are.",
+        ),
+        assistant(
+            "m2",
+            host,
+            now - 280_000,
+            vec![text(
+                "t0",
+                "The iOS part is with [Build iOS App Install](zeron-chat:chat-lead-ios), and [Bench the layout pass](zeron-chat:chat-pi) or [Audit the parser](zeron-chat:chat-release-audit) comes next.\n\n[Changelog draft](zeron-chat:chat-hermes)\n\n## Waiting on [Android bindings](zeron-chat:chat-antigravity)\n\n- **Now: [Transcript scroll pinning](zeron-chat:chat-ios-scroll)**\n- Later: [Rebuild every surface of the phone app on one set of shared parts, measured before and after](zeron-chat:chat-cjk)\n\n| Thread | State |\n| --- | --- |\n| [Draft the launch post](zeron-chat:chat-blog) | waiting |\n| [Slim rows](zeron-chat:chat-shelf-2) | done |\n\n[An old spike](zeron-chat:chat-long-gone) was deleted.",
+            )],
         ),
     ]
 }
@@ -1792,6 +1848,8 @@ pub(crate) fn fixture(chat_id: &str, host: &str, last_activity: i64) -> Vec<Sess
         "chat-cjk" => cjk(host, now),
         "chat-computer" => computer(host, now),
         "chat-visuals" => visuals(host, now),
+        super::tools::CHAT => super::tools::chat(host, now),
+        super::tools::READS => super::tools::reads(host, now),
         "chat-deploy" => short(
             host,
             now,
@@ -1859,6 +1917,7 @@ pub(crate) fn fixture(chat_id: &str, host: &str, last_activity: i64) -> Vec<Sess
         ),
         "chat-seams" => seams(host, now),
         "chat-shelf-4" => shelf(host, now),
+        "chat-shelf-1" => thread_links(host, now),
         _ => Vec::new(),
     }
 }
@@ -1928,6 +1987,7 @@ pub(crate) fn synthetic(turns: u32, host: &str, start: i64) -> Vec<SessionMessag
 }
 
 pub(crate) enum Step {
+    Part(MessagePart),
     Reasoning(String),
     Text(String),
     Tool {
@@ -1986,6 +2046,25 @@ pub(crate) fn reply(prompt: &str, long: bool) -> Vec<Step> {
     ]
 }
 
+/// A reply that draws a visual (prompts containing "?visual").
+pub(crate) fn drawing() -> Vec<Step> {
+    vec![
+        Step::Text(super::visuals::DRAWING.into()),
+        Step::Tool {
+            call: ToolCall::Mcp {
+                server: "zeron".into(),
+                tool: "show_visual".into(),
+                input: Some(serde_json::json!({ "title": "Sign-in" })),
+            },
+            output: None,
+            is_error: false,
+            run_ms: 8000,
+        },
+        Step::Part(super::visuals::part(7)),
+        Step::Text("Three ways out of one check.".into()),
+    ]
+}
+
 pub(crate) fn answered(labels: &[String]) -> Vec<Step> {
     let picked = if labels.is_empty() {
         "your defaults".to_owned()
@@ -2007,17 +2086,37 @@ pub(crate) fn consent_answered(outcome: Option<ConsentOutcome>) -> Vec<Step> {
     vec![Step::Text(reply.into())]
 }
 
-/// A reply that ends by asking a question (prompts containing "?ask").
-pub(crate) fn asking() -> Vec<Step> {
+/// A reply that ends by asking a question (prompts containing "?ask"): "?ask-long" outgrows a
+/// phone's screen, "?ask-twice" is asked word for word again once it is answered.
+pub(crate) fn asking(prompt: &str) -> Vec<Step> {
+    let (header, question, options): (&str, &str, &[&str]) = if prompt.contains("?ask-long") {
+        (
+            "Sidebar",
+            "The sidebar swipe can work three ways and each one costs something different. Closing by a left swipe anywhere is the fastest, but then a row has no swipe of its own on that side. Which one should I build?",
+            &[
+                "Swipe left anywhere closes it, and the row actions move to the long-press menu",
+                "Swipe left closes, swipe right on a row shows Pin, Settle and Archive",
+                "Keep the row swipes and close only from the empty area under the list",
+                "Keep everything as it is now and add a close button at the top right corner",
+                "Decide for me and tell me why afterwards",
+            ],
+        )
+    } else {
+        (
+            "Scope",
+            "Should the fix cover Android too?",
+            &["Yes, both platforms", "iOS only"],
+        )
+    };
     vec![
         Step::Text("Before I continue I need one decision:".into()),
         Step::Question(vec![UserInputQuestion {
             approval: false,
             note: None,
             id: "q1".into(),
-            header: "Scope".into(),
-            question: "Should the fix cover Android too?".into(),
-            options: vec!["Yes, both platforms".into(), "iOS only".into()],
+            header: header.into(),
+            question: question.into(),
+            options: options.iter().map(|o| (*o).to_owned()).collect(),
             prefill: None,
             multiline: false,
             multi_select: false,

@@ -44,6 +44,14 @@ pub enum SessionTarget {
 }
 
 #[derive(Debug, Clone, PartialEq)]
+pub struct ToolOutput {
+    pub text: String,
+    pub trimmed: bool,
+    /// An MCP call's input; a command has none.
+    pub input: Option<serde_json::Value>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub struct NewSession {
     pub target: SessionTarget,
     pub config: Option<ChatConfig>,
@@ -430,6 +438,7 @@ impl ClientInner {
             queue_attachments: has(capability::MESSAGE_QUEUE_ATTACHMENTS_V1),
             clean_attachment_text: has(capability::MESSAGE_QUEUE_CLEAN_ATTACHMENT_TEXT_V1),
             queue_edit_lease: has(capability::MESSAGE_QUEUE_EDIT_LEASE_V1),
+            queue_send_now: has(capability::MESSAGE_QUEUE_SEND_NOW_V1),
             queued_attachments: device
                 .version
                 .as_deref()
@@ -951,10 +960,7 @@ impl Client {
 
     pub async fn fetch_tool_blob(&self, blob_ref: &str) -> Result<String> {
         let chat_id = blob_ref.split_once('/').map_or(blob_ref, |(chat, _)| chat);
-        let device = self
-            .chat(chat_id)
-            .map(|c| c.device_id)
-            .ok_or_else(|| ClientError::NotFound(chat_id.to_owned()))?;
+        let device = self.device_of_doc(chat_id)?;
         let reply = self
             .inner
             .host_rpc(
@@ -964,6 +970,66 @@ impl Client {
             )
             .await?;
         Ok(reply["text"].as_str().unwrap_or_default().to_owned())
+    }
+
+    /// A finished tool call's whole result, kept by the chat's host alone.
+    pub async fn read_tool_output(
+        &self,
+        doc_id: &str,
+        tool_id: &str,
+        execution_key: Option<&str>,
+    ) -> Result<ToolOutput> {
+        const CHUNKS: usize = 64;
+        let device = self.device_of_doc(doc_id)?;
+        let mut params = serde_json::json!({ "chatId": doc_id, "toolId": tool_id, "offset": 0u64 });
+        if let Some(key) = execution_key {
+            params["executionKey"] = key.into();
+        }
+        let mut text = String::new();
+        let mut offset = 0;
+        for _ in 0..CHUNKS {
+            let reply = self
+                .inner
+                .host_rpc(
+                    &device,
+                    zeron_rpc::methods::READ_TOOL_OUTPUT,
+                    params.clone(),
+                )
+                .await?;
+            let chunk: zeron_proto::ToolOutputChunk =
+                serde_json::from_value(reply).map_err(|e| ClientError::HostError(e.to_string()))?;
+            text.push_str(&chunk.text);
+            if chunk.done {
+                return Ok(ToolOutput {
+                    text,
+                    trimmed: chunk.trimmed,
+                    input: chunk.input,
+                });
+            }
+            if chunk.next_offset <= offset {
+                break;
+            }
+            offset = chunk.next_offset;
+            params["offset"] = offset.into();
+        }
+        Err(ClientError::HostError(
+            "tool output read made no progress".into(),
+        ))
+    }
+
+    /// The name of the device a chat, or a subagent of it, runs on.
+    pub fn host_name_of(&self, doc_id: &str) -> Option<String> {
+        let device = self.device_of_doc(doc_id).ok()?;
+        Some(self.workspace().device(&device)?.name.clone())
+    }
+
+    fn device_of_doc(&self, doc_id: &str) -> Result<String> {
+        let chat_id = doc_id
+            .split_once("--sub--")
+            .map_or(doc_id, |(chat, _)| chat);
+        self.chat(chat_id)
+            .map(|c| c.device_id)
+            .ok_or_else(|| ClientError::NotFound(chat_id.to_owned()))
     }
 
     pub async fn chat_wallpaper(
@@ -1987,6 +2053,12 @@ impl Client {
             }
             Backend::Live(live) => {
                 let cache = catalog::DiskCatalog::new(&self.inner.config.data_dir);
+                // What it could do last time holds until it answers: a host slow to answer isn't one that can't steer.
+                if !lock(&self.inner.harness_catalogs).contains_key(device_id)
+                    && let Some(list) = cache.harnesses(device_id)
+                {
+                    self.put_harnesses(device_id, list);
+                }
                 let reply = live
                     .relay
                     .call(
@@ -2008,19 +2080,24 @@ impl Client {
                     }
                     Err(err) => {
                         tracing::debug!(device = %device_id, error = %err, "ListHarnesses failed; using cache");
-                        cache
+                        // A made-up list is an answer for this caller alone: kept, the host would not be asked again.
+                        return cache
                             .harnesses(device_id)
-                            .unwrap_or_else(catalog::fallback_harnesses)
+                            .unwrap_or_else(catalog::fallback_harnesses);
                     }
                 }
             }
         };
-        lock(&self.inner.harness_catalogs).insert(device_id.to_owned(), list.clone());
+        self.put_harnesses(device_id, list.clone());
+        list
+    }
+
+    fn put_harnesses(&self, device_id: &str, list: Vec<HarnessInfo>) {
+        lock(&self.inner.harness_catalogs).insert(device_id.to_owned(), list);
         self.inner.recompute_workspace();
         for core in self.inner.cores() {
             core.recompute_composer(&self.inner);
         }
-        list
     }
 
     pub async fn list_models(&self, device_id: &str, harness: &str) -> Vec<ModelInfo> {
@@ -2257,7 +2334,15 @@ impl Client {
                 let file_name = attachments::upload_file_name(name);
                 let path = live
                     .relay
-                    .upload(device_id, &upload_id, &file_name, &data, progress)
+                    .upload(
+                        device_id,
+                        &upload_id,
+                        &file_name,
+                        &data,
+                        &Default::default(),
+                        None,
+                        progress,
+                    )
                     .await?;
                 self.inner
                     .attachment_cache
@@ -2308,6 +2393,7 @@ impl Client {
             if let Some(direct) = live.direct() {
                 direct.network_changed();
             }
+            live.relay.path_changed();
             live.kick();
             self.kick_rooms();
         }
@@ -2351,6 +2437,7 @@ impl Client {
                         room.redial();
                     }
                 }
+                live.relay.redial();
             }
             live.relay.clear_unsupported();
             self.inner.reconcile_watches();

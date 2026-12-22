@@ -11,8 +11,8 @@ use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
 use zeron_doc::{
-    CommandBasedOn, CommandDisposition, DocError, EvaluationContext,
-    MessagePart, MessageRole, MessageStatus, QueueDeliveryGate, QueuedMessage, SessionCommandEntry,
+    CommandBasedOn, CommandDisposition, DocError, EvaluationContext, MessagePart, MessageRole,
+    MessageStatus, QueueDeliveryGate, QueueSendNow, QueuedMessage, SessionCommandEntry,
     SessionCommandPayload, SessionCommandStatus, SessionDoc, SessionMessageEntry, SubagentStatus,
     evaluate_command,
 };
@@ -347,6 +347,8 @@ struct DocHostInner {
     held_kick: tokio::sync::Notify,
     held_status: watch::Sender<Vec<zeron_proto::HeldSendStatus>>,
     store_looks: Mutex<HashMap<String, attachment_store::StoreLook>>,
+    /// How far each upload to another device got, for its retry: the next chunk and when the last was sent.
+    push_reached: Mutex<HashMap<String, (u64, i64)>>,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -713,6 +715,8 @@ pub struct ChatDocHandle {
     command_drain_lock: tokio::sync::Mutex<()>,
     steered_rows: Mutex<Vec<String>>,
     held_sends: Mutex<HashMap<String, zeron_proto::RunRequest>>,
+    /// The turn (by its start) a row waiting for its files was asked to interrupt. In memory: a restart ends that turn.
+    interrupts: Mutex<HashMap<String, Option<i64>>>,
     /// Handback rows wait out a settle window so children finishing close together join one row.
     held_handbacks: Mutex<HashMap<String, std::time::Instant>>,
     /// The latest Stop command that has acted. A prompt sent before it that
@@ -2075,6 +2079,7 @@ impl DocHost {
                 held_kick: tokio::sync::Notify::new(),
                 held_status: watch::channel(Vec::new()).0,
                 store_looks: Mutex::new(HashMap::new()),
+                push_reached: Mutex::new(HashMap::new()),
                 connectivity_grace: Mutex::new(DegradeGrace::default()),
                 executing: Mutex::new(HashSet::new()),
                 links: OnceLock::new(),
@@ -2887,6 +2892,11 @@ impl DocHost {
         }));
         let initial_queue = doc.read_queue().unwrap_or_default();
         let recovered_queue_pending = !initial_queue.is_empty();
+        let recovered_interrupts = initial_queue
+            .iter()
+            .filter(|row| row.send_now == Some(QueueSendNow::Interrupt))
+            .map(|row| (row.id.clone(), None))
+            .collect();
         let (queue_tx, _) = watch::channel(initial_queue);
 
         doc.set_keep_read_cache(false);
@@ -2907,6 +2917,7 @@ impl DocHost {
             command_drain_lock: tokio::sync::Mutex::new(()),
             steered_rows: Mutex::new(Vec::new()),
             held_sends: Mutex::new(HashMap::new()),
+            interrupts: Mutex::new(recovered_interrupts),
             held_handbacks: Mutex::new(HashMap::new()),
             stopped_by: Mutex::new(None),
             queue_paused: AtomicBool::new(recovered_queue_pending),
@@ -5021,6 +5032,8 @@ impl DocHost {
             issued_at: now_ms(),
             edited_at: None,
             delivery_gate: None,
+            send_now: None,
+            awaiting_files: false,
             computer_generation: Some(handle.doc.computer_generation()),
             delegated_tasks: Vec::new(),
             task_steps: Vec::new(),
@@ -5230,6 +5243,8 @@ impl DocHost {
             issued_at: now_ms(),
             edited_at: None,
             delivery_gate: None,
+            send_now: None,
+            awaiting_files: false,
             from_chat_id: from_chat_id.map(str::to_owned),
             computer_generation: Some(handle.doc.computer_generation()),
             delegated_tasks: Vec::new(),
@@ -5403,6 +5418,8 @@ impl DocHost {
             issued_at: now_ms(),
             edited_at: None,
             delivery_gate: None,
+            send_now: None,
+            awaiting_files: false,
             from_chat_id: Some(chat_id.to_string()),
             computer_generation: Some(handle.doc.computer_generation()),
             delegated_tasks: Vec::new(),
@@ -6200,6 +6217,15 @@ impl DocHost {
         }
         let handle = self.open(chat_id)?;
         let _drain = handle.drain_lock.lock().await;
+        self.interrupt_with_row(&handle, id).await
+    }
+
+    /// [`Self::send_queued_now`] for a caller that holds the drain lock.
+    async fn interrupt_with_row(
+        &self,
+        handle: &Arc<ChatDocHandle>,
+        id: &str,
+    ) -> Result<bool, EngineError> {
         let Some(candidate) = handle
             .doc
             .read_queue()?
@@ -6213,13 +6239,16 @@ impl DocHost {
                 "queued message is blocked for editing or review".into(),
             ));
         }
+        if !self.missing_row_attachments(&candidate).is_empty() {
+            return self.send_once_files_land(handle, id, QueueSendNow::Interrupt);
+        }
         let Some(item) = handle.doc.take_queued(id)? else {
             return Ok(false);
         };
         let was_paused = handle.queue_paused.swap(false, Ordering::AcqRel);
         handle.publish_queue();
         if let Err(err) = self
-            .dispatch_queued(&handle, &item, QueueSend::Interrupt)
+            .dispatch_queued(handle, &item, QueueSend::Interrupt)
             .await
         {
             if was_paused {
@@ -6254,7 +6283,7 @@ impl DocHost {
     /// turn: inlined by harnesses that can, path refs in the prompt trailer
     /// for the rest.
     /// One whose files from another device haven't landed yet stays queued,
-    /// and the call says why.
+    /// marked to go the moment they do.
     pub async fn steer_queued_now(&self, chat_id: &str, id: &str) -> Result<bool, EngineError> {
         if !self.is_host(chat_id) {
             return Err(EngineError::Other(format!(
@@ -6264,6 +6293,16 @@ impl DocHost {
         }
         let handle = self.open(chat_id)?;
         let _drain = handle.drain_lock.lock().await;
+        self.steer_with_row(&handle, id).await
+    }
+
+    /// [`Self::steer_queued_now`] for a caller that holds the drain lock.
+    async fn steer_with_row(
+        &self,
+        handle: &Arc<ChatDocHandle>,
+        id: &str,
+    ) -> Result<bool, EngineError> {
+        let chat_id = handle.chat_id.as_str();
         let Some(candidate) = handle
             .doc
             .read_queue()?
@@ -6272,17 +6311,13 @@ impl DocHost {
         else {
             return Ok(false);
         };
-        if !self.missing_row_attachments(&candidate).is_empty() {
-            return Err(EngineError::Other(
-                "this message's images are still uploading".into(),
-            ));
-        }
         if candidate.delivery_gate.is_some() {
             return Err(EngineError::Other(
                 "queued message is blocked for editing or review".into(),
             ));
         }
-        if self.sessions().is_some_and(|sessions| {
+        let awaits_files = !self.missing_row_attachments(&candidate).is_empty();
+        let goes_next = self.sessions().is_some_and(|sessions| {
             sessions.defers_to_turn_end(chat_id, None)
                 // What Zeron or another chat sends while a Tandem executor works waits for its hand-back.
                 || (sessions.tandem().executing(chat_id) && !from_the_person(&candidate))
@@ -6290,7 +6325,8 @@ impl DocHost {
                     .config
                     .as_ref()
                     .is_some_and(|cfg| !sessions.live_run_matches_config(chat_id, cfg))
-        }) {
+        });
+        if goes_next && !awaits_files {
             let Some(item) = handle.doc.take_queued(id)? else {
                 return Ok(false);
             };
@@ -6301,19 +6337,25 @@ impl DocHost {
             handle.publish_queue();
             return Ok(true);
         }
-        if self.sessions().is_some_and(|sessions| {
-            sessions.turn_in_flight(chat_id) && !sessions.steers_mid_turn(self.harness_for(chat_id))
-        }) {
+        if !goes_next
+            && self.sessions().is_some_and(|sessions| {
+                sessions.turn_in_flight(chat_id)
+                    && !sessions.steers_mid_turn(self.harness_for(chat_id))
+            })
+        {
             return Err(EngineError::Other(
                 "the selected agent cannot accept mid-turn steering".into(),
             ));
+        }
+        if awaits_files {
+            return self.send_once_files_land(handle, id, QueueSendNow::Steer);
         }
         let Some(item) = handle.doc.take_queued(id)? else {
             return Ok(false);
         };
         let was_paused = handle.queue_paused.swap(false, Ordering::AcqRel);
         handle.publish_queue();
-        if let Err(err) = self.dispatch_queued(&handle, &item, QueueSend::Steer).await {
+        if let Err(err) = self.dispatch_queued(handle, &item, QueueSend::Steer).await {
             if was_paused {
                 handle.queue_paused.store(true, Ordering::Release);
             }
@@ -6324,6 +6366,134 @@ impl DocHost {
         Ok(true)
     }
 
+    /// A row asked to go now before its files are here goes next, and says so
+    /// on every device, until [`Self::settle_awaited_files`] sends it.
+    fn send_once_files_land(
+        &self,
+        handle: &Arc<ChatDocHandle>,
+        id: &str,
+        how: QueueSendNow,
+    ) -> Result<bool, EngineError> {
+        if !handle.doc.set_queued_send_now(id, Some(how))? {
+            return Ok(false);
+        }
+        if how == QueueSendNow::Interrupt {
+            lock(&handle.interrupts).insert(id.to_string(), self.turn_running(&handle.chat_id));
+        }
+        handle.doc.set_queued_awaiting_files(id, true)?;
+        let ahead = {
+            let steered = lock(&handle.steered_rows);
+            handle
+                .doc
+                .read_queue()?
+                .iter()
+                .take_while(|row| {
+                    row.id != id && (row.send_now.is_some() || steered.contains(&row.id))
+                })
+                .count()
+        };
+        handle.doc.move_queued(id, ahead)?;
+        handle.publish_queue();
+        self.arm_attachment_wait(handle);
+        Ok(true)
+    }
+
+    fn turn_running(&self, chat_id: &str) -> Option<i64> {
+        self.sessions()
+            .filter(|sessions| sessions.turn_in_flight(chat_id))
+            .and_then(|sessions| sessions.turn_started_ms(chat_id))
+    }
+
+    /// An interrupt belongs to the turn it was asked in: with another one
+    /// running, the row is only next.
+    fn interrupt_outlived(&self, handle: &Arc<ChatDocHandle>, id: &str) -> bool {
+        let Some(running) = self.turn_running(&handle.chat_id) else {
+            return false;
+        };
+        if lock(&handle.interrupts).get(id).copied().flatten() == Some(running) {
+            return false;
+        }
+        self.drop_send_now(handle, id);
+        true
+    }
+
+    /// The mark and what it was for go together: pressed again, it is for the turn running then.
+    fn drop_send_now(&self, handle: &Arc<ChatDocHandle>, id: &str) {
+        lock(&handle.interrupts).remove(id);
+        let _ = handle.doc.set_queued_send_now(id, None);
+        handle.publish_queue();
+    }
+
+    pub(crate) fn sends_once_files_land(&self, chat_id: &str, id: &str) -> bool {
+        self.open(chat_id)
+            .and_then(|handle| Ok(handle.doc.read_queue()?))
+            .is_ok_and(|queue| {
+                queue
+                    .iter()
+                    .any(|row| row.id == id && row.send_now.is_some())
+            })
+    }
+
+    /// Runs during a live turn too, which the rest of the drain waits out: a
+    /// row's files landing has to reach the devices showing it, and a row
+    /// asked to go now goes then. Its caller holds the drain lock.
+    async fn settle_awaited_files(&self, handle: &Arc<ChatDocHandle>) {
+        let Ok(queue) = handle.doc.read_queue() else {
+            return;
+        };
+        // A mark another device wrote into the chat is for the turn running as it arrives.
+        let running = self.turn_running(&handle.chat_id);
+        {
+            let marked = |row: &&QueuedMessage| row.send_now == Some(QueueSendNow::Interrupt);
+            let mut interrupts = lock(&handle.interrupts);
+            interrupts.retain(|id, _| queue.iter().filter(marked).any(|row| row.id == *id));
+            for row in queue.iter().filter(marked) {
+                interrupts.entry(row.id.clone()).or_insert(running);
+            }
+        }
+        let mut landed = Vec::new();
+        for row in queue {
+            let missing = self.missing_row_attachments(&row);
+            if row.awaiting_files == missing.is_empty() {
+                let _ = handle
+                    .doc
+                    .set_queued_awaiting_files(&row.id, !missing.is_empty());
+                handle.publish_queue();
+            }
+            let Some(how) = row.send_now else {
+                continue;
+            };
+            if how == QueueSendNow::Interrupt && self.interrupt_outlived(handle, &row.id) {
+                continue;
+            }
+            if missing.is_empty() {
+                landed.push((row.id, how));
+                continue;
+            }
+            self.fetch_from_store(&handle.chat_id, &missing);
+            if self.row_bytes_lost(&row, &missing) && self.fail_queued_row(handle, &row) {
+                self.forget_store_looks(&missing);
+                continue;
+            }
+            self.arm_attachment_wait(handle);
+        }
+        for (id, how) in landed {
+            // Again: the row before this one may have begun a turn.
+            if how == QueueSendNow::Interrupt && self.interrupt_outlived(handle, &id) {
+                continue;
+            }
+            let sent = match how {
+                QueueSendNow::Steer => self.steer_with_row(handle, &id).await,
+                QueueSendNow::Interrupt => self.interrupt_with_row(handle, &id).await,
+            };
+            if let Err(err) = sent {
+                tracing::warn!(chat = %handle.chat_id, row = %id, error = %err,
+                    "a row sent now stays queued: it couldn't go once its files landed");
+                self.drop_send_now(handle, &id);
+            }
+        }
+    }
+
     pub async fn drain_queue(&self, handle: &Arc<ChatDocHandle>) {
         // What is sent to an outside client's chat waits in its queue: the client takes it (`TakeThreadMessages`).
         if zeron_proto::is_client_chat(&handle.chat_id) {
@@ -6332,13 +6502,6 @@ impl DocHost {
         let Some(_dispatch) = self.dispatch_guard() else {
             return;
         };
-        if self
-            .sessions()
-            .and_then(|sessions| sessions.deferred_until(&handle.chat_id))
-            .is_some_and(|at| at > now_ms())
-        {
-            return;
-        }
         let Some(sessions) = self.sessions() else {
             return;
         };
@@ -6347,6 +6510,13 @@ impl DocHost {
         }
         let _drain = handle.drain_lock.lock().await;
         if self.moved_away(&handle.chat_id).is_some() {
+            return;
+        }
+        self.settle_awaited_files(handle).await;
+        if sessions
+            .deferred_until(&handle.chat_id)
+            .is_some_and(|at| at > now_ms())
+        {
             return;
         }
         self.take_queued_goal_clears(&sessions, handle);
@@ -6414,16 +6584,12 @@ impl DocHost {
                 }
             }
             // A row from another device names its images by `pending://` ref
-            // while the bytes chase it over the peer link. Hold it, and its
-            // own device's later rows, until they land — UploadCommit
-            // re-drains — rather than handing the agent refs it cannot open.
-            let mut awaiting_files: HashSet<String> = HashSet::new();
+            // while the bytes chase it over the peer link. Hold it until they
+            // land — UploadCommit re-drains — rather than handing the agent
+            // refs it cannot open. The rows after it go meanwhile.
             let mut next = None;
             let mut failed = false;
             for (index, row) in queue.into_iter().enumerate() {
-                if awaiting_files.contains(&row.issued_by) {
-                    continue;
-                }
                 let missing = self.missing_row_attachments(&row);
                 if missing.is_empty() {
                     next = Some((index, row));
@@ -6440,7 +6606,6 @@ impl DocHost {
                 tracing::info!(chat = %handle.chat_id, row = %row.id,
                     "queued row held: attachment bytes in transit");
                 self.arm_attachment_wait(handle);
-                awaiting_files.insert(row.issued_by);
             }
             if failed {
                 continue;
@@ -6759,6 +6924,8 @@ impl DocHost {
             issued_at: now,
             edited_at: None,
             delivery_gate: None,
+            send_now: None,
+            awaiting_files: false,
             from_chat_id: Some(chat_id.to_string()),
             computer_generation: Some(handle.doc.computer_generation()),
             delegated_tasks: Vec::new(),
@@ -6898,6 +7065,11 @@ impl DocHost {
     fn cancel_held_sends(&self, handle: &Arc<ChatDocHandle>) {
         lock(&handle.held_sends).clear();
         lock(&handle.steered_rows).clear();
+        for row in handle.doc.read_queue().unwrap_or_default() {
+            if row.send_now.is_some() {
+                self.drop_send_now(handle, &row.id);
+            }
+        }
         handle.publish_queue();
     }
 
@@ -7250,11 +7422,12 @@ impl DocHost {
         let mut online = zeron_sync::wake::subscribe_online();
         let mut backoff = TRANSFER_BACKOFF_BASE;
         let deadline = tokio::time::Instant::now() + ATTACHMENT_WAIT_MAX;
+        let mut delivered = HashSet::new();
         loop {
             let Some(target) = self.remote_host_for(chat) else {
                 return true;
             };
-            match self.push_attachments(&target, transfers).await {
+            match self.push_attachments(&target, transfers, &mut delivered).await {
                 Ok(()) => {
                     tracing::info!(chat = %chat, device = %target,
                         count = transfers.len(), "queued attachments delivered");
@@ -7560,6 +7733,7 @@ impl DocHost {
         &self,
         target: &str,
         transfers: &[crate::uploads::AttachmentTransfer],
+        delivered: &mut HashSet<String>,
     ) -> Result<(), TransferError> {
         use TransferError::{Permanent, Transient};
         let Some(links) = self.inner.links.get() else {
@@ -7573,24 +7747,51 @@ impl DocHost {
             .await
             .map_err(|e| Transient(format!("peer link: {e}")))?;
         for transfer in transfers {
+            if delivered.contains(&transfer.upload_id) {
+                continue;
+            }
             let source = uploads.pending_target(&transfer.upload_id, &transfer.file_name);
             let bytes = tokio::fs::read(&source)
                 .await
                 .map_err(|e| Permanent(format!("staged attachment missing: {e}")))?;
             let total = bytes.len() as u64;
-            self.transfer_progress_set(&transfer.upload_id, &transfer.file_name, 0, total);
+            let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
+            let reached = |to: Option<(u64, i64)>| {
+                let mut reached = lock(&self.inner.push_reached);
+                match to {
+                    Some(to) => reached.insert(transfer.upload_id.clone(), to),
+                    None => reached.remove(&transfer.upload_id),
+                };
+            };
+            let (mut seq, mut last_sent) = lock(&self.inner.push_reached)
+                .get(&transfer.upload_id)
+                .copied()
+                .filter(|(_, sent)| zeron_rpc::upload_acks_fresh(*sent, now_ms()))
+                .unwrap_or((0, now_ms()));
+            let resumed = seq > 0;
+            let mut start = (seq as usize * TRANSFER_CHUNK_B64).min(b64.len());
+            let done = ((start as u64) * 3 / 4).min(total);
+            self.transfer_progress_set(&transfer.upload_id, &transfer.file_name, done, total);
             let _progress = TransferProgressGuard {
                 host: self,
                 upload_id: &transfer.upload_id,
             };
-            let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
-            let mut start = 0usize;
-            let mut seq = 0u64;
-            loop {
+            // This device may sleep between two slices, past the host's staging: an older host commits what is left.
+            let still_staged = |last_sent: i64| {
+                if zeron_rpc::upload_acks_fresh(last_sent, now_ms()) {
+                    Ok(())
+                } else {
+                    Err(Transient(
+                        "the host may have dropped the first chunks".into(),
+                    ))
+                }
+            };
+            while seq == 0 || start < b64.len() {
                 let end = (start + TRANSFER_CHUNK_B64).min(b64.len());
                 let params = serde_json::json!({
                     "uploadId": transfer.upload_id, "seq": seq, "data": &b64[start..end],
                 });
+                let sent = now_ms();
                 let call = client.call(zeron_rpc::methods::UPLOAD_CHUNK, params);
                 match tokio::time::timeout(TRANSFER_CHUNK_TIMEOUT, call).await {
                     Err(_) => {
@@ -7606,16 +7807,18 @@ impl DocHost {
                     }
                     Ok(Ok(_)) => {}
                 }
+                still_staged(last_sent)?;
+                last_sent = sent;
                 start = end;
                 seq += 1;
                 let done = ((start as u64) * 3 / 4).min(total);
                 self.transfer_progress_set(&transfer.upload_id, &transfer.file_name, done, total);
-                if start >= b64.len() {
-                    break;
-                }
+                reached(Some((seq, last_sent)));
             }
+            still_staged(last_sent)?;
             let params = serde_json::json!({
                 "uploadId": transfer.upload_id, "fileName": transfer.file_name,
+                "chunks": seq, "bytes": total,
             });
             let call = client.call(zeron_rpc::methods::UPLOAD_COMMIT, params);
             match tokio::time::timeout(TRANSFER_COMMIT_TIMEOUT, call).await {
@@ -7624,13 +7827,25 @@ impl DocHost {
                     return Err(Transient("commit timed out; peer link suspect".into()));
                 }
                 Ok(Err(zeron_rpc::RpcError::Failed(err))) => {
+                    reached(None);
+                    // An older host no longer has what an earlier try sent, perhaps because that try's
+                    // commit went through and only its answer was lost. All of it again settles both.
+                    if resumed {
+                        return Err(Transient(format!("host refused a resumed commit: {err}")));
+                    }
                     return Err(Permanent(format!("host refused commit: {err}")));
                 }
                 Ok(Err(err)) => {
                     links.invalidate(target);
                     return Err(Transient(format!("commit failed: {err}")));
                 }
-                Ok(Ok(_)) => {}
+                Ok(Ok(reply)) => {
+                    reached(None);
+                    if reply["missing"].is_array() {
+                        return Err(Transient("the host lost some of the chunks".into()));
+                    }
+                    delivered.insert(transfer.upload_id.clone());
+                }
             }
         }
         Ok(())
@@ -8138,7 +8353,6 @@ impl DocHost {
             handle.command_drain_lock.try_lock().ok()
         };
         let mut skipped: HashSet<String> = HashSet::new();
-        let mut awaiting_files: HashSet<String> = HashSet::new();
         loop {
             let commands = match handle.doc.read_commands() {
                 Ok(commands) => commands,
@@ -8181,7 +8395,7 @@ impl DocHost {
                         && (!matches!(
                             c.payload,
                             SessionCommandPayload::Run { .. } | SessionCommandPayload::Steer { .. }
-                        ) || (prompt_guard.is_some() && !awaiting_files.contains(&c.issued_by)))
+                        ) || prompt_guard.is_some())
                 })
                 .cloned()
             else {
@@ -8225,8 +8439,8 @@ impl DocHost {
             // refs whose bytes haven't landed on this device yet waits for
             // the transfer instead of running without its images. The wait is
             // bounded unless they're safely stored; past it the command fails
-            // loudly. Only its own device's later prompts wait behind it: one
-            // device's stalled upload must not hold another's send.
+            // loudly. Nothing waits behind it: a later message goes at once,
+            // and this one lands when its files do.
             if matches!(disposition, CommandDisposition::Execute) {
                 let missing = self.missing_attachments(&entry);
                 if !missing.is_empty() {
@@ -8237,7 +8451,6 @@ impl DocHost {
                         tracing::info!(chat = %handle.chat_id, command = %entry.id,
                             missing = missing.len(), "command deferred: attachment bytes in transit");
                         self.arm_attachment_wait(handle);
-                        awaiting_files.insert(entry.issued_by.clone());
                         skipped.insert(entry.id.clone());
                         continue;
                     }
@@ -8494,6 +8707,8 @@ impl DocHost {
                 issued_at: entry.issued_at.min(now_ms()),
                 edited_at: None,
                 delivery_gate: None,
+                send_now: None,
+                awaiting_files: false,
                 config: None,
             };
             let queued = handle.doc.read_queue().is_ok_and(|q| q.iter().any(|r| r.id == row.id));
@@ -8923,6 +9138,8 @@ impl DocHost {
             issued_at: issued_at.min(now_ms()),
             edited_at: None,
             delivery_gate: None,
+            send_now: None,
+            awaiting_files: false,
             computer_generation,
             delegated_tasks: Vec::new(),
             task_steps: Vec::new(),
@@ -9250,6 +9467,8 @@ impl DocHost {
             issued_at: now_ms(),
             edited_at: None,
             delivery_gate: None,
+            send_now: None,
+            awaiting_files: false,
             computer_generation,
             delegated_tasks: Vec::new(),
             task_steps: Vec::new(),

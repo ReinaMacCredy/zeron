@@ -24,7 +24,8 @@ final class InboxFlowTests: XCTestCase {
     }
 
     private func scrollTo(_ element: XCUIElement, in list: XCUIElement) {
-        for _ in 0..<40 where !(element.exists && element.isHittable) {
+        for _ in 0..<40 {
+            if element.exists && element.isHittable { return }
             list.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.6))
                 .press(forDuration: 0.05, thenDragTo: list.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.2)), withVelocity: .default, thenHoldForDuration: 0.1)
         }

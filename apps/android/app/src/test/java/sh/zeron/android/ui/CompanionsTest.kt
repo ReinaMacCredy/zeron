@@ -68,7 +68,7 @@ class CompanionsTest {
 
     @Test
     fun only_a_short_single_pick_answers_in_place() {
-        fun input(vararg q: UserInputQuestion, approval: Boolean = false) = InputRequest("e", "r", q.toList(), false, approval)
+        fun input(vararg q: UserInputQuestion, approval: Boolean = false) = InputRequest("e", "r", q.toList(), false, approval, false, null)
         assertTrue(answersInPlace(input(question(listOf("main", "release/1.9", "next")))))
         assertFalse(answersInPlace(input(question(listOf("a", "b", "c", "d", "e", "f")))))
         assertFalse(answersInPlace(input(question(listOf("a", "b"), multi = true))))

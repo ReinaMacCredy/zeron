@@ -850,7 +850,7 @@ async fn a_computer_hosting_a_chat_never_asks_the_store() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_message_waiting_on_its_files_holds_only_its_own_devices_next_ones() {
+async fn a_message_waiting_on_its_files_holds_no_other() {
     let tmp = tempfile::tempdir().unwrap();
     let core = assemble(&tmp.path().join("laptop"), "my-laptop", None);
     create_chat(&core, "my-laptop").await;
@@ -894,18 +894,11 @@ async fn a_message_waiting_on_its_files_holds_only_its_own_devices_next_ones() {
         ),
     );
 
-    wait_for(|| replies(&core) == 1, "the other device's message to run").await;
-    tokio::time::sleep(Duration::from_millis(400)).await;
-    assert_eq!(
-        replies(&core),
-        1,
-        "the phone's own next message waits its turn"
-    );
+    wait_for(|| replies(&core) == 2, "the phone's next and the other device's to run").await;
     assert_eq!(status("cmd-photo"), SessionCommandStatus::Pending);
-    assert_eq!(status("cmd-next"), SessionCommandStatus::Pending);
 
     stage(&core, "up-phone").await;
-    wait_for(|| replies(&core) == 3, "the phone's two to run").await;
+    wait_for(|| replies(&core) == 3, "the picture's to run").await;
     let asked: Vec<String> = core
         .doc_host
         .open(CHAT)
@@ -917,7 +910,7 @@ async fn a_message_waiting_on_its_files_holds_only_its_own_devices_next_ones() {
         .filter(|e| e.role == MessageRole::User)
         .map(|e| e.id.clone())
         .collect();
-    assert_eq!(asked, ["m-desk", "m-photo", "m-next"]);
+    assert_eq!(asked, ["m-next", "m-desk", "m-photo"]);
 
     arrive(
         &core,
@@ -937,7 +930,7 @@ async fn a_message_waiting_on_its_files_holds_only_its_own_devices_next_ones() {
         "the loud failure",
     )
     .await;
-    wait_for(|| replies(&core) == 4, "the one behind it to run").await;
+    wait_for(|| replies(&core) == 4, "the one after it to run").await;
 
     core.workspace.set_chat_cwd(CHAT, "~").unwrap();
     let handle = core.doc_host.open(CHAT).unwrap();
@@ -967,11 +960,10 @@ async fn a_message_waiting_on_its_files_holds_only_its_own_devices_next_ones() {
             .collect()
     };
     core.doc_host.kick_drains();
-    wait_for(|| replies(&core) == 5, "the other device's row to run").await;
-    tokio::time::sleep(Duration::from_millis(400)).await;
-    assert_eq!(queued(), ["row-photo", "row-next"]);
+    wait_for(|| replies(&core) == 6, "the rows after it to run").await;
+    assert_eq!(queued(), ["row-photo"]);
     stage(&core, "up-row").await;
-    wait_for(|| replies(&core) == 7, "the phone's two rows to run").await;
+    wait_for(|| replies(&core) == 7, "the picture's row to run").await;
     assert!(queued().is_empty());
     core.shutdown().await;
 }
@@ -1720,10 +1712,11 @@ async fn a_row_whose_file_aged_out_fails_with_a_retry_that_sends_it() {
     )
     .await;
     let handle = machine.doc_host.open(CHAT).unwrap();
-    assert!(
-        handle.doc().read_queue().unwrap().is_empty(),
-        "out of the queue"
-    );
+    wait_for(
+        || handle.doc().read_queue().unwrap().is_empty(),
+        "the row to leave the queue",
+    )
+    .await;
     let failed = commands(&machine).remove(0);
     assert_eq!(failed.issued_by, "laptop", "its sender's, to retry");
     assert_eq!(

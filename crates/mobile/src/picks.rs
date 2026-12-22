@@ -489,7 +489,7 @@ pub(crate) fn prompt_words(text: &str) -> &str {
 
 /// A queued prompt as its row reads it: its words, or what it holds when it carries only picks.
 pub(crate) fn queued_words(text: &str) -> String {
-    match prompt_words(text) {
+    match prompt_words(crate::visual::label::split(text).0) {
         "" if !text.trim().is_empty() => "Picked options".into(),
         words => words.to_owned(),
     }

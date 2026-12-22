@@ -490,6 +490,62 @@ async fn sends_survive_a_room_outage_and_deliver_on_rejoin() {
     client.shutdown();
 }
 
+/// The chat's room is up and the host's device link is not: no call reaches the host.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_steer_with_a_picture_and_a_send_now_go_with_the_chat_while_no_call_reaches_the_host() {
+    let edge = MockEdge::start().await;
+    let _host = HostRegistry::start(&edge).await;
+    let dir = tempfile::tempdir().unwrap();
+    let client = phone(&edge, dir.path());
+    tokio::task::spawn_blocking(move || {
+        let soon = Duration::from_secs(10);
+        wait_for("chat row", soon, || client.workspace().session(CHAT).is_some());
+        let session = client.open_session(CHAT).unwrap();
+        wait_for("the host's abilities", soon, || {
+            session.composer().host.capabilities.queue_send_now
+        });
+        session.send(SendRequest::text("starts the turn")).unwrap();
+        let send = |text: &str, busy, attachments| {
+            let sent = session.send(SendRequest { text: text.into(), attachments, worktree: None, busy });
+            match sent.unwrap() {
+                SendOutcome::Queued { queue_id } => queue_id,
+                other => panic!("{other:?}"),
+            }
+        };
+        let picture = zeron_client::OutgoingAttachment {
+            name: "shot.png".into(),
+            mime_type: "image/png".into(),
+            data: vec![1, 2, 3],
+        };
+        let steer = send("this one", zeron_client::BusyPolicy::Steer, vec![picture]);
+        let words = send("later", zeron_client::BusyPolicy::Queue, Vec::new());
+        let row = |id: &str| session.composer().queue.iter().find(|q| q.id == id).cloned();
+        assert_eq!(row(&words).unwrap().waits_label, None);
+
+        let started = Instant::now();
+        let pressed = zeron_client::runtime::handle().block_on(session.steer_queued_now(&words));
+        assert!(pressed.unwrap());
+        assert!(started.elapsed() < Duration::from_secs(1), "waited on the dead link");
+        assert_eq!(row(&words).unwrap().waits_label.as_deref(), Some("Sending"));
+
+        let host = LoroDoc::new();
+        let marked = |id: &str| {
+            for sent in edge.rows(CHAT) {
+                let _ = host.import(&sent.bytes);
+            }
+            let queue = serde_json::to_value(host.get_deep_value()).unwrap()["queue"].clone();
+            queue.as_array().is_some_and(|rows| rows.iter().any(|r| r["id"] == id && r["sendNow"] == "steer"))
+        };
+        wait_for("both wishes in the chat", soon, || marked(&steer) && marked(&words));
+
+        assert!(zeron_client::runtime::handle().block_on(session.remove_queued(&words)).unwrap());
+        assert!(row(&words).is_none(), "and one can be taken back without the link");
+        client.shutdown();
+    })
+    .await
+    .unwrap();
+}
+
 fn b64(bytes: &[u8]) -> String {
     const A: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::new();
@@ -640,6 +696,22 @@ impl zeron_rpc::RpcService for HostService {
                 json!({ "chatBackground": { "enabled": true, "placement": "full", "opacity": 0.5, "blur": 8.0, "scrim": false },
                         "effect": "ascii", "name": "art.png",
                         "image": { "hash": "art-1", "size": bytes.len(), "data": data, "nextOffset": end, "done": end == bytes.len() } })
+            }
+            m::WATCH_SESSIONS => {
+                assert_eq!(params["changes"], true, "the whole list at every change fills the host's uplink");
+                let row = |chat: &str, tasks: serde_json::Value| {
+                    json!({ "chatId": chat, "deviceId": HOST, "status": "idle", "startedAt": null,
+                            "updatedAt": Utc::now(), "backgroundTasks": tasks })
+                };
+                let shell = json!([{ "id": "sh1", "command": "npm run dev", "kind": "shell" }]);
+                let items = [
+                    json!([row("another", json!([])), row(CHAT, json!([]))]),
+                    json!({ "changed": [row(CHAT, shell)], "removed": ["another"] }),
+                ];
+                return Ok(RpcReply::Stream(Box::pin(futures::StreamExt::chain(
+                    futures::stream::iter(items),
+                    futures::stream::pending(),
+                ))));
             }
             m::MUTATE => {
                 self.spaces
@@ -798,6 +870,10 @@ async fn host_rpcs_ride_the_device_relay() {
     }
 
     let session = client.open_session(CHAT).unwrap();
+    session.set_view_attached(true);
+    wait_for("the host's row, from its list and then its change", Duration::from_secs(5), || {
+        session.composer().background_shells == 1
+    });
     let start = Instant::now();
     while !session.composer().host.capabilities.queued_attachments {
         assert!(start.elapsed() < Duration::from_secs(5));

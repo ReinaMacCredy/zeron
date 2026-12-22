@@ -176,7 +176,7 @@ fun Composer(
     val focus = remember { FocusRequester() }
     var error by remember { mutableStateOf<String?>(null) }
     val steerDefault by model.steerByDefault.collectAsState()
-    val canSteer = c.host.capabilities.midTurnSteering == true
+    val canSteer = c.host.capabilities.midTurnSteering != false
     val delivery = if (steerDefault) Delivery.Steer else Delivery.Queue
     // A turn saved mid-stream with no path or no host reads as running, but a stop would
     // only wait in the doc and could land on a later turn.
@@ -800,7 +800,7 @@ fun QueuePanel(queue: List<QueueItem>, handle: SessionHandle, editingId: String?
 private fun gate(item: QueueItem): String? = when (val g = item.gate) {
     is QueueGate.Editing -> if (g.mine) "Editing" else "Being edited"
     is QueueGate.ReviewRequired -> "Needs review"
-    null -> if (item.actionPending) "Updating" else null
+    null -> if (item.actionPending) "Updating" else item.waitsLabel
 }
 
 @Composable

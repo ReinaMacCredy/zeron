@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -34,6 +35,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
@@ -70,6 +72,7 @@ import uniffi.zeron_core.SurfaceGesture
 import uniffi.zeron_core.VisualControl
 import uniffi.zeron_core.VisualDisplay
 import uniffi.zeron_core.VisualListener
+import uniffi.zeron_core.VisualMessage
 import uniffi.zeron_core.VisualPaint
 import uniffi.zeron_core.VisualSession
 import uniffi.zeron_core.VisualShape
@@ -256,6 +259,13 @@ private fun Control(session: VisualSession, c: VisualControl, openUrl: (String) 
                     }
                 }
                 is ControlKind.Link -> Unit
+                is ControlKind.Choice -> {
+                    role = Role.RadioButton
+                    selected = kind.chosen
+                }
+                is ControlKind.Fold -> role = Role.Button
+                is ControlKind.Select -> stateDescription = kind.shown
+                is ControlKind.Input, is ControlKind.Problem -> Unit
             }
         }
     when (kind) {
@@ -292,6 +302,16 @@ private fun Control(session: VisualSession, c: VisualControl, openUrl: (String) 
                 }
             },
         ) {
+            // No keyboard into a visual here yet: its field reads what it holds.
+            if (kind is ControlKind.Input) {
+                Text(
+                    kind.value.ifEmpty { kind.placeholder },
+                    Modifier.align(Alignment.CenterStart).padding(start = (padX + 12).dp, end = (padX + 12).dp),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontSize = with(LocalDensity.current) { kind.textSize.dp.toSp() },
+                    maxLines = 1,
+                )
+            }
             if (pressed && (kind is ControlKind.Button || kind is ControlKind.Tap || kind is ControlKind.Tab || kind is ControlKind.Link)) {
                 Box(
                     Modifier
@@ -331,6 +351,9 @@ private class VisualSink(private val density: Float) : VisualListener {
             schedule()
         }
     }
+
+    // This app has no way to send from a visual yet: the core draws what sends as off.
+    override fun send(message: VisualMessage) = Unit
 
     override fun frame(frame: SurfaceFrame) {
         fonts.update(frame.styles, density)

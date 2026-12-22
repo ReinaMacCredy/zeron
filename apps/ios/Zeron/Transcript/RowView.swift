@@ -281,13 +281,16 @@ final class RowView: UIView {
                 view = ToolChevronView(key: d.key, expanded: expanded)
             case let .toolRail(trunkX, bend, branchEnd, rowMid, tops, heights):
                 let live = d.widgets.contains { if case .shimmer = $0.kind { return true } else { return false } }
-                let rail = ToolRailView(key: d.key, trunkX: trunkX, bend: bend, branchEnd: branchEnd, rowMid: rowMid, tops: tops, heights: heights, rowWidth: CGFloat(d.width) - rect.minX, live: live)
-                reveal = rail.revealMask(origin: rect.origin, bounds: CGRect(x: 0, y: 0, width: CGFloat(d.width), height: CGFloat(d.height)))
+                let nested = w.payload.flatMap { UInt64($0) }
+                let rail = ToolRailView(key: nested ?? d.key, trunkX: trunkX, bend: bend, branchEnd: branchEnd, rowMid: rowMid, tops: tops, heights: heights, rowWidth: CGFloat(d.width) - rect.minX, live: live)
+                // The outer rail's mask covers the whole row; a script's own would replace it.
+                if nested == nil { reveal = rail.revealMask(origin: rect.origin, bounds: CGRect(x: 0, y: 0, width: CGFloat(d.width), height: CGFloat(d.height))) }
                 view = rail
             case let .toolToggle(detail, open):
                 let b = ToolToggleControl()
                 b.accessibilityTraits = .button
                 b.accessibilityLabel = open ? "Hide details" : "Show details"
+                b.accessibilityValue = w.payload
                 b.addAction(UIAction { [weak self] _ in
                     guard let self else { return }
                     UISelectionFeedbackGenerator().selectionChanged()

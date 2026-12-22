@@ -10,6 +10,7 @@ mod computer_host;
 pub mod device_room;
 pub mod ipc_auth;
 mod server;
+mod stream;
 mod ws;
 
 pub use caller::{Caller, caller, with_caller};
@@ -23,7 +24,17 @@ pub use device_room::{
     NudgeHandler, PeerLiveness, PeerLivenessProbe, StaticToken, TokenError, TokenSource,
     decode_device_frame, device_room_ws_url, encode_device_frame, is_liveness_probe,
 };
+pub use stream::{DIRECT_UPLOADS, serve_stream, stream_client};
 pub use server::{agent_service, serve_connection, serve_ws_listener, serve_ws_listener_scoped};
+
+/// A host drops an upload's staged slices 10 minutes after the last one came. Past this, counted from
+/// when that slice was sent, a sender takes them for lost: a slice may still sit in a slow link.
+const UPLOAD_ACKS_FRESH_MS: i64 = 5 * 60_000;
+
+/// Wall-clock times, as a sleeping device stops the monotonic one.
+pub fn upload_acks_fresh(last_sent_ms: i64, now_ms: i64) -> bool {
+    (0..=UPLOAD_ACKS_FRESH_MS).contains(&(now_ms - last_sent_ms))
+}
 
 pub const COMPUTER_RUN_SECRET_ENV: &str = zeron_proto::McpServer::RUN_SECRET_ENV;
 

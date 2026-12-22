@@ -1,12 +1,11 @@
 import UIKit
 
-/// A fold in a list, moved as one piece: the rows below slide as far as the visible run opens or closes,
-/// and the run is cut at that same edge. The collection view's own update starts rows from their place in
-/// the whole run, so a long group flies past in one frame and leaves a hole behind it.
-final class ListFold {
+/// A change of a list's rows, played over the list as it already is: cells slide from where they were, and
+/// rows that are gone are drawn by stills.
+class ListMotion {
     typealias Source = UICollectionViewDiffableDataSource<String, SessionListController.Item>
 
-    private struct Row {
+    struct Row {
         let item: SessionListController.Item
         let frame: CGRect
         let still: UIView?
@@ -14,21 +13,77 @@ final class ListFold {
 
     private static let key = "fold"
 
-    private let list: UICollectionView
-    private let source: Source
+    let list: UICollectionView
+    let source: Source
+    private var stills: [UIView] = []
+    private var cells: [UICollectionViewCell] = []
+
+    init(_ list: UICollectionView, _ source: Source) {
+        self.list = list
+        self.source = source
+    }
+
+    func finish() {
+        for view in stills { view.removeFromSuperview() }
+        for cell in cells {
+            cell.layer.removeAnimation(forKey: Self.key)
+            cell.layer.removeAnimation(forKey: "fade")
+            cell.layer.mask = nil
+        }
+        stills = []
+        cells = []
+    }
+
+    func add(_ view: UIView) {
+        view.isUserInteractionEnabled = false
+        list.insertSubview(view, at: 0)
+        stills.append(view)
+    }
+
+    func hold(_ cell: UICollectionViewCell) { cells.append(cell) }
+
+    func slide(_ layer: CALayer, _ from: CGFloat) { move(layer, "transform.translation.y", from) }
+
+    func stretch(_ layer: CALayer, _ from: CGFloat) { move(layer, "bounds.size.height", from) }
+
+    /// Additive over the layer's own place, so a layout pass on the way changes nothing.
+    func move(_ layer: CALayer, _ path: String, _ from: CGFloat) {
+        guard abs(from) > 0.01 else { return }
+        let motion = CASpringAnimation(perceptualDuration: 0.28, bounce: 0)
+        motion.keyPath = path
+        motion.isAdditive = true
+        motion.fromValue = from
+        motion.toValue = 0
+        motion.duration = motion.settlingDuration
+        motion.preferredFrameRateRange = CAFrameRateRange(minimum: 80, maximum: 120, preferred: 120)
+        layer.add(motion, forKey: path == "transform.translation.y" ? Self.key : "stretch")
+    }
+
+    /// From `opacity` to the layer's own.
+    func fade(_ layer: CALayer, from opacity: Float, over duration: CFTimeInterval, after delay: CFTimeInterval = 0) {
+        let motion = CABasicAnimation(keyPath: "opacity")
+        motion.fromValue = opacity
+        motion.toValue = layer.opacity
+        motion.duration = duration
+        motion.beginTime = layer.convertTime(CACurrentMediaTime(), from: nil) + delay
+        motion.fillMode = .backwards
+        layer.add(motion, forKey: "fade")
+    }
+}
+
+/// A fold in a list, moved as one piece: the rows below slide as far as the visible run opens or closes,
+/// and the run is cut at that same edge. The collection view's own update starts rows from their place in
+/// the whole run, so a long group flies past in one frame and leaves a hole behind it.
+final class ListFold: ListMotion {
     private let head: SessionListController.Item
     private let headFoot: CGFloat
     private let rows: [Row]
     private let old: Set<SessionListController.Item>
     private let oldEnd: CGFloat
-    private var stills: [UIView] = []
-    private var cells: [UICollectionViewCell] = []
 
     /// Reads the list before the change; nil when the row that folds is not on screen.
     init?(_ list: UICollectionView, _ source: Source, head: SessionListController.Item) {
         guard let path = source.indexPath(for: head), let cell = list.cellForItem(at: path) else { return nil }
-        self.list = list
-        self.source = source
         self.head = head
         let top = list.contentOffset.y
         headFoot = cell.frame.maxY - top
@@ -38,6 +93,7 @@ final class ListFold {
         }
         old = Set(source.snapshot().itemIdentifiers)
         oldEnd = list.contentSize.height - top
+        super.init(list, source)
     }
 
     /// Moves everything from where it was to where the list now has it.
@@ -62,7 +118,7 @@ final class ListFold {
         for at in list.indexPathsForVisibleItems {
             guard let item = source.itemIdentifier(for: at), let cell = list.cellForItem(at: at) else { continue }
             shown.insert(item)
-            cells.append(cell)
+            hold(cell)
             guard at > path else {
                 slide(cell.layer, lift)
                 continue
@@ -104,37 +160,97 @@ final class ListFold {
         }
         CATransaction.commit()
     }
+}
 
-    func finish() {
-        for view in stills { view.removeFromSuperview() }
-        for cell in cells {
-            cell.layer.removeAnimation(forKey: Self.key)
-            cell.layer.mask = nil
+/// Rows that leave their place, come to one or make room. A row that moves past others fades out where it was
+/// and in where it goes: the collection view's own move flies it there over the rows between, from a place it
+/// has to guess when the way leads off the screen.
+final class ListMove: ListMotion {
+    private let rows: [Row]
+    private let left: Set<SessionListController.Item>
+    private let came: Set<SessionListController.Item>
+
+    /// Reads the list before the change; nil when no row changes place.
+    init?(_ list: UICollectionView, _ source: Source, to next: [SessionListController.Item]) {
+        let old = source.snapshot().itemIdentifiers
+        guard old != next else { return nil }
+        var left = Set<SessionListController.Item>()
+        var came = Set<SessionListController.Item>()
+        for change in next.difference(from: old) {
+            switch change {
+            case let .remove(_, item, _): left.insert(item)
+            case let .insert(_, item, _): came.insert(item)
+            }
         }
-        stills = []
-        cells = []
+        self.left = left
+        self.came = came
+        let top = list.contentOffset.y
+        rows = list.indexPathsForVisibleItems.sorted().compactMap { path in
+            guard let item = source.itemIdentifier(for: path), let cell = list.cellForItem(at: path) else { return nil }
+            let shown = cell.layer.presentation()?.frame ?? cell.frame
+            return Row(item: item, frame: shown.offsetBy(dx: 0, dy: -top), still: cell.snapshotView(afterScreenUpdates: false))
+        }
+        super.init(list, source)
     }
 
-    private func add(_ view: UIView) {
-        view.isUserInteractionEnabled = false
-        list.insertSubview(view, at: 0)
-        stills.append(view)
+    func play() {
+        let top = list.contentOffset.y
+        let shown = list.indexPathsForVisibleItems.sorted().compactMap { path -> (item: SessionListController.Item, cell: UICollectionViewCell)? in
+            guard let item = source.itemIdentifier(for: path), let cell = list.cellForItem(at: path) else { return nil }
+            return (item, cell)
+        }
+        let kept = Dictionary(uniqueKeysWithValues: rows.filter { !left.contains($0.item) }.map { ($0.item, $0.frame) })
+        let now = Dictionary(uniqueKeysWithValues: shown.map { ($0.item, $0.cell.frame.offsetBy(dx: 0, dy: -top)) })
+        func way(_ item: SessionListController.Item) -> CGFloat? {
+            guard let from = kept[item], let to = now[item] else { return nil }
+            return from.minY - to.minY
+        }
+
+        CATransaction.begin()
+        CATransaction.setCompletionBlock { self.finish() }
+        // A row that was off the screen, or is new here, comes the way of the one above it.
+        var lift = shown.lazy.compactMap { way($0.item) }.first ?? 0
+        for (item, cell) in shown {
+            lift = way(item) ?? lift
+            hold(cell)
+            slide(cell.layer, lift)
+            if came.contains(item) { fade(cell.layer, from: 0, over: 0.2, after: 0.08) }
+        }
+        lift = 0
+        var gone: [Row] = []
+        for row in rows {
+            if left.contains(row.item) {
+                gone.append(row)
+                continue
+            }
+            close(gone, lift, top)
+            gone = []
+            lift = way(row.item) ?? lift
+            guard now[row.item] == nil, let still = row.still else { continue }
+            still.frame = row.frame.offsetBy(dx: 0, dy: top - lift)
+            slide(still.layer, lift)
+            add(still)
+        }
+        close(gone, lift, top)
+        CATransaction.commit()
     }
 
-    private func slide(_ layer: CALayer, _ from: CGFloat) { move(layer, "transform.translation.y", from) }
-
-    private func stretch(_ layer: CALayer, _ from: CGFloat) { move(layer, "bounds.size.height", from) }
-
-    /// Additive over the layer's own place, so a layout pass on the way changes nothing.
-    private func move(_ layer: CALayer, _ path: String, _ from: CGFloat) {
-        guard abs(from) > 0.01 else { return }
-        let motion = CASpringAnimation(perceptualDuration: 0.28, bounce: 0)
-        motion.keyPath = path
-        motion.isAdditive = true
-        motion.fromValue = from
-        motion.toValue = 0
-        motion.duration = motion.settlingDuration
-        motion.preferredFrameRateRange = CAFrameRateRange(minimum: 80, maximum: 120, preferred: 120)
-        layer.add(motion, forKey: path == "transform.translation.y" ? Self.key : "stretch")
+    /// Rows that left together: they fade, cut at the edge the rows below come up with.
+    private func close(_ run: [Row], _ lift: CGFloat, _ top: CGFloat) {
+        guard let first = run.first, let last = run.last else { return }
+        let hole = UIView(frame: CGRect(x: 0, y: 0, width: list.bounds.width, height: 0))
+        hole.clipsToBounds = true
+        for row in run {
+            guard let still = row.still else { continue }
+            still.frame = row.frame.offsetBy(dx: 0, dy: -first.frame.minY)
+            still.alpha = 0
+            fade(still.layer, from: 1, over: 0.18)
+            hole.addSubview(still)
+        }
+        hole.layer.anchorPoint = CGPoint(x: 0.5, y: 0)
+        hole.layer.position = CGPoint(x: list.bounds.width / 2, y: top + first.frame.minY - lift)
+        slide(hole.layer, lift)
+        stretch(hole.layer, last.frame.maxY - first.frame.minY)
+        add(hole)
     }
 }

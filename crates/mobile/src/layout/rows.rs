@@ -16,11 +16,12 @@ use super::cards::{Card, consent_row, denied_row, foreground_question, foregroun
 use super::display::{ColorRole, DisplayBuilder, FadeEdge, LinkHit, TextRun, WidgetKind};
 use super::file_icons::file_icon_asset;
 use super::markdown::geom::PARA_GAP;
+use super::mentions::Drawn;
 use super::markdown::{Ctx, PBlock, PText, Px, place, place_stack, place_text, prepare_block, prepare_plain};
 use super::seams::{self, Chats};
 use super::strip::{Strip, place_strip};
 use super::style::{Family, TYPE, Weight};
-use super::tools::{ThoughtState, ToolGroup, place_tools};
+use super::tools::{ThoughtState, ToolGroup, display_tool, hidden_call, place_tools};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
 pub enum RowKind {
@@ -215,6 +216,8 @@ struct PartState {
     mentions: u64,
     files: Option<u64>,
     blocks: Vec<(Arc<TopBlock>, Arc<RowCore>)>,
+    drawn: Vec<Drawn>,
+    chip_room: f32,
 }
 
 enum FilePlan {
@@ -227,6 +230,7 @@ struct EntryState {
     entry: Arc<SessionMessageEntry>,
     sig: u64,
     rows: Vec<Placed>,
+    drawn: Drawn,
 }
 
 #[derive(Default)]
@@ -234,7 +238,7 @@ pub(crate) struct RowBuilder {
     parts: HashMap<String, PartState>,
     pub(crate) thoughts: HashMap<String, ThoughtState>,
     entries: HashMap<String, EntryState>,
-    pending: HashMap<String, (String, Arc<RowCore>)>,
+    pending: HashMap<String, (String, Arc<RowCore>, Drawn)>,
     working: Option<Arc<RowCore>>,
     pub expanded: HashSet<u64>,
     pub collapsed: HashSet<u64>,
@@ -245,8 +249,13 @@ pub(crate) struct RowBuilder {
     pub html_slots: HashMap<String, Arc<super::html::HtmlSlot>>,
     pub(crate) blobs: HashMap<String, (Blob, u64)>,
     pub(crate) blob_clock: u64,
+    /// The row each blob was fetched for, by its key in `detail_open`.
+    pub(crate) blob_rows: HashMap<String, u64>,
+    /// Results its open rows need and nobody has asked the host for.
+    pub(crate) wants: Vec<String>,
     pub(crate) chat_id: Option<String>,
     named: HashMap<String, (Arc<SessionMessageEntry>, u64, bool)>,
+    chip_room: f32,
     pub(crate) known: super::files::Known,
     file_scope: Option<Arc<super::files::FileScope>>,
     file_entries: HashSet<String>,
@@ -256,15 +265,29 @@ pub(crate) struct RowBuilder {
 pub(crate) enum Blob {
     Loading,
     Ready(Arc<str>),
-    Failed,
+    Whole(Arc<super::mcp::Whole>),
+    Failed(super::mcp::Miss),
 }
 
+/// What closed rows may keep of their results. Parsed, a 64 KiB one is about
+/// 1 MB; a dropped one is asked for again as its row opens.
+const CLOSED_BLOB_BYTES: usize = 8 << 20;
+
 impl Blob {
+    fn bytes(&self) -> usize {
+        match self {
+            Blob::Loading | Blob::Failed(_) => 0,
+            Blob::Ready(text) => text.len(),
+            Blob::Whole(whole) => whole.bytes(),
+        }
+    }
+
     fn tag(&self) -> u64 {
         match self {
             Blob::Loading => 1,
             Blob::Ready(_) => 2,
-            Blob::Failed => 3,
+            Blob::Whole(_) => 3,
+            Blob::Failed(_) => 4,
         }
     }
 }
@@ -288,6 +311,7 @@ impl RowBuilder {
         if self.chat_id != input.chat_id {
             self.chat_id = input.chat_id.clone();
             self.blobs.clear();
+            self.blob_rows.clear();
         }
         self.file_scope = input.files.clone();
         let mut out: Vec<Placed> = Vec::with_capacity(self.entries.len() * 2 + 4);
@@ -295,6 +319,11 @@ impl RowBuilder {
         let mut live_parts: HashSet<String> = HashSet::new();
         let mut prev_role: Option<MessageRole> = None;
         let mentions = (!input.mentions.is_empty()).then(|| input.mentions.clone());
+        if self.chip_room != ctx.chip_room {
+            self.chip_room = ctx.chip_room;
+            self.entries.clear();
+            self.pending.clear();
+        }
         for entry in &input.entries {
             live_entries.insert(entry.id.as_str());
             let first = out.is_empty();
@@ -303,7 +332,7 @@ impl RowBuilder {
             let reuse = self
                 .entries
                 .get(&entry.id)
-                .filter(|s| Arc::ptr_eq(&s.entry, entry) && s.sig == sig)
+                .filter(|s| Arc::ptr_eq(&s.entry, entry) && s.sig == sig && s.drawn.current(input.workspace.as_deref()))
                 .map(|s| s.rows.clone());
             let rows = match reuse {
                 Some(rows) => {
@@ -317,6 +346,7 @@ impl RowBuilder {
                 None => {
                     ctx.mentions = mentions.clone().filter(|_| entry.role == MessageRole::Assistant);
                     ctx.named = entry.status != Some(MessageStatus::Streaming);
+                    ctx.drawn = Drawn::default();
                     let folded = ctx.mentions.as_ref().and_then(|m| m.folded(entry));
                     let rows = self.entry_rows(ctx, folded.as_ref().unwrap_or(entry), first, prev_role, input, &mut live_parts);
                     ctx.mentions = None;
@@ -326,6 +356,7 @@ impl RowBuilder {
                             entry: entry.clone(),
                             sig,
                             rows: rows.clone(),
+                            drawn: std::mem::take(&mut ctx.drawn),
                         },
                     );
                     rows
@@ -351,11 +382,11 @@ impl RowBuilder {
             let cached = self
                 .pending
                 .get(&p.id)
-                .filter(|(text, _)| *text == p.text)
-                .map(|(_, row)| row.clone());
+                .filter(|(text, _, drawn)| *text == p.text && drawn.current(input.workspace.as_deref()))
+                .map(|(_, row, _)| row.clone());
             let core = cached.unwrap_or_else(|| {
                 let row = Arc::new(self.user_row(ctx, &p.id, &p.text, true, None));
-                self.pending.insert(p.id.clone(), (p.text.clone(), row.clone()));
+                self.pending.insert(p.id.clone(), (p.text.clone(), row.clone(), std::mem::take(&mut ctx.drawn)));
                 row
             });
             out.push(Placed { core, gap });
@@ -401,9 +432,25 @@ impl RowBuilder {
         out
     }
 
+    /// Drops the closed rows' results past their budget, the oldest first.
+    pub(crate) fn trim_blobs(&mut self) {
+        let open = |r: &String| self.blob_rows.get(r).is_some_and(|row| self.detail_open.get(row) == Some(&true));
+        let mut closed: Vec<(u64, usize, String)> =
+            self.blobs.iter().filter(|(r, (blob, _))| blob.bytes() > 0 && !open(r)).map(|(r, (blob, order))| (*order, blob.bytes(), r.clone())).collect();
+        closed.sort_unstable_by_key(|(order, ..)| std::cmp::Reverse(*order));
+        let mut kept = 0;
+        for (_, bytes, r) in closed {
+            kept += bytes;
+            if kept > CLOSED_BLOB_BYTES {
+                self.blobs.remove(&r);
+                self.blob_rows.remove(&r);
+            }
+        }
+    }
+
     pub fn invalidate(&mut self, key: u64) {
         self.entries.retain(|_, s| !s.rows.iter().any(|p| p.core.key == key));
-        self.pending.retain(|_, (_, row)| row.key != key);
+        self.pending.retain(|_, (_, row, _)| row.key != key);
     }
 
     /// Context outside the entry that changes its rows: gaps, answers on
@@ -434,6 +481,11 @@ impl RowBuilder {
                 _ => None,
             })
             .fold(gaps, |sig, answers| sig.rotate_left(7) ^ quick_hash(&format!("{answers:?}")));
+        let sig = entry
+            .parts
+            .iter()
+            .filter_map(|p| super::tools::named_chats(p, input.workspace.as_deref()))
+            .fold(sig, |sig, title| sig.rotate_left(7) ^ quick_hash(&title));
         let sig = if self.blobs.is_empty() {
             sig
         } else {
@@ -608,7 +660,7 @@ impl RowBuilder {
             *group_ix += 1;
             let gap = gap_for(rows, false);
             let agents = tools.iter().any(|p| matches!(p, MessagePart::Tool { call, .. } if is_agent_call(call)));
-            let row = this.tool_row(ctx, &entry.id, &id, tools, streaming && tail, agents, chats, own.and_then(|id| chats.get(id)));
+            let row = this.tool_row(ctx, &entry.id, &id, tools, streaming && tail, agents, chats, own.and_then(|id| chats.get(id)), input.workspace.as_deref());
             rows.push(Placed { core: Arc::new(row), gap });
             tools.clear();
         };
@@ -616,6 +668,13 @@ impl RowBuilder {
         let denied = first_denials(&entry.parts);
         for (pi, part) in entry.parts.iter().enumerate() {
             match part {
+                MessagePart::Tool { .. } if hidden_call(&entry.parts, pi, streaming) => {}
+                MessagePart::Tool { id, call, is_error: true, .. } if let Some(tool) = display_tool(call) => {
+                    flush_tools(self, ctx, &mut rows, &mut tools, &mut group_ix, false);
+                    let gap = gap_for(&rows, false);
+                    let words = if tool == "show_visual" { "Couldn't show this visual" } else { "Couldn't show this image" };
+                    rows.push(Placed { core: Arc::new(chip_row(ctx, &entry.id, id, "exclamationmark.triangle", ColorRole::Danger, words, WhiteSpace::Normal)), gap });
+                }
                 // Consecutive tools and thoughts share a group; subagent
                 // spawns never share one with ordinary tools (desktop genus).
                 MessagePart::Tool { id, call, subagent_ref: Some(thread), .. } if call.is_create_thread() => {
@@ -671,6 +730,35 @@ impl RowBuilder {
                         );
                         rows.push(Placed { core: Arc::new(core), gap });
                     }
+                }
+                // While the reply streams, a visual being made is its line, then the visual: no tool row between.
+                MessagePart::Tool { id, call, is_error: false, resolved, .. }
+                    if streaming
+                        && let Some(title) = show_visual_title(call)
+                        && let made = entry.parts[pi + 1..].iter().any(|p| matches!(p, MessagePart::Visual { .. }))
+                        && (made || !resolved) =>
+                {
+                    flush_tools(self, ctx, &mut rows, &mut tools, &mut group_ix, false);
+                    if made {
+                        continue;
+                    }
+                    let key = format!("{}#{id}-building", entry.id);
+                    let slot_id = format!("s:{key}:{title}");
+                    let slot = self
+                        .visual_slots
+                        .entry(slot_id.clone())
+                        .or_insert_with(|| crate::visual::VisualSlot::building(&slot_id, title))
+                        .clone();
+                    let core = RowCore {
+                        key: row_key(&key),
+                        version: next_version(),
+                        kind: RowKind::Visual,
+                        entry_id: Arc::from(entry.id.as_str()),
+                        content: Content::Visual(slot),
+                        copy_text: String::new(),
+                    };
+                    let gap = gap_for(&rows, false);
+                    rows.push(Placed { core: Arc::new(core), gap });
                 }
                 MessagePart::Tool { id, call, html_render, .. } => {
                     let genus = Genus::of(call);
@@ -738,12 +826,12 @@ impl RowBuilder {
                             });
                             rows.push(Placed { core, gap });
                         }
-                        MessagePart::Visual { id, path, title, .. } => {
+                        MessagePart::Visual { id, path, title, caption } => {
                             let gap = gap_for(&rows, false);
                             let slot = self
                                 .visual_slots
                                 .entry(id.clone())
-                                .or_insert_with(|| crate::visual::VisualSlot::new(id, path, title))
+                                .or_insert_with(|| crate::visual::VisualSlot::new(id, path, title, caption.as_deref()))
                                 .clone();
                             let core = Arc::new(RowCore {
                                 key: row_key(&format!("{}#{}", entry.id, id)),
@@ -846,14 +934,14 @@ impl RowBuilder {
         });
         let is_work = |ix: usize, part: &MessagePart| match part {
             MessagePart::Tool { call, html_render: Some(page), .. } if call.is_html_render() && page.url.is_none() => false,
-            MessagePart::Tool { .. } => true,
+            MessagePart::Tool { call, .. } => display_tool(call).is_none(),
             MessagePart::Reasoning { text, .. } => !text.trim().is_empty(),
             MessagePart::Text { text, .. } => !text.trim().is_empty() && reply_start.is_none_or(|start| ix < start),
             _ => false,
         };
-        let first_work = parts.iter().enumerate().position(|(ix, p)| is_work(ix, p))?;
+        let first_work = parts.iter().enumerate().position(|(ix, p)| is_work(ix, p) && !hidden_call(parts, ix, false))?;
         let pick = |keep: &dyn Fn(usize, &MessagePart) -> bool| SessionMessageEntry {
-            parts: parts.iter().enumerate().filter(|(ix, p)| keep(*ix, p)).map(|(_, p)| p.clone()).collect(),
+            parts: parts.iter().enumerate().filter(|(ix, p)| keep(*ix, p) && !hidden_call(parts, *ix, false)).map(|(_, p)| p.clone()).collect(),
             ..entry.clone()
         };
         let before = pick(&|ix, p| ix < first_work && !is_work(ix, p));
@@ -900,7 +988,7 @@ impl RowBuilder {
             return None;
         }
         let id = format!("b:{pkey}:{bi}");
-        let slot = self.visual_slots.entry(id.clone()).or_insert_with(|| crate::visual::VisualSlot::new(&id, "", "Visual")).clone();
+        let slot = self.visual_slots.entry(id.clone()).or_insert_with(|| crate::visual::VisualSlot::fence(&id)).clone();
         slot.write(code, closed).then(|| {
             Arc::new(RowCore {
                 key: code_row.key,
@@ -923,12 +1011,17 @@ impl RowBuilder {
             mentions: 0,
             files: None,
             blocks: Vec::new(),
+            drawn: Vec::new(),
+            chip_room: 0.0,
         });
         let mentions = ctx.mentions.clone().filter(|m| m.may_name(text));
         let msig = mentions.as_ref().map_or(0, |m| m.sig() ^ (ctx.named as u64) << 1);
+        let same_room = state.chip_room == ctx.chip_room;
+        let stands = |drawn: &Drawn, ctx: &Ctx| (same_room || !drawn.chips) && drawn.current(ctx.workspace.as_deref());
         let scope = self.file_scope.clone().filter(|_| !streaming);
         let files_same = scope.is_some() == state.files.is_some() && state.files.is_none_or(|rev| rev == u64::MAX || rev == self.known.rev);
-        if state.source_len == text.len() && state.source_hash == hash && state.streaming == streaming && state.mentions == msig && files_same {
+        if state.source_len == text.len() && state.source_hash == hash && state.streaming == streaming && state.mentions == msig && files_same && state.drawn.iter().all(|d| stands(d, ctx)) {
+            state.drawn.iter().for_each(|d| ctx.drawn.add(d));
             return state.blocks.clone();
         }
         let same = state.mentions == msig;
@@ -981,6 +1074,8 @@ impl RowBuilder {
             }
         }
         let mut next = Vec::with_capacity(tree.blocks.len());
+        let mut all_drawn = Vec::with_capacity(tree.blocks.len());
+        let outer = std::mem::take(&mut ctx.drawn);
         for (bi, block) in tree.blocks.iter().enumerate() {
             let copy = text.get(block.range.clone()).unwrap_or("").trim_end();
             let plan = plans.get(bi).unwrap_or(&FilePlan::Words);
@@ -994,7 +1089,11 @@ impl RowBuilder {
                     (FilePlan::Words, content) => !matches!(content, Content::Files(_) | Content::Merged),
                     _ => false,
                 })
+                .filter(|_| state.drawn.get(bi).is_some_and(|d| stands(d, ctx)))
                 .map(|(_, core)| core.clone());
+            if reuse.is_some() {
+                ctx.drawn.clone_from(&state.drawn[bi]);
+            }
             let card = match (&mentions, &block.block) {
                 (Some(m), Block::Paragraph { runs }) if ctx.named => m.card_target(runs).map(|target| (m.clone(), target)),
                 _ => None,
@@ -1033,7 +1132,12 @@ impl RowBuilder {
                 })
             });
             next.push((block.clone(), core));
+            all_drawn.push(std::mem::take(&mut ctx.drawn));
         }
+        ctx.drawn = outer;
+        all_drawn.iter().for_each(|d| ctx.drawn.add(d));
+        state.drawn = all_drawn;
+        state.chip_room = ctx.chip_room;
         state.blocks = next.clone();
         next
     }
@@ -1094,12 +1198,22 @@ impl RowBuilder {
             Some(forward) => (Some(sender_caption(ctx, "Forwarded by", &forward.by, workspace)), forward.message),
             None => (sender, content),
         };
+        let (body, from_visual) = crate::visual::label::split(content);
+        let sender = from_visual.map(|title| visual_caption(ctx, title)).or(sender);
         // Shared parser: strips the image trailer *and* hidden Appshot context.
         let mut parsed = zeron_client::attachments::parse_user_message(content);
         let (rest, badges) = zeron_proto::badges::split(&parsed.text);
         // Picks on an agent's page read as chips; the open pages' note is the agent's alone.
         let (rest, picked) = zeron_proto::html_render::extract_picks(&rest);
-        parsed.text = rest;
+        let (badges, picked) = if from_visual.is_some() {
+            // An agent wrote these words: they show as written and attach nothing.
+            parsed.text = body.to_owned();
+            parsed.images.clear();
+            Default::default()
+        } else {
+            parsed.text = rest;
+            (badges, picked)
+        };
         let (size, lh) = TYPE.body;
         let style = ctx.typo.style(Family::Sans, Weight::Regular, false, size);
         let lh = ctx.typo.px(lh);
@@ -1115,7 +1229,7 @@ impl RowBuilder {
             })
             .collect();
         let trimmed = parsed.text.trim();
-        let tree = user_chips(trimmed, &previews).is_empty().then(|| zeron_markdown::parser::user_markdown(trimmed)).flatten();
+        let tree = user_chips(trimmed, &previews, None).iter().all(|chip| chip.chat.is_some()).then(|| zeron_markdown::parser::user_markdown(trimmed)).flatten();
         ctx.math_area = 0.0;
         let md = tree.map_or_else(Vec::new, |tree| tree.blocks.iter().map(|top| prepare_block(ctx, &top.block, 0, false)).collect());
         let text = prepare_user_text(ctx, trimmed, style, lh, &previews);
@@ -1198,6 +1312,17 @@ impl RowBuilder {
 
 }
 
+/// The title a `show_visual` call gives, empty while it is still coming.
+fn show_visual_title(call: &zeron_proto::ToolCall) -> Option<&str> {
+    use zeron_proto::ToolCall;
+    let input = match call {
+        ToolCall::Mcp { server, tool, input } if server == "zeron" && tool == "show_visual" => input,
+        ToolCall::Unknown { name, input } if matches!(name.as_str(), "zeron_show_visual" | "mcp__zeron__show_visual" | "zeron/show_visual") => input,
+        _ => return None,
+    };
+    Some(input.as_ref().and_then(|i| i.get("title")?.as_str()).map_or("", str::trim))
+}
+
 fn badge_icon(kind: zeron_proto::badges::BadgeKind) -> &'static str {
     use zeron_proto::badges::BadgeKind;
     match kind {
@@ -1214,6 +1339,9 @@ struct UserChip {
     label: String,
     icon: String,
     open: Option<String>,
+    chat: Option<String>,
+    /// The chip read aloud, and as the plain text it stands for.
+    says: String,
 }
 
 /// The link an image or pasted text opens: the host attachment ref,
@@ -1241,24 +1369,38 @@ fn preview_link(reference: &str) -> Option<String> {
 /// files and folders (`zeron-file:`), skills and commands (`zeron-invoke:`),
 /// and attachments (`zeron-image:` / `zeron-attachment:`), in text order.
 /// `previews` pairs chip numbers with the preview links of their uploads.
-fn user_chips(body: &str, previews: &[(u32, bool, String)]) -> Vec<UserChip> {
+fn user_chips(body: &str, previews: &[(u32, bool, String)], workspace: Option<&WorkspaceSnapshot>) -> Vec<UserChip> {
     let mut chips: Vec<UserChip> = zeron_proto::file_mentions::file_mention_links(body)
         .into_iter()
         .map(|link| UserChip {
             icon: if link.is_dir { "fileicon-folders-folder".to_owned() } else { file_icon_asset(&link.path) },
             range: link.range,
+            says: format!("@{}", link.basename),
             label: link.basename,
             open: None,
+            chat: None,
         })
         .collect();
+    chips.extend(zeron_proto::chat_mentions::chat_links(body).into_iter().map(|link| UserChip {
+        range: link.range,
+        icon: super::mentions::chat_mark(workspace, &link.chat_id),
+        open: Some(super::strip::chat_link(&link.chat_id)),
+        says: format!("{}, thread", link.title),
+        label: link.title,
+        chat: Some(link.chat_id),
+    }));
     chips.extend(zeron_proto::invocation::invocation_links(body).into_iter().map(|(range, invocation)| UserChip {
         range,
+        says: format!("{}{}", invocation.prefix(), invocation.name()),
         label: invocation.name().to_owned(),
         icon: if invocation.prefix() == '/' { "command" } else { "wand.and.stars" }.to_owned(),
         open: None,
+        chat: None,
     }));
     chips.extend(zeron_proto::attachment_mentions::attachment_mentions(body).into_iter().map(|mention| UserChip {
         range: mention.range,
+        chat: None,
+        says: mention.label.clone(),
         icon: if mention.is_image || zeron_proto::attachment_mentions::is_image_path(&mention.label) {
             "photo".to_owned()
         } else {
@@ -1285,10 +1427,24 @@ fn user_chips(body: &str, previews: &[(u32, bool, String)]) -> Vec<UserChip> {
     chips
 }
 
+pub(crate) struct DraftChip {
+    pub range: std::ops::Range<usize>,
+    pub label: String,
+    pub icon: String,
+    pub says: String,
+}
+
+pub(crate) fn draft_chips(text: &str, workspace: &WorkspaceSnapshot) -> Vec<DraftChip> {
+    user_chips(text, &[], Some(workspace))
+        .into_iter()
+        .map(|chip| DraftChip { range: chip.range, label: chip.label, icon: chip.icon, says: chip.says })
+        .collect()
+}
+
 /// User prompt text with its canonical links shown as atomic chips: the
 /// desktop's soft pill with an icon well, the label in the body font.
 fn prepare_user_text(ctx: &mut Ctx, body: &str, style: super::style::Resolved, lh: f32, previews: &[(u32, bool, String)]) -> PText {
-    let chips = user_chips(body, previews);
+    let chips = user_chips(body, previews, ctx.workspace.as_deref());
     if chips.is_empty() {
         return prepare_plain(ctx, body, style, lh, ColorRole::Text, WhiteSpace::PreWrap);
     }
@@ -1328,7 +1484,11 @@ fn prepare_user_text(ctx: &mut Ctx, body: &str, style: super::style::Resolved, l
             links.push(url);
             (links.len() - 1) as u16
         });
-        if let Some(span) = push(&mut text, &chip.label, chip_pad, true, link) {
+        if let Some(id) = chip.chat {
+            ctx.drawn.marks.push((id, chip.icon.clone()));
+        }
+        let label = super::markdown::chip_label(ctx, &chip.label, style, chip_pad.0 + chip_pad.1);
+        if let Some(span) = push(&mut text, &label, chip_pad, true, link) {
             badges.push((span, chip.icon, None));
         }
         at = chip.range.end;
@@ -1560,6 +1720,27 @@ fn recipient_chat(key: &str, workspace: Option<&WorkspaceSnapshot>) -> (String, 
 fn sender_caption(ctx: &mut Ctx, lead: &str, sender: &zeron_proto::agent_messages::AgentSender, workspace: Option<&WorkspaceSnapshot>) -> PText {
     let (title, harness, known) = sender_chat(sender, workspace);
     chat_caption(ctx, lead, &title, harness.as_deref(), known.then_some(sender.chat_id.as_str()))
+}
+
+fn visual_caption(ctx: &mut Ctx, title: &str) -> PText {
+    let (size, lh) = TYPE.small;
+    let style = ctx.typo.style(Family::Sans, Weight::Regular, false, size);
+    let lh = ctx.typo.px(lh);
+    let pad = ctx.typo.px(14.0) + 4.0;
+    let text = format!("\u{2060}From {}", seams::single_line(title));
+    let span = zeron_text::Span { range: 0..text.len(), style: style.id, pad_start: pad, pad_end: 0.0, atomic: false, inline_box: None };
+    let options = zeron_text::PrepareOptions { white_space: WhiteSpace::Pre, ..Default::default() };
+    PText {
+        p: zeron_text::prepare(&ctx.typo.book, ctx.cache, &text, &[span], &options),
+        lh,
+        base: super::style::baseline(lh, style),
+        paints: vec![super::markdown::SpanPaint { color: ColorRole::TextTertiary, decoration: super::display::Decoration::None, link: None, chip: false }],
+        links: Vec::new(),
+        chip: (0.0, 0.0),
+        badges: Vec::new(),
+        marks: vec![(0, "arrow.uturn.backward".to_owned())],
+        math: Vec::new(),
+    }
 }
 
 fn chat_caption(ctx: &mut Ctx, lead: &str, title: &str, harness: Option<&str>, open: Option<&str>) -> PText {
@@ -1846,7 +2027,8 @@ pub(crate) fn place_text_lines(t: &PText, x: f32, y: f32, width: f32, max_lines:
     }
     let h = place_text(t, x, y, width, Some(out));
     let limit = y + max_lines as f32 * t.lh;
-    if h > max_lines as f32 * t.lh {
+    // The height is summed from `y`, so a text that just fits can come out a hair over.
+    if h > max_lines as f32 * t.lh + 0.5 {
         out.runs.truncate(runs_before + out.runs[runs_before..].iter().take_while(|r: &&TextRun| r.baseline < limit).count());
         out.links.retain(|l| l.y < limit);
         out.fade(x, limit - t.lh, width, t.lh, FadeEdge::Bottom);
@@ -1970,35 +2152,38 @@ fn badge_rows(u: &UserBubble, px: Px, max_w: f32) -> Vec<Vec<(usize, f32)>> {
     rows
 }
 
+fn formula_bytes(f: &zatex::Formula) -> usize {
+    f.items.capacity() * std::mem::size_of::<zatex::Item>()
+}
+
+fn math_bytes(t: &PText) -> usize {
+    t.math.capacity() * std::mem::size_of::<(usize, zatex::Formula)>() + t.math.iter().map(|(_, f)| formula_bytes(f)).sum::<usize>()
+}
+
+pub(crate) fn block_heap_bytes(b: &PBlock) -> usize {
+    match b {
+        PBlock::Text(t) | PBlock::Heading(t) => t.p.heap_bytes() + math_bytes(t),
+        PBlock::Code(c) => c.body.p.heap_bytes() + c.source.len() + c.label.as_ref().map_or(0, |l| l.p.heap_bytes()),
+        PBlock::Math(m) => formula_bytes(&m.formula),
+        PBlock::Quote(children) => children.iter().map(block_heap_bytes).sum(),
+        PBlock::List { items, .. } => items
+            .iter()
+            .map(|i| i.children.iter().map(block_heap_bytes).sum::<usize>() + i.marker.as_ref().map_or(0, |m| m.p.heap_bytes()))
+            .sum(),
+        PBlock::Table(t) => t.cells.iter().flatten().map(|c| c.p.heap_bytes() + math_bytes(c)).sum(),
+        PBlock::Rule => 0,
+        PBlock::Image { reference, .. } => reference.len(),
+    }
+}
+
 /// Heap held by a row's prepared text (diagnostics; blocks recurse).
 pub(crate) fn content_heap_bytes(content: &Content) -> usize {
-    fn formula_bytes(f: &zatex::Formula) -> usize {
-        f.items.capacity() * std::mem::size_of::<zatex::Item>()
-    }
-    fn math_bytes(t: &PText) -> usize {
-        t.math.capacity() * std::mem::size_of::<(usize, zatex::Formula)>() + t.math.iter().map(|(_, f)| formula_bytes(f)).sum::<usize>()
-    }
-    fn block(b: &PBlock) -> usize {
-        match b {
-            PBlock::Text(t) | PBlock::Heading(t) => t.p.heap_bytes() + math_bytes(t),
-            PBlock::Code(c) => c.body.p.heap_bytes() + c.source.len() + c.label.as_ref().map_or(0, |l| l.p.heap_bytes()),
-            PBlock::Math(m) => formula_bytes(&m.formula),
-            PBlock::Quote(children) => children.iter().map(block).sum(),
-            PBlock::List { items, .. } => items
-                .iter()
-                .map(|i| i.children.iter().map(block).sum::<usize>() + i.marker.as_ref().map_or(0, |m| m.p.heap_bytes()))
-                .sum(),
-            PBlock::Table(t) => t.cells.iter().flatten().map(|c| c.p.heap_bytes() + math_bytes(c)).sum(),
-            PBlock::Rule => 0,
-            PBlock::Image { reference, .. } => reference.len(),
-        }
-    }
     match content {
-        Content::Block(b) => block(b),
+        Content::Block(b) => block_heap_bytes(b),
         Content::User(u) => {
             u.sender.as_ref().map_or(0, |c| c.p.heap_bytes())
                 + u.text.p.heap_bytes()
-                + u.md.iter().map(block).sum::<usize>()
+                + u.md.iter().map(block_heap_bytes).sum::<usize>()
                 + u.more.p.heap_bytes()
                 + u.files.iter().map(|(_, n, _)| n.p.heap_bytes()).sum::<usize>()
                 + u.badges.iter().map(|b| b.label.p.heap_bytes()).sum::<usize>()

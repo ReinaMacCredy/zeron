@@ -57,6 +57,7 @@ final class NeedsYouFlowTests: XCTestCase {
         XCTAssertTrue(first.waitForExistence(timeout: 5))
         snapshot(app, "question")
         first.tap()
+        app.buttons["question-next"].tap()
         let harness = app.buttons["question-option-1"]
         XCTAssertTrue(harness.waitForExistence(timeout: 5))
         harness.tap()
@@ -109,6 +110,7 @@ final class NeedsYouFlowTests: XCTestCase {
         XCTAssertTrue(first.waitForExistence(timeout: 5))
         snapshot(app, "step-question")
         first.tap()
+        app.buttons["question-next"].tap()
         XCTAssertTrue(step.waitForNonExistence(timeout: 10))
         snapshot(app, "step-question-answered")
     }
@@ -227,11 +229,10 @@ final class NeedsYouFlowTests: XCTestCase {
         XCTAssertTrue(shown.waitForExistence(timeout: 5))
         XCTAssertFalse(app.buttons["Select Text"].exists, "the row's context menu stays shut over a page")
         shown.tap()
-        let chip = app.buttons["composer-quotes"]
-        XCTAssertTrue(chip.waitForExistence(timeout: 5))
-        chip.tap()
-        sleep(1)
-        snapshot(app, "quote-chip")
+        let card = app.buttons["composer-quote"]
+        XCTAssertTrue(card.waitForExistence(timeout: 5))
+        XCTAssertTrue(card.label.hasPrefix("Quote 1, Claude Code: "), card.label)
+        snapshot(app, "quote-card")
     }
 
     func testAPageThatFailsToLoadOffersRetry() {

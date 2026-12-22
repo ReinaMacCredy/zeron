@@ -20,6 +20,7 @@ mod settings;
 mod tasks;
 mod terminals;
 mod terminal;
+mod tools;
 mod transcripts;
 mod pages;
 mod visuals;
@@ -316,7 +317,10 @@ impl DemoHost {
         else {
             return;
         };
-        if !last.is_streaming() || lock(&self.turns).contains_key(&core.chat_id) {
+        if !last.is_streaming()
+            || [tools::CHAT, tools::READS].contains(&core.chat_id.as_str())
+            || lock(&self.turns).contains_key(&core.chat_id)
+        {
             return;
         }
         let steps = vec![Step::Text(transcripts::VEIL_LIVE_REST.to_owned())];
@@ -449,6 +453,8 @@ impl DemoHost {
                                 true,
                                 Some(&answers),
                             ))
+                        } else if asks_again(&core) {
+                            transcripts::asking("")
                         } else {
                             let labels: Vec<String> =
                                 answers.into_iter().flat_map(|a| a.labels).collect();
@@ -459,6 +465,12 @@ impl DemoHost {
                 }
             }
         }
+        // A row that says so waits on an upload that never ends, as on a weak signal.
+        for row in core.doc().read_queue().unwrap_or_default() {
+            if row.text.contains("?upload") && !row.awaiting_files {
+                let _ = core.write(|doc| doc.set_queued_awaiting_files(&row.id, true));
+            }
+        }
         if !lock(&self.turns).contains_key(chat_id) {
             self.drain_queue(chat_id);
         }
@@ -466,7 +478,9 @@ impl DemoHost {
 
     fn reply_for(&self, prompt: &str) -> Vec<Step> {
         if prompt.contains("?ask") {
-            transcripts::asking()
+            transcripts::asking(prompt)
+        } else if prompt.contains("?visual") {
+            transcripts::drawing()
         } else {
             transcripts::reply(prompt, self.options.long_reply)
         }
@@ -790,6 +804,10 @@ impl DemoHost {
                     }
                     sync(&parts, &mut written, &mut index);
                 }
+                Step::Part(part) => {
+                    parts.push(part);
+                    sync(&parts, &mut written, &mut index);
+                }
                 Step::Question(questions) => {
                     let request_id = crate::new_id();
                     parts.push(MessagePart::Input {
@@ -952,6 +970,7 @@ impl DemoHost {
             {
                 return Ok(demo_blob(&params));
             }
+            m::READ_TOOL_OUTPUT => return tools::output(device_id, &params),
             m::GET_SESSION_STATS => return Ok(tasks::session_stats(&params)),
             m::LIST_WORKSPACE_DIRECTORY => {
                 return Ok(files::list(params["directory"].as_str().unwrap_or_default()));
@@ -1105,6 +1124,14 @@ impl DemoHost {
                         serde_json::json!({ "outcome": outcome })
                     }
                 }
+            }
+            m::SEND_QUEUED_MESSAGE_NOW | m::STEER_QUEUED_MESSAGE_NOW
+                if row.as_ref().is_some_and(|row| row.awaiting_files) =>
+            {
+                core.write(|doc| {
+                    doc.set_queued_send_now(&id, Some(zeron_doc::QueueSendNow::Interrupt))
+                })?;
+                serde_json::json!({ "sent": true, "waitsForFiles": true })
             }
             m::SEND_QUEUED_MESSAGE_NOW | m::STEER_QUEUED_MESSAGE_NOW => {
                 let taken = core.write(|doc| doc.take_queued(&id))?;
@@ -1667,6 +1694,33 @@ impl DemoHost {
             .map(|(_, w, h, seed)| Arc::new(png::gradient(*w, *h, *seed)))
             .ok_or_else(|| ClientError::NotFound(path.to_owned()))
     }
+}
+
+fn asks_again(core: &SessionCore) -> bool {
+    let snapshot = core.snapshot();
+    let turn: Vec<_> = snapshot
+        .transcript()
+        .iter()
+        .rev()
+        .map(|entry| &entry.message)
+        .take_while(|message| message.role != MessageRole::User)
+        .collect();
+    let asked = turn
+        .iter()
+        .flat_map(|message| &message.parts)
+        .filter(|part| matches!(part, MessagePart::Input { .. }))
+        .count();
+    asked == 1
+        && snapshot
+            .transcript()
+            .iter()
+            .rev()
+            .find(|entry| entry.message.role == MessageRole::User)
+            .is_some_and(|entry| {
+                entry.message.parts.iter().any(
+                    |part| matches!(part, MessagePart::Text { text, .. } if text.contains("?ask-twice")),
+                )
+            })
 }
 
 fn words(body: &str) -> Vec<&str> {

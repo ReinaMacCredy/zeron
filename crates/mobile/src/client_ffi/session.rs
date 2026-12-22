@@ -137,6 +137,9 @@ pub struct QueueItem {
     pub primary_action: Option<QueuePrimaryAction>,
     /// The first image attachment, for the row's thumbnail.
     pub image: Option<String>,
+    /// What the row waits for: "Uploading photo", "Sending" once it was sent
+    /// now, or why the host holds a steer.
+    pub waits_label: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
@@ -225,6 +228,32 @@ pub struct InputRequest {
     /// An approval (a command or an edit to allow): answered "Yes" (allow
     /// once) or "No" (deny) on its one question.
     pub is_approval: bool,
+    /// Sent from this device and not resolved by the host yet; false again when the answer was lost.
+    pub answered: bool,
+    /// Which of an approval's options allow and deny; none when it offers anything else.
+    pub approval: Option<ApprovalOptions>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
+pub struct ApprovalOptions {
+    pub allow: u32,
+    pub deny: u32,
+}
+
+impl ApprovalOptions {
+    fn of(questions: &[zeron_proto::UserInputQuestion]) -> Option<Self> {
+        let [question] = questions else { return None };
+        if !question.approval || question.multi_select || question.options.len() != 2 {
+            return None;
+        }
+        let at = |words: &[&str]| {
+            question.options.iter().position(|o| words.iter().any(|w| o.eq_ignore_ascii_case(w)))
+        };
+        Some(Self {
+            allow: at(&[zeron_proto::APPROVAL_ALLOW, "Allow", "Approve"])? as u32,
+            deny: at(&[zeron_proto::APPROVAL_DENY, "Deny", "Reject"])? as u32,
+        })
+    }
 }
 
 impl From<&zc::InputRequest> for InputRequest {
@@ -248,6 +277,8 @@ impl From<&zc::InputRequest> for InputRequest {
                 .collect(),
             destructive: i.destructive,
             is_approval: zeron_proto::is_approval(&i.questions),
+            answered: i.answered,
+            approval: ApprovalOptions::of(&i.questions),
         }
     }
 }
@@ -299,6 +330,8 @@ pub struct ComposerState {
     pub delivery_degraded: bool,
     pub room: RoomState,
     pub transfer_progress: Option<f64>,
+    /// None of it has moved for a while: the host isn't answering, and the phone keeps trying.
+    pub transfer_stalled: bool,
     pub open_input: Option<InputRequest>,
     pub queue_error: Option<String>,
     pub last_submitted_message_id: Option<String>,
@@ -382,6 +415,7 @@ impl From<&zc::ComposerState> for ComposerState {
                     from_label: q.from_label.clone(),
                     primary_action: q.primary_action.map(Into::into),
                     image: q.image.clone(),
+                    waits_label: q.waits_label.clone(),
                 })
                 .collect(),
             pending_sends: c.pending_sends.iter().map(Into::into).collect(),
@@ -393,6 +427,7 @@ impl From<&zc::ComposerState> for ComposerState {
                 degraded: c.room.degraded,
             },
             transfer_progress: c.transfer_progress,
+            transfer_stalled: c.transfer_stalled,
             open_input: c.open_input.as_ref().map(Into::into),
             queue_error: c.queue_error.clone(),
             last_submitted_message_id: c.last_submitted_message_id.clone(),
@@ -599,6 +634,17 @@ impl SessionHandle {
 
     pub fn send(&self, request: SendRequest) -> CoreResult<SendOutcome> {
         Ok(self.inner.send(request.into())?.into())
+    }
+
+    /// Sends only this: comments staged for the person's own message stay staged.
+    pub fn send_alone(&self, text: String, busy: BusyPolicy) -> CoreResult<SendOutcome> {
+        let request = SendRequest {
+            text,
+            attachments: Vec::new(),
+            worktree: None,
+            busy,
+        };
+        Ok(self.inner.send_alone(request.into())?.into())
     }
 
     pub fn interrupt(&self) -> CoreResult<()> {

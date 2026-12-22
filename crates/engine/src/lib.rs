@@ -64,6 +64,7 @@ pub mod desktop_notify;
 pub mod device_profile;
 pub mod device_stats;
 pub mod diff_sync;
+pub mod direct_uploads;
 pub mod doc_host;
 mod fs_watch;
 mod git_tree;
@@ -536,6 +537,13 @@ impl EngineCore {
             uploads.add_read_only_root(&root);
         }
         doc_host.set_uploads(uploads.clone());
+        previews.serve_streams(
+            zeron_rpc::DIRECT_UPLOADS,
+            Arc::new(direct_uploads::UploadReceiver {
+                uploads: uploads.clone(),
+                doc_host: doc_host.clone(),
+            }),
+        );
         let agent_accounts_config = AgentAccountsConfig::detect(data_dir);
         let codex_home = if runner::is_cloud_platform() {
             credentials::managed_codex_home(data_dir)

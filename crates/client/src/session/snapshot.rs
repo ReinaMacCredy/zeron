@@ -158,6 +158,9 @@ pub struct QueueItem {
     pub primary_action: Option<QueuePrimaryAction>,
     /// The first image attachment, for the row's thumbnail.
     pub image: Option<String>,
+    /// What the row waits for: "Uploading photo", "Sending" once it was sent
+    /// now, or why the host holds a steer.
+    pub waits_label: Option<String>,
 }
 
 /// The desktop queue row's primary action (`crates/ui/src/queue.rs`).
@@ -212,6 +215,8 @@ pub struct InputRequest {
     pub request_id: String,
     pub questions: Vec<UserInputQuestion>,
     pub destructive: bool,
+    /// An answer is on its way to the host, or was applied there and has not come back yet.
+    pub answered: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -221,6 +226,8 @@ pub struct HostCapabilities {
     pub queue_attachments: bool,
     pub clean_attachment_text: bool,
     pub queue_edit_lease: bool,
+    /// The host sends a row marked `send_now` by any device.
+    pub queue_send_now: bool,
     pub queued_attachments: bool,
     pub mid_turn_steering: Option<bool>,
     /// The access modes the chat's harness honors (unknown until a live catalog).
@@ -313,6 +320,8 @@ pub struct ComposerState {
     pub delivery_degraded: bool,
     pub room: RoomState,
     pub transfer_progress: Option<f64>,
+    /// None of it has moved for a while: the host isn't answering, and the phone keeps trying.
+    pub transfer_stalled: bool,
     pub open_input: Option<InputRequest>,
     pub queue_error: Option<String>,
     pub last_submitted_message_id: Option<String>,

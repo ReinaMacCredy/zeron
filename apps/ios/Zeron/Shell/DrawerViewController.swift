@@ -19,6 +19,9 @@ final class DrawerViewController: UIViewController, UIGestureRecognizerDelegate,
     private var down: CGFloat = 0
     private var up: CGFloat = 0
     private var settling = false
+    private weak var swiped: SessionCell?
+    private var grabbed: CGFloat = 0
+    private let rowTap = UITapGestureRecognizer()
     private let chipScroll = FadingScrollView()
     private let chips = UIStackView()
     private let fade = EdgeFadeOverlay()
@@ -135,10 +138,17 @@ final class DrawerViewController: UIViewController, UIGestureRecognizerDelegate,
             foot.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: 4),
         ])
 
-        let drag = UIPanGestureRecognizer(target: self, action: #selector(dragClosed(_:)))
+        let drag = UIPanGestureRecognizer(target: self, action: #selector(dragged(_:)))
+        drag.maximumNumberOfTouches = 1
         drag.delegate = self
         view.addGestureRecognizer(drag)
-        let edge = UIScreenEdgePanGestureRecognizer(target: self, action: #selector(dragClosed(_:)))
+        // With a row open, a touch anywhere else only closes it.
+        rowTap.addTarget(self, action: #selector(closeRow))
+        rowTap.isEnabled = false
+        rowTap.delegate = self
+        view.addGestureRecognizer(rowTap)
+        list.rowSwipe.openChanged = { [weak self] in self?.rowTap.isEnabled = $0 }
+        let edge = UIScreenEdgePanGestureRecognizer(target: self, action: #selector(dragged(_:)))
         edge.edges = .right
         edge.delegate = self
         view.addGestureRecognizer(edge)
@@ -155,6 +165,7 @@ final class DrawerViewController: UIViewController, UIGestureRecognizerDelegate,
 
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
+        list.rowSwipe.close(animated: false)
         syncNav()
         if let cv = list.collectionView { nav.jump(to: searching ? DrawerNavView.travel : travelled(cv), animated: false) }
     }
@@ -463,29 +474,71 @@ final class DrawerViewController: UIViewController, UIGestureRecognizerDelegate,
 
     func gestureRecognizerShouldBegin(_ g: UIGestureRecognizer) -> Bool {
         guard navigationController?.topViewController === self, presentedViewController == nil else { return false }
-        if g is UIScreenEdgePanGestureRecognizer { return true }
+        if g is UIScreenEdgePanGestureRecognizer {
+            swiped = nil
+            return true
+        }
         guard let pan = g as? UIPanGestureRecognizer else { return true }
         let v = pan.velocity(in: view)
-        guard v.x < 0, abs(v.x) > abs(v.y) else { return false }
+        guard abs(v.x) > abs(v.y) else { return false }
         if !searching, !chipScroll.isHidden, chipScroll.bounds.contains(pan.location(in: chipScroll)) { return false }
-        guard let path = list.collectionView.indexPathForItem(at: pan.location(in: list.collectionView)) else { return true }
-        return list.dataSource.itemIdentifier(for: path) == .today
+        let path = row(under: pan)
+        swiped = path.flatMap { list.collectionView.cellForItem(at: $0) as? SessionCell }
+        guard v.x > 0 || list.rowSwipe.holds(swiped) else {
+            swiped = nil
+            return true
+        }
+        return path.map { !list.rowActions($0).isEmpty } ?? false
     }
 
-    @objc private func dragClosed(_ pan: UIPanGestureRecognizer) {
-        let progress = min(max(-pan.translation(in: view).x / max(view.bounds.width * 0.6, 1), 0), 1)
+    private func row(under pan: UIPanGestureRecognizer) -> IndexPath? {
+        guard view.hitTest(pan.location(in: view), with: nil)?.isDescendant(of: list.view) == true else { return nil }
+        return list.collectionView.indexPathForItem(at: pan.location(in: list.collectionView))
+    }
+
+    /// To the left the drawer follows the finger out; to the right a row slides aside for its actions.
+    @objc private func dragged(_ pan: UIPanGestureRecognizer) {
+        // The window's space: the drawer's own moves with the finger.
+        let dx = pan.translation(in: view.window).x
+        let v = pan.velocity(in: view.window).x
+        if let swiped {
+            switch pan.state {
+            case .began:
+                guard let path = list.collectionView.indexPath(for: swiped) else { return }
+                pan.setTranslation(.zero, in: view.window)
+                list.rowSwipe.begin(swiped, list.rowActions(path))
+            case .changed:
+                list.rowSwipe.drag(dx)
+            case .ended:
+                list.rowSwipe.end(dx, velocity: v)
+            case .cancelled, .failed:
+                list.rowSwipe.close()
+            default:
+                break
+            }
+            return
+        }
         switch pan.state {
         case .began:
             view.endEditing(true)
-            transition.interaction = UIPercentDrivenInteractiveTransition()
-            dismiss(animated: true)
+            list.rowSwipe.close()
+            grabbed = transition.grab()
+            pan.setTranslation(.zero, in: view.window)
         case .changed:
-            transition.interaction?.update(progress)
+            transition.slide(to: min(0, grabbed + dx))
         case .ended, .cancelled, .failed:
-            transition.settle(finish: pan.state == .ended && (progress > 0.4 || pan.velocity(in: view).x < -500))
+            transition.release(close: pan.state == .ended && DrawerTransition.passes(-(grabbed + dx), -v, width: view.bounds.width))
         default:
             break
         }
+    }
+
+    func gestureRecognizer(_ g: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+        g !== rowTap || !(touch.view is UIButton && touch.view?.superview is RowActionsView)
+    }
+
+    @objc private func closeRow() {
+        list.rowSwipe.close()
     }
 }
 
@@ -522,6 +575,7 @@ extension DrawerViewController: UIScrollViewDelegate {
 
     func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
         settling = false
+        list.rowSwipe.close()
     }
 
     func scrollViewWillEndDragging(_ scrollView: UIScrollView, withVelocity velocity: CGPoint, targetContentOffset: UnsafeMutablePointer<CGPoint>) {

@@ -2406,6 +2406,102 @@ fn mentions_chip_card_and_fold_once_the_reply_settles() {
 }
 
 #[test]
+fn a_link_to_any_thread_is_a_chip_wherever_it_stands() {
+    let dir = std::env::temp_dir().join(format!("zeron-layout-chips-{}", std::process::id()));
+    let client = zeron_client::Client::new(
+        zeron_client::ClientConfig::new("https://edge.invalid", &dir),
+        zeron_client::Credentials::Demo(Default::default()),
+        Arc::new(zeron_client::events::NullListener),
+    )
+    .unwrap();
+    let frame = |w: &mut Worker, user: bool, words: &str, streaming: bool, known: bool| {
+        let role = if user { MessageRole::User } else { MessageRole::Assistant };
+        let mut entry = (*message("a", role, vec![text_part("t0", words)])).clone();
+        if streaming {
+            entry.status = Some(MessageStatus::Streaming);
+        }
+        let entry = match w.input.entries.first() {
+            Some(seen) if seen.parts == entry.parts && seen.status == entry.status && seen.role == entry.role => seen.clone(),
+            _ => Arc::new(entry),
+        };
+        w.input = TranscriptInput { entries: vec![entry], workspace: known.then(|| client.workspace()), ..Default::default() };
+        w.pass()
+    };
+    let shown = |f: &LayoutFrame| {
+        let rows: Vec<RowDisplay> = (0..f.row_count()).map(|i| f.display(i).unwrap()).collect();
+        let icons: Vec<String> = rows
+            .iter()
+            .flat_map(|d| &d.widgets)
+            .filter_map(|w| match &w.kind {
+                display::WidgetKind::Icon { name, .. } if name.starts_with("mark-") || name.starts_with("tool-") => Some(name.clone()),
+                _ => None,
+            })
+            .collect();
+        let links: Vec<String> = rows.iter().flat_map(|d| d.links.iter().map(|l| l.url.clone())).collect();
+        (rows.iter().map(|d| d.text.clone()).collect::<Vec<_>>().join("\n"), icons, links)
+    };
+    let link = "[iOS App UI Redesign](zeron-chat:chat-hermes)";
+    let open = "zeron-chat://open?id=chat-hermes";
+    for (place, words, user, streaming) in [
+        ("a paragraph", format!("The thread {link} does it."), false, false),
+        ("a reply being written", format!("The thread {link} does it."), false, true),
+        ("a list", format!("- first\n- the thread {link}"), false, false),
+        ("a heading", format!("## About {link}"), false, false),
+        ("a table", format!("| Thread | State |\n| --- | --- |\n| {link} | done |"), false, false),
+        ("a table's head", format!("| {link} | State |\n| --- | --- |\n| a | done |"), false, false),
+        ("bold", format!("**The thread {link}** does it."), false, false),
+        ("a title in bold", "The thread [iOS **App** UI Redesign](zeron-chat:chat-hermes) does it.".into(), false, false),
+        ("a sent message", format!("ask {link} about it"), true, false),
+        ("a sent message with a file", format!("ask {link} about [mod.rs](zeron-file:src/mod.rs)"), true, false),
+        ("a bold title beside a file", "ask [iOS **App** UI Redesign](zeron-chat:chat-hermes) about [mod.rs](zeron-file:src/mod.rs)".into(), true, false),
+    ] {
+        let (text, icons, links) = shown(&frame(&mut worker(390.0), user, &words, streaming, true));
+        assert_eq!(icons.iter().filter(|i| *i == "mark-hermes").count(), 1, "{place}: {icons:?} {text}");
+        assert!(text.contains("iOS App UI Redesign") && !text.contains("zeron-chat"), "{place}: {text}");
+        assert_eq!(links, vec![open.to_owned()], "{place}");
+    }
+
+    for (kind, chat, child, title) in [
+        ("a thread the chat opened", "chat-agents", "chat-checklist", "Draft the release checklist"),
+        ("a child the chat delegated to", "chat-release", "chat-release-notes", "Draft the release notes"),
+    ] {
+        let mut w = worker(390.0);
+        w.input = TranscriptInput {
+            entries: vec![message("a", MessageRole::Assistant, vec![text_part("t0", &format!("- **iOS:** [{title}](zeron-chat:{child}) does the chat and the composer."))])],
+            workspace: Some(client.workspace()),
+            mentions: Arc::new(mentions::Mentions::of_session(&client, chat, None, &[])),
+            ..Default::default()
+        };
+        let (text, icons, links) = shown(&w.pass());
+        assert_eq!(icons, ["mark-claude-code"], "{kind}: {text}");
+        assert_eq!(links, [format!("zeron-chat://open?id={child}")], "{kind}: one piece on one line");
+    }
+
+    for link in [link, "[iOS App UI Redesign](<zeron-chat:chat-hermes>)"] {
+        let mut w = worker(390.0);
+        let words = format!("The thread {link} does it.");
+        assert_eq!(shown(&frame(&mut w, false, &words, false, false)).1, ["tool-chat-round-line"], "a thread the phone does not list");
+        assert_eq!(shown(&frame(&mut w, false, &words, false, true)).1, ["mark-hermes"], "the same reply once it does");
+        w.width = 160.0;
+        assert!(shown(&frame(&mut w, false, &words, false, true)).0.contains('\u{2026}'), "turned to a narrower screen: {link}");
+    }
+
+    let (text, icons, links) = shown(&frame(&mut worker(390.0), false, "Not [a thread](zeron-chat:../x) or [an agent](zeron-agent:gone).", false, true));
+    assert!(text.contains("Not a thread or an agent.") && icons.is_empty() && links.is_empty(), "{text} {icons:?} {links:?}");
+
+    let long = "Move the whole transcript renderer over to the new text engine and keep every last row where it was";
+    for words in [format!("So the thread [{long}](zeron-chat:chat-hermes) does it."), format!("| [{long}](zeron-chat:chat-hermes) |\n| --- |\n| a |")] {
+        for user in [false, true] {
+            let f = frame(&mut worker(390.0), user, &words, false, true);
+            let d = f.display(0).unwrap();
+            assert!(d.text.contains('\u{2026}') && !d.text.contains("where it was"), "{}", d.text);
+            assert_eq!(d.links.len(), 1, "one piece on one line: {:?}", d.links);
+            assert!(d.links[0].x + d.links[0].w <= 390.0, "{:?}", d.links);
+        }
+    }
+}
+
+#[test]
 fn mention_titles_match_whole_words_and_take_their_quotes() {
     use mentions::{Kid, Kind, Mentions};
     let kid = |title: &str| Kid { kind: Kind::Thread, title: title.into(), state: None, meta: None, last: None, mark: None, limited: false };
@@ -2594,4 +2690,131 @@ fn truncated_tool_diff_shows_truncation_notice() {
         "expected mobile diff truncation notice in rendered text, got: {}",
         text
     );
+}
+
+#[test]
+fn an_opened_mcp_call_asks_its_host_and_shows_the_result_when_it_lands() {
+    let mcp = |id: &str| serde_json::json!({
+        "kind": "tool", "id": id, "resolved": true, "call": { "kind": "mcp", "server": "linear", "tool": "list_issues" },
+        "script": { "message": "s", "label": "Look around" },
+    });
+    let parts: Vec<MessagePart> = ["k1", "k2"].into_iter().map(|id| serde_json::from_value(mcp(id)).unwrap()).collect();
+    for width in [320.0, 393.0, 744.0] {
+        let mut w = worker(width);
+        let mut entry = (*message("m", MessageRole::Assistant, parts.clone())).clone();
+        entry.status = Some(MessageStatus::Streaming);
+        w.input = TranscriptInput { entries: vec![Arc::new(entry)], chat_id: Some("c".into()), streaming: true, ..Default::default() };
+        let text = |frame: &LayoutFrame| frame.display(0).unwrap().text;
+        assert_eq!(text(&w.pass()), "Called 2 toolsLook around2 tools");
+        let press = |w: &mut Worker, id: &str| {
+            w.builder.detail_open.insert(rows::row_key(id), true);
+            w.builder.invalidate(rows::row_key("m#g0"));
+        };
+        press(&mut w, "m#g0/s:k1");
+        press(&mut w, "m#g0/k1");
+        assert!(text(&w.pass()).contains("Usedlinear.list_issues"));
+        let key = mcp::whole_ref("c", "k1", None);
+        let loading = w.pass();
+        assert!(text(&loading).contains("Loading the result…"), "{}", text(&loading));
+        let output = zeron_client::ToolOutput {
+            text: format!(r#"{{"z":[1,2],"a":"{}","many":{:?}}}"#, "x".repeat(400), (0..60).collect::<Vec<_>>()),
+            trimmed: false,
+            input: Some(serde_json::json!({ "team": "mobile" })),
+        };
+        w.builder.blobs.insert(key, (rows::Blob::Whole(Arc::new(output.into())), 9));
+        let shown = w.pass();
+        let row = shown.display(0).unwrap();
+        assert!(row.text.contains("teammobile") && !row.text.contains("Loading"), "{}", row.text);
+        assert!(row.text.find("z:") < row.text.find("a:"), "the source's key order: {}", row.text);
+        assert!(row.text.contains("many:[60]"), "{}", row.text);
+        for run in row.runs.iter().filter(|r| r.scroller.is_none()) {
+            assert!(run.x + run.width <= width + 0.5, "inside {width}: {run:?}");
+        }
+    }
+}
+
+#[test]
+fn an_open_row_of_reads_keeps_its_result_until_the_newest_lands() {
+    let read = |id: &str, command: &str, resolved: bool| -> MessagePart {
+        let call = serde_json::json!({ "kind": "mcp", "server": "zeron", "tool": "run_on_device", "input": { "device": "PC", "commandId": command } });
+        serde_json::from_value(serde_json::json!({ "kind": "tool", "id": id, "resolved": resolved, "call": call })).unwrap()
+    };
+    let mut w = worker(393.0);
+    let (tx, asked) = mpsc::channel();
+    w.fetch = Some(Box::new(move |key| tx.send(key).unwrap()));
+    let mut show = |w: &mut Worker, parts: &[MessagePart]| {
+        let mut entry = (*message("m", MessageRole::Assistant, parts.to_vec())).clone();
+        entry.status = Some(MessageStatus::Streaming);
+        w.input = TranscriptInput { entries: vec![Arc::new(entry)], chat_id: Some("c".into()), streaming: true, ..Default::default() };
+        w.pass().display(0).unwrap().text
+    };
+    let land = |w: &mut Worker, id: &str, text: &str| {
+        let output = zeron_client::ToolOutput { text: text.into(), trimmed: false, input: None };
+        w.builder.blobs.get_mut(&mcp::whole_ref("c", id, None)).unwrap().0 = rows::Blob::Whole(Arc::new(output.into()));
+    };
+    w.builder.detail_open.insert(rows::row_key("m#g0/a1"), true);
+    let mut parts = vec![read("a1", "a", true)];
+    show(&mut w, &parts);
+    land(&mut w, "a1", "first words");
+    parts.extend([read("b1", "b", true), read("a2", "a", false)]);
+    let running = show(&mut w, &parts);
+    assert!(running.contains("on PC· 2 times") && running.contains("first words"), "{running}");
+    parts[2] = read("a2", "a", true);
+    let loading = show(&mut w, &parts);
+    assert!(loading.contains("first words"), "{loading}");
+    land(&mut w, "a2", "second words");
+    let landed = show(&mut w, &parts);
+    assert!(landed.contains("second words") && !landed.contains("first words"), "{landed}");
+    assert_eq!(asked.try_iter().collect::<Vec<_>>(), ["a1", "a2"].map(|id| mcp::whole_ref("c", id, None)));
+    assert!(!w.builder.blob_rows.contains_key(&mcp::whole_ref("c", "a1", None)), "a replaced result counts as a closed row's");
+    // However narrow the row, its count is drawn whole: no fade starts to its right, which would take it along.
+    let mut faded = false;
+    for width in [393.0, 340.0, 300.0, 260.0, 220.0] {
+        w.width = width;
+        let row = w.pass().display(0).unwrap();
+        let count = row.runs.iter().find(|r| run_text(&row, r).starts_with('·')).unwrap();
+        let line = row.fades.iter().filter(|f| count.baseline > f.y && count.baseline <= f.y + f.h);
+        for fade in line {
+            faded = true;
+            assert!(count.x >= fade.x + fade.w, "{width}: {count:?} {fade:?}");
+        }
+        assert!(row.text.contains("· 2 times") && count.x + count.width <= width, "{width}: {count:?}");
+    }
+    assert!(faded, "the words before it give way");
+}
+
+#[test]
+fn closed_mcp_rows_keep_their_results_only_up_to_a_budget() {
+    let ids: Vec<String> = (0..24).map(|i| format!("k{i}")).collect();
+    let parts = ids.iter().map(|id| {
+        let call = serde_json::json!({ "kind": "mcp", "server": "linear", "tool": "list_issues" });
+        serde_json::from_value(serde_json::json!({ "kind": "tool", "id": id, "resolved": true, "call": call })).unwrap()
+    });
+    let mut w = worker(393.0);
+    let mut entry = (*message("m", MessageRole::Assistant, parts.collect())).clone();
+    entry.status = Some(MessageStatus::Streaming);
+    w.input = TranscriptInput { entries: vec![Arc::new(entry)], chat_id: Some("c".into()), streaming: true, ..Default::default() };
+    let (tx, asked) = mpsc::channel();
+    w.fetch = Some(Box::new(move |key| tx.send(key).unwrap()));
+    let press = |w: &mut Worker, id: &str, open: bool| {
+        w.builder.detail_open.insert(rows::row_key(&format!("m#g0/{id}")), open);
+        w.builder.invalidate(rows::row_key("m#g0"));
+        w.builder.trim_blobs();
+        w.pass();
+        asked.try_iter().collect::<Vec<String>>()
+    };
+    let held = |w: &Worker, id: &str| w.builder.blobs.contains_key(&mcp::whole_ref("c", id, None));
+    let text = format!("[{}]", vec![r#"{"a":1}"#; 8000].join(","));
+    for (i, id) in ids.iter().enumerate() {
+        assert_eq!(press(&mut w, id, true).len(), 1, "{id} is asked for as it opens");
+        let output = zeron_client::ToolOutput { text: text.clone(), trimmed: false, input: None };
+        w.builder.blobs.get_mut(&mcp::whole_ref("c", id, None)).unwrap().0 = rows::Blob::Whole(Arc::new(output.into()));
+        // The first stays open.
+        if i > 0 {
+            assert!(press(&mut w, id, false).is_empty(), "a dropped result isn't asked for while closed");
+        }
+    }
+    assert!(held(&w, "k0") && held(&w, "k23") && !held(&w, "k1"));
+    assert!(ids.iter().filter(|id| held(&w, id)).count() < 14);
+    assert_eq!(press(&mut w, "k1", true).len(), 1, "and comes again when its row opens");
 }

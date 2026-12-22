@@ -977,8 +977,8 @@ local function Composer(): Node
 		focus = function()
 			shared.focus:add(1)
 		end,
-		say = function(tone: string, key: string)
-			own_notice:set { tone = tone, key = key, dismissable = true }
+		say = function(tone: string, key: string, text: string?)
+			own_notice:set { tone = tone, key = if text then nil else key, text = text, dismissable = true }
 		end,
 		cargo = function(): { any }
 			return shared.cargo:peek()

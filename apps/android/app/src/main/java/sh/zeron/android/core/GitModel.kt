@@ -34,7 +34,7 @@ class GitModel(context: Context) {
 
     suspend fun pickBoardDevice(client: CoreClient, devices: List<PrDevice>): Pair<String, List<PrRepository>>? {
         for (d in devices.filter { it.online }.sortedBy { it.id != device }) {
-            val repositories = client.pullRequestRepositories(d.id)
+            val repositories = client.pullRequestRepositories(d.id).repositories
             if (repositories.isNotEmpty()) return d.id to repositories
         }
         return null
@@ -51,7 +51,7 @@ class GitModel(context: Context) {
         val deviceId = pickDevice(client.pullRequestDevices())
             ?: workspace?.projects?.firstOrNull { it.gitDetected }?.deviceId
             ?: return null
-        val repositories = client.pullRequestRepositories(deviceId)
+        val repositories = client.pullRequestRepositories(deviceId).repositories
         return deviceId to projectFor(deviceId, pickRepository(repositories), repositories, workspace)
     }
 }

@@ -238,6 +238,41 @@ impl CoreClient {
     }
 }
 
+/// A private link in a draft, drawn as the chip the sent message shows. Offsets are UTF-16.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct ComposerChip {
+    pub start: u32,
+    pub len: u32,
+    pub link: String,
+    pub label: String,
+    pub icon: String,
+    pub says: String,
+}
+
+#[uniffi::export]
+impl CoreClient {
+    pub fn composer_chips(&self, text: String) -> Vec<ComposerChip> {
+        let utf16 = |text: &str| text.encode_utf16().count() as u32;
+        let (mut at, mut start) = (0, 0);
+        crate::layout::draft_chips(&text, &self.client.workspace())
+            .into_iter()
+            .map(|chip| {
+                start += utf16(&text[at..chip.range.start]);
+                at = chip.range.start;
+                let link = &text[chip.range];
+                ComposerChip {
+                    start,
+                    len: utf16(link),
+                    link: link.to_owned(),
+                    label: chip.label,
+                    icon: chip.icon,
+                    says: chip.says,
+                }
+            })
+            .collect()
+    }
+}
+
 #[derive(Debug, Clone, uniffi::Record)]
 pub struct ModelSwitchPrompt {
     pub title: String,
