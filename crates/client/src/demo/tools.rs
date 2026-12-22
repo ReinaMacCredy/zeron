@@ -9,6 +9,8 @@ use super::transcripts::{assistant, entry, exec, read, text, tool};
 use crate::error::{ClientError, Result};
 
 pub(crate) const CHAT: &str = "chat-tools";
+/// Commands on another device, read again and again.
+pub(crate) const READS: &str = "chat-reads";
 
 fn scripted(mut part: MessagePart, message: &str, label: &str, failed: bool) -> MessagePart {
     if let MessagePart::Tool {
@@ -172,6 +174,58 @@ pub(crate) fn chat(host: &str, now: i64) -> Vec<SessionMessageEntry> {
     ]
 }
 
+pub(crate) fn reads(host: &str, now: i64) -> Vec<SessionMessageEntry> {
+    let user = |id: &str, ago: i64, words: &str| {
+        entry(
+            id,
+            zeron_doc::MessageRole::User,
+            super::transcripts::PHONE,
+            now - ago,
+            vec![text("t0", words)],
+        )
+    };
+    let start = |id: &str, command: &str| {
+        let input = json!({ "device": "PC", "command": command });
+        zeron(id, "run_on_device", input)
+    };
+    let read = |id: String, command: &str| {
+        let input = json!({ "device": "PC", "commandId": command });
+        zeron(&id, "run_on_device", input)
+    };
+    let mut settled = vec![start("p0", "cargo test -p zeron-engine --lib")];
+    settled.extend((1..=10).map(|i| read(format!("p{i}"), "cmd-engine")));
+    settled.push(zeron(
+        "p11",
+        "run_on_device",
+        json!({ "device": "PC", "commandId": "cmd-engine", "wake": true }),
+    ));
+    settled.push(text(
+        "t1",
+        "The engine tests pass. The desktop and client checks run side by side now.",
+    ));
+    settled.push(start("q1", "cargo check -p zeron-client"));
+    settled.push(start("q2", "cargo check -p zeron-mobile"));
+    settled.extend((3..=8).map(|i| {
+        let command = ["cmd-client", "cmd-mobile"][i % 2];
+        read(format!("q{i}"), command)
+    }));
+    settled.push(text("t2", "Both checks are clean."));
+    let mut parts = vec![start("r0", "cargo test -p zeron-mobile --lib")];
+    parts.extend((1..=10).map(|i| read(format!("r{i}"), "cmd-layout")));
+    if let Some(MessagePart::Tool { resolved, .. }) = parts.last_mut() {
+        *resolved = false;
+    }
+    let mut live = assistant("m4", host, now - 20_000, parts);
+    live.status = Some(MessageStatus::Streaming);
+    live.duration_ms = None;
+    vec![
+        user("m1", 900_000, "Run the engine tests on the PC, then both checks."),
+        assistant("m2", host, now - 890_000, settled),
+        user("m3", 30_000, "And the layout tests."),
+        live,
+    ]
+}
+
 /// The host's reply to `ReadToolOutput`: one call's host is offline, another's
 /// predates the method.
 pub(crate) fn output(device_id: &str, params: &Value) -> Result<Value> {
@@ -211,6 +265,13 @@ pub(crate) fn output(device_id: &str, params: &Value) -> Result<Value> {
             lines.push("test result: ok. 212 passed; 0 failed".into());
             (lines.join("\n"), Value::Null)
         }
+        id if let Some(at) = id.strip_prefix(['p', 'q', 'r']).and_then(|n| n.parse::<u32>().ok()) => (
+            json!({
+                "device": "PC", "running": at < 10, "output": format!("test case_{at:02}1 ... ok\ntest case_{at:02}2 ... ok"),
+            })
+            .to_string(),
+            json!({ "device": "PC", "commandId": "cmd-engine" }),
+        ),
         _ => (
             issues().to_string(),
             json!({ "team": "mobile", "state": "open", "includeArchived": false, "limit": 60, "query": "Everything the phone still draws differently from the desktop: tool rows, visuals, the composer's menus and the file viewer, newest first" }),

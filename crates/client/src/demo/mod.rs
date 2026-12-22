@@ -318,7 +318,7 @@ impl DemoHost {
             return;
         };
         if !last.is_streaming()
-            || core.chat_id == tools::CHAT
+            || [tools::CHAT, tools::READS].contains(&core.chat_id.as_str())
             || lock(&self.turns).contains_key(&core.chat_id)
         {
             return;

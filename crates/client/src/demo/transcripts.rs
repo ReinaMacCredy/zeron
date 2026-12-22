@@ -1830,6 +1830,7 @@ pub(crate) fn fixture(chat_id: &str, host: &str, last_activity: i64) -> Vec<Sess
         "chat-computer" => computer(host, now),
         "chat-visuals" => visuals(host, now),
         super::tools::CHAT => super::tools::chat(host, now),
+        super::tools::READS => super::tools::reads(host, now),
         "chat-deploy" => short(
             host,
             now,
