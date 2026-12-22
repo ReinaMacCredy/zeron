@@ -156,7 +156,7 @@ final class DrawerViewController: UIViewController, UIGestureRecognizerDelegate,
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
         syncNav()
-        if let cv = list.collectionView { nav.follow(searching ? DrawerNavView.travel : travelled(cv), animated: false) }
+        if let cv = list.collectionView { nav.jump(to: searching ? DrawerNavView.travel : travelled(cv), animated: false) }
     }
 
     override func viewDidLayoutSubviews() {
@@ -438,13 +438,13 @@ final class DrawerViewController: UIViewController, UIGestureRecognizerDelegate,
     }
 
     private func swap(_ on: Bool) {
+        nav.jump(to: on ? DrawerNavView.travel : 0, animated: true)
         list.bare = on
         list.reload(animated: false)
         layoutInset()
         guard let cv = list.collectionView else { return }
         cv.contentOffset.y = -cv.adjustedContentInset.top
         lastScroll = 0
-        nav.follow(on ? DrawerNavView.travel : 0)
         showFoot(!on)
     }
 

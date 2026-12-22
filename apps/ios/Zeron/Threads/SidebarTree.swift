@@ -182,55 +182,6 @@ struct SidebarTree {
     }
 }
 
-/// Folds rows into the edge they hang from, so a trunk stays whole and nothing shows through what moves up.
-final class FoldingListLayout: UICollectionViewCompositionalLayout {
-    var folding = false
-    private var gone = Set<IndexPath>()
-    private var new = Set<IndexPath>()
-
-    override func prepare(forCollectionViewUpdates updates: [UICollectionViewUpdateItem]) {
-        super.prepare(forCollectionViewUpdates: updates)
-        finish()
-        guard folding, !UIAccessibility.isReduceMotionEnabled else { return }
-        gone = Set(updates.filter { $0.updateAction == .delete }.compactMap(\.indexPathBeforeUpdate))
-        new = Set(updates.filter { $0.updateAction == .insert }.compactMap(\.indexPathAfterUpdate))
-    }
-
-    /// The rows sized after the update still start from the fold, so it lasts as long as the motion.
-    func finish() {
-        gone = []
-        new = []
-    }
-
-    override func initialLayoutAttributesForAppearingItem(at path: IndexPath) -> UICollectionViewLayoutAttributes? {
-        guard new.contains(path) else { return super.initialLayoutAttributesForAppearingItem(at: path) }
-        // A cell sized on its way in keeps its own frame and takes only the transform from here.
-        guard let next = layoutAttributesForItem(at: path)?.copy() as? UICollectionViewLayoutAttributes, let head = layoutAttributesForItem(at: head(path, new)) else { return nil }
-        next.transform = CGAffineTransform(translationX: 0, y: head.frame.minY - next.center.y).scaledBy(x: 1, y: 0.001)
-        next.alpha = 0
-        return next
-    }
-
-    override func finalLayoutAttributesForDisappearingItem(at path: IndexPath) -> UICollectionViewLayoutAttributes? {
-        let own = super.finalLayoutAttributesForDisappearingItem(at: path)
-        guard gone.contains(path) else { return own }
-        return folded(own, into: super.finalLayoutAttributesForDisappearingItem(at: head(path, gone)))
-    }
-
-    private func head(_ path: IndexPath, _ run: Set<IndexPath>) -> IndexPath {
-        var first = path
-        while first.item > 0, run.contains(IndexPath(item: first.item - 1, section: first.section)) { first.item -= 1 }
-        return first
-    }
-
-    private func folded(_ own: UICollectionViewLayoutAttributes?, into head: UICollectionViewLayoutAttributes?) -> UICollectionViewLayoutAttributes? {
-        guard let next = own?.copy() as? UICollectionViewLayoutAttributes, let head else { return own }
-        next.frame = CGRect(x: next.frame.minX, y: head.frame.minY, width: next.frame.width, height: 0)
-        next.alpha = 0
-        return next
-    }
-}
-
 /// A group's 1 pt trunk and the rounded branch into each row, one segment per cell.
 final class TreeLineView: UIView {
     private static let bend: CGFloat = 9
@@ -388,7 +339,14 @@ func turn(_ chevron: UIView, open: Bool, animated: Bool) {
         chevron.transform = to
         return
     }
-    UIViewPropertyAnimator(duration: 0.24, controlPoint1: CGPoint(x: 0.2, y: 0.8), controlPoint2: CGPoint(x: 0.2, y: 1)) { chevron.transform = to }.startAnimation()
+    // Its row is set without UIKit animations while a fold runs.
+    let spin = CABasicAnimation(keyPath: "transform.rotation.z")
+    spin.fromValue = open ? 0 : CGFloat.pi / 2
+    spin.toValue = open ? CGFloat.pi / 2 : 0
+    spin.duration = 0.24
+    spin.timingFunction = CAMediaTimingFunction(controlPoints: 0.2, 0.8, 0.2, 1)
+    chevron.transform = to
+    chevron.layer.add(spin, forKey: "turn")
 }
 
 enum GroupIcon {
