@@ -430,6 +430,7 @@ impl ClientInner {
             queue_attachments: has(capability::MESSAGE_QUEUE_ATTACHMENTS_V1),
             clean_attachment_text: has(capability::MESSAGE_QUEUE_CLEAN_ATTACHMENT_TEXT_V1),
             queue_edit_lease: has(capability::MESSAGE_QUEUE_EDIT_LEASE_V1),
+            queue_send_now: has(capability::MESSAGE_QUEUE_SEND_NOW_V1),
             queued_attachments: device
                 .version
                 .as_deref()
@@ -1987,6 +1988,12 @@ impl Client {
             }
             Backend::Live(live) => {
                 let cache = catalog::DiskCatalog::new(&self.inner.config.data_dir);
+                // What it could do last time holds until it answers: a host slow to answer isn't one that can't steer.
+                if !lock(&self.inner.harness_catalogs).contains_key(device_id)
+                    && let Some(list) = cache.harnesses(device_id)
+                {
+                    self.put_harnesses(device_id, list);
+                }
                 let reply = live
                     .relay
                     .call(
@@ -2008,19 +2015,24 @@ impl Client {
                     }
                     Err(err) => {
                         tracing::debug!(device = %device_id, error = %err, "ListHarnesses failed; using cache");
-                        cache
+                        // A made-up list is an answer for this caller alone: kept, the host would not be asked again.
+                        return cache
                             .harnesses(device_id)
-                            .unwrap_or_else(catalog::fallback_harnesses)
+                            .unwrap_or_else(catalog::fallback_harnesses);
                     }
                 }
             }
         };
-        lock(&self.inner.harness_catalogs).insert(device_id.to_owned(), list.clone());
+        self.put_harnesses(device_id, list.clone());
+        list
+    }
+
+    fn put_harnesses(&self, device_id: &str, list: Vec<HarnessInfo>) {
+        lock(&self.inner.harness_catalogs).insert(device_id.to_owned(), list);
         self.inner.recompute_workspace();
         for core in self.inner.cores() {
             core.recompute_composer(&self.inner);
         }
-        list
     }
 
     pub async fn list_models(&self, device_id: &str, harness: &str) -> Vec<ModelInfo> {
@@ -2263,6 +2275,7 @@ impl Client {
                         &file_name,
                         &data,
                         &Default::default(),
+                        None,
                         progress,
                     )
                     .await?;
@@ -2275,7 +2288,6 @@ impl Client {
     }
 
     pub async fn read_attachment(&self, device_id: &str, path: &str) -> Result<Arc<Vec<u8>>> {
-                        None,
         if let Some(hit) = self.inner.attachment_cache.get(device_id, path) {
             return Ok(hit);
         }

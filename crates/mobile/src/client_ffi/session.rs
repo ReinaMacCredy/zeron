@@ -137,9 +137,9 @@ pub struct QueueItem {
     pub primary_action: Option<QueuePrimaryAction>,
     /// The first image attachment, for the row's thumbnail.
     pub image: Option<String>,
-    /// What to say of a row whose files haven't reached the chat's computer
-    /// yet: "Uploading photo", or "Sending photo" once it was sent now.
-    pub upload_label: Option<String>,
+    /// What the row waits for: "Uploading photo", "Sending" once it was sent
+    /// now, or why the host holds a steer.
+    pub waits_label: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
@@ -387,7 +387,7 @@ impl From<&zc::ComposerState> for ComposerState {
                     from_label: q.from_label.clone(),
                     primary_action: q.primary_action.map(Into::into),
                     image: q.image.clone(),
-                    upload_label: q.upload_label.clone(),
+                    waits_label: q.waits_label.clone(),
                 })
                 .collect(),
             pending_sends: c.pending_sends.iter().map(Into::into).collect(),

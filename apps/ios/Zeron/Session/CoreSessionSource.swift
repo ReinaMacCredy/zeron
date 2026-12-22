@@ -76,7 +76,7 @@ final class CoreSessionSource: SessionSource {
         next.subtitle = hostName.map { "\(project) @ \($0)" } ?? project
         next.running = c.live.turnRunning && c.live.canInterrupt
         next.resumable = c.live.resumable
-        next.canSteer = c.host.capabilities.midTurnSteering ?? false
+        next.canSteer = c.host.capabilities.midTurnSteering ?? true
         next.placeholder = row?.moveComposerNote ?? "Message \(row?.harnessLabel ?? "the agent")"
         next.closed = row?.moveComposerNote != nil
         next.move = row?.moveBanner
@@ -148,7 +148,7 @@ final class CoreSessionSource: SessionSource {
             let gate: String? = switch q.gate {
             case let .editing(_, _, mine)?: mine ? "Editing" : "Being edited"
             case .reviewRequired?: "Needs review"
-            case nil: q.actionPending ? "Updating" : q.uploadLabel
+            case nil: q.actionPending ? "Updating" : q.waitsLabel
             }
             return SessionChrome.QueuedItem(id: q.id, text: q.visibleText, thumbnail: nil, gate: gate, from: q.fromLabel, action: q.primaryAction, image: q.image)
         }

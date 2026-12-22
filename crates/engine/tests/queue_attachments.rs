@@ -265,6 +265,11 @@ fn queued(rig: &Rig) -> usize {
 
 const UPLOADING: &str = "pending://up-1/shot.png";
 
+fn now_ms() -> i64 {
+    let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+    since.unwrap().as_millis() as i64
+}
+
 async fn send_now(rig: &Rig, method: &str, id: &str) -> serde_json::Value {
     zeron_rpc::memory_client(rig.core.rpc_service())
         .call(method, serde_json::json!({ "chatId": CHAT, "id": id }))
@@ -368,6 +373,32 @@ async fn a_row_sent_now_interrupts_once_its_bytes_land() {
         vec![landed]
     );
     assert_eq!(queued(&rig), 0);
+    rig.core.sessions.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_send_now_a_phone_wrote_into_the_chat_needs_no_call() {
+    let rig = rig();
+    running(&rig).await;
+    let doc = rig.core.doc_host.open(CHAT).unwrap();
+    let write = |id: &str, words: &str, attachments: Vec<String>| {
+        let mut row = QueuedMessage::new(id, words, "phone");
+        row.attachments = attachments;
+        row.issued_at = now_ms();
+        row.send_now = Some(QueueSendNow::Steer);
+        doc.doc().push_queued(&row).unwrap();
+    };
+    write("row-words", "not that file", Vec::new());
+    wait_for(|| read_for(&rig, "not that file").is_some(), "the words to steer").await;
+
+    write("row-photo", "this one", vec![UPLOADING.to_string()]);
+    wait_for(|| rows(&rig).iter().any(|row| row.awaiting_files), "the row to say it waits").await;
+    assert!(read_for(&rig, "this one").is_none(), "not without its file");
+    let landed = land(&rig).await;
+    wait_for(|| read_for(&rig, "this one").is_some(), "the picture to steer").await;
+    assert_eq!(read_for(&rig, "this one").unwrap().1, vec![landed]);
+    assert_eq!(queued(&rig), 0);
+    assert_eq!(status(&rig.core), Some(SessionStatus::Working), "into the turn that ran");
     rig.core.sessions.shutdown().await;
 }
 
