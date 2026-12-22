@@ -267,6 +267,10 @@ impl RpcService for RelayGuard {
                 format!("{method}: only this device's own window can do that")
             }));
         }
+        // Every dial waits on this answer and none reads it.
+        if method == crate::methods::LIST_HARNESSES && is_liveness_probe(method, &params) {
+            return Ok(crate::RpcReply::Value(serde_json::json!([])));
+        }
         let caller = crate::Caller::Peer { device: self.device.clone() };
         let reply = crate::with_caller(caller, self.inner.handle(method, params)).await?;
         Ok(match (reply, crate::caller::request()) {

@@ -928,6 +928,22 @@ async fn a_slow_host_uplink_carries_small_answers_past_big_ones_and_only_the_new
     assert_eq!(big.await.unwrap().expect("whole").as_str().unwrap().len(), 1_200_000);
 }
 
+#[tokio::test]
+async fn a_dials_readiness_check_does_not_wait_for_the_host_to_list_its_agents() {
+    struct Busy;
+    #[async_trait]
+    impl RpcService for Busy {
+        async fn handle(&self, method: &str, _: serde_json::Value) -> Result<RpcReply, RpcError> {
+            assert_eq!(method, methods::LIST_HARNESSES, "only what was asked");
+            std::future::pending().await
+        }
+    }
+    let relay = FakeRelay::start().await;
+    let _host = HostRelay::spawn(relay_config(&relay.edge_url(), 100), Arc::new(Busy), noop_nudge());
+    relay.wait_host_connected().await;
+    cache(&relay.edge_url()).client("dev-a").await.expect("the link is up");
+}
+
 async fn raw_client(
     relay: &FakeRelay,
     conn: &str,
