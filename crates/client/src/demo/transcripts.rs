@@ -957,15 +957,50 @@ fn visuals(host: &str, now: i64) -> Vec<SessionMessageEntry> {
             assistant("m2", host, now - 290_000, parts),
         ];
     }
+    use super::visuals::{DEMO_VISUALS, FENCE, captioned, faulty, part};
     vec![
+        user(
+            "q1",
+            now - 600_000,
+            "Quiz me on git, then plan the trip.",
+        ),
+        assistant(
+            "q2",
+            host,
+            now - 590_000,
+            vec![
+                text("q0", FENCE),
+                captioned(
+                    DEMO_VISUALS[4],
+                    Some("Three questions, graded on this phone."),
+                ),
+                part(5),
+                part(6),
+                part(7),
+                faulty(0),
+                faulty(1),
+            ],
+        ),
+        user(
+            "q3",
+            now - 400_000,
+            "Explain the quiz questions I got wrong: 2.\n\n(Sent from \"Quick check\", not typed.)",
+        ),
+        assistant(
+            "q4",
+            host,
+            now - 390_000,
+            vec![text(
+                "q5",
+                "`git reset --hard` and `git checkout -- <path>` both write over files you never committed.",
+            )],
+        ),
         user("m1", now - 300_000, "Show me what visuals can do."),
         assistant(
             "m2",
             host,
             now - 290_000,
             vec![
-                text("th", "Three treatments of the onboarding card:"),
-                super::pages::part(),
                 text("t0", "A canvas that follows your finger:"),
                 super::visuals::part(1),
                 text(
@@ -975,6 +1010,8 @@ fn visuals(host: &str, now: i64) -> Vec<SessionMessageEntry> {
                 super::visuals::part(2),
                 text("t2", "A shader; drag to move the light."),
                 super::visuals::part(3),
+                text("th", "Three treatments of the onboarding card:"),
+                super::pages::part(),
                 text(
                     "t3",
                     "And a dashboard: switch the range, scrub the chart, and toggle the table.",
@@ -1928,6 +1965,7 @@ pub(crate) fn synthetic(turns: u32, host: &str, start: i64) -> Vec<SessionMessag
 }
 
 pub(crate) enum Step {
+    Part(MessagePart),
     Reasoning(String),
     Text(String),
     Tool {
@@ -1983,6 +2021,25 @@ pub(crate) fn reply(prompt: &str, long: bool) -> Vec<Step> {
             run_ms: 900,
         },
         Step::Text(REPLY_TAIL.to_owned()),
+    ]
+}
+
+/// A reply that draws a visual (prompts containing "?visual").
+pub(crate) fn drawing() -> Vec<Step> {
+    vec![
+        Step::Text(super::visuals::DRAWING.into()),
+        Step::Tool {
+            call: ToolCall::Mcp {
+                server: "zeron".into(),
+                tool: "show_visual".into(),
+                input: Some(serde_json::json!({ "title": "Sign-in" })),
+            },
+            output: None,
+            is_error: false,
+            run_ms: 8000,
+        },
+        Step::Part(super::visuals::part(7)),
+        Step::Text("Three ways out of one check.".into()),
     ]
 }
 
