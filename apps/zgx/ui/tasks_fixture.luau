@@ -33,7 +33,7 @@ local tasks: { any } = {
 	task("t6", "Write the release notes", "a6", { chat = "a2" }),
 	task("t7", "Tell the docs channel", "a7", { chat = "gone" }),
 	task("t8", "Ask the design team", "a8", { chat = "a3", send_error = "The thread's device is offline" }),
-	task("t9", "Answer the design review", "a9", { completed = (NOW - 60) * 1000 }),
+	task("t9", "Answer the design review", "a9", { completed = NOW * 1000 }),
 	task("t10", "Upgrade the build image", "b0", { completed = (NOW - 2 * DAY) * 1000 }),
 }
 local function as_host(t: any, chats: { [string]: any }): any

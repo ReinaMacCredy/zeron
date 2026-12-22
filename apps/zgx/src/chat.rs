@@ -15339,6 +15339,7 @@ mod tests {
         assert_eq!(last(&view).as_deref(), Some("1.2K"));
     }
 
+    #[test]
     fn waiting_messages_read_in_seconds_with_their_failure() {
         let items = vec![
             json!({ "id": "c1", "chatId": "s2", "messageId": "m1", "prompt": "Ship it", "issuedBy": "mac",
