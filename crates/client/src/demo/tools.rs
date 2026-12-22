@@ -158,6 +158,8 @@ pub(crate) fn chat(host: &str, now: i64) -> Vec<SessionMessageEntry> {
                 mcp("k-json", "linear", "list_issues"),
                 mcp("k-prose", "docs", "read_page"),
                 mcp("k-text", "postgres", "explain"),
+                mcp("k-deep", "sentry", "find_trace"),
+                mcp("k-other", "figma", "show_image"),
                 mcp("k-offline", "github", "list_checks"),
                 mcp("k-old", "sentry", "find_events"),
                 text("t0", "Four issues are open; two of them block the release."),
@@ -190,6 +192,15 @@ pub(crate) fn output(device_id: &str, params: &Value) -> Result<Value> {
             PLAN.to_owned(),
             json!({ "analyze": true, "statement": "select id, title from issues where state = 'open' and team = 'mobile' order by updated_at desc limit 200;\nselect count(*) from issues where state = 'open' and labels @> '{ios}';" }),
         ),
+        "k-deep" => {
+            let root = json!({ "error": "connection reset by peer", "service": "relay" });
+            let trace = (0..29).fold(root, |cause, _| json!({ "cause": cause }));
+            (trace.to_string(), json!({ "event": "e1f0" }))
+        }
+        "k-other" => (
+            "Rendered the frame Onboarding at 2x and opened it in the team file.".to_owned(),
+            json!({ "node": "12:408" }),
+        ),
         "x1" => {
             let mut lines: Vec<String> = (1..=210)
                 .map(|i| format!("test layout::tests::case_{i:03} ... \u{1b}[32mok\u{1b}[0m"))
@@ -207,6 +218,7 @@ pub(crate) fn output(device_id: &str, params: &Value) -> Result<Value> {
     };
     let input = (!input.is_null()).then_some(input);
     Ok(json!({
+        "trimmed": params["toolId"] == "k-text",
         "text": text, "nextOffset": text.len(), "done": true, "bytes": text.len(),
         "lines": text.lines().count(), "input": input,
     }))
