@@ -146,7 +146,10 @@ impl Outbox {
         frames: Vec<Vec<u8>>,
         item_of: Option<u64>,
     ) -> bool {
-        let mut waiting = Some(Waiting { frames: frames.into(), item_of });
+        let mut waiting = Some(Waiting {
+            frames: frames.into(),
+            item_of,
+        });
         let queued = self
             .until(|state| {
                 let Some(lane) = state.lanes.get_mut(conn) else {
@@ -157,7 +160,10 @@ impl Outbox {
                 }
                 let waiting = waiting.take()?;
                 let big = waiting.frames.len() > 1
-                    || waiting.frames.front().is_some_and(|f| f.len() > SMALL_BYTES);
+                    || waiting
+                        .frames
+                        .front()
+                        .is_some_and(|f| f.len() > SMALL_BYTES);
                 let (line, turn) = if big {
                     (&mut lane.big, &mut state.big_turn)
                 } else {

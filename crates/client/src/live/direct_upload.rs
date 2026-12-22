@@ -31,7 +31,10 @@ impl DirectUpload {
     }
 
     async fn link(&self) -> Option<Arc<RpcClient>> {
-        let direct = self.direct.as_ref().filter(|_| !self.gone.load(Ordering::Acquire))?;
+        let direct = self
+            .direct
+            .as_ref()
+            .filter(|_| !self.gone.load(Ordering::Acquire))?;
         let mut link = self.link.lock().await;
         if let Some(link) = &*link {
             return Some(link.clone());
@@ -39,7 +42,8 @@ impl DirectUpload {
         if self.gone.load(Ordering::Acquire) || !direct.ready(&self.device_id).await {
             return None;
         }
-        let opened = tokio::time::timeout(OPEN_BUDGET, direct.open(&self.device_id, DIRECT_UPLOADS));
+        let opened =
+            tokio::time::timeout(OPEN_BUDGET, direct.open(&self.device_id, DIRECT_UPLOADS));
         match opened.await {
             Ok(Ok(io)) => {
                 tracing::info!(device = %self.device_id, "upload goes over the direct connection");
@@ -97,7 +101,10 @@ mod tests {
     #[async_trait::async_trait]
     impl Connector for Host {
         async fn connect(&self, service: &str) -> anyhow::Result<BoxIo> {
-            anyhow::ensure!(service == DIRECT_UPLOADS, "an older host knows no such stream");
+            anyhow::ensure!(
+                service == DIRECT_UPLOADS,
+                "an older host knows no such stream"
+            );
             let (ours, theirs) = tokio::io::duplex(256 * 1024);
             tokio::spawn(zeron_rpc::serve_stream(Arc::new(self.clone()), ours));
             Ok(Box::new(theirs))
@@ -152,12 +159,16 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-    async fn slices_go_straight_to_the_host_once_the_devices_reach_each_other_and_back_to_the_relay_after() {
+    async fn slices_go_straight_to_the_host_once_the_devices_reach_each_other_and_back_to_the_relay_after()
+     {
         let host = Host::default();
         let (mac, phone, stop) = pair(&host);
         let upload = DirectUpload::new(Some(Arc::new(Link(phone.clone()))), "device-a");
         let slice = json!({ "uploadId": "u", "seq": 0, "data": "x".repeat(40_000) });
-        assert!(upload.call(methods::UPLOAD_CHUNK, &slice).await.is_none(), "not paired: the relay's");
+        assert!(
+            upload.call(methods::UPLOAD_CHUNK, &slice).await.is_none(),
+            "not paired: the relay's"
+        );
 
         tokio::time::timeout(Duration::from_secs(20), phone.connect("device-a"))
             .await
@@ -165,21 +176,38 @@ mod tests {
             .unwrap();
         let began = std::time::Instant::now();
         for _ in 0..100 {
-            assert!(upload.call(methods::UPLOAD_CHUNK, &slice).await.expect("direct").is_ok());
+            assert!(
+                upload
+                    .call(methods::UPLOAD_CHUNK, &slice)
+                    .await
+                    .expect("direct")
+                    .is_ok()
+            );
         }
         println!("4 MB over the direct connection in {:?}", began.elapsed());
         assert_eq!(host.0.load(Ordering::SeqCst), 4_000_000);
 
         mac.clear().await;
         phone.clear().await;
-        assert!(upload.call(methods::UPLOAD_CHUNK, &slice).await.is_none(), "gone: the relay's again");
+        assert!(
+            upload.call(methods::UPLOAD_CHUNK, &slice).await.is_none(),
+            "gone: the relay's again"
+        );
         stop.cancel();
     }
 
     #[tokio::test]
     async fn a_host_that_takes_no_files_this_way_gets_them_over_the_relay() {
         let upload = DirectUpload::new(Some(Arc::new(OldHost)), "device-a");
-        assert!(upload.call(methods::UPLOAD_CHUNK, &json!({})).await.is_none());
-        assert!(upload.gone.load(Ordering::SeqCst), "and it isn't asked for every slice");
+        assert!(
+            upload
+                .call(methods::UPLOAD_CHUNK, &json!({}))
+                .await
+                .is_none()
+        );
+        assert!(
+            upload.gone.load(Ordering::SeqCst),
+            "and it isn't asked for every slice"
+        );
     }
 }
