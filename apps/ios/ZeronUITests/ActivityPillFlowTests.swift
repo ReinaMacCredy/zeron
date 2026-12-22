@@ -27,8 +27,8 @@ final class ActivityPillFlowTests: XCTestCase {
         app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3)).tap()
     }
 
-    private func summary(_ app: XCUIApplication, _ text: String) -> XCUIElement {
-        app.descendants(matching: .any).matching(NSPredicate(format: "identifier == 'activity-summary' AND label BEGINSWITH %@", text)).firstMatch
+    private func count(_ app: XCUIApplication, _ text: String) -> XCUIElement {
+        app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'activity-count-' AND label == %@", text)).firstMatch
     }
 
     func testActivityPillOpensTheActivitySheet() {
@@ -53,8 +53,15 @@ final class ActivityPillFlowTests: XCTestCase {
         pill.tap()
         let sheet = app.collectionViews["companions"]
         XCTAssertTrue(sheet.waitForExistence(timeout: 5))
-        XCTAssertTrue(summary(app, "3 working, 1 shell, 1 failed, 1 done").waitForExistence(timeout: 5))
+        XCTAssertTrue(count(app, "3 working").waitForExistence(timeout: 5))
+        for text in ["1 shell", "1 failed", "1 done"] { XCTAssertTrue(count(app, text).exists, text) }
         XCTAssertFalse(sheet.staticTexts["activity-run-4-title"].exists, "failed work starts folded")
+        count(app, "1 failed").tap()
+        XCTAssertTrue(sheet.staticTexts["activity-run-4-title"].waitForExistence(timeout: 5), "its count leaves only failed work")
+        XCTAssertTrue(sheet.staticTexts["activity-run-1-title"].waitForNonExistence(timeout: 5))
+        snapshot(app, "3-only-failed")
+        count(app, "1 failed").tap()
+        XCTAssertTrue(sheet.staticTexts["activity-run-1-title"].waitForExistence(timeout: 5))
         sheet.descendants(matching: .any)["activity-fold-failed"].tap()
         XCTAssertTrue(sheet.staticTexts["activity-run-4-title"].waitForExistence(timeout: 5))
         XCTAssertEqual(sheet.staticTexts["activity-run-4-title"].label, "Reproduce the composer jump when the key…")
@@ -76,7 +83,7 @@ final class ActivityPillFlowTests: XCTestCase {
         XCTAssertTrue(sheet.staticTexts["activity-shell-0-title"].waitForNonExistence(timeout: 5))
 
         sheet.buttons["activity-run-1-stop"].tap()
-        XCTAssertTrue(summary(app, "2 working").waitForExistence(timeout: 5))
+        XCTAssertTrue(count(app, "2 working").waitForExistence(timeout: 5))
         snapshot(app, "5-after-stop")
 
         app.buttons["side-pane-close"].tap()

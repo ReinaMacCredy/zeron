@@ -32,7 +32,9 @@ pub mod terminal;
 pub mod workspace;
 
 pub use client::chat_files::ChatFolder;
-pub use client::{Client, NewSession, PRELOAD_CAP, PushPrefs, SessionTarget, WARM_SESSION_CAP};
+pub use client::{
+    Client, NewSession, PRELOAD_CAP, PushPrefs, SessionTarget, ToolOutput, WARM_SESSION_CAP,
+};
 pub use cloud::CloudRepoRef;
 pub use config::{
     AuthTokens, ClientConfig, Credentials, DemoFixture, DemoOptions, StreamSpeed, TranscriptScale,

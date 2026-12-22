@@ -82,7 +82,7 @@ private fun PullsAndGit(model: AppModel, git: Boolean, history: Boolean, onBack:
         val c = client ?: return@LaunchedEffect
         val id = deviceId ?: return@LaunchedEffect
         prefs.device = id
-        val repos = probed.remove(id) ?: c.pullRequestRepositories(id)
+        val repos = probed.remove(id) ?: c.pullRequestRepositories(id).repositories
         if (deviceId != id) return@LaunchedEffect
         repositories = repos
         repository = prefs.pickRepository(repos)

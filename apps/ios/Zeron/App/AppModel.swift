@@ -584,7 +584,7 @@ final class AppModel {
         guard let client else { return [] }
         return rows.values
             .filter { !$0.archived && $0.indicator == .awaitingInput }
-            .sorted { ($0.workingSinceMs ?? $0.lastActivityMs) > ($1.workingSinceMs ?? $1.lastActivityMs) }
+            .sorted { ($0.workingSinceMs ?? $0.lastActivityMs, $0.id) > ($1.workingSinceMs ?? $1.lastActivityMs, $1.id) }
             .compactMap { row -> NeedsYouAsk? in
                 let input = (try? client.openSession(chatId: row.id))?.composer().openInput
                 if input?.answered == true { return nil }

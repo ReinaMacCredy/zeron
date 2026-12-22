@@ -88,6 +88,7 @@ pub mod stats_view;
 pub mod tandem;
 pub mod task_mentions;
 pub mod today;
+pub mod tool_words;
 pub mod tools;
 pub mod transcript;
 pub mod ui_driver;

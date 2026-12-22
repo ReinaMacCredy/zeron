@@ -137,6 +137,9 @@ pub struct QueueItem {
     pub primary_action: Option<QueuePrimaryAction>,
     /// The first image attachment, for the row's thumbnail.
     pub image: Option<String>,
+    /// What to say of a row whose files haven't reached the chat's computer
+    /// yet: "Uploading photo", or "Sending photo" once it was sent now.
+    pub upload_label: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
@@ -410,6 +413,7 @@ impl From<&zc::ComposerState> for ComposerState {
                     from_label: q.from_label.clone(),
                     primary_action: q.primary_action.map(Into::into),
                     image: q.image.clone(),
+                    upload_label: q.upload_label.clone(),
                 })
                 .collect(),
             pending_sends: c.pending_sends.iter().map(Into::into).collect(),
@@ -627,6 +631,17 @@ impl SessionHandle {
 
     pub fn send(&self, request: SendRequest) -> CoreResult<SendOutcome> {
         Ok(self.inner.send(request.into())?.into())
+    }
+
+    /// Sends only this: comments staged for the person's own message stay staged.
+    pub fn send_alone(&self, text: String, busy: BusyPolicy) -> CoreResult<SendOutcome> {
+        let request = SendRequest {
+            text,
+            attachments: Vec::new(),
+            worktree: None,
+            busy,
+        };
+        Ok(self.inner.send_alone(request.into())?.into())
     }
 
     pub fn interrupt(&self) -> CoreResult<()> {

@@ -47,7 +47,7 @@ pub(super) fn catalog() -> Vec<ToolDef> {
         },
         ToolDef {
             name: COMMAND_OUTPUT,
-            description: "What a background command printed since you last asked (its newest 48 KiB; `omittedBytes` counts what's gone), and whether it's `running`, `exited` (with `exitCode`) or `stopped`. To wait for something (a server to be ready), run_command `sleep 2` and ask again.",
+            description: "What a background command printed since you last asked (its newest 48 KiB; `omittedBytes` counts what's gone), and whether it's `running`, `exited` (with `exitCode`) or `stopped`. To see a server come up, run_command `sleep 2` and ask again; for a command that ends, don't poll: where you have wait_on_background, pass it this id and end your turn.",
             input_schema: json!({ "type": "object", "properties": { "id": id_schema() }, "required": ["id"] }),
         },
         ToolDef {

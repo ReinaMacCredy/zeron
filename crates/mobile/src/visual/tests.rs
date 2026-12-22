@@ -24,6 +24,7 @@ impl VisualListener for Collect {
     fn frame(&self, frame: SurfaceFrame) {
         let _ = self.0.lock().unwrap().send(Event::Frame(frame));
     }
+    fn send(&self, _message: VisualMessage) {}
 }
 
 const PATH: &str = "uploads/v_1-visual.luau";
@@ -37,7 +38,7 @@ struct Open {
 }
 
 fn open(script: &str, width: f32) -> Open {
-    open_slot(VisualSlot::new("v_1", PATH, "Test"), script, width)
+    open_slot(VisualSlot::new("v_1", PATH, "Test", None), script, width)
 }
 
 fn open_slot(slot: Arc<VisualSlot>, script: &str, width: f32) -> Open {
@@ -93,7 +94,7 @@ impl Open {
     }
 
     fn ready(&self) -> (VisualDisplay, Vec<SurfaceFrame>) {
-        self.display_where(|d| !d.paint.text.contains("Loading visual"))
+        self.display_where(|d| !d.paint.text.contains("Loading Test"))
     }
 
     fn frame_where(&self, want: impl Fn(&SurfaceFrame) -> bool) -> SurfaceFrame {
@@ -155,7 +156,13 @@ fn rows_share_width_and_columns_stack_with_gaps() {
     assert_eq!((x, w), (0.0, 300.0));
     assert!((y - 70.0).abs() < 0.5, "{y}");
     assert!(h > 120.0);
-    assert!((laid.height - (y + h)).abs() < 0.5);
+    let below = laid
+        .controls
+        .last()
+        .expect("its data table's toggle")
+        .control
+        .clone();
+    assert!((laid.height - (below.y + below.h)).abs() < 0.5 && below.y >= y + h);
 }
 
 #[test]
@@ -263,7 +270,11 @@ fn a_visual_loads_measures_its_row_and_reacts_to_controls() {
     assert_eq!(open.slot.height(), Some(display.height));
 
     let id = |kind: fn(&ControlKind) -> bool, d: &VisualDisplay| {
-        d.controls.iter().find(|c| kind(&c.kind)).unwrap().id
+        d.controls
+            .iter()
+            .find(|c| kind(&c.kind) && c.label != "Reset")
+            .unwrap()
+            .id
     };
     open.session
         .activate(id(|k| matches!(k, ControlKind::Button { .. }), &display));
@@ -302,7 +313,7 @@ return function()
     ui.text(s.on and "more shown" or "less shown"),
   }
 end"#;
-    let slot = VisualSlot::new("b:a#t0:1", "", "Visual");
+    let slot = VisualSlot::fence("b:a#t0:1");
     assert!(slot.write(&FULL[..12], false));
     let open = open_slot(slot.clone(), "", 320.0);
     open.display_where(|d| text_of(d).contains("Building visual"));
@@ -367,14 +378,21 @@ fn commands_in_one_batch_each_see_the_tree_the_last_one_left() {
         200.0,
     );
     let (display, _) = open.ready();
-    let toggle = display.controls[0].id;
-    open.session.activate(toggle);
-    open.session.activate(toggle);
+    let toggle = |d: &VisualDisplay| {
+        d.controls
+            .iter()
+            .find(|c| matches!(c.kind, ControlKind::Toggle { .. }))
+            .expect("the switch")
+            .clone()
+    };
+    let id = toggle(&display).id;
+    open.session.activate(id);
+    open.session.activate(id);
     let deadline = Instant::now() + Duration::from_secs(5);
     let mut last = None;
     while Instant::now() < deadline {
         match open.events.recv_timeout(Duration::from_millis(400)) {
-            Ok(Event::Display(d)) => last = Some(d.controls[0].kind.clone()),
+            Ok(Event::Display(d)) => last = Some(toggle(&d).kind),
             Ok(Event::Frame(_)) => {}
             Err(_) if last.is_some() => break,
             Err(_) => {}
@@ -414,7 +432,7 @@ fn a_script_the_host_couldnt_send_loads_on_a_retry() {
         }),
         2.0,
     );
-    let slot = VisualSlot::new("v_1", PATH, "Test");
+    let slot = VisualSlot::new("v_1", PATH, "Test", None);
     hub.ensure(&slot, 1, 300.0, 1.0);
     let (tx, events) = mpsc::channel();
     hub.session("v_1")
@@ -425,7 +443,7 @@ fn a_script_the_host_couldnt_send_loads_on_a_retry() {
         if let Event::Display(d) = events
             .recv_timeout(deadline.saturating_duration_since(Instant::now()))
             .expect("a display")
-            && text_of(&d) == "Back"
+            && text_of(&d).contains("Back")
         {
             break;
         }
@@ -529,7 +547,7 @@ fn a_missing_script_says_so() {
         Arc::new(|_| {}),
     ));
     hub.set_fetch(Arc::new(|_: &str| None), 2.0);
-    let slot = VisualSlot::new("gone", "uploads/gone-visual.luau", "Gone");
+    let slot = VisualSlot::new("gone", "uploads/gone-visual.luau", "Gone", None);
     hub.ensure(&slot, 1, 300.0, 1.0);
     let (tx, events) = mpsc::channel();
     hub.session("gone")
@@ -540,7 +558,7 @@ fn a_missing_script_says_so() {
         if let Event::Display(d) = events
             .recv_timeout(deadline.saturating_duration_since(Instant::now()))
             .expect("a display")
-            && text_of(&d) == "Visual unavailable"
+            && text_of(&d).contains("Couldn't show this visual")
         {
             break;
         }
@@ -558,4 +576,36 @@ fn sliders_land_on_steps_within_range() {
 fn frames_are_premultiplied_for_core_graphics() {
     let image = image_of(2, 1, vec![200, 100, 50, 128, 10, 20, 30, 255]);
     assert_eq!(image.bgra, vec![100, 50, 25, 128, 10, 20, 30, 255]);
+}
+
+#[test]
+fn a_text_size_change_keeps_the_scripts_state_and_resizes_its_diagrams() {
+    const EDGES: &str = r#"edges = { { "Open the app", "Check the token", "valid" } }"#;
+    let open = open(
+        &format!(
+            r#"
+        local s = ui.state {{ n = 0 }}
+        local kept = ui.diagram {{ {EDGES} }}
+        return function()
+          return ui.column {{
+            ui.text {{ "Count " .. s.n }},
+            ui.button {{ label = "Add", on_click = function() s.n = s.n + 1 end }},
+            kept,
+            ui.diagram {{ {EDGES} }},
+          }}
+        end
+        "#
+        ),
+        357.0,
+    );
+    let (display, _) = open.ready();
+    let add = display.controls.iter().find(|c| c.label == "Add").unwrap();
+    open.session.activate(add.id);
+    let (before, _) = open.display_where(|d| text_of(d).contains("Count 1"));
+    open.hub.ensure(&open.slot, 42, 357.0, 1.4);
+    let (after, _) = open.display_where(|d| d.height > before.height);
+    assert!(text_of(&after).contains("Count 1"), "{}", text_of(&after));
+    for (small, large) in before.surfaces.iter().zip(&after.surfaces) {
+        assert!(large.h > small.h * 1.2, "{} then {}", small.h, large.h);
+    }
 }

@@ -5,6 +5,10 @@ final class DrawerTransition: NSObject, UIViewControllerTransitioningDelegate {
         case left, right
     }
 
+    /// The left drawer slides under the finger with the page attached to its edge; the right pane fades in place.
+    fileprivate static let curve = UICubicTimingParameters(controlPoint1: CGPoint(x: 0.2, y: 0.85), controlPoint2: CGPoint(x: 0.25, y: 1))
+    fileprivate static let slide = 0.32
+
     private let side: Side
     var interaction: UIPercentDrivenInteractiveTransition?
 
@@ -15,17 +19,56 @@ final class DrawerTransition: NSObject, UIViewControllerTransitioningDelegate {
     func settle(finish: Bool) {
         guard let interaction else { return }
         self.interaction = nil
+        if side == .left { interaction.timingCurve = Self.curve }
         if finish { interaction.finish() } else { interaction.cancel() }
     }
 
     func presentationController(forPresented presented: UIViewController, presenting: UIViewController?, source: UIViewController) -> UIPresentationController? {
         let presentation = DrawerPresentation(presentedViewController: presented, presenting: presenting)
+        presentation.fades = side == .right
         self.presentation = presentation
         return presentation
     }
 
     private weak var presentation: DrawerPresentation?
     private var unblur: UIViewPropertyAnimator?
+
+    /// Whether a drag that let go here, moving on this way, takes the left drawer the whole way.
+    static func passes(_ moved: CGFloat, _ velocity: CGFloat, width: CGFloat) -> Bool {
+        moved > 0.3 * width && velocity > -450 || moved > 14 && velocity > 450
+    }
+
+    private var closing: UIViewPropertyAnimator?
+
+    /// Takes hold of the left drawer, also while it is still settling; returns where it stands.
+    func grab() -> CGFloat {
+        closing?.stopAnimation(true)
+        closing = nil
+        return presentation?.presentedView?.transform.tx ?? 0
+    }
+
+    /// Puts the left drawer's edge `x` points left of where it rests, the page right behind it.
+    func slide(to x: CGFloat) {
+        guard let presentation, let drawer = presentation.presentedView else { return }
+        drawer.transform = CGAffineTransform(translationX: x, y: 0)
+        presentation.presentingViewController.view.transform = CGAffineTransform(translationX: drawer.bounds.width + x, y: 0)
+    }
+
+    func release(close: Bool) {
+        guard let presentation, let drawer = presentation.presentedView else { return }
+        let settle = UIViewPropertyAnimator(duration: UIAccessibility.isReduceMotionEnabled ? 0.12 : Self.slide, timingParameters: Self.curve)
+        settle.addAnimations { self.slide(to: close ? -drawer.bounds.width : 0) }
+        settle.addCompletion { [weak self] _ in
+            self?.closing = nil
+            if close {
+                presentation.presentedViewController.dismiss(animated: false)
+            } else {
+                presentation.presentingViewController.view.transform = .identity
+            }
+        }
+        closing = settle
+        settle.startAnimation()
+    }
 
     /// A close drag follows the finger by hand and dismisses only once it lets go past the line:
     /// a cancelled interactive dismissal leaves every glass view in the window unlit.
@@ -99,12 +142,14 @@ final class DrawerTransition: NSObject, UIViewControllerTransitioningDelegate {
 private final class DrawerPresentation: UIPresentationController {
     let blur = UIVisualEffectView(effect: nil)
     let shade = UIView()
+    var fades = true
 
     override var shouldRemovePresentersView: Bool { false }
 
     override func presentationTransitionWillBegin() {
         super.presentationTransitionWillBegin()
-        guard let containerView else { return }
+        presentedView?.accessibilityViewIsModal = true
+        guard fades, let containerView else { return }
         shade.backgroundColor = Palette.background
         shade.alpha = 0
         for v in [blur, shade] {
@@ -114,7 +159,6 @@ private final class DrawerPresentation: UIPresentationController {
         }
         containerView.insertSubview(blur, at: 0)
         containerView.insertSubview(shade, aboveSubview: blur)
-        presentedView?.accessibilityViewIsModal = true
     }
 
     override func presentationTransitionDidEnd(_ completed: Bool) {
@@ -136,7 +180,9 @@ private final class DrawerPresentation: UIPresentationController {
 
     override func containerViewWillLayoutSubviews() {
         super.containerViewWillLayoutSubviews()
-        presentedView?.frame = frameOfPresentedViewInContainerView
+        let frame = frameOfPresentedViewInContainerView
+        presentedView?.bounds.size = frame.size
+        presentedView?.center = CGPoint(x: frame.midX, y: frame.midY)
     }
 }
 
@@ -151,7 +197,7 @@ private final class DrawerAnimator: NSObject, UIViewControllerAnimatedTransition
     }
 
     func transitionDuration(using transitionContext: UIViewControllerContextTransitioning?) -> TimeInterval {
-        UIAccessibility.isReduceMotionEnabled ? 0.12 : 0.36
+        UIAccessibility.isReduceMotionEnabled ? 0.12 : side == .left ? DrawerTransition.slide : 0.36
     }
 
     func animateTransition(using transitionContext: UIViewControllerContextTransitioning) {
@@ -167,23 +213,29 @@ private final class DrawerAnimator: NSObject, UIViewControllerAnimatedTransition
         let page = ctx.viewController(forKey: presenting ? .from : .to)?.view
         let presentation = drawerVC?.presentationController as? DrawerPresentation
         let away: CGFloat = side == .left ? 1 : -1
-        let slid = CGAffineTransform(translationX: -44 * away, y: 0)
-        let pushed = CGAffineTransform(translationX: 36 * away, y: 0)
+        let slides = side == .left
+        let width = ctx.containerView.bounds.width
+        let slid = CGAffineTransform(translationX: slides ? -width : -44 * away, y: 0)
+        let pushed = CGAffineTransform(translationX: slides ? width : 36 * away, y: 0)
         let opening = presenting
         if opening, let drawer, let drawerVC {
+            drawer.transform = .identity
             drawer.frame = ctx.finalFrame(for: drawerVC)
             ctx.containerView.addSubview(drawer)
-            drawer.alpha = 0
+            drawer.alpha = slides && !reduce ? 1 : 0
             drawer.transform = reduce ? .identity : slid
         } else if !reduce {
             page?.transform = pushed
         }
-        let animator = UIViewPropertyAnimator(duration: duration, controlPoint1: CGPoint(x: 0.2, y: 0.8), controlPoint2: CGPoint(x: 0.2, y: 1)) {
-            drawer?.alpha = opening ? 1 : 0
+        let curve = slides ? DrawerTransition.curve : UICubicTimingParameters(controlPoint1: CGPoint(x: 0.2, y: 0.8), controlPoint2: CGPoint(x: 0.2, y: 1))
+        let animator = UIViewPropertyAnimator(duration: duration, timingParameters: curve)
+        animator.addAnimations {
+            if !slides || reduce { drawer?.alpha = opening ? 1 : 0 }
             if !reduce {
                 drawer?.transform = opening ? .identity : slid
                 page?.transform = opening ? pushed : .identity
             }
+            guard !slides else { return }
             presentation?.blur.effect = opening && !reduce ? UIBlurEffect(style: .regular) : nil
             UIView.animateKeyframes(withDuration: duration, delay: 0) {
                 UIView.addKeyframe(withRelativeStartTime: 0, relativeDuration: reduce ? 1 : 0.28 / 0.36) {

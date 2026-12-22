@@ -978,6 +978,11 @@ local function row(
 	local name_opens = open_file ~= nil and file_opens ~= nil and own_file ~= nil and file_opens(own_file)
 	local verb_text = t.verb or ""
 	local label: string | () -> string = if t.target then `{verb_text} {line_of(t)}` else verb_text
+	if t.target and not settled then
+		label = function(): string
+			return `{verb_text} {line_of(now())}`
+		end
+	end
 	local verb: string | () -> string = verb_text
 	if t.kind == "cloud" or t.kind == "git" then
 		verb = function(): string

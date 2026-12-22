@@ -32,6 +32,8 @@ class SessionListController: UIViewController, UICollectionViewDelegate {
     var reorderable = false
     var archivedRows = false
     var swipes = true
+    /// The drawer's own row actions: its swipe to the left closes the drawer.
+    let rowSwipe = RowSwipe()
     /// The session open beside this list (iPad sidebar): drawn as current.
     var currentChatId: String? {
         didSet {
@@ -64,8 +66,10 @@ class SessionListController: UIViewController, UICollectionViewDelegate {
         var config = UICollectionLayoutListConfiguration(appearance: .plain)
         config.backgroundColor = .clear
         config.showsSeparators = false
-        config.leadingSwipeActionsConfigurationProvider = { [weak self] path in self?.leadingSwipe(path) }
-        config.trailingSwipeActionsConfigurationProvider = { [weak self] path in self?.trailingSwipe(path) }
+        if !treed {
+            config.leadingSwipeActionsConfigurationProvider = { [weak self] path in self?.leadingSwipe(path) }
+            config.trailingSwipeActionsConfigurationProvider = { [weak self] path in self?.trailingSwipe(path) }
+        }
         collectionView = UICollectionView(frame: view.bounds, collectionViewLayout: UICollectionViewCompositionalLayout.list(using: config))
         collectionView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         collectionView.backgroundColor = .clear
@@ -83,6 +87,13 @@ class SessionListController: UIViewController, UICollectionViewDelegate {
             cell.isCurrent = id == self.currentChatId
             cell.accessories = self.reorderable ? [.reorder(displayed: .whenEditing)] : []
             cell.onToggleChildren = { [weak self] in self?.toggleChildren(id) }
+            guard self.treed else { return }
+            cell.accessibilityCustomActions = self.rowActions(path).map { action in
+                UIAccessibilityCustomAction(name: action.title) { _ in
+                    action.run()
+                    return true
+                }
+            }
         }
         let folderReg = UICollectionView.CellRegistration<FolderCell, String> { [weak self] cell, _, id in
             guard let vm = self?.folders[id] else { return }
@@ -331,7 +342,8 @@ class SessionListController: UIViewController, UICollectionViewDelegate {
         folders = nextFolders
         let present = Set(snapshot.itemIdentifiers)
         snapshot.reconfigureItems(changed.filter { present.contains($0) })
-        dataSource.apply(snapshot, animatingDifferences: animated && view.window != nil)
+        // While the page slides in or out, a row's own move would play on top of it.
+        dataSource.apply(snapshot, animatingDifferences: animated && view.window != nil && transitionCoordinator == nil)
     }
 
     /// Alive as long as it moves.
@@ -491,6 +503,22 @@ class SessionListController: UIViewController, UICollectionViewDelegate {
         return UISwipeActionsConfiguration(actions: app.organization == .inbox ? [pin, settle] : [pin])
     }
 
+    /// The buttons a drawer row slides aside for; the rest of its actions are in the long-press menu.
+    func rowActions(_ path: IndexPath) -> [RowAction] {
+        guard let id = sessionId(path), let vm = sessions[id] ?? asks[id] else { return [] }
+        if isArchivedRow(path) {
+            return [RowAction(title: "Unarchive", symbol: "tray.and.arrow.up.fill", color: Palette.accent) { [weak self] in self?.app.unarchive(id) }]
+        }
+        var out = [RowAction(title: vm.pinned ? "Unpin" : "Pin", symbol: vm.pinned ? "pin.slash.fill" : "pin.fill", color: Palette.accent) { [weak self] in self?.app.setPinned(id, !vm.pinned) }]
+        if app.organization == .inbox {
+            out.append(RowAction(title: vm.settled ? "Unsettle" : "Settle", symbol: vm.settled ? "arrow.uturn.backward" : "checkmark", color: UIColor(hex: 0x1F9D6B)) { [weak self] in self?.app.setSettled(id, !vm.settled) })
+        }
+        if !(app.activityOn && vm.status == .working) {
+            out.append(RowAction(title: "Archive", symbol: "archivebox.fill", color: UIColor(hex: 0x74747C)) { [weak self] in self?.app.archive(id) })
+        }
+        return out
+    }
+
     private func trailingSwipe(_ path: IndexPath) -> UISwipeActionsConfiguration? {
         guard swipes, let id = sessionId(path) else { return nil }
         if isArchivedRow(path) {
@@ -541,6 +569,7 @@ class SessionListController: UIViewController, UICollectionViewDelegate {
             return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { _ in menu }
         }
         guard swipes, let path = indexPaths.first, let id = sessionId(path), let vm = sessions[id] ?? asks[id] else { return nil }
+        rowSwipe.close()
         let archivedRow = isArchivedRow(path)
         let preview: UIContextMenuContentPreviewProvider? = app.row(id).map { row in { SessionPreviewController(row: row, steps: self.app.frontPage.nested[id]?.count ?? 0) } }
         return UIContextMenuConfiguration(identifier: id as NSString, previewProvider: preview) { [weak self] _ in

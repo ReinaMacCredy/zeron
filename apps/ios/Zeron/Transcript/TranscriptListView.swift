@@ -134,6 +134,11 @@ final class TranscriptListView: UIScrollView, RowViewDelegate, UIScrollViewDeleg
             setNeedsLayout()
         }
     }
+    /// A message a visual's button, field or quiz sends; false when the chat didn't take it.
+    var onVisualSend: ((String) -> Bool)?
+    /// The visual's field that has the keyboard: it stays in view as the list's room changes.
+    private var edited: (visual: VisualView, room: () -> CGRect)?
+    var editsVisual: Bool { edited != nil }
     /// An attachment's picture, for an image chip opened full size.
     var imageFetcher: ((String) async -> UIImage?)?
     var onLink: ((URL) -> Bool)?
@@ -212,7 +217,20 @@ final class TranscriptListView: UIScrollView, RowViewDelegate, UIScrollViewDeleg
     }
 
     override var contentInset: UIEdgeInsets {
-        didSet { if contentInset != oldValue { refreshRunway() } }
+        didSet {
+            guard contentInset != oldValue else { return }
+            refreshRunway()
+            revealField()
+        }
+    }
+
+    private func revealField() {
+        guard let edited, case let room = edited.room(), !room.isNull else { return }
+        let box = edited.visual.convert(room, to: self)
+        let top = contentOffset.y + adjustedContentInset.top + 12
+        let bottom = contentOffset.y + bounds.height - adjustedContentInset.bottom - 12
+        let by = box.maxY > bottom ? box.maxY - bottom : min(0, box.minY - top)
+        if by != 0 { setContentOffset(CGPoint(x: contentOffset.x, y: contentOffset.y + by), animated: false) }
     }
 
     private func refreshRunway() {
@@ -260,6 +278,7 @@ final class TranscriptListView: UIScrollView, RowViewDelegate, UIScrollViewDeleg
             self?.pool.forEach { $0.removeFromSuperview() }
             self?.pool.removeAll()
         }
+        engine.setVisualMenus(menus: true)
         MathSettings.apply(to: engine)
         mathObserver = NotificationCenter.default.addObserver(forName: MathSettings.didChange, object: nil, queue: .main) { [weak self] _ in
             guard let self else { return }
@@ -309,9 +328,13 @@ final class TranscriptListView: UIScrollView, RowViewDelegate, UIScrollViewDeleg
         }
     }
 
+    private var heldForDetail = false
+    private var refollows = false
+
     private func setFollowing(_ value: Bool) {
         guard following != value, !(value && startsAtTop) else { return }
         following = value
+        heldForDetail = false
         onFollowChange?(value)
         if !value { stopSpring() }
     }
@@ -377,6 +400,10 @@ final class TranscriptListView: UIScrollView, RowViewDelegate, UIScrollViewDeleg
         let height = contentHeight(for: frame)
         if contentSize.height != height || contentSize.width != layoutWidth {
             contentSize = CGSize(width: layoutWidth, height: height)
+        }
+        if refollows {
+            refollows = false
+            if distanceFromBottom < 70 { setFollowing(true) }
         }
         if first {
             for i in 0..<frame.rowCount() { if let p = frame.placement(index: i) { knownKeys.insert(p.key) } }
@@ -672,6 +699,13 @@ final class TranscriptListView: UIScrollView, RowViewDelegate, UIScrollViewDeleg
 
     func rowView(_ view: RowView, toggleDetail detail: UInt64, open: Bool) {
         pendingFold = view.key
+        if open {
+            refollows = heldForDetail
+        } else if following {
+            // Its result may land later and long: the pressed row stays under the finger.
+            setFollowing(false)
+            heldForDetail = true
+        }
         engine.toggleDetail(row: view.key, detail: detail, open: open)
     }
 
@@ -786,6 +820,16 @@ final class TranscriptListView: UIScrollView, RowViewDelegate, UIScrollViewDeleg
             guard let self, let row = live?.superview as? RowView else { return }
             self.rowView(row, open: url)
         }
+        if let onVisualSend { live.onSend = onVisualSend }
+        live.onEditing = { [weak self, weak live] room in
+            guard let self, let live else { return }
+            self.setNeedsLayout()
+            guard let room else { return self.edited = nil }
+            self.edited = (live, room)
+            self.heldKey = nil
+            self.releaseFollow()
+            self.revealField()
+        }
         visuals[id] = live
         return live
     }
@@ -836,13 +880,13 @@ final class TranscriptListView: UIScrollView, RowViewDelegate, UIScrollViewDeleg
         }
     }
 
-    // A page keeps its own long press (text selection and its menu, "Quote in reply" among them):
+    // A page and a visual's field keep their own long press (text selection and its menu, "Quote in reply" among them):
     // the row's context menu, starting there, would cancel it.
     override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
         let hit = super.hitTest(point, with: event)
         if event?.type == .touches {
             var view = hit
-            while let v = view, !(v is HtmlPageView) { view = v.superview }
+            while let v = view, !(v is HtmlPageView || v is VisualFieldView) { view = v.superview }
             for g in menuGestures where g.isEnabled != (view == nil) { g.isEnabled = view == nil }
         }
         return hit
@@ -866,12 +910,13 @@ extension TranscriptListView: UIContextMenuInteractionDelegate {
                     UIPasteboard.general.string = block
                 })
             }
-            if let message = frame.messageText(index: index), !message.isEmpty, message != block {
+            let blocks = frame.messageBlocks(index: index)
+            let message = blocks.isEmpty ? block : blocks.map(\.text).joined(separator: "\n\n")
+            if message != block {
                 actions.append(UIAction(title: "Copy Message", image: UIImage(systemName: "doc.on.clipboard")) { _ in
                     UIPasteboard.general.string = message
                 })
             }
-            let selectable = frame.messageText(index: index) ?? block
             let user = frame.placement(index: index)?.kind == .user
             if let onQuote = self.onQuote {
                 let image = UIImage(systemName: "text.quote")
@@ -880,17 +925,15 @@ extension TranscriptListView: UIContextMenuInteractionDelegate {
                         onQuote(Quote(text: block, user: user, whole: false, place: .init(key: model.display.key, words: block)))
                     })
                 }
-                if !selectable.isEmpty, selectable != block {
-                    actions.append(UIAction(title: user ? "Quote whole message" : "Quote whole reply", image: image) { [weak self] _ in
-                        let first = self?.blocks(around: index, of: selectable, in: frame).first
-                        onQuote(Quote(text: selectable, user: user, whole: true, place: first.map { .init(key: $0.key, words: $0.text) }))
+                if message != block {
+                    actions.append(UIAction(title: user ? "Quote whole message" : "Quote whole reply", image: image) { _ in
+                        onQuote(Quote(text: message, user: user, whole: true, place: blocks.first.map { .init(key: $0.key, words: $0.text) }))
                     })
                 }
             }
-            if !selectable.isEmpty {
+            if !message.isEmpty {
                 actions.append(UIAction(title: "Select Text", image: UIImage(systemName: "character.cursor.ibeam")) { [weak self] _ in
-                    guard let self else { return }
-                    self.presentSelection(selectable, blocks: self.blocks(around: index, of: selectable, in: frame), user: user)
+                    self?.presentSelection(message, blocks: blocks, user: user)
                 })
             }
             if let offer = frame.branch(index: index) {
@@ -922,32 +965,7 @@ extension TranscriptListView: UIContextMenuInteractionDelegate {
         return UITargetedPreview(view: row, parameters: params)
     }
 
-    /// The blocks `message` was joined from, a blank line between them; none when they do not add up to it.
-    private func blocks(around index: UInt32, of message: String, in frame: LayoutFrame) -> [(key: UInt64, text: String)] {
-        var i = index
-        while i > 0, frame.messageText(index: i - 1) == message { i -= 1 }
-        // (Two messages of the same words in a row: the run splits where each is whole.)
-        var group: [(key: UInt64, text: String)] = []
-        var joined = ""
-        var passed = false
-        while let display = frame.display(index: i) {
-            if joined == message, !display.copyText.isEmpty {
-                group = []
-                joined = ""
-            }
-            passed = passed || i == index
-            if !display.copyText.isEmpty {
-                joined += (joined.isEmpty ? "" : "\n\n") + display.copyText
-                group.append((display.key, display.copyText))
-            }
-            guard message.hasPrefix(joined) else { return [] }
-            if passed, joined == message { return group }
-            i += 1
-        }
-        return []
-    }
-
-    private func presentSelection(_ text: String, blocks: [(key: UInt64, text: String)], user: Bool) {
+    private func presentSelection(_ text: String, blocks: [MessageBlock], user: Bool) {
         guard let vc = findViewController() else { return }
         let sheet = SelectTextViewController(text: text)
         if let onQuote {

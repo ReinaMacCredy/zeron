@@ -15,6 +15,8 @@ pub(crate) struct Palette {
     pub danger: Rgba,
     pub border: Rgba,
     pub border_strong: Rgba,
+    /// A box's edge: seen on the transcript's own background, where `border` all but sinks in.
+    pub edge: Rgba,
     pub wash: Rgba,
     pub chart: [Rgba; 6],
 }
@@ -54,6 +56,7 @@ impl Palette {
             danger: pick(0xDC2626, 0xF87171),
             border: pick(0xE2E2E6, 0x232327),
             border_strong: text.alpha(0.28),
+            edge: text.alpha(0.13),
             wash: text.alpha(0.075),
             chart: chart_series(accent, dark),
         }

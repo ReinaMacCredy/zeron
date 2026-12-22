@@ -1,9 +1,12 @@
+use std::collections::HashMap;
+
 use zeron_visual::{Align, Axis, HandlerId, Justify, Node, NodeKind, TextSize, Weight};
 
 use super::chart;
+use super::held::{Held, Sent, Step};
 use super::paint::{Face, Mark, Paint, Para, TextCtx};
 use super::palette::Palette;
-use super::{ControlKind, SurfaceGesture, VisualControl};
+use super::{ControlKind, SurfaceGesture, VisualControl, VisualReading};
 
 pub(crate) mod metrics {
     pub const BUTTON_H: f32 = 32.0;
@@ -18,6 +21,19 @@ pub(crate) mod metrics {
     pub const SLIDER_THUMB: f32 = 14.0;
     pub const TABLE_CELL_PAD: f32 = 12.0;
     pub const TABLE_CELL_PAD_Y: f32 = 8.0;
+    /// Where a table's columns are pressed for room.
+    pub const TABLE_CELL_PAD_TIGHT: f32 = 5.0;
+    pub const QUIET_H: f32 = 32.0;
+    pub const QUIET_PAD: f32 = 7.0;
+    pub const FIELD_H: f32 = 40.0;
+    pub const FIELD_PAD: f32 = 12.0;
+    /// The least a child that fills a row's spare width gets of a crowded one.
+    pub const FLEX_MIN: f32 = 96.0;
+    pub const FRAME_X: f32 = 15.0;
+    pub const FRAME_TOP: f32 = 12.0;
+    pub const FRAME_BOTTOM: f32 = 13.0;
+    /// A drawn table is one picture: past this many rows a chart's says how many are left.
+    pub const DATA_ROWS: usize = 100;
 }
 use metrics::*;
 
@@ -54,15 +70,43 @@ pub(crate) enum ActionArg {
 }
 
 #[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Field {
+    pub key: String,
+    pub on_change: Option<HandlerId>,
+    pub on_submit: Option<HandlerId>,
+    /// The words before what is typed, and what sending it settles.
+    pub send: Option<(String, Sent)>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Action {
     Call(HandlerId, ActionArg),
-    Link,
+    Choose(HandlerId, Vec<String>),
+    Fold {
+        key: String,
+        open: bool,
+        on_toggle: Option<HandlerId>,
+    },
+    Data(String),
+    Quiz(String, Step),
+    Send {
+        text: String,
+        on_click: Option<HandlerId>,
+        sent: Sent,
+    },
+    Field(Field),
+    Submit(u64, Field),
+    Reset,
+    /// The app's own: a link, an error's menu.
+    None,
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct ControlSpec {
     pub control: VisualControl,
     pub action: Action,
+    /// How many texts were said before it.
+    pub after: usize,
 }
 
 #[derive(Default)]
@@ -71,6 +115,7 @@ pub(crate) struct Laid {
     pub paint: Paint,
     pub surfaces: Vec<SurfaceSpec>,
     pub controls: Vec<ControlSpec>,
+    pub reading: Vec<VisualReading>,
 }
 
 #[derive(Clone, Copy)]
@@ -87,6 +132,41 @@ impl Laid {
             surfaces: self.surfaces.len(),
             controls: self.controls.len(),
         }
+    }
+
+    /// The texts and controls in the order they read. A text on a control is that control's to
+    /// say; a row that acts and has no name of its own is named by the texts in it.
+    fn read(&mut self) {
+        let said = std::mem::take(&mut self.paint.said);
+        let holds = |c: &VisualControl, [x, y, w, h]: [f32; 4]| {
+            let (cx, cy) = (x + w / 2.0, y + h / 2.0);
+            cx >= c.x && cx <= c.x + c.w && cy >= c.y && cy <= c.y + c.h
+        };
+        let mut names: HashMap<usize, Vec<String>> = HashMap::new();
+        let mut order: Vec<(usize, usize, VisualReading)> = Vec::new();
+        for (ix, one) in said.into_iter().enumerate() {
+            let mut on = self.controls.iter().enumerate();
+            let holder = on.rfind(|(_, c)| holds(&c.control, one.rect));
+            match holder {
+                Some((at, c)) if c.control.label.is_empty() => {
+                    names.entry(at).or_default().push(one.text)
+                }
+                Some(_) => {}
+                None => {
+                    let [x, y, w, h] = one.rect;
+                    let text = one.text;
+                    order.push((ix, 1, VisualReading::Text { text, x, y, w, h }));
+                }
+            }
+        }
+        for (at, name) in names {
+            self.controls[at].control.label = name.join(", ");
+        }
+        for c in &self.controls {
+            order.push((c.after, 0, VisualReading::Control { id: c.control.id }));
+        }
+        order.sort_by_key(|(at, text, _)| (*at, *text));
+        self.reading = order.into_iter().map(|(_, _, item)| item).collect();
     }
 
     fn shift(&mut self, from: LaidMark, to: LaidMark, dx: f32, dy: f32) {
@@ -124,22 +204,128 @@ fn node_key(node: &Node, path: &str) -> String {
     }
 }
 
+#[cfg(test)]
 pub(crate) fn lay_out(ctx: &mut TextCtx, palette: &Palette, tree: &Node, width: f32) -> Laid {
-    let mut layouter = Layouter {
-        ctx,
-        palette,
-        out: Laid::default(),
-    };
+    let mut held = Held::default();
+    let mut layouter = Layouter::new(ctx, palette, &mut held);
     let height = layouter.place(tree, "0", 0.0, 0.0, width);
     let mut out = layouter.out;
     out.height = height;
     out
 }
 
-struct Layouter<'a, 'b> {
-    ctx: &'a mut TextCtx<'b>,
-    palette: &'a Palette,
-    out: Laid,
+pub(crate) enum Body<'a> {
+    Tree(&'a Node),
+    Loading,
+    Failed(&'a str),
+}
+
+pub(crate) struct Sheet<'a> {
+    /// A reply's own fence has none.
+    pub title: Option<&'a str>,
+    pub caption: Option<&'a str>,
+    pub reset: bool,
+    pub body: Body<'a>,
+    /// It shows, and stopped answering.
+    pub stopped: Option<&'a str>,
+}
+
+pub(crate) fn lay_out_line(ctx: &mut TextCtx, text: &str, color: super::Rgba, width: f32) -> Laid {
+    let mut laid = Laid::default();
+    let para = ctx.line(text, Face::new(TextSize::Sm, Weight::Regular), color);
+    laid.height = laid
+        .paint
+        .para(ctx, &para, 0.0, 0.0, width, Align::Start, false);
+    laid.read();
+    laid
+}
+
+pub(crate) fn lay_out_sheet(
+    ctx: &mut TextCtx,
+    palette: &Palette,
+    held: &mut Held,
+    sheet: &Sheet,
+    width: f32,
+) -> Laid {
+    let mut layouter = Layouter::new(ctx, palette, held);
+    let height = layouter.sheet(sheet, width);
+    let mut out = layouter.out;
+    out.height = height;
+    out.read();
+    out
+}
+
+pub(super) struct Layouter<'a, 'b> {
+    pub(super) ctx: &'a mut TextCtx<'b>,
+    pub(super) palette: &'a Palette,
+    pub(super) held: &'a mut Held,
+    pub(super) out: Laid,
+}
+
+/// The widths `wants` get of `room`: the widest give way first.
+fn fit(wants: &[f32], room: f32) -> Vec<f32> {
+    if wants.iter().sum::<f32>() <= room {
+        return wants.to_vec();
+    }
+    let mut sorted = wants.to_vec();
+    sorted.sort_by(f32::total_cmp);
+    let (mut left, mut cap) = (room.max(0.0), 0.0);
+    for (ix, want) in sorted.iter().enumerate() {
+        cap = left / (sorted.len() - ix) as f32;
+        if *want > cap {
+            break;
+        }
+        left -= want;
+    }
+    wants.iter().map(|w| w.min(cap)).collect()
+}
+
+fn column_widths(wants: &[f32], fixed: &[bool], width: f32) -> Vec<f32> {
+    let sum = |pick: bool| {
+        wants
+            .iter()
+            .zip(fixed)
+            .filter(|(_, f)| **f == pick)
+            .map(|(w, _)| w)
+            .sum::<f32>()
+    };
+    let flexes = fixed.iter().filter(|f| !**f).count();
+    let room = width - sum(true);
+    if flexes == 0 && room >= 0.0 {
+        return wants.to_vec();
+    }
+    let spare = room - sum(false);
+    if spare < 0.0 {
+        return fit(wants, width);
+    }
+    let share = room / flexes.max(1) as f32;
+    let even = wants.iter().zip(fixed).all(|(w, f)| *f || *w <= share);
+    wants
+        .iter()
+        .zip(fixed)
+        .map(|(w, f)| match (*f, even) {
+            (true, _) => *w,
+            (false, true) => share,
+            (false, false) => w + spare / flexes as f32,
+        })
+        .collect()
+}
+
+/// Whether anything in it acts: only such a visual has a state to reset.
+pub(crate) fn has_control(node: &Node) -> bool {
+    let here = match &node.kind {
+        NodeKind::Stack(stack) => stack.on_click.is_some(),
+        NodeKind::Button { .. }
+        | NodeKind::Tabs { .. }
+        | NodeKind::Toggle { .. }
+        | NodeKind::Slider { .. }
+        | NodeKind::Input(_)
+        | NodeKind::Select { .. }
+        | NodeKind::Disclosure { .. }
+        | NodeKind::Quiz(_) => true,
+        _ => false,
+    };
+    here || zeron_visual::children(node).any(has_control)
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -149,7 +335,16 @@ enum Basis {
     Shrink(f32),
 }
 
-impl Layouter<'_, '_> {
+impl<'a, 'b> Layouter<'a, 'b> {
+    fn new(ctx: &'a mut TextCtx<'b>, palette: &'a Palette, held: &'a mut Held) -> Self {
+        Self {
+            ctx,
+            palette,
+            held,
+            out: Laid::default(),
+        }
+    }
+
     fn text_para(&mut self, text: &zeron_visual::Text) -> Para {
         let base = text
             .color
@@ -176,7 +371,13 @@ impl Layouter<'_, '_> {
         self.ctx.para(&parts)
     }
 
-    fn plain(&mut self, text: &str, size: TextSize, weight: Weight, color: super::Rgba) -> Para {
+    pub(super) fn plain(
+        &mut self,
+        text: &str,
+        size: TextSize,
+        weight: Weight,
+        color: super::Rgba,
+    ) -> Para {
         self.ctx.line(text, Face::new(size, weight), color)
     }
 
@@ -221,16 +422,16 @@ impl Layouter<'_, '_> {
                     .natural();
                 Some((value_w + delta_w).max(label_w))
             }
-            NodeKind::Button {
-                on_click: Some(_),
-                send: None,
-                label,
-                ..
-            } => Some(self.button_width(label)),
-            NodeKind::Button { .. } => None,
-            NodeKind::Tabs { options, .. } => {
-                let widths: Vec<f32> = options.iter().map(|o| self.tab_width(o)).collect();
-                Some(widths.iter().sum::<f32>() + TAB_GAP * widths.len().saturating_sub(1) as f32)
+            NodeKind::Button { label, send, .. } => {
+                let sent = send.as_ref().map_or(0.0, |_| self.button_width(SENT));
+                Some(self.button_width(label).max(sent))
+            }
+            NodeKind::Tabs { options, .. } if self.held.menus && many(options) => {
+                Some(self.select_width(options.iter().map(String::as_str)))
+            }
+            NodeKind::Tabs { options, .. } => Some(self.tabs_width(options)),
+            NodeKind::Select { options, .. } => {
+                Some(self.select_width(options.iter().map(|o| o.label.as_str())))
             }
             NodeKind::Toggle { label, .. } => Some(
                 TOGGLE_W
@@ -245,7 +446,6 @@ impl Layouter<'_, '_> {
             ),
             NodeKind::Grid { .. }
             | NodeKind::Input(_)
-            | NodeKind::Select { .. }
             | NodeKind::Disclosure { .. }
             | NodeKind::Quiz(_)
             | NodeKind::Table(_)
@@ -258,10 +458,14 @@ impl Layouter<'_, '_> {
         }
     }
 
-    fn button_width(&mut self, label: &str) -> f32 {
+    pub(super) fn button_width(&mut self, label: &str) -> f32 {
         self.plain(label, TextSize::Body, Weight::Medium, self.palette.text)
             .natural()
             + BUTTON_PAD * 2.0
+    }
+
+    pub(super) fn button_height(&mut self) -> f32 {
+        BUTTON_H.max(self.ctx.line_height(TextSize::Body) + 8.0)
     }
 
     fn tab_width(&mut self, label: &str) -> f32 {
@@ -270,7 +474,22 @@ impl Layouter<'_, '_> {
             + TAB_PAD * 2.0
     }
 
-    fn place(&mut self, node: &Node, path: &str, x: f32, y: f32, width: f32) -> f32 {
+    fn tabs_width(&mut self, options: &[String]) -> f32 {
+        options.iter().map(|o| self.tab_width(o)).sum::<f32>()
+            + TAB_GAP * options.len().saturating_sub(1) as f32
+    }
+
+    pub(super) fn select_width<'o>(&mut self, options: impl Iterator<Item = &'o str>) -> f32 {
+        let widest = options
+            .map(|o| {
+                self.plain(o, TextSize::Body, Weight::Regular, self.palette.text)
+                    .natural()
+            })
+            .fold(48.0, f32::max);
+        widest + FIELD_PAD * 2.0 + 20.0
+    }
+
+    pub(super) fn place(&mut self, node: &Node, path: &str, x: f32, y: f32, width: f32) -> f32 {
         let key = node_key(node, path);
         match &node.kind {
             NodeKind::Stack(stack) => self.stack(stack, &key, path, x, y, width),
@@ -317,7 +536,7 @@ impl Layouter<'_, '_> {
                 label,
                 delta,
                 tone,
-            } => self.stat(value, label, delta.as_deref(), *tone, x, y),
+            } => self.stat(value, label, delta.as_deref(), *tone, x, y, width),
             NodeKind::Table(table) => self.table(table, path, x, y, width),
             NodeKind::Chart(chart) => {
                 let legend = chart::legend_height(self.ctx, self.palette, chart, width);
@@ -330,7 +549,7 @@ impl Layouter<'_, '_> {
                         legend,
                     },
                 );
-                height
+                height + self.chart_data(chart, &key, path, x, y + height, width)
             }
             NodeKind::Canvas(canvas) => {
                 self.surface(
@@ -358,41 +577,138 @@ impl Layouter<'_, '_> {
             }
             NodeKind::Button {
                 label,
-                on_click: Some(on_click),
+                on_click,
                 primary,
-                send: None,
-            } => self.button(&key, label, *on_click, *primary, x, y),
-            // What this app can't draw or send yet: its name, quietly.
-            NodeKind::Button { label, .. } | NodeKind::Disclosure { label, .. } => {
-                self.fallback(label, x, y, width)
+                send,
+            } => {
+                let (label, enabled, action) = match send {
+                    Some(text) => {
+                        let sent = format!("button:{text}");
+                        let gone = self.held.sent.contains(&sent);
+                        let action = Action::Send {
+                            text: text.clone(),
+                            on_click: *on_click,
+                            sent: Sent::Key(sent),
+                        };
+                        (
+                            if gone { SENT } else { label },
+                            !gone && self.held.can_send,
+                            action,
+                        )
+                    }
+                    None => {
+                        let action =
+                            on_click.map_or(Action::None, |h| Action::Call(h, ActionArg::None));
+                        (label.as_str(), true, action)
+                    }
+                };
+                let w = self.button_width(label).min(width);
+                self.button(&key, label, *primary, enabled, action, [x, y, w])
+            }
+            NodeKind::Disclosure {
+                label,
+                open,
+                on_toggle,
+                children,
+            } => {
+                let open = self.held.open(&key, *open);
+                let action = Action::Fold {
+                    key: key.clone(),
+                    open: !open,
+                    on_toggle: *on_toggle,
+                };
+                let mut height = self.fold(&key, label, open, action, x, y, width);
+                for (ix, child) in children.iter().enumerate().filter(|_| open) {
+                    height += if ix == 0 { 4.0 } else { 8.0 };
+                    let w = self.child_width(child, width);
+                    height += self.place(child, &format!("{path}.{ix}"), x, y + height, w);
+                }
+                height
             }
             NodeKind::Input(input) => {
-                let name = input.label.as_deref().or(input.placeholder.as_deref());
-                self.fallback(name.unwrap_or(&input.value), x, y, width)
+                let held = format!("input:{}", node.key.as_deref().unwrap_or(path));
+                let gone = self.held.sent.contains(&held);
+                let field = Field {
+                    key: held.clone(),
+                    on_change: input.on_change,
+                    on_submit: input.on_submit,
+                    send: input.send.as_ref().map(|send| {
+                        let before = if send.is_empty() {
+                            String::new()
+                        } else {
+                            format!("{send}\n")
+                        };
+                        (before, Sent::Key(held.clone()))
+                    }),
+                };
+                let mut top = y;
+                if let Some(label) = &input.label {
+                    top += self.caption(label, x, y, width) + 4.0;
+                    self.out.paint.said.pop();
+                }
+                let name = input.label.as_deref().unwrap_or_default();
+                let placeholder = input.placeholder.as_deref().unwrap_or_default();
+                let button = input.send.as_ref().map(|_| if gone { SENT } else { SEND });
+                top += self.field(
+                    &key,
+                    field,
+                    (&input.value, placeholder, name),
+                    button,
+                    !gone,
+                    x,
+                    top,
+                    width,
+                );
+                top - y
             }
             NodeKind::Select {
-                label,
-                value,
                 options,
-                ..
+                value,
+                label,
+                on_change,
             } => {
-                let chosen = options.iter().find(|o| o.value == *value).map(|o| o.label.as_str());
-                self.fallback(label.as_deref().or(chosen).unwrap_or(value), x, y, width)
+                let mut top = y;
+                if let Some(label) = label {
+                    top += self.caption(label, x, y, width) + 4.0;
+                    self.out.paint.said.pop();
+                }
+                let labels = options.iter().map(|o| o.label.clone()).collect();
+                let values = options.iter().map(|o| o.value.clone()).collect();
+                let name = label.as_deref().unwrap_or_default();
+                top += self.select(&key, name, labels, values, value, *on_change, x, top, width);
+                top - y
             }
             NodeKind::Quiz(quiz) => {
-                let first = quiz.questions.first().map_or("", |q| q.question.as_str());
-                self.fallback(first, x, y, width)
+                let held = format!("quiz:{}", node.key.as_deref().unwrap_or(path));
+                self.quiz(quiz, &held, x, y, width)
             }
             NodeKind::Tabs {
                 options,
                 value,
                 on_change,
-            } => self.tabs(&key, options, value, *on_change, x, y, width),
+            } => {
+                let long = many(options) || self.tabs_width(options) > width + 0.5;
+                if long && self.held.menus {
+                    self.select(
+                        &key,
+                        "",
+                        options.clone(),
+                        options.clone(),
+                        value,
+                        *on_change,
+                        x,
+                        y,
+                        width,
+                    )
+                } else {
+                    self.tabs(&key, options, value, *on_change, x, y, width)
+                }
+            }
             NodeKind::Toggle {
                 label,
                 value,
                 on_change,
-            } => self.toggle(&key, label, *value, *on_change, x, y),
+            } => self.toggle(&key, label, *value, *on_change, x, y, width),
             NodeKind::Slider {
                 label,
                 value,
@@ -427,7 +743,7 @@ impl Layouter<'_, '_> {
                     ControlKind::Link { url: url.clone() },
                     label,
                     [x, y, w, h],
-                    Action::Link,
+                    Action::None,
                 );
                 h
             }
@@ -442,8 +758,20 @@ impl Layouter<'_, '_> {
         });
     }
 
-    fn control(
+    pub(super) fn control(
         &mut self,
+        key: &str,
+        kind: ControlKind,
+        label: &str,
+        rect: [f32; 4],
+        action: Action,
+    ) {
+        self.control_when(true, key, kind, label, rect, action);
+    }
+
+    pub(super) fn control_when(
+        &mut self,
+        enabled: bool,
         key: &str,
         kind: ControlKind,
         label: &str,
@@ -459,8 +787,10 @@ impl Layouter<'_, '_> {
                 w,
                 h,
                 label: label.to_owned(),
+                enabled,
             },
             action,
+            after: self.out.paint.said.len(),
         });
     }
 
@@ -473,7 +803,7 @@ impl Layouter<'_, '_> {
         y: f32,
         width: f32,
     ) -> f32 {
-        let slot = self.out.controls.len();
+        let (slot, after) = (self.out.controls.len(), self.out.paint.said.len());
         let height = match stack.axis {
             Axis::Vertical => self.column(stack, path, x, y, width),
             Axis::Horizontal if stack.wrap => self.wrapped_row(stack, path, x, y, width),
@@ -487,7 +817,8 @@ impl Layouter<'_, '_> {
                 [x, y, width, height],
                 Action::Call(handler, ActionArg::None),
             );
-            let tap = self.out.controls.pop().expect("just pushed");
+            let mut tap = self.out.controls.pop().expect("just pushed");
+            tap.after = after;
             self.out.controls.insert(slot, tap);
         }
         height
@@ -506,18 +837,13 @@ impl Layouter<'_, '_> {
             if ix > 0 {
                 top += stack.gap;
             }
-            let intrinsic = matches!(
-                child.kind,
-                NodeKind::Button { .. }
-                    | NodeKind::Toggle { .. }
-                    | NodeKind::Link { .. }
-                    | NodeKind::Space(_)
-                    | NodeKind::Stat { .. }
-            );
-            let w = match child.width {
-                Some(w) => w.min(width),
-                None if stack.align == Align::Start && !intrinsic => width,
-                None => self.natural(child).map_or(width, |n| n.min(width)),
+            let w = if stack.align == Align::Start {
+                self.child_width(child, width)
+            } else {
+                child
+                    .width
+                    .or_else(|| self.natural(child))
+                    .map_or(width, |w| w.min(width))
             };
             let offset = match stack.align {
                 Align::Start => 0.0,
@@ -527,6 +853,22 @@ impl Layouter<'_, '_> {
             top += self.place(child, &format!("{path}.{ix}"), x + offset, top, w);
         }
         top - y
+    }
+
+    fn child_width(&mut self, child: &Node, width: f32) -> f32 {
+        let intrinsic = matches!(
+            child.kind,
+            NodeKind::Button { .. }
+                | NodeKind::Toggle { .. }
+                | NodeKind::Link { .. }
+                | NodeKind::Space(_)
+                | NodeKind::Stat { .. }
+        );
+        match child.width {
+            Some(w) => w.min(width),
+            None if !intrinsic => width,
+            None => self.natural(child).map_or(width, |n| n.min(width)),
+        }
     }
 
     fn bases(&mut self, stack: &zeron_visual::Stack) -> Vec<Basis> {
@@ -604,22 +946,25 @@ impl Layouter<'_, '_> {
             .sum();
         let free = width - gaps - used;
         let flexes = bases.iter().filter(|b| matches!(b, Basis::Flex)).count();
-        let shrinkable: f32 = bases
+        let least: Vec<f32> = bases
             .iter()
-            .map(|b| if let Basis::Shrink(w) = b { *w } else { 0.0 })
-            .sum();
-        let widths: Vec<f32> = bases
-            .iter()
-            .map(|b| match *b {
-                Basis::Fixed(w) => w,
-                Basis::Flex if free > 0.0 => free / flexes as f32,
-                Basis::Flex => 0.0,
-                Basis::Shrink(w) if free < 0.0 && shrinkable > 0.0 => {
-                    (w + free * w / shrinkable).max(0.0)
-                }
-                Basis::Shrink(w) => w,
+            .zip(&stack.children)
+            .map(|(basis, child)| match basis {
+                Basis::Fixed(w) | Basis::Shrink(w) => *w,
+                Basis::Flex => self.natural(child).map_or(FLEX_MIN, |n| n.min(FLEX_MIN)),
             })
             .collect();
+        let widths: Vec<f32> = if least.iter().sum::<f32>() > width - gaps {
+            fit(&least, width - gaps)
+        } else {
+            bases
+                .iter()
+                .map(|b| match *b {
+                    Basis::Fixed(w) | Basis::Shrink(w) => w,
+                    Basis::Flex => free / flexes as f32,
+                })
+                .collect()
+        };
         let leftover = if flexes == 0 { free.max(0.0) } else { 0.0 };
         let lefts = Self::justify(stack, x, &widths, leftover);
         let items: Vec<(usize, f32, f32)> = (0..n).map(|i| (i, lefts[i], widths[i])).collect();
@@ -696,7 +1041,8 @@ impl Layouter<'_, '_> {
         top - y
     }
 
-    fn stat(
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn stat(
         &mut self,
         value: &str,
         label: &str,
@@ -704,40 +1050,45 @@ impl Layouter<'_, '_> {
         tone: Option<zeron_visual::Color>,
         x: f32,
         y: f32,
+        width: f32,
     ) -> f32 {
+        let said = self.out.paint.said.len();
         let tone = tone.map(|c| self.palette.color(c));
         let delta = delta.filter(|d| !d.is_empty());
         let value_color = tone
             .filter(|_| delta.is_none())
             .unwrap_or(self.palette.text);
-        let figure = self.plain(value, TextSize::Xxl, Weight::Semibold, value_color);
-        let value_w = figure.natural();
-        let mut height = self.out.paint.para(
-            self.ctx,
-            &figure,
-            x,
-            y,
-            value_w.max(1.0),
-            Align::Start,
-            true,
-        );
+        let mut figure = self.plain(value, TextSize::Xxl, Weight::Semibold, value_color);
+        for size in [TextSize::Xl, TextSize::Body] {
+            if figure.natural() > width + 0.5 {
+                figure = self.plain(value, size, Weight::Semibold, value_color);
+            }
+        }
+        let value_w = figure.natural().min(width);
+        let mut height = self
+            .out
+            .paint
+            .para(self.ctx, &figure, x, y, value_w, Align::Start, true);
         if let Some(delta) = delta {
-            let change = self.plain(
-                delta,
-                TextSize::Sm,
-                Weight::Regular,
-                tone.unwrap_or(self.palette.muted),
-            );
-            let top = y + figure.base - change.base;
-            self.out.paint.para(
-                self.ctx,
-                &change,
-                x + value_w + 6.0,
-                top,
-                change.natural().max(1.0),
-                Align::Start,
-                true,
-            );
+            let ink = tone.unwrap_or(self.palette.muted);
+            let change = self.plain(delta, TextSize::Sm, Weight::Regular, ink);
+            let beside = value_w + 6.0 + change.natural() <= width + 0.5;
+            let (left, top, room) = if beside {
+                (
+                    x + value_w + 6.0,
+                    y + figure.base - change.base,
+                    change.natural(),
+                )
+            } else {
+                (x, y + height, width)
+            };
+            let h = self
+                .out
+                .paint
+                .para(self.ctx, &change, left, top, room, Align::Start, beside);
+            if !beside {
+                height += h;
+            }
         }
         if !label.is_empty() {
             let caption = self.plain(label, TextSize::Sm, Weight::Regular, self.palette.muted);
@@ -747,15 +1098,16 @@ impl Layouter<'_, '_> {
                 &caption,
                 x,
                 y + height,
-                caption.natural().max(1.0),
+                width,
                 Align::Start,
                 false,
             );
         }
+        self.out.paint.say_as_one(said);
         height
     }
 
-    fn table(
+    pub(super) fn table(
         &mut self,
         table: &zeron_visual::TableNode,
         path: &str,
@@ -771,16 +1123,35 @@ impl Layouter<'_, '_> {
             return 0.0;
         }
         let column = |c: usize| table.columns.get(c).cloned().unwrap_or_default();
-        let fixed: f32 = (0..columns).filter_map(|c| column(c).width).sum();
-        let flexes = (0..columns).filter(|c| column(*c).width.is_none()).count();
-        let share = if flexes > 0 {
-            ((width - fixed) / flexes as f32).max(0.0)
-        } else {
-            0.0
-        };
-        let widths: Vec<f32> = (0..columns)
-            .map(|c| column(c).width.unwrap_or(share))
+        let fixed: Vec<bool> = (0..columns).map(|c| column(c).width.is_some()).collect();
+        let natural: Vec<f32> = (0..columns)
+            .map(|c| {
+                let col = column(c);
+                let head = self
+                    .plain(&col.label, TextSize::Body, Weight::Bold, self.palette.text)
+                    .natural();
+                table
+                    .rows
+                    .iter()
+                    .filter_map(|cells| cells.get(c))
+                    .map(|cell| self.natural(cell).unwrap_or(FLEX_MIN))
+                    .fold(head, f32::max)
+            })
             .collect();
+        let wants = |pad: f32| -> Vec<f32> {
+            (0..columns)
+                .map(|c| column(c).width.unwrap_or(natural[c] + pad * 2.0 + 0.5))
+                .collect()
+        };
+        let roomy = wants(TABLE_CELL_PAD);
+        let (pad, widths) = if roomy.iter().sum::<f32>() <= width {
+            (TABLE_CELL_PAD, column_widths(&roomy, &fixed, width))
+        } else {
+            (
+                TABLE_CELL_PAD_TIGHT,
+                column_widths(&wants(TABLE_CELL_PAD_TIGHT), &fixed, width),
+            )
+        };
         let lefts: Vec<f32> = widths
             .iter()
             .scan(x, |at, w| {
@@ -797,11 +1168,11 @@ impl Layouter<'_, '_> {
          -> f32 {
             let mut tallest: f32 = 0.0;
             for c in 0..columns {
-                let inner = (widths[c] - TABLE_CELL_PAD * 2.0).max(0.0);
+                let inner = (widths[c] - pad * 2.0).max(0.0);
                 tallest = tallest.max(cells(
                     this,
                     c,
-                    lefts[c] + TABLE_CELL_PAD,
+                    lefts[c] + pad,
                     top + TABLE_CELL_PAD_Y,
                     inner,
                 ));
@@ -842,47 +1213,43 @@ impl Layouter<'_, '_> {
         top - y
     }
 
-    fn fallback(&mut self, label: &str, x: f32, y: f32, width: f32) -> f32 {
-        let para = self.plain(label, TextSize::Sm, Weight::Regular, self.palette.muted);
-        self.out
-            .paint
-            .para(self.ctx, &para, x, y, width, Align::Start, false)
-    }
-
-    fn button(
+    pub(super) fn button(
         &mut self,
         key: &str,
         label: &str,
-        handler: HandlerId,
         primary: bool,
-        x: f32,
-        y: f32,
+        enabled: bool,
+        action: Action,
+        [x, y, w]: [f32; 3],
     ) -> f32 {
-        let w = self.button_width(label);
         let (fill, ink) = if primary {
             (self.palette.accent, self.palette.on_accent)
         } else {
             (self.palette.wash, self.palette.text)
         };
-        self.out.paint.rect(x, y, w, BUTTON_H, 8.0, fill);
-        let para = self.plain(label, TextSize::Body, Weight::Medium, ink);
+        let shown = if enabled { 1.0 } else { DISABLED };
+        let para = self.plain(label, TextSize::Body, Weight::Medium, ink.alpha(shown));
+        let h = self.button_height();
+        self.out.paint.rect(x, y, w, h, 8.0, fill.alpha(shown));
+        let room = w - BUTTON_PAD * 2.0;
         self.out.paint.para(
             self.ctx,
             &para,
             x + BUTTON_PAD,
-            y + (BUTTON_H - para.lh) / 2.0,
-            w,
-            Align::Start,
+            y + (h - para.lh) / 2.0,
+            room + 0.5,
+            Align::Center,
             true,
         );
-        self.control(
+        self.control_when(
+            enabled,
             key,
             ControlKind::Button { primary },
             label,
-            [x, y, w, BUTTON_H],
-            Action::Call(handler, ActionArg::None),
+            [x, y, w, h],
+            action,
         );
-        BUTTON_H
+        h
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -896,18 +1263,19 @@ impl Layouter<'_, '_> {
         y: f32,
         width: f32,
     ) -> f32 {
+        let tab_h = TAB_H.max(self.ctx.line_height(TextSize::Body) + 8.0);
         let (mut cx, mut top) = (x, y);
         for (ix, option) in options.iter().enumerate() {
             let w = self.tab_width(option);
             if cx > x && cx + w > x + width + 0.5 {
                 cx = x;
-                top += TAB_H + TAB_GAP;
+                top += tab_h + TAB_GAP;
             }
             let selected = option == value;
             if selected {
                 self.out
                     .paint
-                    .rect(cx, top, w, TAB_H, 8.0, self.palette.accent.alpha(0.14));
+                    .rect(cx, top, w, tab_h, 8.0, self.palette.accent.alpha(0.14));
             }
             let (weight, ink) = if selected {
                 (Weight::Semibold, self.palette.accent)
@@ -919,7 +1287,7 @@ impl Layouter<'_, '_> {
                 self.ctx,
                 &para,
                 cx + TAB_PAD,
-                top + (TAB_H - para.lh) / 2.0,
+                top + (tab_h - para.lh) / 2.0,
                 w,
                 Align::Start,
                 true,
@@ -928,7 +1296,7 @@ impl Layouter<'_, '_> {
                 &format!("{key}#tab{ix}"),
                 ControlKind::Tab { selected },
                 option,
-                [cx, top, w, TAB_H],
+                [cx, top, w, tab_h],
                 Action::Call(handler, ActionArg::Text(option.clone())),
             );
             cx += w + TAB_GAP;
@@ -936,10 +1304,11 @@ impl Layouter<'_, '_> {
         if options.is_empty() {
             0.0
         } else {
-            top + TAB_H - y
+            top + tab_h - y
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn toggle(
         &mut self,
         key: &str,
@@ -948,9 +1317,13 @@ impl Layouter<'_, '_> {
         handler: HandlerId,
         x: f32,
         y: f32,
+        width: f32,
     ) -> f32 {
         let para = self.plain(label, TextSize::Body, Weight::Regular, self.palette.text);
-        let h = para.lh.max(TOGGLE_H);
+        let text_x = x + TOGGLE_W + TOGGLE_GAP;
+        let text_w = para.natural().min((width - TOGGLE_W - TOGGLE_GAP).max(1.0));
+        let text_h = para.p.lines(text_w + 0.5).len().max(1) as f32 * para.lh;
+        let h = text_h.max(TOGGLE_H);
         let track_y = y + (h - TOGGLE_H) / 2.0;
         let track = if on {
             self.palette.accent
@@ -974,16 +1347,14 @@ impl Layouter<'_, '_> {
             knob / 2.0,
             self.palette.on_accent,
         );
-        let text_x = x + TOGGLE_W + TOGGLE_GAP;
-        let text_w = para.natural();
         self.out.paint.para(
             self.ctx,
             &para,
             text_x,
-            y + (h - para.lh) / 2.0,
-            text_w.max(1.0),
+            y + (h - text_h) / 2.0,
+            text_w + 0.5,
             Align::Start,
-            true,
+            false,
         );
         self.control(
             key,
@@ -1016,6 +1387,8 @@ impl Layouter<'_, '_> {
         );
         let readout = self.plain(shown, TextSize::Sm, Weight::Regular, self.palette.text);
         let readout_w = readout.natural();
+        // Its control says both.
+        let said = self.out.paint.said.len();
         self.out.paint.para(
             self.ctx,
             &caption,
@@ -1034,6 +1407,7 @@ impl Layouter<'_, '_> {
             Align::Start,
             true,
         );
+        self.out.paint.said.truncate(said);
         let row = caption.lh.max(readout.lh);
         let track_top = y + row + 4.0;
         let track_h = SLIDER_THUMB + 4.0;
@@ -1084,6 +1458,15 @@ impl Layouter<'_, '_> {
         );
         track_top + track_h - y
     }
+}
+
+const SEND: &str = "Send to the agent";
+const SENT: &str = "Sent";
+pub(super) const DISABLED: f32 = 0.45;
+
+/// More or longer choices than a row of tabs holds: a menu, as on the desktop.
+fn many(options: &[String]) -> bool {
+    options.len() > 4 || options.iter().any(|o| o.len() > 14)
 }
 
 fn align_offset(align: Align, room: f32, w: f32) -> f32 {

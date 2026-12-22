@@ -65,6 +65,7 @@ use std::{
 };
 
 use serde_json::{Value as Json, json};
+use zeron_proto::tool_words;
 use zgx_desktop::WindowContext;
 use zgx_script::{List, ScriptHost, Shared, Str, Value};
 
@@ -1422,14 +1423,14 @@ pub fn install(_cx: &mut WindowContext, host: &ScriptHost) {
         let v = pick(&args);
         let allowed = crate::plugins::preview::refuse("chat.queue");
         let shown = if allowed.is_ok() { v.queue_shown(&args) } else { None };
-        async move { allowed?; v.queue_op(args, shown).await.map(|_| Value::Nil).map_err(String::from) }
+        async move { allowed?; v.queue_op(args, shown).await.map(Value::Bool) }
     });
     let pick = which.clone();
     host.async_action("chat.steer_all", move |args| {
         let v = pick(&args);
         let allowed = crate::plugins::preview::refuse("chat.steer_all");
         let shown = if allowed.is_ok() { v.steer_all_shown(&args) } else { None };
-        async move { allowed?; v.steer_all(args, shown).await.map(|_| Value::Nil).map_err(String::from) }
+        async move { allowed?; v.steer_all(args, shown).await.map(|_| Value::Nil) }
     });
     let pick = which.clone();
     host.async_action("chat.prediction_consume", move |args| {
@@ -1475,7 +1476,7 @@ pub fn install(_cx: &mut WindowContext, host: &ScriptHost) {
     let pick = which.clone();
     host.async_action("chat.queue_edit", move |args| {
         let v = pick(&args);
-        { let allowed = crate::plugins::preview::refuse("chat.queue_edit"); async move { allowed?; v.begin_edit(args).await.map_err(String::from) } }
+        { let allowed = crate::plugins::preview::refuse("chat.queue_edit"); async move { allowed?; v.begin_edit(args).await } }
     });
     let (pick, main) = (which.clone(), view.clone());
     host.async_action("chat.queue_finish", move |args| {
@@ -1483,7 +1484,7 @@ pub fn install(_cx: &mut WindowContext, host: &ScriptHost) {
         let v = pick(&args);
         // (An edit the window's composer put away is its view's, though a pane may have that chat open since.)
         let v = if !v.editing.borrow().contains_key(&id) && main.editing.borrow().contains_key(&id) { main.clone() } else { v };
-        { let allowed = crate::plugins::preview::refuse("chat.queue_finish"); async move { allowed?; v.finish_edit(args).await.map(|_| Value::Nil).map_err(String::from) } }
+        { let allowed = crate::plugins::preview::refuse("chat.queue_finish"); async move { allowed?; v.finish_edit(args).await.map(|_| Value::Nil) } }
     });
     host.async_action("chat.refs", move |args| async move { refs(args).await.map_err(String::from) });
 }
@@ -5463,7 +5464,7 @@ impl View {
         engine::get().call("Mutate", params).await.map(|_| ()).map_err(|e| engine::outcome(&e))
     }
 
-    async fn begin_edit(self: &Rc<Self>, args: Value) -> Result<Value, Outcome> {
+    async fn begin_edit(self: &Rc<Self>, args: Value) -> Result<Value, String> {
         let chats = CHATS.with(Rc::clone);
         let id = args.field("id").map(text).unwrap_or_default();
         let item = args.field("item").map(text).unwrap_or_default();
@@ -5480,13 +5481,13 @@ impl View {
         let answer = engine::get()
             .call("BeginQueuedMessageEdit", params)
             .await
-            .map_err(|e| engine::outcome(&e))?;
+            .map_err(host_words)?;
         match answer["outcome"].as_str() {
             Some("acquired") => {}
             Some("locked") if held_elsewhere(chats.here.borrow().as_deref(), answer["ownerDeviceId"].as_str().unwrap_or("")) => {
-                return Err("locked");
+                return Err("locked".into());
             }
-            _ => return Err("missing"),
+            _ => return Err("missing".into()),
         }
         let lease = Lease {
             item: item.clone(),
@@ -5538,7 +5539,7 @@ impl View {
         });
     }
 
-    async fn finish_edit(self: &Rc<Self>, args: Value) -> Result<(), Outcome> {
+    async fn finish_edit(self: &Rc<Self>, args: Value) -> Result<(), String> {
         let chats = CHATS.with(Rc::clone);
         let id = args.field("id").map(text).unwrap_or_default();
         let action = args.field("action").map(text).unwrap_or_else(|| "cancel".into());
@@ -5583,11 +5584,11 @@ impl View {
         let answer = engine::get()
             .call("FinishQueuedMessageEdit", params)
             .await
-            .map_err(|e| engine::outcome(&e))?;
+            .map_err(host_words)?;
         match answer["outcome"].as_str() {
             Some("committed" | "cancelled" | "discarded" | "released") => Ok(()),
-            Some("conflict") => Err("conflict"),
-            _ => Err("missing"),
+            Some("conflict") => Err("conflict".into()),
+            _ => Err("missing".into()),
         }
     }
 
@@ -5606,7 +5607,7 @@ impl View {
             let mut slot = self.open.borrow_mut();
             let open = slot.as_mut().filter(|o| o.id == id)?;
             let row = open.queue.iter().find(|q| q["id"].as_str() == Some(item.as_str()))?.clone();
-            if !runs_now(&row, chats.running(&id), steers) {
+            if row["awaitingFiles"].as_bool() == Some(true) || !runs_now(&row, chats.running(&id), steers) {
                 return None;
             }
             let shown = |e: &Entry| &*e.id == item.as_str();
@@ -5691,12 +5692,12 @@ impl View {
     }
 
     // Rows come off first and only those that came off are sent, so no row's words are in two places.
-    async fn steer_all(self: &Rc<Self>, args: Value, shown: Option<String>) -> Result<(), Outcome> {
+    async fn steer_all(self: &Rc<Self>, args: Value, shown: Option<String>) -> Result<(), String> {
         let chats = CHATS.with(Rc::clone);
         let id = args.field("id").map(text).unwrap_or_default();
-        let early = |why: Outcome| {
+        let early = |why: &str| {
             self.unshow(&shown);
-            Err(why)
+            Err(why.to_owned())
         };
         let Some(chat) = chats.chat(&id) else { return early("missing") };
         let Some(rows) = self.steer_all_rows(&args) else { return early("missing") };
@@ -5712,8 +5713,8 @@ impl View {
         for row in rows {
             let params = routed(json!({ "chatId": id, "id": row.id }));
             match self.row_call(&id, &row.id, "RemoveQueuedMessage", params, "removed", false).await {
-                Ok(true) => taken.push(row),
-                Ok(false) => {}
+                Ok(Some(_)) => taken.push(row),
+                Ok(None) => {}
                 Err(why) => {
                     eprintln!("zeron-zgx: chat: steer all: a queued row wasn't removed ({why})");
                     stopped = Some(why);
@@ -5722,7 +5723,7 @@ impl View {
             }
         }
         if taken.is_empty() {
-            return early(stopped.unwrap_or("gone"));
+            return early(stopped.as_deref().unwrap_or("gone"));
         }
         let (words, paths) = whole_of(&taken);
         let mut params = json!({ "chatId": id, "text": words, "holdForTurnEnd": true });
@@ -5746,7 +5747,7 @@ impl View {
                 if let Some(item) = &shown {
                     self.mark_failed(&id, item, None);
                 }
-                return Err(engine::outcome(&e));
+                return Err(host_words(e));
             }
         };
         let Some(whole) = whole else { return early("failed") };
@@ -5772,22 +5773,18 @@ impl View {
         }
     }
 
-    async fn queue_op(self: &Rc<Self>, args: Value, shown: Option<String>) -> Result<(), Outcome> {
+    async fn queue_op(self: &Rc<Self>, args: Value, shown: Option<String>) -> Result<bool, String> {
         let result = self.queue_call(&args).await;
         let id = args.field("id").map(text).unwrap_or_default();
         // A turn that did not stop for it keeps it for the turn's end: it shows in the queue.
         let queued_again = shown.as_deref().is_some_and(|item| self.in_queue(&id, item));
-        if !matches!(result, Ok(true)) || queued_again {
+        if !matches!(result, Ok(Some(false))) || queued_again {
             self.unshow(&shown);
         }
-        match result {
-            Ok(true) => Ok(()),
-            Ok(false) => Err("gone"),
-            Err(why) => Err(why),
-        }
+        result?.ok_or_else(|| "gone".into())
     }
 
-    async fn queue_call(self: &Rc<Self>, args: &Value) -> Result<bool, Outcome> {
+    async fn queue_call(self: &Rc<Self>, args: &Value) -> Result<Option<bool>, String> {
         let chats = CHATS.with(Rc::clone);
         let id = args.field("id").map(text).unwrap_or_default();
         let item = args.field("item").map(text).unwrap_or_default();
@@ -5814,10 +5811,10 @@ impl View {
                 engine::get()
                     .call("MoveQueuedMessage", params)
                     .await
-                    .map_err(|e| engine::outcome(&e))?;
-                return Ok(true);
+                    .map_err(host_words)?;
+                return Ok(Some(false));
             }
-            _ => return Err("failed"),
+            _ => return Err("failed".into()),
         };
         self.row_call(&id, &item, method, params, said, false).await
     }
@@ -5830,19 +5827,20 @@ impl View {
 
     // A row queued a moment ago reaches another device as the doc syncs, so a miss is asked again.
     // `just_queued`: this row was queued here a moment ago, so not being listed yet doesn't mean it left.
-    async fn row_call(&self, chat: &str, item: &str, method: &str, params: Json, said: &str, just_queued: bool) -> Result<bool, Outcome> {
+    // `None`: it had left. `Some(true)`: taken, and it goes once its files reach the host.
+    async fn row_call(&self, chat: &str, item: &str, method: &str, params: Json, said: &str, just_queued: bool) -> Result<Option<bool>, String> {
         let mut wait = std::time::Duration::from_millis(100);
         for _ in 0..6 {
             let answer = engine::get()
                 .call(method, params.clone())
                 .await
-                .map_err(|e| engine::outcome(&e))?;
+                .map_err(host_words)?;
             if answer[said].as_bool() != Some(false) {
-                return Ok(true);
+                return Ok(Some(answer["waitsForFiles"].as_bool() == Some(true)));
             }
             let here = self.in_queue(chat, item);
             if !here && !just_queued {
-                return Ok(false);
+                return Ok(None);
             }
             zgx::timer::sleep(wait).await;
             wait *= 2;
@@ -5850,10 +5848,19 @@ impl View {
         // Six seconds on, heard here and gone from the list: it ran as the next turn.
         let here = self.in_queue(chat, item);
         if just_queued && !here {
-            return Ok(false);
+            return Ok(None);
         }
         eprintln!("zeron-zgx: chat: {method} for {chat}: the host never found queued row {item}");
-        Err("failed")
+        Err("failed".into())
+    }
+}
+
+/// A refusal in the host's own words, or the code for one that never reached it.
+fn host_words(error: String) -> String {
+    match engine::outcome(&error) {
+        "failed" if error.starts_with("transport: ") || error == "connection closed" => "offline".into(),
+        "failed" => error,
+        code => code.into(),
     }
 }
 
@@ -6702,6 +6709,10 @@ async fn upload_as(
     };
     let mut seq = 0u64;
     let mut total_read = 0u64;
+    let wall = || SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |t| t.as_millis() as i64);
+    let mut last_sent = wall();
+    // Asleep between two slices, past the host's staging: an older host commits what is left.
+    let still_staged = |last_sent: i64| if zeron_rpc::upload_acks_fresh(last_sent, wall()) { Ok(()) } else { Err("failed") };
     loop {
         let (returned_file, read_so_far, chunk) = off_thread(move || {
             let chunk = read_upload_chunk(
@@ -6722,6 +6733,7 @@ async fn upload_as(
             None if seq == 0 => String::new(),
             None => break,
         };
+        let sent = wall();
         engine::get()
             .call(
                 "UploadChunk",
@@ -6729,14 +6741,17 @@ async fn upload_as(
             )
             .await
             .map_err(|e| engine::outcome(&e))?;
+        still_staged(last_sent)?;
+        last_sent = sent;
         seq += 1;
         if eof {
             break;
         }
     }
+    still_staged(last_sent)?;
     let file_name = base_name(name);
     let committed = engine::get()
-        .call("UploadCommit", routed(json!({ "uploadId": upload_id, "fileName": file_name })))
+        .call("UploadCommit", routed(json!({ "uploadId": upload_id, "fileName": file_name, "chunks": seq, "bytes": total_read })))
         .await
         .map_err(|e| engine::outcome(&e))?;
     committed["path"].as_str().map(Into::into).ok_or("failed")
@@ -7495,7 +7510,7 @@ fn plain_part(p: &Json) -> bool {
     match p["kind"].as_str() {
         // (A Code Mode call folds into its script's row, which the patch doesn't make.)
         Some("tool") => {
-            !display_tool(p) && !tool_search(p) && !is_agent(p) && delegating_part(p).is_none() && p["outputTruncated"].as_bool() != Some(true) && !p["script"].is_object()
+            !display_tool(p) && !tool_search(p) && !is_agent(p) && delegating_part(p).is_none() && p["outputTruncated"].as_bool() != Some(true) && !p["script"].is_object() && device_read(p).is_none()
         }
         Some("reasoning") => !p["text"].as_str().unwrap_or_default().trim().is_empty(),
         _ => false,
@@ -9301,17 +9316,14 @@ fn blocks_of(parts: &[&Json], streaming: bool) -> Value {
         let mut tools: Vec<Value> = Vec::new();
         let mut at = 0;
         while at < group.len() {
-            let end = at + script_len(&group[at..]);
-            let last = end == group.len();
-            if end == at + 1 && script_of(group[at]).is_none() {
-                tools.extend(tool_live(group[at], live && last));
+            let scripted = script_of(group[at]).is_some();
+            let end = at + if scripted { script_len(&group[at..]) } else { group[at..].iter().take_while(|p| script_of(p).is_none()).count() };
+            let last = live && end == group.len();
+            let rows = tool_rows(&group[at..end], last);
+            if scripted {
+                tools.push(script_row(&group[at..end], rows, last));
             } else {
-                let kids: Vec<Value> = group[at..end]
-                    .iter()
-                    .enumerate()
-                    .filter_map(|(i, p)| tool_live(p, live && last && at + i + 1 == end))
-                    .collect();
-                tools.push(script_row(&group[at..end], kids, live && last));
+                tools.extend(rows);
             }
             at = end;
         }
@@ -9646,27 +9658,20 @@ fn compact_blocks(entry: &Json) -> Option<Value> {
     Some(Value::List(out.into()))
 }
 
-const DISPLAY_TOOLS: &[&str] = &["show_image", "show_visual"];
-
 fn display_tool(part: &Json) -> bool {
-    if part["kind"].as_str() != Some("tool") {
-        return false;
-    }
-    let call = &part["call"];
-    let name = match call["kind"].as_str() {
-        Some("mcp") => call["tool"].as_str(),
-        Some("unknown") => call["name"].as_str(),
-        _ => None,
-    };
-    name.and_then(|n| n.rsplit("__").next()).is_some_and(|n| DISPLAY_TOOLS.contains(&n))
+    display_name(part).is_some()
 }
 
 fn display_name(part: &Json) -> Option<&str> {
-    if !display_tool(part) {
+    if part["kind"].as_str() != Some("tool") {
         return None;
     }
     let call = &part["call"];
-    call["tool"].as_str().or(call["name"].as_str()).and_then(|n| n.rsplit("__").next())
+    match call["kind"].as_str()? {
+        "mcp" => tool_words::display_tool(call["server"].as_str().or(Some("")), call["tool"].as_str()?),
+        "unknown" => tool_words::display_tool(None, call["name"].as_str()?),
+        _ => None,
+    }
 }
 
 fn display_failed_block<'a>(part: &Json, later: impl IntoIterator<Item = &'a Json>) -> Option<Value> {
@@ -9925,45 +9930,14 @@ fn zeron_tool(call: &Json) -> Option<&str> {
     }
 }
 
-const SAID_TOOLS: &[&str] = &["plan", "read_thread", "search_threads", "send_message_to_thread", "task_cancel", "cancel_task", "resume_task", "task_status", "report_progress"];
-
 type MarkedStep = Option<(String, String)>;
 
-/// (The doc keeps these tools' short ids, crates/doc `zeron_badge`; an older doc's are read from a whole-JSON output.)
 fn zeron_said(part: &Json) -> (String, Option<String>, MarkedStep) {
     let call = &part["call"];
-    let input = &call["input"];
     let output: Json = part["output"].as_str().and_then(|o| serde_json::from_str(o).ok()).unwrap_or_default();
-    let arg = |k: &str| input[k].as_str().or(output[k].as_str()).filter(|v| !v.is_empty());
-    let title = |k: &str| arg(k).and_then(|id| CHATS.with(|c| c.chats.borrow().get(id).and_then(|chat| chat["title"].as_str()).map(str::trim).filter(|t| !t.is_empty()).map(str::to_owned)));
-    let marked = || arg("stepId").map(|step| (step.to_owned(), arg("state").unwrap_or_default().to_owned()));
-    let (verb, target, step) = match zeron_tool(call).unwrap_or_default() {
-        "plan" => match input["action"].as_str() {
-            Some("write") => {
-                let steps = input["stepCount"].as_u64().map(|n| n as usize).or(input["steps"].as_array().or(output["steps"].as_array()).map(Vec::len));
-                ("Wrote the plan", steps.map(|n| if n == 1 { "1 step".to_owned() } else { format!("{n} steps") }), None)
-            }
-            Some("step") => (
-                match arg("state") {
-                    Some("done") => "Marked step done",
-                    Some("skipped") => "Marked step skipped",
-                    Some("open") => "Reopened step",
-                    _ => "Marked step",
-                },
-                None,
-                marked(),
-            ),
-            _ => ("Read the plan", None, None),
-        },
-        "read_thread" => ("Read thread", title("threadId"), None),
-        "search_threads" => ("Searched threads", arg("terms").map(str::to_owned), None),
-        "send_message_to_thread" => ("Messaged thread", title("threadId"), None),
-        "task_cancel" | "cancel_task" => ("Stopped task", title("taskId").or_else(|| title("task")), None),
-        "resume_task" => ("Resumed task", title("taskId").or_else(|| title("task")), None),
-        "report_progress" => ("Reported", arg("note").map(str::to_owned), None),
-        _ => ("Checked task", title("taskId").or_else(|| title("task")), None),
-    };
-    (verb.to_owned(), target, step)
+    let title = |id: &str| CHATS.with(|c| c.chats.borrow().get(id).and_then(|chat| chat["title"].as_str()).map(str::trim).filter(|t| !t.is_empty()).map(str::to_owned));
+    let said = tool_words::zeron_said(zeron_tool(call).unwrap_or_default(), &call["input"], &output, title);
+    (said.verb.to_owned(), said.target, said.step)
 }
 
 #[derive(PartialEq)]
@@ -9993,23 +9967,34 @@ fn script_of(part: &Json) -> Option<(&str, Option<&str>)> {
     Some((script["message"].as_str()?, script["run"].as_str()))
 }
 
-/// How many parts from the first run in its script (1 for a part in none).
-/// Scripts sent together share a message: a named script ends where
-/// another named one starts.
 fn script_len(parts: &[&Json]) -> usize {
-    let Some((message, mut run)) = parts.first().and_then(|p| script_of(p)) else {
-        return 1;
-    };
-    1 + parts[1..]
-        .iter()
-        .take_while(|p| match script_of(p) {
-            Some((m, r)) if m == message && (r.is_none() || run.is_none() || r == run) => {
-                run = run.or(r);
-                true
-            }
-            _ => false,
-        })
-        .count()
+    tool_words::script_len(parts.iter().map(|p| script_of(p)))
+}
+
+/// The command on another device whose output a call only reads.
+fn device_read(part: &Json) -> Option<&str> {
+    if part["kind"].as_str() != Some("tool") {
+        return None;
+    }
+    tool_words::device_read(zeron_tool(&part["call"])?, &part["call"]["input"])
+}
+
+/// Rows for `parts`: reads of one command in a row are one row, the newest,
+/// under the first's id so it stays the same row while more come in.
+fn tool_rows(parts: &[&Json], live: bool) -> Vec<Value> {
+    let mut rows: Vec<Value> = Vec::with_capacity(parts.len());
+    for calls in tool_words::read_rows(parts.iter().map(|p| device_read(p))) {
+        let (first, newest) = (calls[0], calls[calls.len() - 1]);
+        let Some(row) = tool_live(parts[newest], live && newest + 1 == parts.len()) else { continue };
+        if calls.len() == 1 {
+            rows.push(row);
+            continue;
+        }
+        let target = tool_words::read_times(&row.field("target").map(text).unwrap_or_default(), calls.len());
+        let id = |i: usize| Value::from(parts[i]["id"].as_str().unwrap_or_default());
+        rows.push(with_fields(row, [("id", id(first)), ("output_id", id(newest)), ("target", Value::from(target.as_str()))]));
+    }
+    rows
 }
 
 /// One Code Mode script (Code Mode A): its description, its calls' counts,
@@ -10021,22 +10006,14 @@ fn script_row(parts: &[&Json], tools: Vec<Value>, live: bool) -> Value {
         .find_map(|p| p["script"]["label"].as_str().filter(|l| !l.trim().is_empty()))
         .unwrap_or("Script");
     let commands = parts.iter().filter(|p| p["call"]["kind"] == "exec").count();
-    let plural = |n: usize, one: &str, many: &str| format!("{n} {}", if n == 1 { one } else { many });
-    let counts: Vec<String> = [
-        (commands, plural(commands, "command", "commands")),
-        (parts.len() - commands, plural(parts.len() - commands, "tool", "tools")),
-    ]
-    .into_iter()
-    .filter(|(n, _)| *n > 0)
-    .map(|(_, text)| text)
-    .collect();
+    let counts = tool_words::script_counts(commands, parts.len() - commands);
     let failures = parts.iter().filter(|p| p["isError"].as_bool() == Some(true)).count();
     Value::record([
         ("id", Value::from(format!("s:{first}").as_str())),
         ("kind", Value::from("script")),
         ("verb", Value::from("")),
         ("target", Value::from(label.trim())),
-        ("counts", Value::from(counts.join(" · ").as_str())),
+        ("counts", Value::from(counts.as_str())),
         ("failures", Value::Num(failures as f64)),
         ("live", Value::Bool(live)),
         ("tools", Value::List(tools.into())),
@@ -10411,7 +10388,7 @@ fn tool_row(part: &Json, live: bool) -> Option<Value> {
             let parsed = || parsed_once.get_or_init(|| serde_json::from_value(call.clone()).ok()).as_ref();
             match call["kind"].as_str().unwrap_or_default() {
                 _ if zeron_proto::is_advisor_call(call) => ("advisor", "Advisor".into(), call["input"]["question"].as_str().map(Into::into)),
-                "exec" => ("exec", "Ran".into(), s("command").map(|c| short_command(&c))),
+                "exec" => ("exec", "Ran".into(), s("command").map(|c| tool_words::short_command(&c))),
                 "readFile" => ("read", "Read".into(), s("path").map(|p| base(&p))),
                 "writeFile" => ("write", "Wrote".into(), s("path").map(|p| base(&p))),
                 "editFile" => ("edit", "Edited".into(), s("path").map(|p| base(&p))),
@@ -10431,7 +10408,7 @@ fn tool_row(part: &Json, live: bool) -> Option<Value> {
                 _ if is_thread_link(part) => ("thread", "Started thread".into(), call["input"]["title"].as_str().map(Into::into)),
                 // (The doc keeps a delegate's `title` and `stepId` alone: crates/doc `zeron_badge`.)
                 _ if is_delegate(part) => ("delegate", "Delegated".into(), call["input"]["title"].as_str().or(call["input"]["task"].as_str()).map(Into::into)),
-                _ if zeron_tool(call).is_some_and(|t| SAID_TOOLS.contains(&t)) => {
+                _ if zeron_tool(call).is_some_and(|t| tool_words::SAID_TOOLS.contains(&t)) => {
                     let (verb, target, step) = zeron_said(part);
                     marked = step;
                     ("mcp", verb, target)
@@ -10675,69 +10652,6 @@ fn call_text(part: &Json) -> Option<String> {
         lines.push(format!("… {more} more lines"));
     }
     Some(lines.join("\n"))
-}
-
-/// A command's row label: no leading `cd <dir> &&`, and an absolute path
-/// shown by its name. Three segments or more, so a sed `'/re/d'` stays.
-fn short_command(command: &str) -> String {
-    let text = command.trim();
-    let rest = strip_cd(text).unwrap_or(text);
-    let mut out = String::with_capacity(rest.len());
-    let mut last = 0;
-    for (start, end) in shell_words(rest) {
-        if let Some(name) = path_name(&rest[start..end]) {
-            out.push_str(&rest[last..start]);
-            out.push_str(name);
-            last = end;
-        }
-    }
-    out.push_str(&rest[last..]);
-    if out.trim().is_empty() { text.to_owned() } else { out }
-}
-
-fn strip_cd(text: &str) -> Option<&str> {
-    let after = text.strip_prefix("cd").filter(|a| a.starts_with(char::is_whitespace))?;
-    let (_, end) = *shell_words(after).first()?;
-    let rest = after[end..].trim_start().strip_prefix("&&")?.trim_start();
-    (!rest.is_empty()).then_some(rest)
-}
-
-/// Where a shell line's words are: split at blanks and operators outside quotes.
-fn shell_words(text: &str) -> Vec<(usize, usize)> {
-    let mut spans = Vec::new();
-    let (mut start, mut quote) = (None, None);
-    for (i, c) in text.char_indices() {
-        match quote {
-            Some(q) if c == q => quote = None,
-            Some(_) => {}
-            None if c.is_whitespace() || ";|&()<>".contains(c) => {
-                if let Some(s) = start.take() {
-                    spans.push((s, i));
-                }
-            }
-            None => {
-                start.get_or_insert(i);
-                if c == '\'' || c == '"' {
-                    quote = Some(c);
-                }
-            }
-        }
-    }
-    if let Some(s) = start {
-        spans.push((s, text.len()));
-    }
-    spans
-}
-
-fn path_name(word: &str) -> Option<&str> {
-    let quoted = ['\'', '"'].iter().find_map(|q| word.strip_prefix(*q)?.strip_suffix(*q));
-    let path = quoted.unwrap_or(word);
-    let plain = |c: char| c.is_ascii_alphanumeric() || "/._-+@~".contains(c) || (quoted.is_some() && c == ' ');
-    if !(path.starts_with('/') || path.starts_with("~/")) || !path.chars().all(plain) {
-        return None;
-    }
-    let segments: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
-    (segments.len() >= 3).then(|| segments[segments.len() - 1])
 }
 
 fn is_redacted_placeholder(command: &str) -> bool {
@@ -11035,6 +10949,12 @@ fn session_value(chats: &Chats, open: &Open, offline: bool, sending: bool, editi
             }
             if gate["kind"].as_str() == Some("reviewRequired") {
                 fields.push(("review", Value::Bool(true)));
+            }
+            if q["awaitingFiles"].as_bool() == Some(true) {
+                fields.push(("uploading", Value::Bool(true)));
+            }
+            if q["sendNow"].is_string() {
+                fields.push(("going", Value::Bool(true)));
             }
             if !q["config"].is_null() && runs_otherwise(config, &q["config"]) {
                 fields.push(("reconfigures", Value::Bool(true)));
@@ -11918,6 +11838,8 @@ mod tests {
                 issued_at: 0,
                 edited_at: None,
                 delivery_gate: None,
+                send_now: None,
+                awaiting_files: false,
                 from_chat_id: from.map(str::to_owned),
                 computer_generation: None,
                 delegated_tasks: Vec::new(),
@@ -14718,6 +14640,27 @@ mod tests {
         assert_eq!(shape, ["script:Check the shop:2", "script:Script:1", "exec:ls:0"]);
         assert_eq!(text_of(&rows[0], "counts"), "2 commands");
         assert!(matches!(rows[1].field("failures"), Some(Value::Num(n)) if *n == 1.0));
+        // Reads of a command on another device fold per command, in a script or out of one.
+        let on_device = |id: &str, input: Json| json!({ "kind": "tool", "id": id, "resolved": true, "call": { "kind": "mcp", "server": "zeron", "tool": "run_on_device", "input": input } });
+        let read = |id: &str, command: &str| on_device(id, json!({ "device": "PC", "commandId": command }));
+        let polls = || vec![on_device("p1", json!({ "device": "PC", "command": "cargo test" })), read("p2", "a"), read("p3", "b"), read("p4", "a"), exec("p5"), read("p6", "a")];
+        let lines = |rows: &[Value]| -> Vec<String> {
+            rows.iter().map(|r| format!("{} {} {} {}", text_of(r, "id"), text_of(r, "verb"), text_of(r, "target"), text_of(r, "output_id"))).collect()
+        };
+        let folded = [
+            "p1 Ran cargo test on PC ",
+            "p2 Read a command's output on PC · 2 times p4",
+            "p3 Read a command's output on PC ",
+            "p5 Ran ls ",
+            "p6 Read a command's output on PC ",
+        ];
+        let entry = json!({ "id": "c", "role": "assistant", "status": "complete", "parts": polls() });
+        assert_eq!(lines(blocks_of_entry(&entry)[0].field("tools").unwrap().list()), folded);
+        let scripted: Vec<Json> = polls().into_iter().map(|mut p| { p["script"] = json!({ "message": "m2", "run": "r3" }); p }).collect();
+        let entry = json!({ "id": "d", "role": "assistant", "status": "complete", "parts": scripted });
+        let script = blocks_of_entry(&entry)[0].field("tools").unwrap().list()[0].clone();
+        assert_eq!(lines(script.field("tools").unwrap().list()), folded);
+        assert_eq!(text_of(&script, "counts"), "1 command · 5 tools");
     }
 
     fn text_of(v: &Value, key: &str) -> String {

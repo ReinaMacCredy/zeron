@@ -532,6 +532,30 @@ pub(crate) fn chats() -> Vec<DemoChat> {
             )
         },
         DemoChat {
+            status: Some(SessionStatus::Working),
+            last_ago_ms: 26 * HOUR,
+            created_ago_ms: 27 * HOUR,
+            ..chat(
+                super::tools::CHAT,
+                Some("space-agents"),
+                MAC,
+                "Tool calls and MCP",
+                "Timing the warm check on the PC.",
+            )
+        },
+        DemoChat {
+            status: Some(SessionStatus::Working),
+            last_ago_ms: 26 * HOUR,
+            created_ago_ms: 28 * HOUR,
+            ..chat(
+                super::tools::READS,
+                Some("space-agents"),
+                MAC,
+                "Tests on the PC",
+                "Reading the layout tests.",
+            )
+        },
+        DemoChat {
             harness: Hermes,
             model: "hermes-4-70b",
             last_ago_ms: 10 * HOUR,

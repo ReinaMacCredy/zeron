@@ -46,7 +46,7 @@ No code travels when the agent names a `project` or a folder on that device, or 
 
 `run_on_device` runs one command on another of your devices without moving the chat: a Windows build from a chat on a Mac, or a long test run on a faster machine. Zeron first syncs this chat's folder to a copy it keeps on that device, uncommitted changes included, then runs the command there and returns its output and exit code. The copy stays between calls, so files git ignores, such as build output, survive and the next build is incremental.
 
-A command runs for up to 10 minutes; a longer one is started in the background and read later. Files the command changed stay in the copy, and the agent can ask for them back as a branch. The tool works only in a chat at **Full access**.
+A command runs for up to 10 minutes; a longer one is started in the background. The agent can end its turn while it runs: the chat reads as waiting, and Zeron wakes it once when the command ends, with the exit code and the end of the output. It is also woken when Zeron restarts on that device, which ends the command, or when the device has been out of reach for 10 minutes. **Stop waiting** in the chat's menu takes the wait back and leaves the command running. Files the command changed stay in the copy, and the agent can ask for them back as a branch. The tool works only in a chat at **Full access**.
 
 
 ## Forward your message

@@ -61,8 +61,25 @@ struct ActivityCounts: Equatable {
     var failed = 0
     var done = 0
 
-    var legend: [(count: Int, word: String)] {
-        [(asking, asking == 1 ? "needs you" : "need you"), (working, "working"), (shells, shells == 1 ? "shell" : "shells"), (failed, "failed"), (done, "done")].filter { $0.count > 0 }
+    enum Kind: String {
+        case asking, working, shells, failed, done
+    }
+
+    struct Part: Equatable {
+        let kind: Kind
+        let count: Int
+
+        var word: String {
+            switch kind {
+            case .asking: count == 1 ? "needs you" : "need you"
+            case .shells: count == 1 ? "shell" : "shells"
+            case .working, .failed, .done: kind.rawValue
+            }
+        }
+    }
+
+    var parts: [Part] {
+        [Part(kind: .asking, count: asking), Part(kind: .working, count: working), Part(kind: .shells, count: shells), Part(kind: .failed, count: failed), Part(kind: .done, count: done)].filter { $0.count > 0 }
     }
 }
 
@@ -475,65 +492,134 @@ final class ActivityAskCell: ActivityCell {
     }
 }
 
-final class ActivitySummaryCell: ActivityCell {
-    private let bars = [Palette.ask, Palette.accent, Palette.danger, Palette.success.withAlphaComponent(0.55)].map { color in
-        let v = UIView()
-        v.backgroundColor = color
-        v.layer.cornerRadius = 3.5
-        return v
-    }
-    private let legend = UILabel()
-    private var counts = ActivityCounts()
-    override var height: CGFloat { 4 + 7 + 10 + Metrics.line(13) + 6 }
+final class ActivityCountChip: UIControl {
+    static var height: CGFloat { max(34, Metrics.line(13) + 16) }
 
-    override init(frame: CGRect) {
-        super.init(frame: frame)
-        legend.adjustsFontSizeToFitWidth = true
-        legend.minimumScaleFactor = 0.75
-        for v in bars + [legend] { contentView.addSubview(v) }
+    private let glyph = StatusGlyph()
+    private let label = UILabel()
+    private var part = ActivityCounts.Part(kind: .working, count: 0)
+    private var on = false
+
+    init(_ kind: ActivityCounts.Kind) {
+        super.init(frame: .zero)
+        layer.cornerCurve = .continuous
+        glyph.kind = switch kind {
+        case .asking: .dot(Palette.ask)
+        case .working: .spinner
+        case .shells: .symbol("apple.terminal", Palette.accent)
+        case .failed: .symbol("xmark", Palette.danger)
+        case .done: .check(Palette.success)
+        }
+        label.isUserInteractionEnabled = false
+        for v in [glyph, label] as [UIView] { addSubview(v) }
         isAccessibilityElement = true
-        accessibilityTraits = .staticText
-        accessibilityIdentifier = "activity-summary"
+        accessibilityIdentifier = "activity-count-\(kind)"
     }
 
     required init?(coder: NSCoder) { fatalError() }
 
-    func configure(_ next: ActivityCounts) {
-        let moves = window != nil && next != counts && counts != ActivityCounts()
-        counts = next
-        let plain: [NSAttributedString.Key: Any] = [.font: Metrics.font(.sans, 13), .foregroundColor: Palette.secondary]
-        let strong: [NSAttributedString.Key: Any] = [.font: Metrics.font(.sansSemibold, 13), .foregroundColor: Palette.text]
-        let text = NSMutableAttributedString()
-        for (i, part) in next.legend.enumerated() {
-            if i > 0 { text.append(NSAttributedString(string: " ", attributes: plain.merging([.kern: 10]) { $1 })) }
-            text.append(NSAttributedString(string: "\(part.count)", attributes: strong))
-            text.append(NSAttributedString(string: " \(part.word)", attributes: plain))
+    func show(_ next: ActivityCounts.Part, on: Bool, animated: Bool) {
+        let recounted = part != next
+        part = next
+        self.on = on
+        accessibilityLabel = "\(next.count) \(next.word)"
+        accessibilityTraits = on ? [.button, .selected] : .button
+        let paint = {
+            let text = NSMutableAttributedString(string: "\(next.count)", attributes: [.font: Metrics.font(.sansSemibold, 13), .foregroundColor: on ? Palette.background : Palette.text])
+            text.append(NSAttributedString(string: " \(next.word)", attributes: [.font: Metrics.font(.sansMedium, 13), .foregroundColor: on ? Palette.background : Palette.secondary]))
+            self.label.attributedText = text
         }
-        legend.attributedText = text
-        accessibilityLabel = next.legend.map { "\($0.count) \($0.word)" }.joined(separator: ", ")
-        if moves { ActivityMotion.run(0.28) { self.placeBars() } } else { setNeedsLayout() }
+        let fill = { self.backgroundColor = on ? Palette.text : Palette.controlFill }
+        guard animated else {
+            fill()
+            return paint()
+        }
+        UIView.animate(withDuration: 0.16, delay: 0, options: [.beginFromCurrentState, .allowUserInteraction], animations: fill)
+        UIView.transition(with: label, duration: recounted ? 0.2 : 0.16, options: [.transitionCrossDissolve, .allowUserInteraction], animations: paint)
     }
 
-    private func placeBars() {
-        let values = [counts.asking, counts.working + counts.shells, counts.failed, counts.done]
-        let total = values.reduce(0, +)
-        let shown = values.filter { $0 > 0 }.count
-        guard total > 0 else { return bars.forEach { $0.frame = .zero } }
-        let room = contentView.bounds.width - 36 - 2.5 * CGFloat(shown - 1)
-        var widths = values.map { $0 == 0 ? 0 : max(11, room * CGFloat($0) / CGFloat(total)) }
-        if let widest = widths.indices.max(by: { widths[$0] < widths[$1] }) { widths[widest] -= widths.reduce(0, +) - room }
-        var x: CGFloat = 18
-        for (bar, w) in zip(bars, widths) {
-            bar.alpha = w > 0 ? 1 : 0
-            bar.frame = CGRect(x: x, y: 4, width: w, height: 7)
-            if w > 0 { x += w + 2.5 }
+    var width: CGFloat { 9 + 13 + 6 + ceil(label.attributedText?.size().width ?? 0) + 11 }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        layer.cornerRadius = bounds.height / 2
+        glyph.frame = CGRect(x: 9, y: bounds.midY - 6.5, width: 13, height: 13)
+        label.frame = CGRect(x: 28, y: 0, width: max(0, bounds.width - 28 - 9), height: bounds.height)
+    }
+
+    override var isHighlighted: Bool { didSet { Metrics.press(self, isHighlighted) } }
+
+    override func point(inside point: CGPoint, with event: UIEvent?) -> Bool { bounds.insetBy(dx: -3, dy: -5).contains(point) }
+}
+
+/// How much of each kind there is; a press leaves only that kind on the page.
+final class ActivitySummaryCell: ActivityCell {
+    var onPick: ((ActivityCounts.Kind) -> Void)?
+    private let scroll = FadingScrollView()
+    private var chips: [ActivityCounts.Kind: ActivityCountChip] = [:]
+    private var parts: [ActivityCounts.Part] = []
+    override var height: CGFloat { 2 + ActivityCountChip.height + 8 }
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        scroll.showsHorizontalScrollIndicator = false
+        scroll.contentInset = UIEdgeInsets(top: 0, left: 14, bottom: 0, right: 14)
+        scroll.clipsToBounds = false
+        scroll.accessibilityIdentifier = "activity-summary"
+        contentView.addSubview(scroll)
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    func configure(_ counts: ActivityCounts, picked: ActivityCounts.Kind?) {
+        let live = window != nil && !parts.isEmpty
+        let next = counts.parts
+        let gone = parts.filter { old in !next.contains { $0.kind == old.kind } }.compactMap { chips.removeValue(forKey: $0.kind) }
+        var came: [ActivityCountChip] = []
+        for part in next {
+            let known = chips[part.kind]
+            let chip = known ?? ActivityCountChip(part.kind)
+            if known == nil {
+                chip.addAction(UIAction { [weak self] _ in self?.onPick?(part.kind) }, for: .touchUpInside)
+                chips[part.kind] = chip
+                scroll.addSubview(chip)
+                came.append(chip)
+            }
+            chip.show(part, on: picked == part.kind, animated: live && known != nil)
         }
+        let moves = next != parts
+        parts = next
+        guard live, moves else {
+            gone.forEach { $0.removeFromSuperview() }
+            return setNeedsLayout()
+        }
+        UIView.performWithoutAnimation {
+            for chip in came { chip.alpha = 0 }
+            placeChips(came)
+        }
+        ActivityMotion.run(0.28, { self.placeChips(Array(self.chips.values)); came.forEach { $0.alpha = 1 }; gone.forEach { $0.alpha = 0 } }) { gone.forEach { $0.removeFromSuperview() } }
+    }
+
+    private func placeChips(_ which: [ActivityCountChip]) {
+        var x: CGFloat = 0
+        for part in parts {
+            guard let chip = chips[part.kind] else { continue }
+            let w = chip.width
+            if which.contains(chip) {
+                // Not `frame`: a pressed chip is scaled down.
+                chip.bounds.size = CGSize(width: w, height: ActivityCountChip.height)
+                chip.center = CGPoint(x: x + w / 2, y: ActivityCountChip.height / 2)
+                chip.layoutIfNeeded()
+            }
+            x += w + 6
+        }
+        scroll.contentSize = CGSize(width: max(0, x - 6), height: ActivityCountChip.height)
     }
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        placeBars()
-        legend.frame = CGRect(x: 18, y: 21, width: contentView.bounds.width - 36, height: Metrics.line(13))
+        scroll.frame = CGRect(x: 0, y: 2, width: contentView.bounds.width, height: ActivityCountChip.height)
+        placeChips(Array(chips.values))
     }
 }
 

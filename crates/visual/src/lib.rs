@@ -114,6 +114,9 @@ pub struct Visual {
     logs: Rc<RefCell<Vec<String>>>,
     assets: Assets,
     kept: Table,
+    text_scale: Rc<Cell<Option<f32>>>,
+    /// Lays out again the diagrams already made; there once the script has made one on a phone.
+    rescale: Rc<RefCell<Option<Function>>>,
 }
 
 const MAX_LOG_LINES: usize = 200;
@@ -127,6 +130,26 @@ impl Visual {
         source: &str,
         seed: u64,
         kept: &[(String, Kept)],
+    ) -> Result<Self, VisualError> {
+        Self::load_for(source, seed, kept, None)
+    }
+
+    /// For a phone, whose text is `text_scale` times its design size: `ui.diagram` sizes its boxes
+    /// by it, and keeps its arrows' labels off each other.
+    pub fn load_at(
+        source: &str,
+        seed: u64,
+        kept: &[(String, Kept)],
+        text_scale: f32,
+    ) -> Result<Self, VisualError> {
+        Self::load_for(source, seed, kept, Some(text_scale))
+    }
+
+    fn load_for(
+        source: &str,
+        seed: u64,
+        kept: &[(String, Kept)],
+        text_scale: Option<f32>,
     ) -> Result<Self, VisualError> {
         if source.len() > MAX_SCRIPT_BYTES {
             return Err(VisualError::script(format!(
@@ -173,11 +196,17 @@ impl Visual {
                 Ok(())
             })?,
         )?;
-        let load_diagram = lua.create_function(|lua, ui: Table| {
-            lua.load(include_str!("diagram.luau"))
+        let text_scale = Rc::new(Cell::new(text_scale));
+        let rescale: Rc<RefCell<Option<Function>>> = Rc::default();
+        let (scale_now, rescaled) = (text_scale.clone(), rescale.clone());
+        let load_diagram = lua.create_function(move |lua, ui: Table| {
+            let (diagram, rescale): (Function, Option<Function>) = lua
+                .load(include_str!("diagram.luau"))
                 .set_name("=ui.diagram")
                 .set_mode(mlua::chunk::ChunkMode::Text)
-                .call::<Function>(ui)
+                .call((ui, scale_now.get()))?;
+            *rescaled.borrow_mut() = rescale;
+            Ok(diagram)
         })?;
         let (ui, kept_tables, stored): (Table, Table, Table) = lua
             .load(include_str!("prelude.luau"))
@@ -248,7 +277,20 @@ impl Visual {
             logs,
             assets: Assets::default(),
             kept: kept_tables,
+            text_scale,
+            rescale,
         })
+    }
+
+    /// The host's text changed size: diagrams are drawn for it from the next render, the script's
+    /// state as it was.
+    pub fn set_text_scale(&mut self, text_scale: f32) -> Result<(), VisualError> {
+        self.text_scale.set(Some(text_scale));
+        let rescale = self.rescale.borrow().clone();
+        match rescale {
+            Some(rescale) => self.budgeted(CALL_BUDGET, || rescale.call::<()>(text_scale)),
+            None => Ok(()),
+        }
     }
 
     pub fn with_assets(mut self, assets: Assets) -> Self {
