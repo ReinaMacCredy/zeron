@@ -128,6 +128,26 @@ impl Visual {
         seed: u64,
         kept: &[(String, Kept)],
     ) -> Result<Self, VisualError> {
+        Self::load_for(source, seed, kept, None)
+    }
+
+    /// For a phone, whose text is `text_scale` times its design size: `ui.diagram` sizes its boxes
+    /// by it, and keeps its arrows' labels off each other.
+    pub fn load_at(
+        source: &str,
+        seed: u64,
+        kept: &[(String, Kept)],
+        text_scale: f32,
+    ) -> Result<Self, VisualError> {
+        Self::load_for(source, seed, kept, Some(text_scale))
+    }
+
+    fn load_for(
+        source: &str,
+        seed: u64,
+        kept: &[(String, Kept)],
+        text_scale: Option<f32>,
+    ) -> Result<Self, VisualError> {
         if source.len() > MAX_SCRIPT_BYTES {
             return Err(VisualError::script(format!(
                 "the script is over {} KB",
@@ -173,11 +193,11 @@ impl Visual {
                 Ok(())
             })?,
         )?;
-        let load_diagram = lua.create_function(|lua, ui: Table| {
+        let load_diagram = lua.create_function(move |lua, ui: Table| {
             lua.load(include_str!("diagram.luau"))
                 .set_name("=ui.diagram")
                 .set_mode(mlua::chunk::ChunkMode::Text)
-                .call::<Function>(ui)
+                .call::<Function>((ui, text_scale))
         })?;
         let (ui, kept_tables, stored): (Table, Table, Table) = lua
             .load(include_str!("prelude.luau"))
