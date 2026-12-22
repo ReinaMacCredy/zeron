@@ -6523,16 +6523,12 @@ impl DocHost {
                 }
             }
             // A row from another device names its images by `pending://` ref
-            // while the bytes chase it over the peer link. Hold it, and its
-            // own device's later rows, until they land — UploadCommit
-            // re-drains — rather than handing the agent refs it cannot open.
-            let mut awaiting_files: HashSet<String> = HashSet::new();
+            // while the bytes chase it over the peer link. Hold it until they
+            // land — UploadCommit re-drains — rather than handing the agent
+            // refs it cannot open. The rows after it go meanwhile.
             let mut next = None;
             let mut failed = false;
             for (index, row) in queue.into_iter().enumerate() {
-                if awaiting_files.contains(&row.issued_by) {
-                    continue;
-                }
                 let missing = self.missing_row_attachments(&row);
                 if missing.is_empty() {
                     next = Some((index, row));
@@ -6549,7 +6545,6 @@ impl DocHost {
                 tracing::info!(chat = %handle.chat_id, row = %row.id,
                     "queued row held: attachment bytes in transit");
                 self.arm_attachment_wait(handle);
-                awaiting_files.insert(row.issued_by);
             }
             if failed {
                 continue;
@@ -7361,12 +7356,12 @@ impl DocHost {
         &self,
         chat: &str,
         transfers: &[crate::uploads::AttachmentTransfer],
-        let mut delivered = HashSet::new();
     ) -> bool {
         let mut wake = zeron_sync::wake::subscribe();
         let mut online = zeron_sync::wake::subscribe_online();
         let mut backoff = TRANSFER_BACKOFF_BASE;
         let deadline = tokio::time::Instant::now() + ATTACHMENT_WAIT_MAX;
+        let mut delivered = HashSet::new();
         loop {
             let Some(target) = self.remote_host_for(chat) else {
                 return true;
@@ -7672,12 +7667,12 @@ impl DocHost {
         lock(&self.inner.executing).remove(&entry.id);
         result
     }
-        delivered: &mut HashSet<String>,
 
     async fn push_attachments(
         &self,
         target: &str,
         transfers: &[crate::uploads::AttachmentTransfer],
+        delivered: &mut HashSet<String>,
     ) -> Result<(), TransferError> {
         use TransferError::{Permanent, Transient};
         let Some(links) = self.inner.links.get() else {
@@ -7686,14 +7681,14 @@ impl DocHost {
         let Some(uploads) = self.inner.uploads.get() else {
             return Err(Permanent("uploads not wired".into()));
         };
-            if delivered.contains(&transfer.upload_id) {
-                continue;
-            }
         let client = links
             .client(target)
             .await
             .map_err(|e| Transient(format!("peer link: {e}")))?;
         for transfer in transfers {
+            if delivered.contains(&transfer.upload_id) {
+                continue;
+            }
             let source = uploads.pending_target(&transfer.upload_id, &transfer.file_name);
             let bytes = tokio::fs::read(&source)
                 .await
@@ -7763,12 +7758,12 @@ impl DocHost {
             });
             let call = client.call(zeron_rpc::methods::UPLOAD_COMMIT, params);
             match tokio::time::timeout(TRANSFER_COMMIT_TIMEOUT, call).await {
-                    reached(None);
                 Err(_) => {
                     links.invalidate(target);
                     return Err(Transient("commit timed out; peer link suspect".into()));
                 }
                 Ok(Err(zeron_rpc::RpcError::Failed(err))) => {
+                    reached(None);
                     return Err(Permanent(format!("host refused commit: {err}")));
                 }
                 Ok(Err(err)) => {
@@ -8289,7 +8284,6 @@ impl DocHost {
             handle.command_drain_lock.try_lock().ok()
         };
         let mut skipped: HashSet<String> = HashSet::new();
-        let mut awaiting_files: HashSet<String> = HashSet::new();
         loop {
             let commands = match handle.doc.read_commands() {
                 Ok(commands) => commands,
@@ -8332,7 +8326,7 @@ impl DocHost {
                         && (!matches!(
                             c.payload,
                             SessionCommandPayload::Run { .. } | SessionCommandPayload::Steer { .. }
-                        ) || (prompt_guard.is_some() && !awaiting_files.contains(&c.issued_by)))
+                        ) || prompt_guard.is_some())
                 })
                 .cloned()
             else {
@@ -8376,8 +8370,8 @@ impl DocHost {
             // refs whose bytes haven't landed on this device yet waits for
             // the transfer instead of running without its images. The wait is
             // bounded unless they're safely stored; past it the command fails
-            // loudly. Only its own device's later prompts wait behind it: one
-            // device's stalled upload must not hold another's send.
+            // loudly. Nothing waits behind it: a later message goes at once,
+            // and this one lands when its files do.
             if matches!(disposition, CommandDisposition::Execute) {
                 let missing = self.missing_attachments(&entry);
                 if !missing.is_empty() {
@@ -8388,7 +8382,6 @@ impl DocHost {
                         tracing::info!(chat = %handle.chat_id, command = %entry.id,
                             missing = missing.len(), "command deferred: attachment bytes in transit");
                         self.arm_attachment_wait(handle);
-                        awaiting_files.insert(entry.issued_by.clone());
                         skipped.insert(entry.id.clone());
                         continue;
                     }
