@@ -1270,8 +1270,12 @@ fn zeron_badge(call: &ToolCall) -> Option<serde_json::Value> {
             (!value.is_empty()).then(|| ((*key).to_owned(), serde_json::Value::from(value)))
         })
         .collect();
-    if tool == "run_on_device" && input.get("wake").and_then(|w| w.as_bool()) == Some(true) {
-        kept.insert("wake".to_owned(), true.into());
+    if tool == "run_on_device" {
+        for flag in ["wake", "stop"] {
+            if input.get(flag).and_then(|set| set.as_bool()) == Some(true) {
+                kept.insert(flag.to_owned(), true.into());
+            }
+        }
     }
     if tool == "search_threads" {
         let joined = match input.get("terms") {
