@@ -243,7 +243,8 @@ struct SessionAskText: View {
 
     var body: some View {
         Text(ask.shown)
-            .font(ask.command ? SessionFace.mono(12.5) : SessionFace.sans(13.5))
+            // A size that follows Dynamic Type is rounded up, and the app measures these words before it offers an answer.
+            .font(.custom(ask.command ? "GeistMono-Medium" : "Geist-Medium", fixedSize: ask.command ? 12.5 : 13.5))
             .foregroundStyle(SessionTone.secondary)
             .lineLimit(2)
             .fixedSize(horizontal: false, vertical: true)
