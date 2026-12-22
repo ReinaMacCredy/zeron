@@ -20,10 +20,20 @@ case "${1:-}" in
     ;;
   ui)
     zgx="${2:-zgx}"
+    run=()
+    if [ "$(uname)" = Darwin ] && [ -z "${CI:-}" ]; then
+      # On Reina's Mac the suite runs on the PC, or in the Mac's turn when the PC is off or ZERON_MAC says why.
+      if [ -z "${ZERON_MAC:-}" ]; then
+        code=0
+        "$root/scripts/pc-run.sh" ui || code=$?
+        [ "$code" -eq 69 ] || exit "$code"
+      fi
+      run=("$root/scripts/heavy")
+    fi
     log="$(mktemp)"
     cd "$root/apps/zgx"
     status=0
-    "$zgx" test ui 2>&1 | tee "$log" | grep -vE '^warning: Luau was built with its asserts' || status=$?
+    ${run[@]+"${run[@]}"} "$zgx" test ui 2>&1 | tee "$log" | grep -vE '^warning: Luau was built with its asserts' || status=$?
     failed="$(sed -n 's/^FAIL \(.*\) ([^()]*)$/\1/p' "$log" | sort -u)"
     expected="$(listed luau | sort -u)"
     new="$(comm -23 <(printf '%s\n' "$failed") <(printf '%s\n' "$expected") | sed '/^$/d')"
