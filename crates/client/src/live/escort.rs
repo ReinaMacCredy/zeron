@@ -133,6 +133,17 @@ impl Escorts {
         self.spawn(inner, upload_id);
     }
 
+    fn alone(&self, upload_id: &str) -> bool {
+        lock(&self.active).keys().all(|id| id == upload_id)
+    }
+
+    /// The person tapped retry on the message that names it.
+    pub(crate) fn send_again(&self, inner: &Arc<ClientInner>, upload_id: &str) {
+        if !self.stored(upload_id) {
+            self.send_by_peer(inner, upload_id);
+        }
+    }
+
     pub(crate) fn pending_for(&self, chat_id: &str) -> Vec<String> {
         let Ok(entries) = std::fs::read_dir(&self.dir) else {
             return Vec::new();
@@ -282,12 +293,20 @@ async fn run(
                 core.set_transfer_progress(live.escorts.report(&chat, &upload, bytes, fraction));
             }) as crate::rpc::ProgressFn
         });
+        let direct = live
+            .direct()
+            .filter(|_| !zeron_proto::is_cloud_device(&meta.host_device_id, ""))
+            .map(|peers| {
+                peers.warm(&meta.host_device_id);
+                Arc::new(peers.clone()) as Arc<dyn zeron_term_link::remote::Direct>
+            });
         let upload = live.relay.upload(
             &meta.host_device_id,
             upload_id,
             &meta.name,
             &bytes,
             &landed,
+            direct,
             progress,
         );
         let relay_result = tokio::select! {
@@ -302,6 +321,11 @@ async fn run(
                 }
                 tracing::info!(upload = %upload_id, %path, "attachment escorted");
                 live.escorts.remove(upload_id);
+                if live.escorts.alone(upload_id)
+                    && let Some(peers) = live.direct()
+                {
+                    peers.release_if_idle(&meta.host_device_id);
+                }
                 inner.nudge_host(&meta.chat_id);
                 return;
             }
@@ -309,6 +333,7 @@ async fn run(
                 tracing::warn!(upload = %upload_id, error = %err, "attachment escort failed; retrying");
             }
         }
+        let mut link_ups = live.relay.link_ups();
         drop(inner);
         tokio::select! {
             waited = super::wait_backoff(&cancel, backoff) => if !waited {
@@ -319,4 +344,3 @@ async fn run(
         backoff = (backoff * 2).min(BACKOFF_CAP);
     }
 }
-        let mut link_ups = live.relay.link_ups();

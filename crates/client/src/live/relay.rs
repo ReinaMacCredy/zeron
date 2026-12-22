@@ -8,6 +8,7 @@ use tokio_util::sync::CancellationToken;
 use zeron_proto::{CheckoutChangeRequestStatus, LimitResumes, Session, SidebarSettings};
 use zeron_rpc::{LinkCache, LinkCacheConfig, PeerLiveness, RpcError, methods};
 
+use super::direct_upload::DirectUpload;
 use super::{Bearer, b64};
 use crate::client::ClientInner;
 use crate::error::{ClientError, Result};
@@ -35,9 +36,9 @@ pub(crate) fn deadline(method: &str) -> Duration {
         methods::LIST_MODELS | methods::LIST_HARNESS_TOOLS | methods::RUN_CLAUDE_LOCAL_COMMAND => {
             Duration::from_secs(100)
         }
-        methods::UPLOAD_COMMIT => Duration::from_secs(150),
         // A link that is dead says so by its silence; a slice that is only slow is on its way.
         methods::UPLOAD_CHUNK => Duration::from_secs(120),
+        methods::UPLOAD_COMMIT => Duration::from_secs(150),
         methods::CHECK_HARNESS_UPDATES => Duration::from_secs(4 * 60),
         methods::PREPARE_ACP_AGENT | methods::MOVE_CHAT => Duration::from_secs(15 * 60),
         methods::APPLY_HARNESS_UPDATE => Duration::from_secs(20 * 60),
@@ -345,10 +346,10 @@ impl Relay {
         let weak = Arc::downgrade(inner);
         let started = now_ms();
         let mut config = LinkCacheConfig::new(edge, Arc::new(bearer));
-        config.liveness = Some(Arc::new(move |device_id: &str| {
         // Someone is looking at the phone while it dials; a host known to be away is not dialed at all.
         config.cooldown_base = Duration::from_secs(2);
         config.cooldown_max = Duration::from_secs(10);
+        config.liveness = Some(Arc::new(move |device_id: &str| {
             let Some(inner) = weak.upgrade() else {
                 return PeerLiveness::Unknown;
             };
@@ -388,11 +389,11 @@ impl Relay {
         self.links.close_all();
     }
 
-    /// Back from the background: the sockets of before may be dead without a word, and a picture sent now would wait on them.
     pub(crate) fn link_ups(&self) -> tokio::sync::watch::Receiver<u64> {
         self.links.link_ups()
     }
 
+    /// Back from the background: the sockets of before may be dead without a word, and a picture sent now would wait on them.
     pub(crate) fn redial(&self) {
         self.links.close_all();
     }
@@ -496,8 +497,19 @@ impl Relay {
         file_name: &str,
         data: &[u8],
         landed: &Landed,
+        direct: Option<Arc<dyn zeron_term_link::remote::Direct>>,
         progress: Option<ProgressFn>,
     ) -> Result<String> {
+        let direct = DirectUpload::new(direct, device_id);
+        let call = |method: &'static str, params: Value| {
+            let direct = &direct;
+            async move {
+                match direct.call(method, &params).await {
+                    Some(reply) => reply,
+                    None => self.call(device_id, method, params).await,
+                }
+            }
+        };
         let slices: Vec<&[u8]> = if data.is_empty() {
             vec![&[][..]]
         } else {
@@ -514,11 +526,10 @@ impl Relay {
             landed,
             |seq| {
                 let params = json!({ "uploadId": upload_id, "seq": seq, "data": b64::encode(slices[seq]) });
-                async move { self.call(device_id, methods::UPLOAD_CHUNK, params).await }
+                call(methods::UPLOAD_CHUNK, params)
             },
             || {
-                self.call(
-                    device_id,
+                call(
                     methods::UPLOAD_COMMIT,
                     json!({
                         "uploadId": upload_id,
@@ -939,6 +950,7 @@ mod tests {
                 tokio::task::yield_now().await;
                 in_flight.set(in_flight.get() - 1);
                 if first {
+                    landed_at.borrow_mut().push(seq);
                     Ok(Value::Null)
                 } else {
                     Err(ClientError::HostUnavailable("timed out".into()))
@@ -950,7 +962,6 @@ mod tests {
             &Landed::default(),
             send,
             |done| landed.borrow_mut().push(done),
-                    landed_at.borrow_mut().push(seq);
             now_ms,
         )
         .await

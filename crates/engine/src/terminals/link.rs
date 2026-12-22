@@ -34,7 +34,7 @@ impl Service {
     }
 }
 
-fn peer_allowed(peer: Option<&str>) -> bool {
+pub(crate) fn peer_allowed(peer: Option<&str>) -> bool {
     peer.is_some_and(|peer| !zeron_proto::is_cloud_device(peer, ""))
 }
 

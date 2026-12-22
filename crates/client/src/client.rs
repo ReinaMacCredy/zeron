@@ -2275,6 +2275,7 @@ impl Client {
     }
 
     pub async fn read_attachment(&self, device_id: &str, path: &str) -> Result<Arc<Vec<u8>>> {
+                        None,
         if let Some(hit) = self.inner.attachment_cache.get(device_id, path) {
             return Ok(hit);
         }
