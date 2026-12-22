@@ -11,8 +11,10 @@ use tokio::sync::watch;
 
 use super::lock;
 
-/// What an urgent frame may find ahead of it on the wire. At 45 KB/s this is 0.7 s.
-pub(super) const PIECE_BYTES: usize = 32 << 10;
+/// A big answer crosses in pieces this size, so that what is urgent waits for one of them at most.
+pub(super) const PIECE_BYTES: usize = 8 << 10;
+/// Answers up to this go ahead of the rest: an upload's acknowledgement is 40 bytes.
+const SMALL_BYTES: usize = 4 << 10;
 /// Small answers in a row before a big one gets its next piece.
 const SMALL_RUN: u32 = 8;
 const WAITING_MAX: usize = 256;
@@ -155,7 +157,7 @@ impl Outbox {
                 }
                 let waiting = waiting.take()?;
                 let big = waiting.frames.len() > 1
-                    || waiting.frames.front().is_some_and(|f| f.len() > PIECE_BYTES);
+                    || waiting.frames.front().is_some_and(|f| f.len() > SMALL_BYTES);
                 let (line, turn) = if big {
                     (&mut lane.big, &mut state.big_turn)
                 } else {

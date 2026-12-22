@@ -14,8 +14,8 @@ const STAGGER: Duration = Duration::from_millis(250);
 pub type WsStream = crate::socket::Connection<MaybeTlsStream<crate::socket::ProgressIo<TcpStream>>>;
 
 /// What a device link keeps in the kernel. Left to grow it reaches megabytes, minutes of a slow uplink that
-/// nothing urgent can overtake; this much still carries 1 MB/s over a 60 ms round trip.
-const LINK_SEND_BUFFER: u32 = 64 * 1024;
+/// nothing urgent can overtake; this much still carries 800 KB/s over a 60 ms round trip.
+const LINK_SEND_BUFFER: u32 = 48 * 1024;
 
 pub async fn connect_ws(url: &str) -> Result<WsStream, WsError> {
     connect(url, None).await.map(|(ws, _)| ws)
