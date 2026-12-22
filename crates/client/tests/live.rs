@@ -641,6 +641,22 @@ impl zeron_rpc::RpcService for HostService {
                         "effect": "ascii", "name": "art.png",
                         "image": { "hash": "art-1", "size": bytes.len(), "data": data, "nextOffset": end, "done": end == bytes.len() } })
             }
+            m::WATCH_SESSIONS => {
+                assert_eq!(params["changes"], true, "the whole list at every change fills the host's uplink");
+                let row = |chat: &str, tasks: serde_json::Value| {
+                    json!({ "chatId": chat, "deviceId": HOST, "status": "idle", "startedAt": null,
+                            "updatedAt": Utc::now(), "backgroundTasks": tasks })
+                };
+                let shell = json!([{ "id": "sh1", "command": "npm run dev", "kind": "shell" }]);
+                let items = [
+                    json!([row("another", json!([])), row(CHAT, json!([]))]),
+                    json!({ "changed": [row(CHAT, shell)], "removed": ["another"] }),
+                ];
+                return Ok(RpcReply::Stream(Box::pin(futures::StreamExt::chain(
+                    futures::stream::iter(items),
+                    futures::stream::pending(),
+                ))));
+            }
             m::MUTATE => {
                 self.spaces
                     .lock()
@@ -798,6 +814,10 @@ async fn host_rpcs_ride_the_device_relay() {
     }
 
     let session = client.open_session(CHAT).unwrap();
+    session.set_view_attached(true);
+    wait_for("the host's row, from its list and then its change", Duration::from_secs(5), || {
+        session.composer().background_shells == 1
+    });
     let start = Instant::now();
     while !session.composer().host.capabilities.queued_attachments {
         assert!(start.elapsed() < Duration::from_secs(5));

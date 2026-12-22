@@ -208,7 +208,6 @@ pub(crate) struct SessionCore {
     view_attached: AtomicBool,
     rate_watch: Mutex<Option<tokio_util::sync::CancellationToken>>,
     prediction_watch: Mutex<Option<tokio_util::sync::CancellationToken>>,
-    session_watch: Mutex<Option<tokio_util::sync::CancellationToken>>,
     output_watch: Mutex<Option<tokio_util::sync::CancellationToken>>,
     /// Last open/attach/detach (warm-set eviction order).
     touched_ms: std::sync::atomic::AtomicI64,
@@ -294,7 +293,6 @@ impl SessionCore {
             view_attached: AtomicBool::new(false),
             rate_watch: Mutex::new(None),
             prediction_watch: Mutex::new(None),
-            session_watch: Mutex::new(None),
             output_watch: Mutex::new(None),
             touched_ms: std::sync::atomic::AtomicI64::new(now_ms()),
         });
@@ -1616,12 +1614,13 @@ impl SessionHandle {
                 self.core.sync_review(&client);
             }
             *lock(&self.core.prediction_watch) = prediction::start(&self.core);
-            *lock(&self.core.session_watch) = background::start(&self.core);
+            if let Ok(client) = self.core.client() {
+                self.core.hear_host_session(&client);
+            }
         }
         if !attached && was {
             for watch in [
                 &self.core.prediction_watch,
-                &self.core.session_watch,
                 &self.core.output_watch,
             ] {
                 if let Some(watch) = lock(watch).take() {

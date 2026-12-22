@@ -568,6 +568,35 @@ impl Relay {
     }
 }
 
+/// A host's session list, kept up from what changed in it. An older host sends all of it each time.
+#[derive(Default)]
+struct HostSessions(std::collections::BTreeMap<String, Session>);
+
+impl HostSessions {
+    fn hear(&mut self, item: Value) -> Vec<Session> {
+        let rows = match item {
+            Value::Array(rows) => {
+                self.0.clear();
+                rows
+            }
+            Value::Object(mut frame) => {
+                for gone in frame.get("removed").and_then(Value::as_array).into_iter().flatten() {
+                    self.0.remove(gone.as_str().unwrap_or_default());
+                }
+                match frame.remove("changed") {
+                    Some(Value::Array(rows)) => rows,
+                    _ => Vec::new(),
+                }
+            }
+            _ => Vec::new(),
+        };
+        for session in rows.into_iter().filter_map(|row| serde_json::from_value::<Session>(row).ok()) {
+            self.0.insert(session.chat_id.clone(), session);
+        }
+        self.0.values().cloned().collect()
+    }
+}
+
 fn forget_host_sessions(weak: &Weak<ClientInner>, device_id: &str) {
     if let Some(inner) = weak.upgrade()
         && inner.workspace.drop_host_sessions(device_id)
@@ -620,13 +649,14 @@ async fn watch_host(weak: Weak<ClientInner>, device_id: &str, cancel: Cancellati
                 crate::crash::learn_host(&inner.config.data_dir, device_id, on);
             }
             client
-                .subscribe_checked(methods::WATCH_SESSIONS, json!({}))
+                .subscribe_checked(methods::WATCH_SESSIONS, json!({ "changes": true }))
                 .await
         };
         let subscription = tokio::select! {
             _ = cancel.cancelled() => return,
             result = result => result,
         };
+        let mut heard = HostSessions::default();
         match subscription {
             Ok(mut items) => loop {
                 let item = tokio::select! {
@@ -635,12 +665,14 @@ async fn watch_host(weak: Weak<ClientInner>, device_id: &str, cancel: Cancellati
                 };
                 let Some(item) = item else { break };
                 let Some(inner) = weak.upgrade() else { return };
-                let Ok(sessions) = serde_json::from_value::<Vec<Session>>(item) else {
-                    continue;
-                };
                 backoff = Duration::from_millis(500);
-                if inner.workspace.put_host_sessions(device_id, sessions) {
+                if inner.workspace.put_host_sessions(device_id, heard.hear(item)) {
                     inner.recompute_workspace();
+                    for core in inner.cores() {
+                        if core.view_attached() {
+                            core.hear_host_session(&inner);
+                        }
+                    }
                 }
             },
             Err(RpcError::UnknownMethod(_) | RpcError::Failed(_)) => return,

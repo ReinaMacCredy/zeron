@@ -8,6 +8,7 @@ use zeron_proto::{BackgroundTask, HarnessId, Session};
 use zeron_rpc::methods;
 
 use super::{SessionCore, SessionHandle, lock};
+use crate::client::ClientInner;
 use crate::error::Result;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -33,27 +34,17 @@ struct OutputFrame {
     lines: Vec<String>,
 }
 
-/// The host's own session row: the compact plan never reaches the synced
-/// registry.
-pub(super) fn start(core: &Arc<SessionCore>) -> Option<CancellationToken> {
-    let client = core.client().ok()?;
-    if let Some(demo) = client.demo() {
-        core.set_session(demo.background_session(&core.chat_id));
-        return None;
-    }
-    Some(super::host_watch::spawn(
-        core,
-        methods::WATCH_SESSIONS,
-        serde_json::json!({}),
-        |core, item| {
-            if let Ok(sessions) = serde_json::from_value::<Vec<Session>>(item) {
-                core.set_session(sessions.into_iter().find(|s| s.chat_id == core.chat_id));
-            }
-        },
-    ))
-}
-
 impl SessionCore {
+    /// The host's own session row: the compact plan never reaches the synced
+    /// registry.
+    pub(crate) fn hear_host_session(&self, client: &ClientInner) {
+        if let Some(demo) = client.demo() {
+            self.set_session(demo.background_session(&self.chat_id));
+        } else if let Some(session) = client.workspace.host_session(&self.chat_id) {
+            self.set_session(session);
+        }
+    }
+
     fn set_session(&self, session: Option<Session>) {
         if lock(&self.state).session != session {
             self.update_state(|st| st.session = session);
