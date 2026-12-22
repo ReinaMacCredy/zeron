@@ -7496,7 +7496,7 @@ fn plain_part(p: &Json) -> bool {
     match p["kind"].as_str() {
         // (A Code Mode call folds into its script's row, which the patch doesn't make.)
         Some("tool") => {
-            !display_tool(p) && !tool_search(p) && !is_agent(p) && delegating_part(p).is_none() && p["outputTruncated"].as_bool() != Some(true) && !p["script"].is_object()
+            !display_tool(p) && !tool_search(p) && !is_agent(p) && delegating_part(p).is_none() && p["outputTruncated"].as_bool() != Some(true) && !p["script"].is_object() && device_read(p).is_none()
         }
         Some("reasoning") => !p["text"].as_str().unwrap_or_default().trim().is_empty(),
         _ => false,
@@ -9302,17 +9302,14 @@ fn blocks_of(parts: &[&Json], streaming: bool) -> Value {
         let mut tools: Vec<Value> = Vec::new();
         let mut at = 0;
         while at < group.len() {
-            let end = at + script_len(&group[at..]);
-            let last = end == group.len();
-            if end == at + 1 && script_of(group[at]).is_none() {
-                tools.extend(tool_live(group[at], live && last));
+            let scripted = script_of(group[at]).is_some();
+            let end = at + if scripted { script_len(&group[at..]) } else { group[at..].iter().take_while(|p| script_of(p).is_none()).count() };
+            let last = live && end == group.len();
+            let rows = tool_rows(&group[at..end], last);
+            if scripted {
+                tools.push(script_row(&group[at..end], rows, last));
             } else {
-                let kids: Vec<Value> = group[at..end]
-                    .iter()
-                    .enumerate()
-                    .filter_map(|(i, p)| tool_live(p, live && last && at + i + 1 == end))
-                    .collect();
-                tools.push(script_row(&group[at..end], kids, live && last));
+                tools.extend(rows);
             }
             at = end;
         }
@@ -9958,6 +9955,52 @@ fn script_of(part: &Json) -> Option<(&str, Option<&str>)> {
 
 fn script_len(parts: &[&Json]) -> usize {
     tool_words::script_len(parts.iter().map(|p| script_of(p)))
+}
+
+/// The command on another device whose output a call only reads.
+fn device_read(part: &Json) -> Option<&str> {
+    let input = &part["call"]["input"];
+    if part["kind"].as_str() != Some("tool") || zeron_tool(&part["call"]) != Some("run_on_device") || input["command"].is_string() || input["wake"].as_bool() == Some(true) {
+        return None;
+    }
+    input["commandId"].as_str()
+}
+
+/// Rows for `parts`: reads of one command in a row are one row, the newest,
+/// under the first's id so it stays the same row while more come in.
+fn tool_rows(parts: &[&Json], live: bool) -> Vec<Value> {
+    let mut rows: Vec<Value> = Vec::with_capacity(parts.len());
+    let mut at = 0;
+    while at < parts.len() {
+        let reads = parts[at..].iter().take_while(|p| device_read(p).is_some()).count();
+        if reads == 0 {
+            rows.extend(tool_live(parts[at], live && at + 1 == parts.len()));
+            at += 1;
+            continue;
+        }
+        let end = at + reads;
+        let mut commands: Vec<(Option<&str>, Vec<usize>)> = Vec::new();
+        for i in at..end {
+            let id = device_read(parts[i]);
+            match commands.iter_mut().find(|(known, _)| *known == id) {
+                Some((_, reads)) => reads.push(i),
+                None => commands.push((id, vec![i])),
+            }
+        }
+        for (_, reads) in commands {
+            let newest = reads[reads.len() - 1];
+            let Some(row) = tool_live(parts[newest], live && newest + 1 == parts.len()) else { continue };
+            if reads.len() == 1 {
+                rows.push(row);
+                continue;
+            }
+            let times = format!("{} · {} times", row.field("target").map(text).unwrap_or_default(), reads.len());
+            let id = |i: usize| Value::from(parts[i]["id"].as_str().unwrap_or_default());
+            rows.push(with_fields(row, [("id", id(reads[0])), ("output_id", id(newest)), ("target", Value::from(times.trim_start_matches(" · ")))]));
+        }
+        at = end;
+    }
+    rows
 }
 
 /// One Code Mode script (Code Mode A): its description, its calls' counts,
@@ -14595,6 +14638,27 @@ mod tests {
         assert_eq!(shape, ["script:Check the shop:2", "script:Script:1", "exec:ls:0"]);
         assert_eq!(text_of(&rows[0], "counts"), "2 commands");
         assert!(matches!(rows[1].field("failures"), Some(Value::Num(n)) if *n == 1.0));
+        // Reads of a command on another device fold per command, in a script or out of one.
+        let on_device = |id: &str, input: Json| json!({ "kind": "tool", "id": id, "resolved": true, "call": { "kind": "mcp", "server": "zeron", "tool": "run_on_device", "input": input } });
+        let read = |id: &str, command: &str| on_device(id, json!({ "device": "PC", "commandId": command }));
+        let polls = || vec![on_device("p1", json!({ "device": "PC", "command": "cargo test" })), read("p2", "a"), read("p3", "b"), read("p4", "a"), exec("p5"), read("p6", "a")];
+        let lines = |rows: &[Value]| -> Vec<String> {
+            rows.iter().map(|r| format!("{} {} {} {}", text_of(r, "id"), text_of(r, "verb"), text_of(r, "target"), text_of(r, "output_id"))).collect()
+        };
+        let folded = [
+            "p1 Ran cargo test on PC ",
+            "p2 Read a command's output on PC · 2 times p4",
+            "p3 Read a command's output on PC ",
+            "p5 Ran ls ",
+            "p6 Read a command's output on PC ",
+        ];
+        let entry = json!({ "id": "c", "role": "assistant", "status": "complete", "parts": polls() });
+        assert_eq!(lines(blocks_of_entry(&entry)[0].field("tools").unwrap().list()), folded);
+        let scripted: Vec<Json> = polls().into_iter().map(|mut p| { p["script"] = json!({ "message": "m2", "run": "r3" }); p }).collect();
+        let entry = json!({ "id": "d", "role": "assistant", "status": "complete", "parts": scripted });
+        let script = blocks_of_entry(&entry)[0].field("tools").unwrap().list()[0].clone();
+        assert_eq!(lines(script.field("tools").unwrap().list()), folded);
+        assert_eq!(text_of(&script, "counts"), "1 command · 5 tools");
     }
 
     fn text_of(v: &Value, key: &str) -> String {

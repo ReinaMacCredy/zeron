@@ -65,6 +65,7 @@ pub const SAID_TOOLS: &[&str] = &[
     "resume_task",
     "task_status",
     "report_progress",
+    "run_on_device",
 ];
 
 pub struct ZeronSaid {
@@ -139,6 +140,21 @@ pub fn zeron_said(
             None,
         ),
         "report_progress" => ("Reported", arg("note").map(str::to_owned), None),
+        "run_on_device" => {
+            let on = |what: &str| {
+                arg("device").map_or_else(
+                    || what.to_owned(),
+                    |device| format!("{what} on {device}").trim().to_owned(),
+                )
+            };
+            match arg("command") {
+                Some(command) => ("Ran", Some(on(&short_command(command))), None),
+                None if input["wake"].as_bool() == Some(true) => {
+                    ("Asked to be woken", Some(on("by a command")), None)
+                }
+                None => ("Read a command's output", Some(on("")), None),
+            }
+        }
         _ => (
             "Checked task",
             title("taskId").or_else(|| title("task")),

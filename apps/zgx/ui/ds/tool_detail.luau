@@ -31,6 +31,8 @@ export type Tool = {
 	output_lines: number?,
 	chat: string?,
 	execution_key: string?,
+	-- The call whose output it opens to, when the row stands for several.
+	output_id: string?,
 	failed: boolean?,
 	output_ref: string?,
 	output_bytes: number?,
@@ -182,7 +184,7 @@ end
 
 local function whole_key(t: Tool): string?
 	if (t.output_truncated or t.mcp_result) and type(t.chat) == "string" and t.chat ~= "" and type(t.id) == "string" and t.id ~= "" then
-		return whole_key_parts(t.chat, t.id, t.execution_key)
+		return whole_key_parts(t.chat, t.output_id or t.id, t.execution_key)
 	end
 	return nil
 end
@@ -758,7 +760,7 @@ local function output_view(source: () -> Source, tool: () -> Tool, affordance: (
 	local function retry_whole()
 		local t = tool()
 		if whole_key(t) and type(t.chat) == "string" and t.chat ~= "" and type(t.id) == "string" and t.id ~= "" then
-			request_whole(t.chat, t.id, t.execution_key)
+			request_whole(t.chat, t.output_id or t.id, t.execution_key)
 		end
 	end
 	local function full_text(): string
@@ -1503,7 +1505,7 @@ M.ToolDetail = ui.component(function(props: { tool: () -> Tool, embedded: boolea
 		if wk then
 			local wb = WHOLE_OUTPUTS:get()[wk]
 			if wb == nil and type(t.chat) == "string" and t.chat ~= "" and type(t.id) == "string" and t.id ~= "" then
-				request_whole(t.chat, t.id, t.execution_key)
+				request_whole(t.chat, t.output_id or t.id, t.execution_key)
 			elseif r and wb and wb.state == "failed" and (wb.error == "unavailable" or wb.error == "update") and BLOBS:peek()[r] == nil then
 				request_blob(r)
 			end
