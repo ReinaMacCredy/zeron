@@ -3488,14 +3488,7 @@ impl EngineRpc {
         let Some(id) = started["id"].as_str() else {
             return;
         };
-        let name = device.and_then(|device| {
-            self.workspace
-                .read_devices()
-                .ok()?
-                .into_iter()
-                .find(|d| d.id == device)
-                .map(|d| d.name)
-        });
+        let name = device.and_then(|device| self.device_name(device));
         let task = crate::commands::CommandTask {
             device: device.map(str::to_owned),
             id: id.to_owned(),
@@ -3510,15 +3503,148 @@ impl EngineRpc {
                 ..Default::default()
             },
         };
+        let device = task.device.clone();
+        self.sessions.show_command(&chat, task);
+        self.follow_device(chat, device);
+    }
+
+    fn device_name(&self, device: &str) -> Option<String> {
+        let devices = self.workspace.read_devices().ok()?;
+        devices.into_iter().find(|d| d.id == device).map(|d| d.name)
+    }
+
+    fn follow_device(&self, chat: String, device: Option<String>) {
         let follower = self.clone();
-        let (chat_id, device) = (chat.clone(), task.device.clone());
-        self.commands.show(&self.sessions, &chat, task, move || {
-            tokio::spawn(follower.follow_commands(chat_id, device))
+        self.commands.follow((chat.clone(), device.clone()), move || {
+            tokio::spawn(follower.follow_commands(chat, device))
         });
+    }
+
+    /// The commands an engine before this one was still waiting on.
+    pub(crate) fn follow_awaited_commands(&self) {
+        for (chat, device) in self.sessions.delegations().command_hosts() {
+            self.follow_device(chat, device);
+        }
+    }
+
+    async fn wait_on_command(&self, chat: &str, id: &str, device: Option<String>, waiting: bool) -> bool {
+        let waits = self.sessions.delegations();
+        if !waiting {
+            return waits.forget_command(chat, id);
+        }
+        let (device, command, started_at) = match self.sessions.shown_command(chat, id) {
+            Some(shown) => (shown.device, shown.task.command, shown.task.started_at),
+            // Its row went with a lost connection or an engine restart here.
+            None => match self.running_command(chat, id, device.as_deref()).await {
+                Some((command, ran)) => (device, command, chrono::Utc::now() - ran),
+                None => return false,
+            },
+        };
+        waits.wait_on_command(crate::delegation::CommandWait {
+            chat_id: chat.to_owned(),
+            id: id.to_owned(),
+            device_name: device.as_deref().and_then(|device| self.device_name(device)),
+            device: device.clone(),
+            command,
+            started_at,
+            end: None,
+            message_id: None,
+        });
+        // Its follower may have left on an end this wait came too late to see.
+        self.follow_device(chat.to_owned(), device);
+        true
+    }
+
+    async fn running_command(
+        &self,
+        chat: &str,
+        id: &str,
+        device: Option<&str>,
+    ) -> Option<(String, chrono::Duration)> {
+        let listed = match device {
+            None => serde_json::to_value(self.commands.list(Some(chat))).ok()?,
+            Some(device) => {
+                let params = serde_json::json!({ "chatId": chat });
+                match self.forward(device, methods::LIST_BACKGROUND_COMMANDS, params).await {
+                    Ok(RpcReply::Value(listed)) => listed,
+                    _ => return None,
+                }
+            }
+        };
+        let row = listed.as_array()?.iter().find(|row| row["id"] == id && row["status"] == "running")?;
+        let ran = chrono::Duration::milliseconds(row["durationMs"].as_i64().unwrap_or_default());
+        Some((row["command"].as_str().unwrap_or_default().to_owned(), ran))
+    }
+
+    /// An agent that has read a command's end isn't woken for it.
+    fn note_command_read(&self, id: &str, status: &serde_json::Value) {
+        if let zeron_rpc::Caller::Agent { chat: Some(chat) } = zeron_rpc::caller()
+            && status["status"].as_str().is_some_and(|status| status != "running")
+        {
+            self.sessions.delegations().forget_command(&chat, id);
+        }
+    }
+
+    /// `fresh` is false for a listing seen before: a command missing from
+    /// it may have started since.
+    async fn end_awaited_commands(
+        &self,
+        chat: &str,
+        device: &Option<String>,
+        listed: &serde_json::Value,
+        fresh: bool,
+    ) {
+        use crate::delegation::{CommandEnd, CommandOutcome};
+        let waits = self.sessions.delegations();
+        for wait in waits.running_commands(chat, device) {
+            let row = listed
+                .as_array()
+                .and_then(|rows| rows.iter().find(|row| row["id"] == wait.id.as_str()));
+            match row {
+                Some(row) if row["status"] == "running" => {
+                    waits.command_seen_running(&wait.id);
+                    continue;
+                }
+                None if !fresh => continue,
+                _ => {}
+            }
+            let tail = self.command_tail(device.as_deref(), &wait.id).await;
+            let end = match (row, tail) {
+                (Some(row), tail) => {
+                    let how = match row["status"].as_str() {
+                        Some("stopped") => CommandOutcome::Stopped,
+                        _ => CommandOutcome::Exited {
+                            code: row["exitCode"].as_i64().map(|code| code as i32),
+                        },
+                    };
+                    CommandEnd::new(how, row["durationMs"].as_u64(), tail.ok().as_deref())
+                }
+                (None, Err(RpcError::Failed(message)))
+                    if message.starts_with(crate::commands::UNKNOWN_COMMAND) =>
+                {
+                    CommandEnd::new(CommandOutcome::Gone, None, None)
+                }
+                (None, _) => continue,
+            };
+            waits.end_command(&wait.id, end);
+        }
+    }
+
+    async fn command_tail(&self, device: Option<&str>, id: &str) -> Result<String, RpcError> {
+        let Some(device) = device else {
+            return self.commands.tail(id).map(|tail| tail.text).map_err(RpcError::Failed);
+        };
+        let params = serde_json::json!({ "id": id, "tail": true });
+        match self.forward(device, methods::READ_COMMAND_OUTPUT, params).await? {
+            RpcReply::Value(tail) => Ok(tail["text"].as_str().unwrap_or_default().to_owned()),
+            RpcReply::Stream(_) => Ok(String::new()),
+        }
     }
 
     async fn follow_commands(self, chat: String, device: Option<String>) {
         const COMMANDS_UNREACHABLE: Duration = Duration::from_secs(120);
+        // Long enough for that device to restart into an update.
+        const WAIT_UNREACHABLE: Duration = Duration::from_secs(10 * 60);
         const REDIAL: Duration = Duration::from_secs(3);
         let heartbeat_every =
             Duration::from_millis(zeron_proto::view::SESSION_HEARTBEAT_MS as u64 / 2);
@@ -3546,6 +3672,7 @@ impl EngineRpc {
             };
             if let Ok(mut listed) = watched {
                 lost_since = None;
+                let mut last = serde_json::Value::Null;
                 loop {
                     tokio::select! {
                         item = listed.next() => {
@@ -3558,11 +3685,16 @@ impl EngineRpc {
                                 .filter_map(|c| c["id"].as_str().map(str::to_owned))
                                 .collect();
                             self.sessions.retain_commands(&chat, &device, |id| running.contains(id));
-                            if !self.commands.followed(&self.sessions, &chat, &device) {
-                                return;
-                            }
+                            self.end_awaited_commands(&chat, &device, &item, true).await;
+                            last = item;
                         }
-                        _ = heartbeat.tick() => self.sessions.heartbeat(&chat),
+                        _ = heartbeat.tick() => {
+                            self.sessions.heartbeat(&chat);
+                            self.end_awaited_commands(&chat, &device, &last, false).await;
+                        }
+                    }
+                    if !self.commands.followed(&self.sessions, &chat, &device) {
+                        return;
                     }
                 }
             }
@@ -3570,6 +3702,13 @@ impl EngineRpc {
             if since.elapsed() >= COMMANDS_UNREACHABLE {
                 tracing::info!(%chat, ?device, "commands' device out of reach: no longer shown");
                 self.sessions.retain_commands(&chat, &device, |_| false);
+            }
+            if since.elapsed() >= WAIT_UNREACHABLE {
+                let waits = self.sessions.delegations();
+                for wait in waits.running_commands(&chat, &device) {
+                    let how = crate::delegation::CommandOutcome::Unreachable;
+                    waits.end_command(&wait.id, crate::delegation::CommandEnd::new(how, None, None));
+                }
             }
             if !self.commands.followed(&self.sessions, &chat, &device) {
                 return;
@@ -5441,6 +5580,14 @@ impl RpcService for EngineRpc {
                 }
                 return Ok(started);
             }
+            if matches!(method, methods::READ_COMMAND_OUTPUT | methods::STOP_COMMAND) {
+                let id = params["id"].as_str().unwrap_or_default().to_owned();
+                let read = self.forward(&target, method, params).await?;
+                if let RpcReply::Value(status) = &read {
+                    self.note_command_read(&id, status);
+                }
+                return Ok(read);
+            }
             return self.forward(&target, method, params).await;
         }
         // dispatch's debug frame is about 1.5 MB: a call dialing another device under it overflowed a 2 MB tokio worker on Linux.
@@ -7056,14 +7203,35 @@ impl EngineRpc {
                 if p.task_ids.is_empty() || p.task_ids.len() > 20 {
                     return Err(RpcError::BadParams("name 1 to 20 task ids".into()));
                 }
-                match self
-                    .sessions
-                    .await_background(&p.chat_id, &p.task_ids, p.waiting.unwrap_or(true))
-                {
-                    Ok(outcome) => RpcReply::value(&serde_json::json!({
-                        "matched": outcome.matched,
-                        "unmatched": outcome.unmatched,
-                    })),
+                let waiting = p.waiting.unwrap_or(true);
+                let (mut matched, mut unmatched) = (Vec::new(), Vec::new());
+                let mut runtime = Vec::new();
+                for task in p.task_ids {
+                    match crate::commands::CommandTask::parse(task.trim()) {
+                        None => runtime.push(task),
+                        Some((id, device)) => {
+                            if self.wait_on_command(&p.chat_id, &id, device, waiting).await {
+                                matched.push(task);
+                            } else {
+                                unmatched.push(task);
+                            }
+                        }
+                    }
+                }
+                let marked = if runtime.is_empty() {
+                    Ok(Default::default())
+                } else {
+                    self.sessions.await_background(&p.chat_id, &runtime, waiting)
+                };
+                match marked {
+                    Ok(outcome) => {
+                        matched.extend(outcome.matched);
+                        unmatched.extend(outcome.unmatched);
+                        RpcReply::value(&serde_json::json!({
+                            "matched": matched,
+                            "unmatched": unmatched,
+                        }))
+                    }
                     Err(crate::sessions::AwaitRefused::NoRun) => Err(RpcError::Failed(
                         "This chat has no running agent here".into(),
                     )),
@@ -7090,7 +7258,8 @@ impl EngineRpc {
                         .await
                         .map_err(|e| RpcError::Failed(e.to_string()))?
                 } else {
-                    self.sessions.stop_waiting(&p.chat_id)
+                    let commands = self.sessions.delegations().forget_commands(&p.chat_id);
+                    self.sessions.stop_waiting(&p.chat_id) || commands
                 };
                 RpcReply::value(&serde_json::json!({ "stopped": stopped }))
             }
@@ -9347,11 +9516,15 @@ impl EngineRpc {
                 if p.tail {
                     return RpcReply::value(&self.commands.tail(&p.id).map_err(RpcError::Failed)?);
                 }
-                RpcReply::value(&self.commands.read(&p.id).map_err(RpcError::Failed)?)
+                let read = self.commands.read(&p.id).map_err(RpcError::Failed)?;
+                self.note_command_read(&p.id, &serde_json::json!({ "status": read.status }));
+                RpcReply::value(&read)
             }
             methods::STOP_COMMAND => {
                 let p: CommandIdParams = parse_params(params)?;
-                RpcReply::value(&self.commands.stop(&p.id).await.map_err(RpcError::Failed)?)
+                let stopped = self.commands.stop(&p.id).await.map_err(RpcError::Failed)?;
+                self.note_command_read(&p.id, &serde_json::json!({ "status": stopped.status }));
+                RpcReply::value(&stopped)
             }
             methods::LIST_BACKGROUND_COMMANDS => {
                 let chat = params.get("chatId").and_then(|c| c.as_str());

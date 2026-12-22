@@ -2552,7 +2552,7 @@ impl SessionsEngine {
 
     /// Show a background command `chat_id`'s agent started with
     /// `run_command` (here or on another device) on its session row, with
-    /// its runtime's own background processes ([`crate::commands::Commands::show`]).
+    /// its runtime's own background processes ([`crate::commands::Commands::follow`]).
     pub fn show_command(&self, chat_id: &str, command: crate::commands::CommandTask) {
         lock(&self.inner.command_tasks)
             .entry(chat_id.to_owned())
@@ -2595,12 +2595,24 @@ impl SessionsEngine {
         }
     }
 
-    pub fn shown_commands_on(&self, chat_id: &str, device: &Option<String>) -> usize {
+    pub fn shown_command(&self, chat_id: &str, id: &str) -> Option<crate::commands::CommandTask> {
+        lock(&self.inner.command_tasks)
+            .get(chat_id)?
+            .iter()
+            .find(|c| c.id == id)
+            .cloned()
+    }
+
+    /// Shown on its session row, or waited on after its turn.
+    pub fn follows_commands(&self, chat_id: &str, device: &Option<String>) -> bool {
         lock(&self.inner.command_tasks)
             .get(chat_id)
-            .map_or(0, |commands| {
-                commands.iter().filter(|c| &c.device == device).count()
-            })
+            .is_some_and(|commands| commands.iter().any(|c| &c.device == device))
+            || self
+                .inner
+                .delegations
+                .get()
+                .is_some_and(|d| !d.running_commands(chat_id, device).is_empty())
     }
 
     pub fn heartbeat(&self, chat_id: &str) {
