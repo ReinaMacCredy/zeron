@@ -134,6 +134,9 @@ cargo_cmd() {
       *) sub="$arg"; break ;;
     esac
   done
+  for arg in "$@"; do
+    case "$arg" in --) break ;; -h | --help | -V | --version) exec "$bin" "$@" ;; esac
+  done
   case "$sub" in
     c | check | t | test | clippy | nextest)
       stays "$@" && queue "$bin" "$@"
