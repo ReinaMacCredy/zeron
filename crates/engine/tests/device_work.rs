@@ -102,6 +102,7 @@ struct Engine {
     runs: Runs,
     secrets: Arc<Mutex<Vec<String>>>,
     gate: Gate,
+    rooms: String,
     _host: zeron_rpc::HostRelay,
 }
 
@@ -141,6 +142,7 @@ fn engine(dir: &Path, device: &str, rooms: &str, registry_url: &str) -> Engine {
         runs,
         secrets,
         gate,
+        rooms: rooms.to_owned(),
         _host: host,
     }
 }
@@ -499,6 +501,57 @@ async fn a_kept_folder_follows_the_senders_checkout_and_runs_commands_there() {
         "// made by the command"
     );
     assert_eq!(state(&here), before);
+
+    a.core.shutdown().await;
+    b.core.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_command_left_on_another_device_wakes_its_chat_once_even_past_a_restart() {
+    let Devices {
+        a,
+        b,
+        here,
+        _registry,
+        _tmp,
+    } = a_project_only_one_device_has().await;
+    let (tools, parent_ends) = a_parent_in_a_turn(&a, &here).await;
+    let leave = |command: &str| json!({ "device": "dev-b", "command": command, "background": true, "wake": true });
+    let started = tools
+        .call("run_on_device", &leave("sleep 3; echo built"))
+        .await
+        .expect("a command on b");
+    assert!(started["note"].as_str().unwrap().contains("wakes this chat"), "{started}");
+    parent_ends.send(()).unwrap();
+    let waits_on = |core: &EngineCore| -> Vec<String> {
+        let waiting = core.sessions.session_status("parent").and_then(|row| row.waiting);
+        waiting.into_iter().flat_map(|waiting| waiting.on).map(|on| on.label).collect()
+    };
+    wait_for(|| !waits_on(&a.core).is_empty(), "the chat to wait on the command").await;
+    assert!(waits_on(&a.core)[0].starts_with("sleep 3; echo built on "), "{:?}", waits_on(&a.core));
+    wait_for(|| a.runs.lock().unwrap().len() == 2, "the command's end to wake the chat").await;
+    let wake = a.runs.lock().unwrap()[1].1.clone();
+    assert!(zeron_proto::delegation::wake_notice(&wake).is_some(), "{wake}");
+    assert!(wake.contains("status=\"exit code 0\"") && wake.contains("\nbuilt\n</result>"), "{wake}");
+    wait_for(
+        || a.core.sessions.session_status("parent").is_some_and(|row| row.waiting.is_none() && row.last_completed_turn.is_some()),
+        "the woken turn to end the wait",
+    )
+    .await;
+
+    tools
+        .call("run_on_device", &leave("sleep 6; echo again"))
+        .await
+        .expect("a second command on b");
+    wait_for(|| !waits_on(&a.core).is_empty(), "the chat to wait again").await;
+    let (data, rooms) = (a.core.repos.data_dir().to_owned(), a.rooms.clone());
+    assert_eq!(a.runs.lock().unwrap().len(), 2, "one end wakes once");
+    a.core.shutdown().await;
+    drop((tools, a));
+    let a = engine(&data, "dev-a", &rooms, &_registry.url());
+    wait_for(|| a.runs.lock().unwrap().len() == 1, "the restarted engine to wake the chat").await;
+    let wake = a.runs.lock().unwrap()[0].1.clone();
+    assert!(wake.contains("\nagain\n</result>"), "{wake}");
 
     a.core.shutdown().await;
     b.core.shutdown().await;
