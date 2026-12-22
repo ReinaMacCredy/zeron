@@ -57,6 +57,23 @@ impl Client {
         .await
     }
 
+    /// One page of each repository, asked for together.
+    pub async fn pull_request_pages(
+        &self,
+        device_id: &str,
+        asks: Vec<(String, Option<String>)>,
+        filter: ChangeRequestFilter,
+        refresh: bool,
+    ) -> Vec<(String, Result<ChangeRequestPage>)> {
+        futures::future::join_all(asks.into_iter().map(|(repository, after)| async move {
+            let page = self
+                .pull_request_page(device_id, &repository, filter, after, refresh)
+                .await;
+            (repository, page)
+        }))
+        .await
+    }
+
     pub async fn checkout_repository(
         &self,
         device_id: &str,
@@ -71,7 +88,12 @@ impl Client {
         .await
     }
 
-    pub async fn pull_request_repositories(&self, device_id: &str) -> Vec<(String, String)> {
+    /// The GitHub repositories of a device's projects, each with a project that has it checked out.
+    /// Fails only when none was found and the device could not be asked.
+    pub async fn pull_request_repositories(
+        &self,
+        device_id: &str,
+    ) -> Result<Vec<(String, String)>> {
         let projects: Vec<(String, String)> = self
             .workspace()
             .projects
@@ -79,17 +101,31 @@ impl Client {
             .filter(|p| p.device_id == device_id && p.git_detected)
             .map(|p| (p.id.clone(), p.path.clone()))
             .collect();
+        let asked = futures::future::join_all(
+            projects
+                .iter()
+                .map(|(_, path)| self.checkout_repository(device_id, path, None)),
+        )
+        .await;
         let mut found: Vec<(String, String)> = Vec::new();
-        for (project_id, path) in projects {
-            if let Ok(Some(repository)) = self.checkout_repository(device_id, &path, None).await
-                && !found
-                    .iter()
-                    .any(|(known, _)| known.eq_ignore_ascii_case(&repository))
-            {
-                found.push((repository, project_id));
+        let mut unasked = None;
+        for ((project_id, _), reply) in projects.into_iter().zip(asked) {
+            match reply {
+                Ok(Some(repository))
+                    if !found
+                        .iter()
+                        .any(|(known, _)| known.eq_ignore_ascii_case(&repository)) =>
+                {
+                    found.push((repository, project_id));
+                }
+                Ok(_) | Err(ClientError::HostError(_)) => {}
+                Err(error) => unasked = Some(error),
             }
         }
-        found
+        match unasked {
+            Some(error) if found.is_empty() => Err(error),
+            _ => Ok(found),
+        }
     }
 
     pub(crate) async fn attention_candidates(
@@ -97,7 +133,7 @@ impl Client {
         device_id: &str,
     ) -> Option<Vec<ChangeRequestListItem>> {
         let mut items = Vec::new();
-        for (repository, _) in self.pull_request_repositories(device_id).await {
+        for (repository, _) in self.pull_request_repositories(device_id).await.ok()? {
             for filter in [
                 ChangeRequestFilter::Authored,
                 ChangeRequestFilter::Reviewing,
