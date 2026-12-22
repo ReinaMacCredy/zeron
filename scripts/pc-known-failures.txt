@@ -4,7 +4,7 @@
 #   engine: cargo test -p zeron-engine --lib
 #   zgx: cargo test, in apps/zgx; the ones that fail with "no state named" are
 #     told apart by scripts/pc-cargo.ps1 and not listed
-#   zgx: diagonal_pointer_path_keeps_open_submenu_alive_and_keeps_gap
+zgx: diagonal_pointer_path_keeps_open_submenu_alive_and_keeps_gap
 zgx: no_debugging_left_in_src
 zgx: voice_page_downloads_the_default_model_on_first_turning_on_and_removes_it
 zgx: voice_page_turned_off_mid_download_cancels_it
