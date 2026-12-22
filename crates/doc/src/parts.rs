@@ -1259,15 +1259,20 @@ fn zeron_badge(call: &ToolCall) -> Option<serde_json::Value> {
         "task_status" => &["taskId", "task"],
         "cancel_task" | "resume_task" => &["task"],
         "report_progress" => &["note"],
+        "run_on_device" => &["device", "command", "commandId"],
         _ => return None,
     };
     let mut kept: serde_json::Map<String, serde_json::Value> = keys
         .iter()
         .filter_map(|key| {
             let value = input.get(key)?.as_str()?.trim();
+            let value = cap_utf8_bytes(value, TOOL_CALL_FIELD_MAX_BYTES);
             (!value.is_empty()).then(|| ((*key).to_owned(), serde_json::Value::from(value)))
         })
         .collect();
+    if tool == "run_on_device" && input.get("wake").and_then(|w| w.as_bool()) == Some(true) {
+        kept.insert("wake".to_owned(), true.into());
+    }
     if tool == "search_threads" {
         let joined = match input.get("terms") {
             Some(serde_json::Value::Array(terms)) => terms
@@ -3127,6 +3132,14 @@ mod tests {
             input: Some(serde_json::json!({ "title": "x", "app": "y" })),
         });
         assert!(matches!(other, ToolCall::Mcp { input: None, .. }));
+        let read = sanitize_tool_call(&ToolCall::Mcp {
+            server: "zeron".into(),
+            tool: "run_on_device".into(),
+            input: Some(serde_json::json!({ "device": "PC", "commandId": "cmd-1", "wake": true, "sync": false })),
+        });
+        assert_eq!(sanitize_tool_call(&read), read, "idempotent");
+        let ToolCall::Mcp { input, .. } = read else { unreachable!() };
+        assert_eq!(input, Some(serde_json::json!({ "device": "PC", "commandId": "cmd-1", "wake": true })));
     }
 
     #[test]
