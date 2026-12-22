@@ -247,6 +247,46 @@ fn family_and_version(id: &str) -> (usize, Vec<u32>) {
     (family, version)
 }
 
+/// "claude-opus-5-6" reads "Opus 5.6".
+fn family_label(id: &str) -> Option<String> {
+    let (family, version) = family_and_version(id);
+    let name = FAMILIES.get(family)?;
+    if version.is_empty() {
+        return None;
+    }
+    let version: Vec<String> = version.iter().map(u32::to_string).collect();
+    let one_m = if id.ends_with("[1m]") { " (1M)" } else { "" };
+    Some(format!(
+        "{}{} {}{one_m}",
+        name[..1].to_ascii_uppercase(),
+        &name[1..],
+        version.join(".")
+    ))
+}
+
+/// A model the curated list does not know yet takes its family's newest
+/// curated options (Opus 5.6 those of Opus 5.5); Fast Mode only when the CLI
+/// reports it for this model.
+fn family_options(models: &[Model], id: &str, fast: bool) -> Vec<zeron_proto::ModelOption> {
+    let (family, _) = family_and_version(id);
+    if family == FAMILIES.len() {
+        return Vec::new();
+    }
+    models
+        .iter()
+        .filter(|model| family_and_version(&model.id).0 == family)
+        .max_by_key(|model| family_and_version(&model.id).1)
+        .map(|model| {
+            model
+                .options
+                .iter()
+                .filter(|option| fast || option.id != "fastMode")
+                .cloned()
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 fn sort_best_first(models: &mut [Model]) {
     models.sort_by_cached_key(|model| {
         let (family, version) = family_and_version(&model.id);
@@ -331,10 +371,13 @@ pub(super) fn with_discovered_models_for(
         let Some(id) = text("resolvedModel").or_else(|| text("value")) else {
             continue;
         };
+        // A model the CLI names only through aliases would otherwise read as
+        // the default row's "Default (recommended)", or the bare "Opus" an alias row can carry.
         let label = concrete_labels
             .get(id)
-            .copied()
-            .or_else(|| text("displayName"));
+            .map(|label| (*label).to_owned())
+            .or_else(|| family_label(id))
+            .or_else(|| text("displayName").map(str::to_owned));
         if is_alias(id) {
             continue;
         }
@@ -377,14 +420,19 @@ pub(super) fn with_discovered_models_for(
         if ladder.contains(&ReasoningLevel::XHigh) {
             ladder.extend([ReasoningLevel::Ultracode, ReasoningLevel::Ultrathink]);
         }
+        let fast = entry
+            .get("supportsFastMode")
+            .and_then(serde_json::Value::as_bool)
+            == Some(true);
+        let options = family_options(&models, id, fast);
         models.push(Model {
             default: false,
             id: id.into(),
-            label: label.unwrap_or(id).into(),
+            label: label.unwrap_or_else(|| id.to_owned()),
             provider: None,
             description: text("description").map(str::to_owned),
             reasoning_levels: ladder,
-            options: vec![],
+            options,
         });
     }
     if !valid {

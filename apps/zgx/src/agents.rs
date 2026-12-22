@@ -1398,9 +1398,17 @@ impl Agents {
             }
         }
         if *self.versions.borrow() != versions || *self.update_status.borrow() != updates {
+            // A new CLI can bring new models.
+            let moved = {
+                let before = self.versions.borrow();
+                versions.iter().any(|(id, version)| before.get(id).is_some_and(|old| old != version))
+            };
             *self.versions.borrow_mut() = versions;
             *self.update_status.borrow_mut() = updates;
             self.publish();
+            if moved {
+                crate::chat::harnesses_changed(self.target.borrow().as_deref());
+            }
         }
     }
 
