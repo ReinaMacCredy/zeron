@@ -122,6 +122,16 @@ final class SessionFlowTests: XCTestCase {
         XCTAssertEqual(XCTWaiter.wait(for: [expectation(for: oneLeft, evaluatedWith: queued)], timeout: 10), .completed)
         XCTAssertTrue(app.scrollViews["transcript"].descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS 'Then add a TL;DR.'")).firstMatch.waitForExistence(timeout: 5))
         snapshot(app, "steered")
+
+        input.tap()
+        input.typeText("Compare this photo ?upload")
+        app.buttons["Queue message"].tap()
+        let uploading = { (words: String) in app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@ AND label CONTAINS 'Compare this photo'", words)).firstMatch }
+        XCTAssertTrue(uploading("Uploading photo ·").waitForExistence(timeout: 5))
+        snapshot(app, "queued-uploading")
+        app.buttons.matching(NSPredicate(format: "label == 'Steer'")).element(boundBy: 1).tap()
+        XCTAssertTrue(uploading("Sending photo ·").waitForExistence(timeout: 5))
+        snapshot(app, "queued-uploading-sent")
     }
 
     func testJumpToLatestAfterScrollingUp() {

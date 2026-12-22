@@ -7699,11 +7699,21 @@ impl DocHost {
             let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
             let mut start = 0usize;
             let mut seq = 0u64;
+            let mut last_sent = now_ms();
+            // This device may sleep between two slices, past the host's staging: an older host commits what is left.
+            let still_staged = |last_sent: i64| {
+                if zeron_rpc::upload_acks_fresh(last_sent, now_ms()) {
+                    Ok(())
+                } else {
+                    Err(Transient("the host may have dropped the first chunks".into()))
+                }
+            };
             loop {
                 let end = (start + TRANSFER_CHUNK_B64).min(b64.len());
                 let params = serde_json::json!({
                     "uploadId": transfer.upload_id, "seq": seq, "data": &b64[start..end],
                 });
+                let sent = now_ms();
                 let call = client.call(zeron_rpc::methods::UPLOAD_CHUNK, params);
                 match tokio::time::timeout(TRANSFER_CHUNK_TIMEOUT, call).await {
                     Err(_) => {
@@ -7719,6 +7729,8 @@ impl DocHost {
                     }
                     Ok(Ok(_)) => {}
                 }
+                still_staged(last_sent)?;
+                last_sent = sent;
                 start = end;
                 seq += 1;
                 let done = ((start as u64) * 3 / 4).min(total);
@@ -7727,8 +7739,10 @@ impl DocHost {
                     break;
                 }
             }
+            still_staged(last_sent)?;
             let params = serde_json::json!({
                 "uploadId": transfer.upload_id, "fileName": transfer.file_name,
+                "chunks": seq, "bytes": total,
             });
             let call = client.call(zeron_rpc::methods::UPLOAD_COMMIT, params);
             match tokio::time::timeout(TRANSFER_COMMIT_TIMEOUT, call).await {
@@ -7742,6 +7756,9 @@ impl DocHost {
                 Ok(Err(err)) => {
                     links.invalidate(target);
                     return Err(Transient(format!("commit failed: {err}")));
+                }
+                Ok(Ok(reply)) if reply["missing"].is_array() => {
+                    return Err(Transient("the host lost some of the chunks".into()));
                 }
                 Ok(Ok(_)) => {}
             }
