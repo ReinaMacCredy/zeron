@@ -77,7 +77,7 @@ test("the sidebar's menu still takes a click with the tabs along the top bar", f
 	local app = all_open()
 	app:click('role:button "Sidebar view options"')
 	app:frames(20)
-	expect(app:wait('"Compact"', { timeout_ms = 5000 })).to_be(true)
+	expect(app:wait('"Organize"', { timeout_ms = 5000 })).to_be(true)
 	expect(app:error()).to_be_nil()
 end)
 
@@ -1107,7 +1107,7 @@ test("a tab carried into the page lands beside the chat there, as a sidebar row 
 	expect(app:error()).to_be_nil()
 end)
 
-test("a chat's own agents fold into its mark on its tab and its row; another maker's still fan out", function()
+test("a chat's own agents fold into its mark on its tab; another maker's still fan out there", function()
 	local app = mount("shell_fixture.luau")
 	app:resize(1200, 800)
 	app:frames(30)
@@ -1117,9 +1117,7 @@ test("a chat's own agents fold into its mark on its tab and its row; another mak
 	app:frames(30)
 	expect(app:has("#session-tab-a1")).to_be(true)
 	expect(app:has("#session-tab-a1-agents")).to_be(false)
-	expect(app:has("#sidebar-fan-a1")).to_be(false)
 	expect(app:has("#session-tab-a2-agents")).to_be(true)
-	expect(app:has("#sidebar-fan-a2")).to_be(true)
 	expect(app:error()).to_be(nil)
 end)
 

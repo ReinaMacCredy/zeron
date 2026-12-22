@@ -865,7 +865,7 @@ local function settle_button(id: string, hovered: any): Node
 		local settled = which == "unsettle"
 		return ds.IconButton {
 			id = `session-tab-{id}-settle`,
-			label = ui.t(if settled then "ds.sidebar.unsettle_thread" else "ds.sidebar.settle_thread"),
+			label = ui.t(if settled then "ds.sidebar.not_done" else "ds.sidebar.mark_done"),
 			tooltip = false,
 			size = "sm",
 			tone = "quiet",
@@ -875,10 +875,10 @@ local function settle_button(id: string, hovered: any): Node
 			on_click = function()
 				local c = chat()
 				if c then
-					require("@app/screens/shell/sidebar").settle(c.id, not settled)
+					require("@app/screens/shell/sidebar").settle({ c.id }, not settled)
 				end
 			end,
-			ds.Icon { name = if settled then "lucide-undo-2" else "lucide-check", size = 14 },
+			ds.Icon { name = if settled then "lucide-undo-2" else "lucide-circle-check", size = 14 },
 		}
 	end, { shrink = 0 }))
 end
