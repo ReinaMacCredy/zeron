@@ -231,8 +231,10 @@ fn rig_on(harness: Arc<dyn Harness>) -> Rig {
     registry.register(harness);
     let core = EngineCore::assemble(dir.path(), Arc::new(registry), HarnessId::Mock, None)
         .expect("engine core assembles");
+    let project = dir.path().join("project");
+    std::fs::create_dir(&project).unwrap();
     core.workspace
-        .create_space("space-tt", "dev-a", "/tmp", None, false)
+        .create_space("space-tt", "dev-a", &project.to_string_lossy(), None, false)
         .expect("space");
     core.workspace
         .create_chat("lead", Some("space-tt"), None, None, None)
