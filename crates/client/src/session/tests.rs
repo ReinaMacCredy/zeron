@@ -1,7 +1,10 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use zeron_doc::{MessagePart, MessageRole, SessionCommandPayload, SessionMessageEntry};
+use zeron_doc::{
+    MessagePart, MessageRole, SessionCommandEntry, SessionCommandPayload, SessionCommandStatus,
+    SessionMessageEntry,
+};
 use zeron_proto::{UserInputKind, UserInputQuestion};
 
 use super::{Entry, SessionHandle, open_input};
@@ -94,9 +97,36 @@ fn entry(parts: Vec<MessagePart>) -> Arc<Entry> {
 
 #[test]
 fn a_consent_question_never_takes_the_composer() {
-    assert_eq!(open_input(&[entry(vec![input("consent", true)])]), None);
-    let both = open_input(&[entry(vec![input("plain", false), input("consent", true)])]);
+    assert_eq!(open_input(&[entry(vec![input("consent", true)])], &[], 0), None);
+    let both = open_input(&[entry(vec![input("plain", false), input("consent", true)])], &[], 0);
     assert_eq!(both.map(|i| i.request_id), Some("plain".to_owned()));
+}
+
+#[test]
+fn a_question_is_answered_until_its_answer_is_lost() {
+    let answer = |request_id: &str, status| SessionCommandEntry {
+        id: "c1".into(),
+        payload: SessionCommandPayload::RespondInput {
+            request_id: request_id.into(),
+            answers: Vec::new(),
+        },
+        issued_by: "phone".into(),
+        issued_at: 0,
+        based_on: None,
+        expires_at: Some(100),
+        status,
+        resolution: None,
+        computer_generation: None,
+    };
+    let answered = |commands: &[SessionCommandEntry], now| {
+        open_input(&[entry(vec![input("r", false)])], commands, now).unwrap().answered
+    };
+    assert!(!answered(&[], 1));
+    assert!(answered(&[answer("r", SessionCommandStatus::Pending)], 1));
+    assert!(answered(&[answer("r", SessionCommandStatus::Applied)], 200));
+    assert!(!answered(&[answer("r", SessionCommandStatus::Pending)], 200));
+    assert!(!answered(&[answer("r", SessionCommandStatus::Rejected)], 1));
+    assert!(!answered(&[answer("before", SessionCommandStatus::Applied)], 1));
 }
 
 #[test]
@@ -115,7 +145,7 @@ fn only_an_approval_that_deletes_pushes_or_changes_files_is_destructive() {
             asked_at_ms: None,
             answered_at_ms: None,
         };
-        open_input(&[entry(vec![part])]).unwrap().destructive
+        open_input(&[entry(vec![part])], &[], 0).unwrap().destructive
     };
     assert!(destructive(
         true,

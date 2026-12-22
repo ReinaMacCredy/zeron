@@ -9401,6 +9401,60 @@ public func FfiConverterTypeAgentTerminalTab_lower(_ value: AgentTerminalTab) ->
 }
 
 
+public struct ApprovalOptions: Equatable, Hashable {
+    public var allow: UInt32
+    public var deny: UInt32
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(allow: UInt32, deny: UInt32) {
+        self.allow = allow
+        self.deny = deny
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension ApprovalOptions: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeApprovalOptions: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> ApprovalOptions {
+        return
+            try ApprovalOptions(
+                allow: FfiConverterUInt32.read(from: &buf), 
+                deny: FfiConverterUInt32.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: ApprovalOptions, into buf: inout [UInt8]) {
+        FfiConverterUInt32.write(value.allow, into: &buf)
+        FfiConverterUInt32.write(value.deny, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeApprovalOptions_lift(_ buf: RustBuffer) throws -> ApprovalOptions {
+    return try FfiConverterTypeApprovalOptions.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeApprovalOptions_lower(_ value: ApprovalOptions) -> RustBuffer {
+    return FfiConverterTypeApprovalOptions.lower(value)
+}
+
+
 public struct AppshotLabel: Equatable, Hashable {
     public var appName: String
     public var windowTitle: String?
@@ -15469,6 +15523,14 @@ public struct InputRequest: Equatable, Hashable {
      * once) or "No" (deny) on its one question.
      */
     public var isApproval: Bool
+    /**
+     * Sent from this device and not resolved by the host yet; false again when the answer was lost.
+     */
+    public var answered: Bool
+    /**
+     * Which of an approval's options allow and deny; none when it offers anything else.
+     */
+    public var approval: ApprovalOptions?
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
@@ -15476,12 +15538,20 @@ public struct InputRequest: Equatable, Hashable {
         /**
          * An approval (a command or an edit to allow): answered "Yes" (allow
          * once) or "No" (deny) on its one question.
-         */isApproval: Bool) {
+         */isApproval: Bool, 
+        /**
+         * Sent from this device and not resolved by the host yet; false again when the answer was lost.
+         */answered: Bool, 
+        /**
+         * Which of an approval's options allow and deny; none when it offers anything else.
+         */approval: ApprovalOptions?) {
         self.entryId = entryId
         self.requestId = requestId
         self.questions = questions
         self.destructive = destructive
         self.isApproval = isApproval
+        self.answered = answered
+        self.approval = approval
     }
 
     
@@ -15504,7 +15574,9 @@ public struct FfiConverterTypeInputRequest: FfiConverterRustBuffer {
                 requestId: FfiConverterString.read(from: &buf), 
                 questions: FfiConverterSequenceTypeUserInputQuestion.read(from: &buf), 
                 destructive: FfiConverterBool.read(from: &buf), 
-                isApproval: FfiConverterBool.read(from: &buf)
+                isApproval: FfiConverterBool.read(from: &buf), 
+                answered: FfiConverterBool.read(from: &buf), 
+                approval: FfiConverterOptionTypeApprovalOptions.read(from: &buf)
         )
     }
 
@@ -15514,6 +15586,8 @@ public struct FfiConverterTypeInputRequest: FfiConverterRustBuffer {
         FfiConverterSequenceTypeUserInputQuestion.write(value.questions, into: &buf)
         FfiConverterBool.write(value.destructive, into: &buf)
         FfiConverterBool.write(value.isApproval, into: &buf)
+        FfiConverterBool.write(value.answered, into: &buf)
+        FfiConverterOptionTypeApprovalOptions.write(value.approval, into: &buf)
     }
 }
 
@@ -33298,6 +33372,30 @@ fileprivate struct FfiConverterOptionTypeVisualSession: FfiConverterRustBuffer {
         switch try readInt(&buf) as Int8 {
         case 0: return nil
         case 1: return try FfiConverterTypeVisualSession.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionTypeApprovalOptions: FfiConverterRustBuffer {
+    typealias SwiftType = ApprovalOptions?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeApprovalOptions.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeApprovalOptions.read(from: &buf)
         default: throw UniffiInternalError.unexpectedOptionalTag
         }
     }

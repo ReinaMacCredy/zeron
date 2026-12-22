@@ -225,6 +225,32 @@ pub struct InputRequest {
     /// An approval (a command or an edit to allow): answered "Yes" (allow
     /// once) or "No" (deny) on its one question.
     pub is_approval: bool,
+    /// Sent from this device and not resolved by the host yet; false again when the answer was lost.
+    pub answered: bool,
+    /// Which of an approval's options allow and deny; none when it offers anything else.
+    pub approval: Option<ApprovalOptions>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
+pub struct ApprovalOptions {
+    pub allow: u32,
+    pub deny: u32,
+}
+
+impl ApprovalOptions {
+    fn of(questions: &[zeron_proto::UserInputQuestion]) -> Option<Self> {
+        let [question] = questions else { return None };
+        if !question.approval || question.multi_select || question.options.len() != 2 {
+            return None;
+        }
+        let at = |words: &[&str]| {
+            question.options.iter().position(|o| words.iter().any(|w| o.eq_ignore_ascii_case(w)))
+        };
+        Some(Self {
+            allow: at(&[zeron_proto::APPROVAL_ALLOW, "Allow", "Approve"])? as u32,
+            deny: at(&[zeron_proto::APPROVAL_DENY, "Deny", "Reject"])? as u32,
+        })
+    }
 }
 
 impl From<&zc::InputRequest> for InputRequest {
@@ -248,6 +274,8 @@ impl From<&zc::InputRequest> for InputRequest {
                 .collect(),
             destructive: i.destructive,
             is_approval: zeron_proto::is_approval(&i.questions),
+            answered: i.answered,
+            approval: ApprovalOptions::of(&i.questions),
         }
     }
 }

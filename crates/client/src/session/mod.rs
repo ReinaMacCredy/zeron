@@ -741,7 +741,7 @@ impl SessionCore {
             delivery_degraded: degraded,
             room,
             transfer_progress: st.transfer_progress,
-            open_input: open_input(st.tracker.entries()),
+            open_input: open_input(st.tracker.entries(), &st.commands, now_ms()),
             queue_error: st.queue_error.clone(),
             last_submitted_message_id: st.last_submitted.clone(),
             context_usage: st.context_usage,
@@ -1083,7 +1083,11 @@ fn queue_item(
     }
 }
 
-fn open_input(entries: &[Arc<Entry>]) -> Option<InputRequest> {
+fn open_input(
+    entries: &[Arc<Entry>],
+    commands: &[SessionCommandEntry],
+    now: i64,
+) -> Option<InputRequest> {
     for entry in entries.iter().rev() {
         for part in entry.message.parts.iter().rev() {
             if let MessagePart::Input {
@@ -1100,6 +1104,7 @@ fn open_input(entries: &[Arc<Entry>]) -> Option<InputRequest> {
                     request_id: request_id.clone(),
                     questions: questions.clone(),
                     destructive: destructive_approval(questions),
+                    answered: sent_answers(commands, now).contains_key(request_id),
                 });
             }
         }

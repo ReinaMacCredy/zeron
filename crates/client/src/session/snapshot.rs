@@ -212,6 +212,8 @@ pub struct InputRequest {
     pub request_id: String,
     pub questions: Vec<UserInputQuestion>,
     pub destructive: bool,
+    /// An answer is on its way to the host, or was applied there and has not come back yet.
+    pub answered: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
