@@ -4537,11 +4537,20 @@ impl SessionsEngine {
             .get(chat_id)
             .map(|h| h.compaction.clone());
         let focus = queued.and_then(|queued| lock(&queued).as_ref()?.note.focus.clone());
-        let note = self
+        // The hook reaches the agent inside its turn: cancelled anywhere else, its continueWith would be lost.
+        let cancelled = self
             .inner
-            .compacted_ledger(chat_id, focus.as_deref(), CLAUDE_LEDGER_CHARS)?;
+            .cancel_agent_compact(chat_id, "the chat compacted on its own")
+            .then(|| lock(&self.inner.compact_owed).remove(chat_id))
+            .flatten();
+        let room = CLAUDE_LEDGER_CHARS.saturating_sub(cancelled.as_ref().map_or(0, String::len));
+        let kept = self.inner.compacted_ledger(chat_id, focus.as_deref(), room);
+        let note: Vec<String> = cancelled.into_iter().chain(kept).collect();
+        if note.is_empty() {
+            return None;
+        }
         lock(&self.inner.compacted_told).insert(chat_id.to_string());
-        Some(note)
+        Some(note.join("\n\n"))
     }
 
     pub fn request_compact(
@@ -6786,13 +6795,16 @@ impl Inner {
     }
 
     /// A compaction already running is past cancelling.
-    fn cancel_agent_compact(&self, chat_id: &str, why: &str) {
+    fn cancel_agent_compact(&self, chat_id: &str, why: &str) -> bool {
         let pending = lock(&self.agent_compacts).get(chat_id).cloned();
         if let Some(request) = pending
             && !lock(&self.compacting).contains(chat_id)
         {
             self.drop_agent_compact(chat_id, &request, why);
+            tracing::info!(chat = %chat_id, why, "agent compaction cancelled");
+            return true;
         }
+        false
     }
 
     fn mission_brief(&self, chat_id: &str, user_entry_id: &str) -> Option<String> {
@@ -12400,6 +12412,7 @@ async fn drive_run(
     // The user entry the harness is currently answering: the dispatch's
     // prompt, then each confirmed steer in turn. Anchors file under it.
     let mut current_user_id = resume_state.user_message_id.clone();
+    let mut turn_opener = current_user_id.clone();
     let mut dirty = false;
     let mut flush_at = tokio::time::Instant::now();
     let mut last_flush: Option<tokio::time::Instant> = None;
@@ -13460,13 +13473,13 @@ async fn drive_run(
                 queued.compacted = Some((*pre_tokens, *post_tokens));
                 Some(queued.note.clone())
             });
-            // The harness compacted on its own: this run's prompts still waiting are answered from the compacted context, a stopped turn's are part of it.
+            // The harness compacted on its own: this turn's prompts still waiting are answered from the compacted context, a stopped turn's are part of it.
             let above = match &asked {
                 Some(_) => 0,
                 None => doc_ref.read_entries_shared().map_or(0, |entries| {
                     let opened = entries
                         .iter()
-                        .rposition(|entry| entry.id == resume_state.user_message_id);
+                        .rposition(|entry| entry.id == turn_opener);
                     crate::doc_host::unanswered_prompts(&entries[opened.unwrap_or(0)..])
                 }),
             };
@@ -14207,6 +14220,9 @@ async fn drive_run(
                     inner.computer_turn_ended(&chat_id, previous);
                 }
                 current_user_id = steer.message_id;
+                if !turn_was_active {
+                    turn_opener = current_user_id.clone();
+                }
             }
             continue;
         }
