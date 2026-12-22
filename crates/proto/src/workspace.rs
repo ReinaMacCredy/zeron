@@ -191,6 +191,7 @@ mod tests {
                     "message-queue-attachments-v1",
                     "message-queue-clean-attachment-text-v1",
                     "message-queue-edit-lease-v1",
+                    "message-queue-send-now-v1",
                     "harness-updates-v1",
                     "pull-requests-page-v1",
                     "device-hub-v1",
