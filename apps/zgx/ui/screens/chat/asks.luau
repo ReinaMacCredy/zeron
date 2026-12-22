@@ -39,13 +39,34 @@ export type Edits = {
 	text: State<string>,
 	editing: State<{ item: string, chat: string?, aside: string, aside_cargo: { any }? }?>,
 	focus: () -> (),
-	say: (tone: string, key: string) -> (),
+	-- `text`: the words themselves, where the host gave a reason.
+	say: (tone: string, key: string, text: string?) -> (),
 	cargo: (() -> { any })?,
 	set_cargo: (({ any }) -> ())?,
 	-- The draft's chip map (ds/references): the message's mentions shown as
 	-- chips while it's edited, and links again as it's saved.
 	refs: (() -> string)?,
 }
+
+local function reason(err: any): string
+	if type(err) == "table" and err.message then
+		return tostring(err.message)
+	end
+	return tostring(err)
+end
+
+-- What stopped it where no host said: a code of chat.rs, in words.
+local WHY = {
+	offline = "chat.composer.queue_why.offline",
+	signed_out = "chat.composer.queue_why.signed_out",
+	missing = "chat.composer.queue_why.missing",
+	failed = "chat.composer.queue_why.failed",
+}
+local function because(key: string, err: any): string
+	local why = reason(err)
+	local known = WHY[why]
+	return ui.t(key, { err = if known then ui.t(known):get() else why }):get()
+end
 
 local chips = 0
 local function chips_of(attachments: { any }?): { any }
@@ -96,8 +117,12 @@ function M.queue_edits(e: Edits): { [string]: any }
 			end
 		end)
 		store.queue_finish(id, now.item, action, if action == "commit" then words else nil, if action == "commit" then files else nil):after(function() end, function(err: any)
-			local why = err and err.message
-			e.say("danger", if why == "conflict" then "chat.composer.edit_conflict" elseif why == "too_large" then "chat.composer.file_too_large" else "chat.composer.edit_not_saved")
+			local why = reason(err)
+			if why == "conflict" or why == "too_large" then
+				e.say("danger", if why == "conflict" then "chat.composer.edit_conflict" else "chat.composer.file_too_large")
+			else
+				e.say("danger", "chat.composer.edit_not_saved", because("chat.composer.edit_not_saved_why", err))
+			end
 		end)
 	end
 	return {
@@ -126,7 +151,11 @@ function M.queue_edits(e: Edits): { [string]: any }
 				end)
 				e.focus()
 			end, function(err: any)
-				e.say("warning", if err and err.message == "locked" then "chat.composer.edit_locked" else "chat.composer.edit_unavailable")
+				if reason(err) == "locked" then
+					e.say("warning", "chat.composer.edit_locked")
+				else
+					e.say("warning", "chat.composer.edit_unavailable", because("chat.composer.edit_unavailable_why", err))
+				end
 			end)
 		end,
 		on_queue_save = function()
@@ -158,13 +187,6 @@ local function signature(items: { any }): string
 		table.insert(parts, `{t.state}\0{t.text}`)
 	end
 	return table.concat(parts, "\0")
-end
-
-local function reason(err: any): string
-	if type(err) == "table" and err.message then
-		return tostring(err.message)
-	end
-	return tostring(err)
 end
 
 function M.bind(b: Bind): { [string]: any }
@@ -259,7 +281,7 @@ function M.bind(b: Bind): { [string]: any }
 		if err == nil then
 			b.notice { tone = "danger", key = key, dismissable = true }
 		else
-			b.notice { tone = "danger", text = ui.t(key, { err = reason(err) }):get(), dismissable = true }
+			b.notice { tone = "danger", text = because(key, err), dismissable = true }
 		end
 	end
 	-- An old host's session has neither: it reads as it always did.
@@ -286,6 +308,25 @@ function M.bind(b: Bind): { [string]: any }
 		end
 		local carries = row.cargo ~= nil and #row.cargo > 0
 		local next_turn = s ~= nil and s.running == true and not carries and s.steers == false
+		-- It goes when its files reach the host, not now: it stays listed, as pressed.
+		if row.uploading then
+			local p = store.queue(id, { op = "send", item = item }) :: any
+			if not p then
+				return
+			end
+			queued.going(id, item, true)
+			p:after(function()
+				ui.after(queued.LISTED_MS, function()
+					queued.going(id, item, false)
+				end)
+			end, function(err: any)
+				queued.going(id, item, false)
+				if reason(err) ~= "gone" then
+					say("chat.composer.queue_send_failed", err)
+				end
+			end)
+			return
+		end
 		local function deliver()
 			local p = store.queue(id, { op = "send", item = item }) :: any
 			if not p then
@@ -299,11 +340,13 @@ function M.bind(b: Bind): { [string]: any }
 			else
 				queued.hide(id, { item })
 			end
-			p:after(function()
+			p:after(function(waits: any)
 				if next_turn then
 					ui.after(queued.LISTED_MS, function()
 						queued.unfront(id, item)
 					end)
+				elseif waits == true then
+					queued.unhide(id, { row.id, item })
 				end
 			end, function(err: any)
 				if next_turn then
@@ -440,7 +483,7 @@ function M.bind(b: Bind): { [string]: any }
 				queued.hide(id, { item })
 				return
 			end
-			if row.locked or row.review or row.editing or row.removing then
+			if row.locked or row.review or row.editing or row.removing or row.going then
 				return
 			end
 			local s = b.session()
@@ -491,7 +534,11 @@ function M.bind(b: Bind): { [string]: any }
 				queued.removing(id, item, false)
 			end, function(err: any)
 				queued.removing(id, item, false)
-				say(if reason(err) == "gone" then "chat.composer.queue_gone" else "chat.composer.queue_remove_failed")
+				if reason(err) == "gone" then
+					say("chat.composer.queue_gone")
+				else
+					say("chat.composer.queue_remove_failed", err)
+				end
 			end)
 		end,
 		on_queue_reorder = function(from: number, to: number)

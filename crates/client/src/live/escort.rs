@@ -244,6 +244,7 @@ async fn run(
     cancel: tokio_util::sync::CancellationToken,
 ) {
     let mut backoff = BACKOFF_BASE;
+    let landed = super::relay::Landed::default();
     loop {
         let Some(inner) = weak.upgrade() else { return };
         let Some(live) = inner.live() else { return };
@@ -281,6 +282,7 @@ async fn run(
             upload_id,
             &meta.name,
             &bytes,
+            &landed,
             progress,
         );
         let relay_result = tokio::select! {

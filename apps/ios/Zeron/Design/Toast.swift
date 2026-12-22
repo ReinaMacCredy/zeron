@@ -54,7 +54,7 @@ final class Toast: UIView {
         label.text = text
         label.font = Fonts.ui(.sansMedium, 15)
         label.textColor = Palette.text
-        label.numberOfLines = 2
+        label.numberOfLines = 0
         let stack = UIStackView(arrangedSubviews: [label])
         stack.spacing = 14
         stack.alignment = .center

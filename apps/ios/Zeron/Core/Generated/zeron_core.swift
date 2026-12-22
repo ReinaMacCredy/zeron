@@ -19900,6 +19900,11 @@ public struct QueueItem: Equatable, Hashable {
      * The first image attachment, for the row's thumbnail.
      */
     public var image: String?
+    /**
+     * What to say of a row whose files haven't reached the chat's computer
+     * yet: "Uploading photo", or "Sending photo" once it was sent now.
+     */
+    public var uploadLabel: String?
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
@@ -19909,7 +19914,11 @@ public struct QueueItem: Equatable, Hashable {
          */primaryAction: QueuePrimaryAction?, 
         /**
          * The first image attachment, for the row's thumbnail.
-         */image: String?) {
+         */image: String?, 
+        /**
+         * What to say of a row whose files haven't reached the chat's computer
+         * yet: "Uploading photo", or "Sending photo" once it was sent now.
+         */uploadLabel: String?) {
         self.id = id
         self.text = text
         self.visibleText = visibleText
@@ -19924,6 +19933,7 @@ public struct QueueItem: Equatable, Hashable {
         self.fromLabel = fromLabel
         self.primaryAction = primaryAction
         self.image = image
+        self.uploadLabel = uploadLabel
     }
 
     
@@ -19955,7 +19965,8 @@ public struct FfiConverterTypeQueueItem: FfiConverterRustBuffer {
                 actionPending: FfiConverterBool.read(from: &buf), 
                 fromLabel: FfiConverterOptionString.read(from: &buf), 
                 primaryAction: FfiConverterOptionTypeQueuePrimaryAction.read(from: &buf), 
-                image: FfiConverterOptionString.read(from: &buf)
+                image: FfiConverterOptionString.read(from: &buf), 
+                uploadLabel: FfiConverterOptionString.read(from: &buf)
         )
     }
 
@@ -19974,6 +19985,7 @@ public struct FfiConverterTypeQueueItem: FfiConverterRustBuffer {
         FfiConverterOptionString.write(value.fromLabel, into: &buf)
         FfiConverterOptionTypeQueuePrimaryAction.write(value.primaryAction, into: &buf)
         FfiConverterOptionString.write(value.image, into: &buf)
+        FfiConverterOptionString.write(value.uploadLabel, into: &buf)
     }
 }
 

@@ -116,6 +116,7 @@ fn is_upload_name(name: &str) -> bool {
 }
 
 const MAX_BYTES: u64 = 32 * 1024 * 1024;
+const MAX_CHUNKS: u64 = 1_000_000;
 /// Multiple of 3 so independent base64 chunks concatenate losslessly; its
 /// base64 stays under the relay's 1 MiB message cap.
 const READ_CHUNK_BYTES: u64 = 384 * 1024;
@@ -128,6 +129,12 @@ pub struct AttachmentChunk {
     pub data: String,
     pub next_offset: u64,
     pub done: bool,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum UploadCommit {
+    Whole(String),
+    Missing(Vec<u64>),
 }
 
 struct UploadsInner {
@@ -192,7 +199,7 @@ impl Uploads {
             Some(seq) => seq,
             None => next_free_seq(&dir)?,
         };
-        if at > 1_000_000 {
+        if at > MAX_CHUNKS {
             return Err(EngineError::Other("Invalid chunk index".into()));
         }
         let staged: u64 = chunk_files(&dir)?
@@ -214,6 +221,42 @@ impl Uploads {
     }
 
     pub fn commit(&self, upload_id: &str, file_name: &str) -> Result<String, EngineError> {
+        self.commit_sized(upload_id, file_name, None)
+    }
+
+    /// [`Self::commit`] for a sender that says how much it sent: nothing is
+    /// committed short of it, and the slices to send again are named.
+    pub fn commit_whole(
+        &self,
+        upload_id: &str,
+        file_name: &str,
+        chunks: u64,
+        bytes: u64,
+    ) -> Result<UploadCommit, EngineError> {
+        if chunks > MAX_CHUNKS {
+            return Err(EngineError::Other("Invalid chunk count".into()));
+        }
+        let dir = self.staging_dir(upload_id)?;
+        let staged: std::collections::HashSet<u64> =
+            chunk_files(&dir)?.into_iter().map(|(seq, _)| seq).collect();
+        let missing: Vec<u64> = (0..chunks).filter(|seq| !staged.contains(seq)).collect();
+        if !missing.is_empty() {
+            return Ok(UploadCommit::Missing(missing));
+        }
+        match self.commit_sized(upload_id, file_name, Some(bytes)) {
+            Ok(path) => Ok(UploadCommit::Whole(path)),
+            // Slices of another size among them: none of them can be told apart.
+            Err(_) if !dir.exists() => Ok(UploadCommit::Missing((0..chunks).collect())),
+            Err(err) => Err(err),
+        }
+    }
+
+    fn commit_sized(
+        &self,
+        upload_id: &str,
+        file_name: &str,
+        bytes: Option<u64>,
+    ) -> Result<String, EngineError> {
         let dir = self.staging_dir(upload_id)?;
         let mut parts = chunk_files(&dir)?;
         if parts.is_empty() {
@@ -240,6 +283,13 @@ impl Uploads {
                 return Err(EngineError::Other("Upload too large".into()));
             }
             return Err(err.into_engine_error());
+        }
+        if let Some(bytes) = bytes
+            && std::fs::metadata(&part)?.len() != bytes
+        {
+            let _ = std::fs::remove_file(&part);
+            let _ = std::fs::remove_dir_all(&dir);
+            return Err(EngineError::Other("Upload is not its whole size".into()));
         }
         #[cfg(windows)]
         let _ = std::fs::remove_file(&path);
@@ -902,6 +952,44 @@ mod tests {
 
         assert_eq!(std::fs::read(&path).unwrap(), b"local");
         assert!(!dir.path().join("tmp").join("upload-1").exists());
+    }
+
+    #[test]
+    fn a_commit_short_of_what_was_sent_names_the_slices_the_sweep_took() {
+        let dir = tempfile::tempdir().unwrap();
+        let uploads = Uploads::from_root(dir.path());
+        let slice = |bytes: &[u8]| BASE64.encode(bytes);
+        for (seq, bytes) in [b"one", b"two"].iter().enumerate() {
+            uploads
+                .append("up-1", &slice(*bytes), Some(seq as u64))
+                .unwrap();
+        }
+        let stale = std::time::SystemTime::now() - (STAGING_TTL + Duration::from_secs(60));
+        for (_, path) in chunk_files(&dir.path().join("tmp/up-1")).unwrap() {
+            let file = std::fs::OpenOptions::new().write(true).open(path).unwrap();
+            file.set_modified(stale).unwrap();
+        }
+        // A retry of the first slice alone, as the last of three never crossed: a contiguous prefix is left.
+        uploads.append("up-1", &slice(b"one"), Some(0)).unwrap();
+        assert_eq!(
+            uploads.commit_whole("up-1", "a.png", 3, 11).unwrap(),
+            UploadCommit::Missing(vec![1, 2])
+        );
+        assert_eq!(uploads.resolve_pending("pending://up-1/a.png"), None);
+        uploads.append("up-1", &slice(b"two"), Some(1)).unwrap();
+        uploads.append("up-1", &slice(b"three"), Some(2)).unwrap();
+        let UploadCommit::Whole(path) = uploads.commit_whole("up-1", "a.png", 3, 11).unwrap()
+        else {
+            panic!("all of it is there");
+        };
+        assert_eq!(std::fs::read(path).unwrap(), b"onetwothree");
+
+        uploads.append("up-2", &slice(b"on"), Some(0)).unwrap();
+        assert_eq!(
+            uploads.commit_whole("up-2", "b.png", 1, 3).unwrap(),
+            UploadCommit::Missing(vec![0]),
+            "every slice there, and still short"
+        );
     }
 
     #[test]

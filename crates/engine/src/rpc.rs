@@ -36,7 +36,8 @@
 //!   `{loginId, url, mode}`, `CompleteAgentLogin {loginId, code}` → snapshot,
 //!   `PollAgentLogin {loginId}`, `CancelAgentLogin {loginId}`.
 //! - Uploads (§3.7): `UploadChunk {uploadId, data, seq?}`,
-//!   `UploadCommit {uploadId, fileName}` → `{path}`,
+//!   `UploadCommit {uploadId, fileName, chunks?, bytes?}` → `{path}`, or
+//!   `{missing: [seq]}` when fewer than the sender's `chunks` are staged,
 //!   `ReadAttachmentChunk {path, offset}` → `{name, mimeType, data, nextOffset,
 //!   done}` (path-jailed to the uploads dir + workspace-known chat cwds),
 //!   `ReadChatImageChunk {chatId, path, offset}` → the same reply, for an image
@@ -1107,6 +1108,10 @@ struct UploadChunkParams {
 struct UploadCommitParams {
     upload_id: String,
     file_name: String,
+    #[serde(default)]
+    chunks: Option<u64>,
+    #[serde(default)]
+    bytes: Option<u64>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -3406,6 +3411,16 @@ impl EngineRpc {
         self.forward(target, methods::ADD_AGENT_API_KEY, params)
             .await
             .map_err(older_key_engine)
+    }
+
+    /// `sent` says it was taken, and stays true for a row that goes once its
+    /// files land: an app from before that reads anything else as a failure.
+    fn queued_sent(&self, p: &QueuedMessageParams, sent: bool) -> serde_json::Value {
+        let mut reply = serde_json::json!({ "sent": sent });
+        if sent && self.doc_host.sends_once_files_land(&p.chat_id, &p.id) {
+            reply["waitsForFiles"] = true.into();
+        }
+        reply
     }
 
     async fn forward(
@@ -7331,7 +7346,7 @@ impl EngineRpc {
                     .send_queued_now(&p.chat_id, &p.id)
                     .await
                     .map_err(|e| RpcError::Failed(e.to_string()))?;
-                RpcReply::value(&serde_json::json!({ "sent": sent }))
+                RpcReply::value(&self.queued_sent(&p, sent))
             }
             methods::STEER_QUEUED_MESSAGE_NOW => {
                 let p: QueuedMessageParams = parse_params(params)?;
@@ -7340,7 +7355,7 @@ impl EngineRpc {
                     .steer_queued_now(&p.chat_id, &p.id)
                     .await
                     .map_err(|e| RpcError::Failed(e.to_string()))?;
-                RpcReply::value(&serde_json::json!({ "sent": sent }))
+                RpcReply::value(&self.queued_sent(&p, sent))
             }
             methods::PROBE_SYNC => {
                 if params.get("retry").and_then(serde_json::Value::as_bool) == Some(true)
@@ -9713,12 +9728,23 @@ impl EngineRpc {
             methods::UPLOAD_COMMIT => {
                 let p: UploadCommitParams = parse_params(params)?;
                 let uploads = self.uploads.clone();
-                let path = tokio::task::spawn_blocking(move || {
-                    uploads.commit(&p.upload_id, &p.file_name)
+                let committed = tokio::task::spawn_blocking(move || match (p.chunks, p.bytes) {
+                    (Some(chunks), Some(bytes)) => {
+                        uploads.commit_whole(&p.upload_id, &p.file_name, chunks, bytes)
+                    }
+                    _ => uploads
+                        .commit(&p.upload_id, &p.file_name)
+                        .map(crate::uploads::UploadCommit::Whole),
                 })
                 .await
                 .map_err(|e| RpcError::Failed(e.to_string()))?
                 .map_err(|e| RpcError::Failed(e.to_string()))?;
+                let path = match committed {
+                    crate::uploads::UploadCommit::Whole(path) => path,
+                    crate::uploads::UploadCommit::Missing(missing) => {
+                        return RpcReply::value(&serde_json::json!({ "missing": missing }));
+                    }
+                };
                 self.doc_host.kick_drains();
                 RpcReply::value(&serde_json::json!({ "path": path }))
             }

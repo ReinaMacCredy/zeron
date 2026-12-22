@@ -463,6 +463,12 @@ impl DemoHost {
                 }
             }
         }
+        // A row that says so waits on an upload that never ends, as on a weak signal.
+        for row in core.doc().read_queue().unwrap_or_default() {
+            if row.text.contains("?upload") && !row.awaiting_files {
+                let _ = core.write(|doc| doc.set_queued_awaiting_files(&row.id, true));
+            }
+        }
         if !lock(&self.turns).contains_key(chat_id) {
             self.drain_queue(chat_id);
         }
@@ -1116,6 +1122,14 @@ impl DemoHost {
                         serde_json::json!({ "outcome": outcome })
                     }
                 }
+            }
+            m::SEND_QUEUED_MESSAGE_NOW | m::STEER_QUEUED_MESSAGE_NOW
+                if row.as_ref().is_some_and(|row| row.awaiting_files) =>
+            {
+                core.write(|doc| {
+                    doc.set_queued_send_now(&id, Some(zeron_doc::QueueSendNow::Interrupt))
+                })?;
+                serde_json::json!({ "sent": true, "waitsForFiles": true })
             }
             m::SEND_QUEUED_MESSAGE_NOW | m::STEER_QUEUED_MESSAGE_NOW => {
                 let taken = core.write(|doc| doc.take_queued(&id))?;

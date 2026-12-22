@@ -148,7 +148,7 @@ final class CoreSessionSource: SessionSource {
             let gate: String? = switch q.gate {
             case let .editing(_, _, mine)?: mine ? "Editing" : "Being edited"
             case .reviewRequired?: "Needs review"
-            case nil: q.actionPending ? "Updating" : nil
+            case nil: q.actionPending ? "Updating" : q.uploadLabel
             }
             return SessionChrome.QueuedItem(id: q.id, text: q.visibleText, thumbnail: nil, gate: gate, from: q.fromLabel, action: q.primaryAction, image: q.image)
         }

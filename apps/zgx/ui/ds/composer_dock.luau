@@ -55,6 +55,9 @@ export type Queued = {
 	removing: boolean?,
 	saving: boolean?,
 	after_compaction: boolean?,
+	-- Its files are still on their way to the chat's device; `going`: sent now meanwhile, so it goes as they land.
+	uploading: boolean?,
+	going: boolean?,
 	key: string?,
 	-- Kept back until something happens ("Waits for a size"): it can't be
 	-- sent or edited yet, only removed. Its words stand in its action's place.
@@ -104,7 +107,7 @@ export type Props = {
 }
 
 function M.steerable(q: Queued): boolean
-	return not (q.sending or q.locked or q.review or q.editing or q.removing or q.relay or (q.cargo and #q.cargo > 0))
+	return not (q.sending or q.locked or q.review or q.editing or q.removing or q.relay or q.uploading or (q.cargo and #q.cargo > 0))
 end
 
 local TEXT = ui.raw(12.5, "queue.rs QUEUE_TEXT_SIZE")
@@ -541,16 +544,30 @@ local function queue_row(q: Queued, i: () -> number, last: () -> boolean, row: S
 		return now().waiting ~= nil
 	end
 	local function can_act(): boolean
-		return not (gated() or unknown() or now().sending == true or waits())
+		return not (gated() or unknown() or now().sending == true or waits() or now().going == true)
 	end
 	local function words(): string
+		if now().going then
+			return locale.s("ds.composer_dock.going")
+		end
 		return now().waiting or locale.s(`ds.composer_dock.{action()}`)
 	end
 	local function hint(): string
 		if gated() or unknown() then
 			return locale.s("ds.composer_dock.waiting_hint")
 		end
+		if now().uploading or now().going then
+			return locale.s("ds.composer_dock.going_hint")
+		end
 		return locale.s(`ds.composer_dock.{action()}_hint`)
+	end
+	local function uploading_words(): string
+		local files, photos = 0, 0
+		for _, it in now().cargo or {} do
+			files += 1
+			photos += if it.kind == "image" then 1 else 0
+		end
+		return locale.s(if photos > 0 and photos == files then "ds.composer_dock.uploading_photos" else "ds.composer_dock.uploading_files", { n = files })
 	end
 	local function editing(): boolean
 		return now().editing == true
@@ -808,6 +825,14 @@ local function queue_row(q: Queued, i: () -> number, last: () -> boolean, row: S
 			return now().after_compaction == true and not editing()
 		end, ui.text {
 			locale.t("ds.composer_dock.after_compaction"),
+			shrink = 0,
+			text_size = "$font.size.xs",
+			color = "$text.secondary",
+		}),
+		ui.show(function(): boolean
+			return now().uploading == true and not editing()
+		end, ui.text {
+			uploading_words,
 			shrink = 0,
 			text_size = "$font.size.xs",
 			color = "$text.secondary",

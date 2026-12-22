@@ -82,6 +82,24 @@ ui.command {
 	end,
 }
 ui.command {
+	id = "engine_says_why",
+	title = "The engine refuses it in its own words",
+	run = function()
+		answer_all(function(h)
+			h.err({ message = "queued message is blocked for editing or review" })
+		end)
+	end,
+}
+ui.command {
+	id = "engine_waits",
+	title = "The engine takes a send whose files are still on their way",
+	run = function()
+		answer_all(function(h)
+			h.ok(true)
+		end)
+	end,
+}
+ui.command {
 	id = "engine_gone",
 	title = "The engine says the row had left",
 	run = function()
