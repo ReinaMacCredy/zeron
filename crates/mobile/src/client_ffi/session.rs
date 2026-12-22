@@ -137,9 +137,9 @@ pub struct QueueItem {
     pub primary_action: Option<QueuePrimaryAction>,
     /// The first image attachment, for the row's thumbnail.
     pub image: Option<String>,
-    /// What to say of a row whose files haven't reached the chat's computer
-    /// yet: "Uploading photo", or "Sending photo" once it was sent now.
-    pub upload_label: Option<String>,
+    /// What the row waits for: "Uploading photo", "Sending" once it was sent
+    /// now, or why the host holds a steer.
+    pub waits_label: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
@@ -330,6 +330,8 @@ pub struct ComposerState {
     pub delivery_degraded: bool,
     pub room: RoomState,
     pub transfer_progress: Option<f64>,
+    /// None of it has moved for a while: the host isn't answering, and the phone keeps trying.
+    pub transfer_stalled: bool,
     pub open_input: Option<InputRequest>,
     pub queue_error: Option<String>,
     pub last_submitted_message_id: Option<String>,
@@ -413,7 +415,7 @@ impl From<&zc::ComposerState> for ComposerState {
                     from_label: q.from_label.clone(),
                     primary_action: q.primary_action.map(Into::into),
                     image: q.image.clone(),
-                    upload_label: q.upload_label.clone(),
+                    waits_label: q.waits_label.clone(),
                 })
                 .collect(),
             pending_sends: c.pending_sends.iter().map(Into::into).collect(),
@@ -425,6 +427,7 @@ impl From<&zc::ComposerState> for ComposerState {
                 degraded: c.room.degraded,
             },
             transfer_progress: c.transfer_progress,
+            transfer_stalled: c.transfer_stalled,
             open_input: c.open_input.as_ref().map(Into::into),
             queue_error: c.queue_error.clone(),
             last_submitted_message_id: c.last_submitted_message_id.clone(),

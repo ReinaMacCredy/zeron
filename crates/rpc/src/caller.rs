@@ -56,3 +56,16 @@ pub fn caller() -> Caller {
 pub async fn with_caller<F: Future>(caller: Caller, f: F) -> F::Output {
     CALLER.scope(caller, f).await
 }
+
+tokio::task_local! {
+    static REQUEST: u64;
+}
+
+/// The id of the request being handled, for a transport guard that has to follow its stream.
+pub(crate) fn request() -> Option<u64> {
+    REQUEST.try_with(|id| *id).ok()
+}
+
+pub(crate) async fn with_request<F: Future>(id: u64, f: F) -> F::Output {
+    REQUEST.scope(id, f).await
+}

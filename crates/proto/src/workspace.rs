@@ -8,6 +8,9 @@ pub mod capabilities {
     pub const MESSAGE_QUEUE_CLEAN_ATTACHMENT_TEXT_V1: &str =
         "message-queue-clean-attachment-text-v1";
     pub const MESSAGE_QUEUE_EDIT_LEASE_V1: &str = "message-queue-edit-lease-v1";
+    /// The host sends a queued row marked `sendNow`, whoever wrote the mark: a
+    /// wish written into the chat arrives with it, where a call can be lost.
+    pub const MESSAGE_QUEUE_SEND_NOW_V1: &str = "message-queue-send-now-v1";
     pub const HARNESS_UPDATES_V1: &str = "harness-updates-v1";
     pub const PULL_REQUESTS_PAGE_V1: &str = "pull-requests-page-v1";
     pub const DEVICE_HUB_V1: &str = "device-hub-v1";
@@ -40,6 +43,7 @@ pub mod capabilities {
         MESSAGE_QUEUE_ATTACHMENTS_V1,
         MESSAGE_QUEUE_CLEAN_ATTACHMENT_TEXT_V1,
         MESSAGE_QUEUE_EDIT_LEASE_V1,
+        MESSAGE_QUEUE_SEND_NOW_V1,
         HARNESS_UPDATES_V1,
         PULL_REQUESTS_PAGE_V1,
         DEVICE_HUB_V1,
@@ -187,6 +191,7 @@ mod tests {
                     "message-queue-attachments-v1",
                     "message-queue-clean-attachment-text-v1",
                     "message-queue-edit-lease-v1",
+                    "message-queue-send-now-v1",
                     "harness-updates-v1",
                     "pull-requests-page-v1",
                     "device-hub-v1",

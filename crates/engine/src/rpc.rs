@@ -1096,26 +1096,6 @@ struct CompleteAgentLoginParams {
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct UploadChunkParams {
-    upload_id: String,
-    data: String,
-    #[serde(default)]
-    seq: Option<u64>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct UploadCommitParams {
-    upload_id: String,
-    file_name: String,
-    #[serde(default)]
-    chunks: Option<u64>,
-    #[serde(default)]
-    bytes: Option<u64>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
 struct ReadAttachmentChunkParams {
     path: String,
     #[serde(default)]
@@ -9716,37 +9696,13 @@ impl EngineRpc {
                 accounts.cancel_login(&p.login_id);
                 RpcReply::value(&serde_json::json!({ "ok": true }))
             }
-            methods::UPLOAD_CHUNK => {
-                let p: UploadChunkParams = parse_params(params)?;
-                let uploads = self.uploads.clone();
-                tokio::task::spawn_blocking(move || uploads.append(&p.upload_id, &p.data, p.seq))
-                    .await
-                    .map_err(|e| RpcError::Failed(e.to_string()))?
-                    .map_err(|e| RpcError::Failed(e.to_string()))?;
-                RpcReply::value(&serde_json::json!({ "ok": true }))
-            }
-            methods::UPLOAD_COMMIT => {
-                let p: UploadCommitParams = parse_params(params)?;
-                let uploads = self.uploads.clone();
-                let committed = tokio::task::spawn_blocking(move || match (p.chunks, p.bytes) {
-                    (Some(chunks), Some(bytes)) => {
-                        uploads.commit_whole(&p.upload_id, &p.file_name, chunks, bytes)
-                    }
-                    _ => uploads
-                        .commit(&p.upload_id, &p.file_name)
-                        .map(crate::uploads::UploadCommit::Whole),
-                })
+            methods::UPLOAD_CHUNK | methods::UPLOAD_COMMIT => {
+                crate::direct_uploads::UploadReceiver {
+                    uploads: self.uploads.clone(),
+                    doc_host: self.doc_host.clone(),
+                }
+                .handle(method, params)
                 .await
-                .map_err(|e| RpcError::Failed(e.to_string()))?
-                .map_err(|e| RpcError::Failed(e.to_string()))?;
-                let path = match committed {
-                    crate::uploads::UploadCommit::Whole(path) => path,
-                    crate::uploads::UploadCommit::Missing(missing) => {
-                        return RpcReply::value(&serde_json::json!({ "missing": missing }));
-                    }
-                };
-                self.doc_host.kick_drains();
-                RpcReply::value(&serde_json::json!({ "path": path }))
             }
             methods::GET_CHAT_WALLPAPER => {
                 let request: zeron_proto::chat_wallpaper::ChatWallpaperRequest =

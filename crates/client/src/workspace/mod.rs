@@ -247,6 +247,14 @@ impl WorkspaceStore {
         true
     }
 
+    /// The host's row for this chat, once that host's list is here; the row is `None` when it has none.
+    pub(crate) fn host_session(&self, chat_id: &str) -> Option<Option<Session>> {
+        let device_id = self.chat(chat_id)?.device_id;
+        let all = lock(&self.host_sessions);
+        let own = all.get(&device_id)?;
+        Some(own.iter().find(|s| s.chat_id == chat_id).cloned())
+    }
+
     pub(crate) fn drop_host_sessions(&self, device_id: &str) -> bool {
         lock(&self.host_sessions).remove(device_id).is_some()
     }

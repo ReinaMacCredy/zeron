@@ -220,6 +220,14 @@ impl Uploads {
         Ok(())
     }
 
+    /// The file an earlier commit made: its answer can be lost on the way, and the sender then asks again.
+    fn committed(&self, upload_id: &str, file_name: &str) -> Option<String> {
+        let target = self.pending_target(upload_id, file_name);
+        target
+            .is_file()
+            .then(|| target.to_string_lossy().to_string())
+    }
+
     pub fn commit(&self, upload_id: &str, file_name: &str) -> Result<String, EngineError> {
         self.commit_sized(upload_id, file_name, None)
     }
@@ -237,6 +245,12 @@ impl Uploads {
             return Err(EngineError::Other("Invalid chunk count".into()));
         }
         let dir = self.staging_dir(upload_id)?;
+        if !dir.exists()
+            && let Some(path) = self.committed(upload_id, file_name)
+            && std::fs::metadata(&path)?.len() == bytes
+        {
+            return Ok(UploadCommit::Whole(path));
+        }
         let staged: std::collections::HashSet<u64> =
             chunk_files(&dir)?.into_iter().map(|(seq, _)| seq).collect();
         let missing: Vec<u64> = (0..chunks).filter(|seq| !staged.contains(seq)).collect();
@@ -260,7 +274,9 @@ impl Uploads {
         let dir = self.staging_dir(upload_id)?;
         let mut parts = chunk_files(&dir)?;
         if parts.is_empty() {
-            return Err(EngineError::Other("Unknown or expired upload".into()));
+            return self
+                .committed(upload_id, file_name)
+                .ok_or_else(|| EngineError::Other("Unknown or expired upload".into()));
         }
         parts.sort_by_key(|(seq, _)| *seq);
         for (i, (seq, _)) in parts.iter().enumerate() {
@@ -982,7 +998,13 @@ mod tests {
         else {
             panic!("all of it is there");
         };
-        assert_eq!(std::fs::read(path).unwrap(), b"onetwothree");
+        assert_eq!(std::fs::read(&path).unwrap(), b"onetwothree");
+        assert_eq!(
+            uploads.commit_whole("up-1", "a.png", 3, 11).unwrap(),
+            UploadCommit::Whole(path.clone()),
+            "asked again, as when the first answer was lost"
+        );
+        assert_eq!(uploads.commit("up-1", "a.png").unwrap(), path);
 
         uploads.append("up-2", &slice(b"on"), Some(0)).unwrap();
         assert_eq!(
