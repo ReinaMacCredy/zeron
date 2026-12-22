@@ -802,7 +802,7 @@ private fun Banner(
     }
     compactNotice?.let { return TapBanner(it, onClick = onNotice) }
     if (c.compacting) return TapBanner("Compacting context", working = true)
-    val text = bannerText(c.sendState, c.host.name, isCloud = cloud != null, connectivity, c.room.connected, retryAt, now, c.transferProgress)
+    val text = bannerText(c.sendState, c.host.name, isCloud = cloud != null, connectivity, c.room.connected, retryAt, now, c.transferProgress, c.transferStalled)
     if (text != null) {
         val discardable = c.sendState == SendState.FAILED || c.sendState == SendState.SENDING && connectivity != ConnectivityState.OFFLINE
         var confirming by remember { mutableStateOf(false) }
@@ -853,10 +853,12 @@ internal fun bannerText(
     retryAtMs: Long?,
     nowMs: Long,
     progress: Double? = null,
+    stalled: Boolean = false,
 ): String? = when {
     send == SendState.FAILED -> "Not delivered"
     connectivity == ConnectivityState.OFFLINE -> "Offline — sends are saved"
     send == SendState.QUEUED -> if (isCloud) null else "${hostName ?: "Host"} is offline — will send when it's back"
+    send == SendState.SENDING && stalled -> "${hostName ?: "Host"} isn't answering, still trying…"
     send == SendState.SENDING -> progress?.let { "Sending to host… ${(it * 100).toInt()}%" } ?: "Sending to host…"
     !roomConnected && retryAtMs != null -> "Reconnecting in ${maxOf(1L, (retryAtMs - nowMs) / 1000)}s"
     else -> null

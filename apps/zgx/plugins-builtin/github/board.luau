@@ -19,20 +19,9 @@ local control = require("@ds/control")
 local ProgressRing = require("@ds/progress").ProgressRing
 local Icon = require("@ds/icon")
 local Tooltip = require("@ds/tooltip")
+local pull_item = require("./pull_item")
 
-export type Item = {
-	number: number,
-	title: string,
-	url: string,
-	repository: string?,
-	author: { login: string?, avatarUrl: string? }?,
-	isDraft: boolean?,
-	reviewDecision: string?,
-	mergeability: string?,
-	ci: { state: string? }?,
-	additions: number?,
-	deletions: number?,
-}
+type Item = pull_item.Item
 
 local FILTER_KEYS = { "authored", "reviewing", "all" }
 
@@ -48,37 +37,8 @@ local PAGE = 30
 
 local NARROW = 640
 
-local CI: { [string]: string } = { failed = "ci_failing", pending = "ci_pending", passed = "ci_passed" }
-
-local function status(item: Item): string
-	local out = {}
-	if item.isDraft then
-		table.insert(out, T.s("board.status.draft"))
-	end
-	if item.reviewDecision == "changesRequested" then
-		table.insert(out, T.s("board.status.changes"))
-	end
-	if item.mergeability == "conflicting" then
-		table.insert(out, T.s("board.status.conflicts"))
-	end
-	if item.reviewDecision == "approved" then
-		table.insert(out, T.s("board.status.approved"))
-	end
-	local ci = CI[(item.ci and item.ci.state) or ""]
-	if ci then
-		table.insert(out, T.s(`board.status.{ci}`))
-	end
-	return table.concat(out, " · ")
-end
-
 local function matches(item: Item, query: string): boolean
-	local text = string.lower(`{item.title} {item.repository or ""} #{item.number} {status(item)} {(item.author and item.author.login) or ""}`)
-	for word in string.gmatch(string.lower(query), "%S+") do
-		if not string.find(text, word, 1, true) then
-			return false
-		end
-	end
-	return true
+	return pull_item.matches(T, item, query)
 end
 
 local function age(iso: string?): number?
@@ -91,24 +51,9 @@ local function age(iso: string?): number?
 	return utc_now - t
 end
 
-local function who(login: string?, avatar: string?): people.Who
-	local name = login or "someone"
-	local own = if type(avatar) == "string" and string.match(avatar, "^https://avatars%.githubusercontent%.com/") then avatar else nil
-	local src = own or (if login and #login <= 39 and string.match(login, "^%w[%w%-]*$") then `https://github.com/{login}.png?size=96` else nil)
-	return {
-		id = name,
-		name = name,
-		src = if src
-			then function(): string?
-				return src
-			end
-			else nil,
-	}
-end
-
 local function row_body(item: Item): Node
 	local login = item.author and item.author.login
-	local s = status(item)
+	local s = pull_item.status(T, item)
 	return ui.column {
 		w_full = true,
 		px = "$space.4",
@@ -130,7 +75,7 @@ local function row_body(item: Item): Node
 				min_w = 0,
 				gap = "$space.1",
 				items = "center",
-				ui.show(login ~= nil, people.face(who(login, item.author and item.author.avatarUrl), 16)),
+				ui.show(login ~= nil, people.face(pull_item.who(login, item.author and item.author.avatarUrl), 16)),
 				Text { if s ~= "" then `{login or ""} · {s}` else (login or ""), style = "caption", tone = "tertiary", truncate = true, grow = 1, min_w = 0 },
 			},
 			Badge.PullRequest { state = (if item.isDraft then "draft" else "open") :: any, number = item.number },

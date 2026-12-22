@@ -453,6 +453,8 @@ impl DemoHost {
                                 true,
                                 Some(&answers),
                             ))
+                        } else if asks_again(&core) {
+                            transcripts::asking("")
                         } else {
                             let labels: Vec<String> =
                                 answers.into_iter().flat_map(|a| a.labels).collect();
@@ -476,7 +478,7 @@ impl DemoHost {
 
     fn reply_for(&self, prompt: &str) -> Vec<Step> {
         if prompt.contains("?ask") {
-            transcripts::asking()
+            transcripts::asking(prompt)
         } else if prompt.contains("?visual") {
             transcripts::drawing()
         } else {
@@ -1692,6 +1694,33 @@ impl DemoHost {
             .map(|(_, w, h, seed)| Arc::new(png::gradient(*w, *h, *seed)))
             .ok_or_else(|| ClientError::NotFound(path.to_owned()))
     }
+}
+
+fn asks_again(core: &SessionCore) -> bool {
+    let snapshot = core.snapshot();
+    let turn: Vec<_> = snapshot
+        .transcript()
+        .iter()
+        .rev()
+        .map(|entry| &entry.message)
+        .take_while(|message| message.role != MessageRole::User)
+        .collect();
+    let asked = turn
+        .iter()
+        .flat_map(|message| &message.parts)
+        .filter(|part| matches!(part, MessagePart::Input { .. }))
+        .count();
+    asked == 1
+        && snapshot
+            .transcript()
+            .iter()
+            .rev()
+            .find(|entry| entry.message.role == MessageRole::User)
+            .is_some_and(|entry| {
+                entry.message.parts.iter().any(
+                    |part| matches!(part, MessagePart::Text { text, .. } if text.contains("?ask-twice")),
+                )
+            })
 }
 
 fn words(body: &str) -> Vec<&str> {

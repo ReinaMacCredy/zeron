@@ -122,7 +122,6 @@ final class AppModel {
     private(set) var live = LiveCounts()
     private(set) var tasks = TasksPage(needsYou: [], working: [], toDo: [], done: [], board: [], needsYouCount: 0)
     private(set) var needsYou: [NeedsYouAsk] = []
-    private var answeredAsks = Set<String>()
     private(set) var today = TodayPage(greeting: "", summary: "", tasks: [], openTasks: 0, prompts: 0, digest: [], slots: [], usage: nil, pullRequests: nil, runsLoaded: false, updated: nil)
     private var needsYouObservers: [UUID: () -> Void] = [:]
     private var rows: [String: SessionRow] = [:]
@@ -583,20 +582,14 @@ final class AppModel {
 
     private func waitingAsks() -> [NeedsYouAsk] {
         guard let client else { return [] }
-        var open = Set<String>()
-        let asks = rows.values
+        return rows.values
             .filter { !$0.archived && $0.indicator == .awaitingInput }
             .sorted { ($0.workingSinceMs ?? $0.lastActivityMs, $0.id) > ($1.workingSinceMs ?? $1.lastActivityMs, $1.id) }
             .compactMap { row -> NeedsYouAsk? in
                 let input = (try? client.openSession(chatId: row.id))?.composer().openInput
-                if let id = input?.requestId {
-                    open.insert(id)
-                    if answeredAsks.contains(id) { return nil }
-                }
-                return NeedsYouAsk(chatId: row.id, requestId: input?.requestId, questions: input?.questions ?? [], destructive: input?.destructive ?? false, hostName: row.deviceName ?? "", atMs: row.workingSinceMs ?? row.lastActivityMs)
+                if input?.answered == true { return nil }
+                return NeedsYouAsk(chatId: row.id, requestId: input?.requestId, questions: input?.questions ?? [], approval: input?.approval, destructive: input?.destructive ?? false, hostName: row.deviceName ?? "", atMs: row.workingSinceMs ?? row.lastActivityMs)
             }
-        answeredAsks.formIntersection(open)
-        return asks
     }
 
     private func setNeedsYou(_ next: [NeedsYouAsk]) {
@@ -791,8 +784,14 @@ final class AppModel {
         }
     }
 
-    func answer(_ ask: NeedsYouAsk, _ answers: [(questionId: String, labels: [String])]) -> Bool {
-        guard let requestId = ask.requestId, let handle = try? client?.openSession(chatId: ask.chatId) else { return false }
+    func answer(chatId: String, requestId: String, _ answers: [(questionId: String, labels: [String])]) -> Bool {
+        #if DEBUG
+        if Self.failsNextAnswer {
+            Self.failsNextAnswer = false
+            return false
+        }
+        #endif
+        guard let handle = try? client?.openSession(chatId: chatId) else { return false }
         do {
             try handle.respondInput(requestId: requestId, answers: answers.map { UserInputAnswer(questionId: $0.questionId, labels: $0.labels) })
         } catch {
@@ -800,10 +799,13 @@ final class AppModel {
             return false
         }
         noteDeliveryActivity()
-        answeredAsks.insert(requestId)
         setNeedsYou(waitingAsks())
         return true
     }
+
+    #if DEBUG
+    private static var failsNextAnswer = ProcessInfo.processInfo.arguments.contains("-fail-answer")
+    #endif
 
     // MARK: Companions (side chats, subagents)
 

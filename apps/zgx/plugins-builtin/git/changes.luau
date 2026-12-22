@@ -10,7 +10,6 @@ local TextArea = require("@ds/text_area")
 local SplitButton = require("@ds/split_button")
 local EmptyState = require("@ds/empty_state")
 local FadeText = require("@ds/fade_text")
-local Dialog = require("@ds/dialog").Dialog
 local Menu = require("@ds/menu")
 local Glass = require("@ds/glass")
 local people = require("@ds/people")
@@ -24,6 +23,8 @@ local comment_ds = require("@ds/comment")
 local made_comments = 0
 
 return function(zeron: any, Repo: any, words: any)
+	local Desk = require("./commit")(zeron)
+	local Diffs = require("./diffs")(zeron, words)
 	local function said_notice(p: any, status: any?, retry: (() -> ())?, dismiss: (() -> ())?): Node
 		local w = words(p, status)
 		return banner.Callout {
@@ -45,11 +46,9 @@ return function(zeron: any, Repo: any, words: any)
 		local chosen = ui.state(`git.{id}.chosen`, "")
 		local list_offset = ui.state(`git.{id}.list_scroll`, 0)
 		local diff_offset = ui.use_state(0)
-		local discard_open = ui.use_state(false)
-		local discard_paths = ui.use_state({} :: { string })
-		local push_after = ui.use_state(false)
-		local writing = ui.state(`git.{id}.writing`, false)
-		local written = ui.state(`git.{id}.written`, false)
+		local desk = Desk(m, function(): string?
+			return id
+		end)
 
 		local function status(): any
 			return m.status:get()
@@ -87,11 +86,6 @@ return function(zeron: any, Repo: any, words: any)
 				branch_info:set(info)
 			end
 		end)
-
-		local function ask_discard(paths: { string })
-			discard_paths:set(paths)
-			discard_open:set(true)
-		end
 
 		local function sync_node(): Node
 			return ui.row {
@@ -151,24 +145,6 @@ return function(zeron: any, Repo: any, words: any)
 				zeron.slot("branch", { direction = "row", gap = "$space.1", items = "center" }),
 			}
 		end
-
-		ui.effect(function()
-			local ask = m.discard_ask:get()
-			if ask then
-				ui.after(0, function()
-					m.discard_ask:set(nil)
-					local paths: { string } = {}
-					for _, f in m.files:peek() do
-						if f.status ~= "conflict" then
-							table.insert(paths, f.path)
-						end
-					end
-					if #paths > 0 then
-						ask_discard(paths)
-					end
-				end)
-			end
-		end)
 
 		local state_notice = ui.show(function(): boolean
 			local s = status()
@@ -238,22 +214,13 @@ return function(zeron: any, Repo: any, words: any)
 				name = f.path,
 			}
 		end
-		local function staged_count(): number
-			local n = 0
-			for _, f in m.files:get() do
-				if f.stage == "all" or f.stage == "some" then
-					n += 1
-				end
-			end
-			return n
-		end
 		local stage_all = Checkbox {
 			value = function(): boolean
 				local list = m.files:get()
-				return #list > 0 and staged_count() == #list
+				return #list > 0 and desk.staged() == #list
 			end,
 			mixed = function(): boolean
-				local n = staged_count()
+				local n = desk.staged()
 				return n > 0 and n < #m.files:get()
 			end,
 			on_change = function(on: boolean)
@@ -261,35 +228,8 @@ return function(zeron: any, Repo: any, words: any)
 			end,
 			name = zeron.s("stage_all"),
 		}
-		local function lines_of(f: Repo.File): { any }?
-			local d = m.diff_of(f)
-			return if d then d.lines else nil
-		end
-		local function foot_of(f: Repo.File): Node?
-			if f.binary then
-				return ui.text { zeron.t("diff.binary"), text_size = "$font.size.sm", color = "$text.tertiary" }
-			end
-			local d = m.diff_of(f)
-			if d and d.problem then
-				return ui.text { words(d.problem, m.status:peek()).body, text_size = "$font.size.sm", color = "$zeron.tone.danger.ink" }
-			end
-			if d and d.cut then
-				return ui.text { zeron.t("diff.cut"), text_size = "$font.size.sm", color = "$text.tertiary" }
-			end
-			return ui.row {
-				gap = "$space.2",
-				items = "center",
-				progress.ProgressRing { size = 12, tone = "neutral", label = zeron.s("loading") },
-				ui.text { zeron.t("diff.loading"), text_size = "$font.size.sm", color = "$text.tertiary" },
-			}
-		end
-		local function foot_when(f: Repo.File): boolean
-			if f.binary then
-				return true
-			end
-			local d = m.diff_of(f)
-			return d == nil or d.lines == nil or d.cut == true or d.problem ~= nil
-		end
+		local diffs = Diffs(m)
+		local lines_of, foot_of, foot_when = diffs.lines, diffs.foot, diffs.foot_when
 		local function menu_of(f: Repo.File): { any }?
 			if not working() or f.status == "conflict" then
 				return nil
@@ -309,7 +249,7 @@ return function(zeron: any, Repo: any, words: any)
 					icon = "trash-bin-minimalistic",
 					danger = true,
 					on_select = function()
-						ask_discard({ f.path })
+						desk.ask_discard({ f.path })
 					end,
 				},
 			}
@@ -325,7 +265,7 @@ return function(zeron: any, Repo: any, words: any)
 				tone = "quiet",
 				class = "git-discard",
 				on_click = function()
-					ask_discard({ f.path })
+					desk.ask_discard({ f.path })
 				end,
 			}
 		end
@@ -711,43 +651,6 @@ return function(zeron: any, Repo: any, words: any)
 			}
 		end, { w_full = true, grow = 1, min_h = 0, enter = { opacity = { 0, 1 }, duration = 120 } })
 
-		local function commit(push: boolean, amend: boolean)
-			local message = m.message:peek()
-			m.act("commit", "commit", { message = message, amend = amend }, function(value: any)
-				m.message:set("")
-				written:set(false)
-				local sha = if type(value) == "table" and type(value.sha) == "string" then string.sub(value.sha, 1, 7) else ""
-				local s = m.status:peek()
-				local branch = s and s.branch
-				zeron.toast(if branch and branch ~= "" then zeron.s("commit.done_on", { sha = sha, branch = branch }) else zeron.s("commit.done", { sha = sha }))
-				if push then
-					ui.after(0, function()
-						m.act("push", "push")
-					end)
-				end
-			end)
-		end
-		local function write_message()
-			writing:set(true)
-			zeron.commit_message(m.id):after(function(v: any)
-				writing:set(false)
-				if type(v) == "table" and type(v.message) == "string" then
-					m.message:set(v.message)
-					written:set(true)
-				end
-			end, function(e: any)
-				writing:set(false)
-				zeron.toast(zeron.s("commit.write_failed", { why = if type(e) == "table" and e.message then tostring(e.message) else tostring(e) }))
-			end)
-		end
-		local function commit_label(): string
-			local n = staged_count()
-			return if n == 0 then zeron.s("commit.button") else zeron.s("commit.files", { n = n })
-		end
-		local function conflicts(): boolean
-			local s = status()
-			return s ~= nil and (s.conflicts or 0) > 0
-		end
 		local function dock_phase(): string
 			if not working() then
 				return "none"
@@ -825,31 +728,13 @@ return function(zeron: any, Repo: any, words: any)
 					end,
 				}
 			else
-				local function cannot_commit(): boolean
-					return conflicts() or staged_count() == 0 or m.message:get() == "" or m.acting:get() ~= nil
-				end
 				local button = SplitButton {
-					commit_label,
+					desk.label,
 					size = "xs",
-					disabled = cannot_commit,
-					items = {
-						{
-							label = zeron.s("commit.and_push"),
-							icon = "arrow-up",
-							on_click = function()
-								commit(true, false)
-							end,
-						},
-						{
-							label = zeron.s("commit.amend"),
-							icon = "pen",
-							on_click = function()
-								commit(false, true)
-							end,
-						},
-					},
+					disabled = desk.cannot,
+					items = desk.more,
 					on_click = function()
-						commit(false, false)
+						desk.commit(false, false)
 					end,
 				}
 				local who = ui.presence(function(): string
@@ -868,8 +753,8 @@ return function(zeron: any, Repo: any, words: any)
 						subject = { soft = 50, max = 72 },
 						-- (⌘↵ commits, as the button would.)
 						on_submit = function()
-							if not cannot_commit() then
-								commit(false, false)
+							if not desk.cannot() then
+								desk.commit(false, false)
 							end
 						end,
 						rows = if wide then 2 else 1,
@@ -886,16 +771,12 @@ return function(zeron: any, Repo: any, words: any)
 						branch_slot(),
 						sync_node(),
 						Button {
-							function(): string
-								return zeron.s(if writing:get() then "commit.writing" elseif written:get() then "commit.rewrite" else "commit.write")
-							end,
+							desk.write_label,
 							id = "git-write-message",
 							tone = "ghost",
 							size = "xs",
-							disabled = function(): boolean
-								return writing:get() or staged_count() == 0 or m.acting:get() ~= nil
-							end,
-							on_click = write_message,
+							disabled = desk.cannot_write,
+							on_click = desk.write,
 						},
 						ui.div { id = "git-commit", shrink = 0, pl = "$space.1", button },
 					},
@@ -909,39 +790,6 @@ return function(zeron: any, Repo: any, words: any)
 			}
 		end, { w_full = true, shrink = 0 })
 
-		-- -- discarding, asked first ------------------------------------------
-
-		-- (One file git doesn't track yet: deleted, not discarded, as gpui says.)
-		local function untracked_one(): boolean
-			local paths = discard_paths:get()
-			local f = if #paths == 1 then m.by_path:get()[paths[1]] else nil
-			return f ~= nil and f.status == "added" and (f.stage or "none") == "none"
-		end
-		local discard_dialog = Dialog {
-			open = discard_open,
-			tone = "danger",
-			title = function(): string
-				local paths = discard_paths:get()
-				if #paths == 1 then
-					return zeron.s(if untracked_one() then "discard.title_untracked" else "discard.title_one", { name = string.match(paths[1], "([^/]+)$") or paths[1] })
-				end
-				return zeron.s("discard.title_many", { n = #paths })
-			end,
-			body = function(): string
-				return zeron.s(if untracked_one() then "discard.body_untracked" else "discard.body")
-			end,
-			confirm = {
-				label = function(): string
-					return zeron.s(if untracked_one() then "discard.delete" else "discard.confirm")
-				end,
-				on_click = function()
-					local paths = discard_paths:peek()
-					discard_open:set(false)
-					m.act("discard", "discard", { paths = paths })
-				end,
-			},
-		}
-
 		return ui.column {
 			id = "git-changes",
 			w_full = true,
@@ -952,7 +800,7 @@ return function(zeron: any, Repo: any, words: any)
 			act_notice,
 			body,
 			dock,
-			discard_dialog,
+			desk.dialog,
 		}
 	end)
 end

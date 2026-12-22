@@ -143,6 +143,12 @@ impl FrameRow {
 }
 
 #[derive(uniffi::Record, Debug, Clone)]
+pub struct MessageBlock {
+    pub key: u64,
+    pub text: String,
+}
+
+#[derive(uniffi::Record, Debug, Clone)]
 pub struct BranchOffer {
     pub entry_id: String,
     pub rewind: bool,
@@ -424,18 +430,27 @@ impl LayoutFrame {
 
     /// Copyable text of the whole message owning `index` (context menus).
     pub fn message_text(&self, index: u32) -> Option<String> {
-        let entry = &self.rows.get(index as usize)?.core.entry_id;
-        let parts: Vec<&str> = self
-            .rows
-            .iter()
-            .filter(|r| &r.core.entry_id == entry && !r.core.copy_text.is_empty())
-            .map(|r| r.core.copy_text.as_str())
-            .collect();
+        self.rows.get(index as usize)?;
+        let parts: Vec<&str> = self.message_rows(index).map(|r| r.core.copy_text.as_str()).collect();
         Some(parts.join("\n\n"))
+    }
+
+    /// The rows `message_text` joins, a blank line between them; none for a row no message owns.
+    pub fn message_blocks(&self, index: u32) -> Vec<MessageBlock> {
+        self.message_rows(index)
+            .map(|r| MessageBlock { key: r.core.key, text: r.core.copy_text.clone() })
+            .collect()
     }
 }
 
 impl LayoutFrame {
+    fn message_rows(&self, index: u32) -> impl Iterator<Item = &FrameRow> {
+        let entry = self.rows.get(index as usize).map(|r| &r.core.entry_id).filter(|id| !id.is_empty());
+        self.rows
+            .iter()
+            .filter(move |r| entry == Some(&r.core.entry_id) && !r.core.copy_text.is_empty())
+    }
+
     fn placement_of(&self, index: usize, r: &FrameRow) -> RowPlacement {
         RowPlacement {
             index: index as u32,

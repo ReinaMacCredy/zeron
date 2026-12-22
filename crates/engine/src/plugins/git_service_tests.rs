@@ -616,3 +616,94 @@ async fn a_commit_in_your_checkout_runs_its_hooks_and_reading_runs_none() {
     assert_ne!(refused["ok"], true, "{refused}");
     assert_eq!(git(&repo, &["log", "-1", "--format=%s"]).trim(), "Second");
 }
+
+fn head_of(repo: &Path, rev: &str) -> String {
+    git(repo, &["rev-parse", rev]).trim().to_string()
+}
+
+#[tokio::test]
+async fn joins_ask_git_and_a_conflict_leaves_the_checkout_as_it_was() {
+    let f = fixture().await;
+    let repo = f.repo("joins");
+    let at = cwd(&repo);
+    write(&repo, "shared.txt", "one\n");
+    write(&repo, "mine.txt", "mine\n");
+    git(&repo, &["add", "-A"]);
+    git(&repo, &["commit", "-q", "-m", "First"]);
+    let first = head_of(&repo, "HEAD");
+    git(&repo, &["switch", "-q", "-c", "clash"]);
+    write(&repo, "shared.txt", "theirs\n");
+    git(&repo, &["commit", "-qam", "Theirs"]);
+    git(&repo, &["switch", "-q", "-c", "side", &first]);
+    write(&repo, "side.txt", "side\n");
+    git(&repo, &["add", "-A"]);
+    git(&repo, &["commit", "-qm", "Side"]);
+    git(&repo, &["switch", "-q", "main"]);
+    write(&repo, "shared.txt", "ours\n");
+    git(&repo, &["commit", "-qam", "Ours"]);
+    let ours = head_of(&repo, "HEAD");
+    let theirs = head_of(&repo, "clash");
+    write(&repo, "mine.txt", "not committed\n");
+
+    for (method, args) in [
+        ("merge", json!({ "cwd": at, "from": "clash" })),
+        ("rebase", json!({ "cwd": at, "onto": theirs })),
+        ("cherry_pick", json!({ "cwd": at, "sha": theirs })),
+    ] {
+        let answered = f.ok(method, args).await;
+        assert_eq!(answered["conflicts"], json!(["shared.txt"]), "{method}: {answered}");
+        assert_eq!(head_of(&repo, "HEAD"), ours, "{method}");
+        assert_eq!(git(&repo, &["symbolic-ref", "--short", "HEAD"]), "main\n", "{method}");
+        assert_eq!(git(&repo, &["status", "--porcelain"]), " M mine.txt\n", "{method}");
+        let status = f.ok("status", json!({ "cwd": at })).await;
+        assert!(status["state"].is_null(), "{method}: {status}");
+    }
+
+    write(&repo, "shared.txt", "not committed\n");
+    let refused = f.ask("merge", json!({ "cwd": at, "from": "clash" })).await;
+    assert!(refused["message"].to_string().contains("dirty:"), "{refused}");
+    git(&repo, &["checkout", "-q", "--", "shared.txt"]);
+
+    f.ok("merge", json!({ "cwd": at, "from": "side" })).await;
+    assert_eq!(git(&repo, &["log", "-1", "--format=%s"]), "Merge branch 'side'\n");
+    assert_eq!(f.ok("merge", json!({ "cwd": at, "from": "side" })).await["already"], true);
+    let merged = head_of(&repo, "HEAD");
+    f.ok("revert", json!({ "cwd": at, "sha": merged })).await;
+    assert!(!repo.join("side.txt").exists(), "a merge is undone against its first parent");
+    f.ok("reset", json!({ "cwd": at, "to": merged })).await;
+    assert_eq!(git(&repo, &["status", "--porcelain"]), " M mine.txt\n", "what isn't committed stays");
+    write(&repo, "side.txt", "not committed\n");
+    let refused = f.ask("reset", json!({ "cwd": at, "to": ours })).await;
+    assert!(refused["message"].to_string().contains("dirty:"), "{refused}");
+    git(&repo, &["checkout", "-q", "--", "side.txt"]);
+
+    git(&repo, &["checkout", "-q", "--", "mine.txt"]);
+    let _ = std::process::Command::new("git").args(["merge", "clash"]).current_dir(&repo).output().unwrap();
+    let refused = f.ask("rebase", json!({ "cwd": at, "onto": first })).await;
+    assert!(refused["message"].to_string().contains("unfinished:"), "{refused}");
+    assert_eq!(git(&repo, &["rev-parse", "MERGE_HEAD"]).trim(), theirs, "a merge of yours is never undone");
+    git(&repo, &["merge", "--abort"]);
+
+    assert_eq!(f.ok("reach", json!({ "cwd": at, "branch": "side" })).await["alone"], 0);
+    assert_eq!(f.ok("reach", json!({ "cwd": at, "branch": "clash" })).await["alone"], 1);
+    assert_eq!(f.ok("reach", json!({ "cwd": at, "sha": ours })).await["commits"], 2);
+    f.ok("tag", json!({ "cwd": at, "name": "v1", "sha": theirs })).await;
+    let again = f.ask("tag", json!({ "cwd": at, "name": "v1", "sha": theirs })).await;
+    assert!(again["message"].to_string().contains("tag_exists:"), "{again}");
+    assert_eq!(f.ok("reach", json!({ "cwd": at, "branch": "clash" })).await["alone"], 0, "a tag holds it");
+    f.ok("delete_branch", json!({ "cwd": at, "branch": "clash" })).await;
+    assert_eq!(git(&repo, &["branch", "--format=%(refname:short)"]), "main\nside\n");
+    let refused = f.ask("delete_branch", json!({ "cwd": at, "branch": "main" })).await;
+    assert!(refused["message"].to_string().contains("branch_in_use:"), "{refused}");
+
+    let one = f.ok("history", json!({ "cwd": at, "all": true, "tips": ["side", "gone"] })).await;
+    let subjects: Vec<&str> = one["commits"].as_array().unwrap().iter().map(|c| c["subject"].as_str().unwrap()).collect();
+    assert_eq!(subjects, ["Side", "First"], "{one}");
+    let found = f.ok("history", json!({ "cwd": at, "all": true, "query": &theirs[..9], "unpushed": true })).await;
+    assert_eq!(found["commits"][0]["subject"], "Theirs", "{found}");
+    assert!(found["unpushed"].is_null(), "nowhere to push to: {found}");
+    f.ok("switch", json!({ "cwd": at, "detach": first })).await;
+    assert_eq!(head_of(&repo, "HEAD"), first);
+    let detached = f.ask("merge", json!({ "cwd": at, "from": "side" })).await;
+    assert!(detached["message"].to_string().contains("detached:"), "{detached}");
+}

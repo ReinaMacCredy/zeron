@@ -232,15 +232,24 @@ function M.ask(action: string, arg: any): any?
 	return if ok then answer else nil
 end
 
+function M.refs_key(of: string?): string
+	return `chat:{of or here:peek()}`
+end
+
 -- The new-chat page's draft (its words, what it carries, the passages
 -- quoted into it), kept across launches as its settings are
 -- (screens/chat/composer's `chat_new_defaults`); a chat's isn't.
 local saved_new = ui.persist("chat_new_draft", nil :: any)
+-- (Its chips' links with it: the words alone name them.)
+local function to_keep(key: string, text: any, cargo: any, quotes: any): any
+	return { text = text, cargo = cargo, quotes = quotes, refs = if type(text) == "string" then references.kept(M.refs_key(key), text) else nil }
+end
 do
 	local all = kept:peek()
 	local was = saved_new:peek()
 	if type(was) == "table" and all[""] == nil and here:peek() == "" and M.text:peek() == "" and #M.cargo:peek() == 0 then
 		ui.batch(function()
+			references.bring_back(M.refs_key(""), was.refs)
 			M.text:set(if type(was.text) == "string" then was.text else "")
 			M.cargo:set(if type(was.cargo) == "table" then was.cargo else {})
 			M.quotes:set(if type(was.quotes) == "table" then was.quotes else {})
@@ -265,12 +274,12 @@ local function save_new()
 	if here:peek() == "" then
 		local text, cargo, quotes = M.text:peek(), M.cargo:peek(), M.quotes:peek()
 		if text ~= "" or #cargo > 0 then
-			now = { text = text, cargo = cargo, quotes = quotes }
+			now = to_keep("", text, cargo, quotes)
 		end
 	else
 		local put = kept:peek()[""]
 		if put then
-			now = { text = put.text, cargo = put.cargo, quotes = put.quotes }
+			now = to_keep("", put.text, put.cargo, put.quotes)
 		end
 	end
 	if now ~= nil or saved_new:peek() ~= nil then
@@ -316,6 +325,7 @@ do
 		for key, d in more do
 			if all[key] == nil and here:peek() ~= key and words_in(d) then
 				all[key] = d
+				references.bring_back(M.refs_key(key), d.refs)
 				for _, c in (if type(d.cargo) == "table" then d.cargo else {}) :: { any } do
 					local n = tonumber(string.match(tostring(c.id or ""), "(%d+)$"))
 					if n and n > top then
@@ -336,7 +346,7 @@ ui.effect(function()
 	local out: any = nil
 	local h = here:get()
 	if h ~= "" and is_new(h) then
-		local d = { text = M.text:get(), cargo = M.cargo:get(), quotes = M.quotes:get() }
+		local d = to_keep(h, M.text:get(), M.cargo:get(), M.quotes:get())
 		if words_in(d) then
 			out = { [h] = d }
 		end
@@ -344,7 +354,7 @@ ui.effect(function()
 	for key, d in kept:get() do
 		if key ~= "" and key ~= h and is_new(key) and words_in(d) then
 			out = out or {}
-			out[key] = { text = d.text, cargo = d.cargo, quotes = d.quotes }
+			out[key] = to_keep(key, d.text, d.cargo, d.quotes)
 		end
 	end
 	if out ~= nil or saved_more:peek() ~= nil then
@@ -418,10 +428,6 @@ end
 
 -- (By the list `take` hands out, so `restore` needs no key from its caller.)
 local taken: { [any]: { key: string, raw: string, quotes: { [string]: string } } } = setmetatable({}, { __mode = "k" }) :: any
-
-function M.refs_key(of: string?): string
-	return `chat:{of or here:peek()}`
-end
 
 -- What was typed and carried, taken for sending (the composer cleared).
 function M.take(of: string?): (string, { any })
@@ -1591,6 +1597,11 @@ function M.chat_of(id: string): { title: string, mark: string?, status: string?,
 		agent_name = found.harness_name,
 		work = if away then sessions.work:get()[id] else nil,
 	}
+end
+
+references.chat_mark = function(id: string): string?
+	local c = sessions.find(sessions.now:get(), id)
+	return if c then c.agent else nil
 end
 
 local SETTLED = { completed = true, failed = true, cancelled = true, interrupted = true }

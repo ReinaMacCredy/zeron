@@ -130,6 +130,11 @@ impl RpcClient {
         }
     }
 
+    /// True as soon as its transport is gone, before the calls it carried hear of it.
+    pub(crate) fn is_closed(&self) -> bool {
+        self.out.is_closed()
+    }
+
     pub fn outstanding(&self) -> usize {
         self.shared.lock().len()
     }

@@ -124,7 +124,16 @@ final class TranscriptListView: UIScrollView, RowViewDelegate, UIScrollViewDeleg
     var onSkill: ((_ name: String, _ path: String?) -> Void)?
     var onLimit: ((_ chatId: String) -> Void)?
     var onPullRequest: ((_ url: String) -> Void)?
-    var onQuote: ((String) -> Void)?
+    var onQuote: ((Quote) -> Void)?
+    private let marks = QuoteMarks()
+    /// The quotes of the reply being written: each passage wears its number.
+    var quotes: [Quote] {
+        get { marks.quotes }
+        set {
+            marks.quotes = newValue
+            setNeedsLayout()
+        }
+    }
     /// A message a visual's button, field or quiz sends; false when the chat didn't take it.
     var onVisualSend: ((String) -> Bool)?
     /// The visual's field that has the keyboard: it stays in view as the list's room changes.
@@ -156,6 +165,7 @@ final class TranscriptListView: UIScrollView, RowViewDelegate, UIScrollViewDeleg
     }
 
     func beginOwnTurn() {
+        heldKey = nil
         queuedTurn = nil
         ownTurn = OwnTurn(key: nil, before: recentUserKeys())
         setFollowing(true)
@@ -332,6 +342,7 @@ final class TranscriptListView: UIScrollView, RowViewDelegate, UIScrollViewDeleg
     @objc private func panned(_ pan: UIPanGestureRecognizer) {
         switch pan.state {
         case .began:
+            heldKey = nil
             setFollowing(false)
         case .ended, .cancelled:
             if distanceFromBottom < 70, pan.velocity(in: self).y <= 50 { setFollowing(true) }
@@ -451,7 +462,10 @@ final class TranscriptListView: UIScrollView, RowViewDelegate, UIScrollViewDeleg
                 view = pool.popLast() ?? { TranscriptPerf.viewsCreated += 1; return RowView() }()
                 view.delegate = self
                 visible[p.key] = view
-                if view.superview !== self { addSubview(view) }
+                if view.superview !== self {
+                    addSubview(view)
+                    marks.raise = true
+                }
                 view.isHidden = false
             }
             let stale = view.model == nil || view.version != p.version || view.model?.display.width != width || view.key != p.key
@@ -483,15 +497,64 @@ final class TranscriptListView: UIScrollView, RowViewDelegate, UIScrollViewDeleg
             view.alpha = 1
             pool.append(view)
         }
+        let badges = placeMarks(frame)
         if let animation, !moves.isEmpty {
             for (view, _) in moves where view.kind == .tools { view.clipsToBounds = true }
-            animation.addAnimations { for (view, rect) in moves { view.frame = rect } }
+            animation.addAnimations {
+                for (view, rect) in moves { view.frame = rect }
+                for (badge, origin) in badges { badge.frame.origin = origin }
+            }
             animation.addCompletion { _ in for (view, _) in moves { view.clipsToBounds = false } }
             animation.startAnimation()
         } else {
             for (view, rect) in moves { view.frame = rect }
+            for (badge, origin) in badges { badge.frame.origin = origin }
         }
         prefetch(frame: frame, around: y0...y1)
+    }
+
+    private func placeMarks(_ frame: LayoutFrame) -> [(badge: UIView, origin: CGPoint)] {
+        guard !marks.quotes.isEmpty else { return [] }
+        let width = CGFloat(frame.width())
+        let text = min(width - 36 * textScale, 768 * textScale)
+        return marks.place(in: self, column: min(width - 2, (width + text) / 2 + 16), fonts: fonts) { key in
+            guard let display = self.visible[key]?.model?.display, let i = frame.indexOf(key: key), let p = frame.placement(index: i) else { return nil }
+            return (display, CGFloat(p.y))
+        }
+    }
+
+    /// The passage just quoted: it stays in view while the composer and the keyboard come up over the list.
+    private var heldKey: UInt64?
+
+    func hold(_ quote: Quote) { heldKey = quote.place?.key }
+
+    func keepHeld() {
+        guard let heldKey, let frame = current, let i = frame.indexOf(key: heldKey), let p = frame.placement(index: i) else { return }
+        let top = CGFloat(p.y) - adjustedContentInset.top - QuoteMarks.side
+        let bottom = CGFloat(p.y + p.height) + adjustedContentInset.bottom - bounds.height
+        let y = max(-adjustedContentInset.top, min(top, max(bottom, contentOffset.y)))
+        guard abs(y - contentOffset.y) > 0.5 else { return }
+        releaseFollow()
+        contentOffset.y = y
+    }
+
+    /// Scrolls to a quoted passage and flashes it once; one that is not in the chat any more does nothing.
+    func reveal(_ quote: Quote) {
+        guard let frame = current, let place = quote.place, let i = frame.indexOf(key: place.key), let p = frame.placement(index: i),
+              let display = frame.display(index: i), quote.stands(in: display)
+        else { return }
+        heldKey = nil
+        let top = adjustedContentInset.top
+        let target = max(-top, min(maxOffsetY, CGFloat(p.y) - top - 58))
+        let far = target - contentOffset.y
+        let still = UIAccessibility.isReduceMotionEnabled
+        if abs(far) > 1 {
+            if target < maxOffsetY - 1 { releaseFollow() }
+            // A long way off: start one screen short instead of racing past everything between.
+            if abs(far) > bounds.height * 2, !still { contentOffset.y = target - (far > 0 ? bounds.height : -bounds.height) }
+            setContentOffset(CGPoint(x: contentOffset.x, y: target), animated: !still)
+        }
+        marks.flash(CGRect(x: 0, y: CGFloat(p.y) + QuoteMarks.lineTop(display, fonts) - 5, width: layoutWidth, height: 0).insetBy(dx: 8, dy: 0), bottom: CGFloat(p.y + p.height) + 5, in: self, after: abs(far) > 1 && !still ? 0.25 : 0)
     }
 
     private func model(for p: RowPlacement, frame: LayoutFrame) -> RowModel {
@@ -536,6 +599,7 @@ final class TranscriptListView: UIScrollView, RowViewDelegate, UIScrollViewDeleg
                    let i = current.indexOf(key: p.key), current.placement(index: i)?.version == p.version {
                     view.configure(model, kind: p.kind)
                     view.uploadProgress = self.uploadProgress
+                    if !self.quotes.isEmpty { self.setNeedsLayout() }
                 }
             }
         }
@@ -762,6 +826,7 @@ final class TranscriptListView: UIScrollView, RowViewDelegate, UIScrollViewDeleg
             self.setNeedsLayout()
             guard let room else { return self.edited = nil }
             self.edited = (live, room)
+            self.heldKey = nil
             self.releaseFollow()
             self.revealField()
         }
@@ -781,7 +846,7 @@ final class TranscriptListView: UIScrollView, RowViewDelegate, UIScrollViewDeleg
             guard let self, let row = page?.superview as? RowView else { return }
             self.rowView(row, open: url)
         }
-        page.onQuote = onQuote
+        page.onQuote = pageQuote(row: view.key)
         pagePicks?.attach(page, card: id)
         pages.append((id, page))
         if pages.count > maxPages, let i = pages.firstIndex(where: { $0.view.superview == nil || $0.view.superview?.isHidden == true }) {
@@ -796,11 +861,15 @@ final class TranscriptListView: UIScrollView, RowViewDelegate, UIScrollViewDeleg
             guard let self, let view else { return }
             self.rowView(view, open: url)
         }
-        sheet.attach(picks: pagePicks, card: id, onQuote: onQuote)
+        sheet.attach(picks: pagePicks, card: id, onQuote: pageQuote(row: view.key))
         let nav = UINavigationController(rootViewController: sheet)
         nav.modalPresentationStyle = .pageSheet
         nav.sheetPresentationController?.prefersGrabberVisible = true
         vc.present(nav, animated: true)
+    }
+
+    private func pageQuote(row key: UInt64) -> ((String) -> Void)? {
+        onQuote.map { quote in { quote(Quote(text: $0, user: false, whole: false, place: .init(key: key, words: nil))) } }
     }
 
     private func pageSource(deviceId: String, path: String) -> () async throws -> String {
@@ -841,20 +910,30 @@ extension TranscriptListView: UIContextMenuInteractionDelegate {
                     UIPasteboard.general.string = block
                 })
             }
-            if let message = frame.messageText(index: index), !message.isEmpty, message != block {
+            let blocks = frame.messageBlocks(index: index)
+            let message = blocks.isEmpty ? block : blocks.map(\.text).joined(separator: "\n\n")
+            if message != block {
                 actions.append(UIAction(title: "Copy Message", image: UIImage(systemName: "doc.on.clipboard")) { _ in
                     UIPasteboard.general.string = message
                 })
             }
-            let selectable = frame.messageText(index: index) ?? block
-            if !selectable.isEmpty, let onQuote = self.onQuote {
-                actions.append(UIAction(title: "Quote in reply", image: UIImage(systemName: "text.quote")) { _ in
-                    onQuote(selectable)
-                })
+            let user = frame.placement(index: index)?.kind == .user
+            if let onQuote = self.onQuote {
+                let image = UIImage(systemName: "text.quote")
+                if !block.isEmpty {
+                    actions.append(UIAction(title: user ? "Quote message" : "Quote this paragraph", image: image) { _ in
+                        onQuote(Quote(text: block, user: user, whole: false, place: .init(key: model.display.key, words: block)))
+                    })
+                }
+                if message != block {
+                    actions.append(UIAction(title: user ? "Quote whole message" : "Quote whole reply", image: image) { _ in
+                        onQuote(Quote(text: message, user: user, whole: true, place: blocks.first.map { .init(key: $0.key, words: $0.text) }))
+                    })
+                }
             }
-            if !selectable.isEmpty {
+            if !message.isEmpty {
                 actions.append(UIAction(title: "Select Text", image: UIImage(systemName: "character.cursor.ibeam")) { [weak self] _ in
-                    self?.presentSelection(selectable)
+                    self?.presentSelection(message, blocks: blocks, user: user)
                 })
             }
             if let offer = frame.branch(index: index) {
@@ -886,10 +965,26 @@ extension TranscriptListView: UIContextMenuInteractionDelegate {
         return UITargetedPreview(view: row, parameters: params)
     }
 
-    private func presentSelection(_ text: String) {
+    private func presentSelection(_ text: String, blocks: [MessageBlock], user: Bool) {
         guard let vc = findViewController() else { return }
         let sheet = SelectTextViewController(text: text)
-        sheet.onQuote = onQuote
+        if let onQuote {
+            sheet.onQuote = { selected, at in
+                var start = 0
+                var place: Quote.Place?
+                for block in blocks {
+                    let length = (block.text as NSString).length
+                    if at < start + length {
+                        let from = max(0, at - start)
+                        let count = min(length - from, at + (selected as NSString).length - start - from)
+                        if count > 0 { place = .init(key: block.key, words: (block.text as NSString).substring(with: NSRange(location: from, length: count))) }
+                        break
+                    }
+                    start += length + 2
+                }
+                onQuote(Quote(text: selected, user: user, whole: false, place: place))
+            }
+        }
         vc.present(UINavigationController(rootViewController: sheet), animated: true)
     }
 }
@@ -909,7 +1004,8 @@ extension UIView {
 final class SelectTextViewController: UIViewController, UITextViewDelegate {
     private let text: String
     private let mono: Bool
-    var onQuote: ((String) -> Void)?
+    /// The words selected and where they start in the text.
+    var onQuote: ((String, Int) -> Void)?
 
     init(text: String, title: String = "Select Text", subtitle: String? = nil, mono: Bool = false) {
         self.text = text
@@ -945,7 +1041,7 @@ final class SelectTextViewController: UIViewController, UITextViewDelegate {
         guard let onQuote, range.length > 0 else { return nil }
         let selected = (textView.text as NSString).substring(with: range)
         let quote = UIAction(title: "Quote in reply", image: UIImage(systemName: "text.quote")) { [weak self] _ in
-            onQuote(selected)
+            onQuote(selected, range.location)
             self?.dismiss(animated: true)
         }
         return UIMenu(children: [quote] + suggestedActions)

@@ -4,6 +4,7 @@ struct NeedsYouAsk: Equatable {
     let chatId: String
     let requestId: String?
     let questions: [UserInputQuestion]
+    let approval: ApprovalOptions?
     let destructive: Bool
     let hostName: String
     let atMs: Int64
@@ -16,10 +17,8 @@ struct NeedsYouAsk: Equatable {
 
     func title(_ app: AppModel) -> String { app.row(chatId)?.title ?? "Thread" }
 
-    var panelQuestions: [SessionChrome.Question] {
-        questions.map {
-            SessionChrome.Question(id: $0.id, header: $0.header, text: $0.question, options: $0.options, multiSelect: $0.multiSelect, prefill: $0.prefill, multiline: $0.multiline, secret: $0.secret)
-        }
+    var panelAsk: SessionChrome.Ask {
+        .init(id: requestId ?? "", questions: questions.map(SessionChrome.Question.init), approval: approval)
     }
 
     func meta(_ app: AppModel) -> String {
@@ -168,11 +167,6 @@ final class NeedsYouQuestionController: UIViewController {
     override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = Palette.background
-        let scroll = UIScrollView()
-        scroll.alwaysBounceVertical = true
-        scroll.keyboardDismissMode = .interactive
-        scroll.translatesAutoresizingMaskIntoConstraints = false
-        view.addSubview(scroll)
         let kind = UILabel()
         kind.text = [ask.kindLabel, ask.hostName].filter { !$0.isEmpty }.joined(separator: " · ")
         kind.font = Fonts.ui(.sansMedium, 13)
@@ -188,16 +182,12 @@ final class NeedsYouQuestionController: UIViewController {
         stack.axis = .vertical
         stack.spacing = 10
         stack.translatesAutoresizingMaskIntoConstraints = false
-        scroll.addSubview(stack)
+        view.addSubview(stack)
         NSLayoutConstraint.activate([
-            scroll.topAnchor.constraint(equalTo: view.topAnchor),
-            scroll.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-            scroll.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            scroll.bottomAnchor.constraint(equalTo: view.keyboardLayoutGuide.topAnchor),
-            stack.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor, constant: 8),
-            stack.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor, constant: -16),
-            stack.leadingAnchor.constraint(equalTo: scroll.frameLayoutGuide.leadingAnchor, constant: 16),
-            stack.trailingAnchor.constraint(equalTo: scroll.frameLayoutGuide.trailingAnchor, constant: -16),
+            stack.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 8),
+            stack.bottomAnchor.constraint(lessThanOrEqualTo: view.keyboardLayoutGuide.topAnchor, constant: -12),
+            stack.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 16),
+            stack.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -16),
         ])
         let chatId = ask.chatId
         panel.onOpenThread = { [weak self] in
@@ -205,8 +195,12 @@ final class NeedsYouQuestionController: UIViewController {
             NeedsYou.openThread(chatId, from: self)
         }
         panel.quickAnswer = !ask.destructive
-        panel.configure(ask.panelQuestions)
-        panel.onSubmit = { [weak self] answers in self?.send(answers) }
+        panel.configure(ask.panelAsk)
+        panel.onResize = { [weak self] in
+            guard let self else { return }
+            Ease.run(0.32) { self.view.layoutIfNeeded() }
+        }
+        panel.onSubmit = { [weak self] answers in self?.send(answers) ?? false }
         token = app.observeNeedsYou { [weak self] in
             guard let self, !self.app.needsYou.contains(where: { $0.requestId == self.ask.requestId }) else { return }
             if (self.navigationController as? NeedsYouNavigationController)?.sent == nil {
@@ -215,14 +209,15 @@ final class NeedsYouQuestionController: UIViewController {
         }
     }
 
-    private func send(_ answers: [(questionId: String, labels: [String])]) {
-        guard let nav = navigationController as? NeedsYouNavigationController else { return }
+    private func send(_ answers: QuestionPanel.Answers) -> Bool {
+        guard let nav = navigationController as? NeedsYouNavigationController else { return false }
         nav.sent = ask
-        guard app.answer(ask, answers) else {
+        guard let requestId = ask.requestId, app.answer(chatId: ask.chatId, requestId: requestId, answers) else {
             nav.sent = nil
             Toast.show("Couldn't send. Try again.", in: view.window, atTop: true)
-            return
+            return false
         }
+        panel.isUserInteractionEnabled = false
         let window = view.window
         let dest = ask.title(app)
         if nav.viewControllers.count > 1, !app.needsYou.isEmpty {
@@ -233,6 +228,7 @@ final class NeedsYouQuestionController: UIViewController {
                 Toast.show("Sent to \(dest)", in: window, atTop: true)
             }
         }
+        return true
     }
 }
 

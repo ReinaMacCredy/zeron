@@ -4348,6 +4348,11 @@ public protocol LayoutFrameProtocol: AnyObject, Sendable {
     func indexOf(key: UInt64)  -> UInt32?
     
     /**
+     * The rows `message_text` joins, a blank line between them; none for a row no message owns.
+     */
+    func messageBlocks(index: UInt32)  -> [MessageBlock]
+    
+    /**
      * Copyable text of the whole message owning `index` (context menus).
      */
     func messageText(index: UInt32)  -> String?
@@ -4487,6 +4492,19 @@ open func indexOf(key: UInt64) -> UInt32?  {
     uniffi_zeron_mobile_fn_method_layoutframe_index_of(
             self.uniffiCloneHandle(),
         FfiConverterUInt64.lower(key),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * The rows `message_text` joins, a blank line between them; none for a row no message owns.
+     */
+open func messageBlocks(index: UInt32) -> [MessageBlock]  {
+    return try!  FfiConverterSequenceTypeMessageBlock.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_zeron_mobile_fn_method_layoutframe_message_blocks(
+            self.uniffiCloneHandle(),
+        FfiConverterUInt32.lower(index),uniffiCallStatus
     )
 })
 }
@@ -9561,6 +9579,60 @@ public func FfiConverterTypeAgentTerminalTab_lower(_ value: AgentTerminalTab) ->
 }
 
 
+public struct ApprovalOptions: Equatable, Hashable {
+    public var allow: UInt32
+    public var deny: UInt32
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(allow: UInt32, deny: UInt32) {
+        self.allow = allow
+        self.deny = deny
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension ApprovalOptions: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeApprovalOptions: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> ApprovalOptions {
+        return
+            try ApprovalOptions(
+                allow: FfiConverterUInt32.read(from: &buf), 
+                deny: FfiConverterUInt32.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: ApprovalOptions, into buf: inout [UInt8]) {
+        FfiConverterUInt32.write(value.allow, into: &buf)
+        FfiConverterUInt32.write(value.deny, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeApprovalOptions_lift(_ buf: RustBuffer) throws -> ApprovalOptions {
+    return try FfiConverterTypeApprovalOptions.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeApprovalOptions_lower(_ value: ApprovalOptions) -> RustBuffer {
+    return FfiConverterTypeApprovalOptions.lower(value)
+}
+
+
 public struct AppshotLabel: Equatable, Hashable {
     public var appName: String
     public var windowTitle: String?
@@ -11375,6 +11447,10 @@ public struct ComposerState: Equatable, Hashable {
     public var deliveryDegraded: Bool
     public var room: RoomState
     public var transferProgress: Double?
+    /**
+     * None of it has moved for a while: the host isn't answering, and the phone keeps trying.
+     */
+    public var transferStalled: Bool
     public var openInput: InputRequest?
     public var queueError: String?
     public var lastSubmittedMessageId: String?
@@ -11393,7 +11469,10 @@ public struct ComposerState: Equatable, Hashable {
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(chatId: String, revision: UInt64, title: String, host: HostInfo, live: LiveStatus, queue: [QueueItem], pendingSends: [PendingSend], sendState: SendState?, deliveryDegraded: Bool, room: RoomState, transferProgress: Double?, openInput: InputRequest?, queueError: String?, lastSubmittedMessageId: String?, contextUsage: ContextUsage?, limitPill: LimitPill?, compacting: Bool, compactBlocked: String?, resumeCompaction: ResumeOffer?, prediction: String?, review: ReviewChipView?, stagedComments: [StagedCommentChip], 
+    public init(chatId: String, revision: UInt64, title: String, host: HostInfo, live: LiveStatus, queue: [QueueItem], pendingSends: [PendingSend], sendState: SendState?, deliveryDegraded: Bool, room: RoomState, transferProgress: Double?, 
+        /**
+         * None of it has moved for a while: the host isn't answering, and the phone keeps trying.
+         */transferStalled: Bool, openInput: InputRequest?, queueError: String?, lastSubmittedMessageId: String?, contextUsage: ContextUsage?, limitPill: LimitPill?, compacting: Bool, compactBlocked: String?, resumeCompaction: ResumeOffer?, prediction: String?, review: ReviewChipView?, stagedComments: [StagedCommentChip], 
         /**
          * What to show in place of an empty transcript, if anything.
          */transcriptLoad: TranscriptLoad) {
@@ -11408,6 +11487,7 @@ public struct ComposerState: Equatable, Hashable {
         self.deliveryDegraded = deliveryDegraded
         self.room = room
         self.transferProgress = transferProgress
+        self.transferStalled = transferStalled
         self.openInput = openInput
         self.queueError = queueError
         self.lastSubmittedMessageId = lastSubmittedMessageId
@@ -11449,6 +11529,7 @@ public struct FfiConverterTypeComposerState: FfiConverterRustBuffer {
                 deliveryDegraded: FfiConverterBool.read(from: &buf), 
                 room: FfiConverterTypeRoomState.read(from: &buf), 
                 transferProgress: FfiConverterOptionDouble.read(from: &buf), 
+                transferStalled: FfiConverterBool.read(from: &buf), 
                 openInput: FfiConverterOptionTypeInputRequest.read(from: &buf), 
                 queueError: FfiConverterOptionString.read(from: &buf), 
                 lastSubmittedMessageId: FfiConverterOptionString.read(from: &buf), 
@@ -11476,6 +11557,7 @@ public struct FfiConverterTypeComposerState: FfiConverterRustBuffer {
         FfiConverterBool.write(value.deliveryDegraded, into: &buf)
         FfiConverterTypeRoomState.write(value.room, into: &buf)
         FfiConverterOptionDouble.write(value.transferProgress, into: &buf)
+        FfiConverterBool.write(value.transferStalled, into: &buf)
         FfiConverterOptionTypeInputRequest.write(value.openInput, into: &buf)
         FfiConverterOptionString.write(value.queueError, into: &buf)
         FfiConverterOptionString.write(value.lastSubmittedMessageId, into: &buf)
@@ -15629,6 +15711,14 @@ public struct InputRequest: Equatable, Hashable {
      * once) or "No" (deny) on its one question.
      */
     public var isApproval: Bool
+    /**
+     * Sent from this device and not resolved by the host yet; false again when the answer was lost.
+     */
+    public var answered: Bool
+    /**
+     * Which of an approval's options allow and deny; none when it offers anything else.
+     */
+    public var approval: ApprovalOptions?
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
@@ -15636,12 +15726,20 @@ public struct InputRequest: Equatable, Hashable {
         /**
          * An approval (a command or an edit to allow): answered "Yes" (allow
          * once) or "No" (deny) on its one question.
-         */isApproval: Bool) {
+         */isApproval: Bool, 
+        /**
+         * Sent from this device and not resolved by the host yet; false again when the answer was lost.
+         */answered: Bool, 
+        /**
+         * Which of an approval's options allow and deny; none when it offers anything else.
+         */approval: ApprovalOptions?) {
         self.entryId = entryId
         self.requestId = requestId
         self.questions = questions
         self.destructive = destructive
         self.isApproval = isApproval
+        self.answered = answered
+        self.approval = approval
     }
 
     
@@ -15664,7 +15762,9 @@ public struct FfiConverterTypeInputRequest: FfiConverterRustBuffer {
                 requestId: FfiConverterString.read(from: &buf), 
                 questions: FfiConverterSequenceTypeUserInputQuestion.read(from: &buf), 
                 destructive: FfiConverterBool.read(from: &buf), 
-                isApproval: FfiConverterBool.read(from: &buf)
+                isApproval: FfiConverterBool.read(from: &buf), 
+                answered: FfiConverterBool.read(from: &buf), 
+                approval: FfiConverterOptionTypeApprovalOptions.read(from: &buf)
         )
     }
 
@@ -15674,6 +15774,8 @@ public struct FfiConverterTypeInputRequest: FfiConverterRustBuffer {
         FfiConverterSequenceTypeUserInputQuestion.write(value.questions, into: &buf)
         FfiConverterBool.write(value.destructive, into: &buf)
         FfiConverterBool.write(value.isApproval, into: &buf)
+        FfiConverterBool.write(value.answered, into: &buf)
+        FfiConverterOptionTypeApprovalOptions.write(value.approval, into: &buf)
     }
 }
 
@@ -16462,6 +16564,60 @@ public func FfiConverterTypeLoginOptionInfo_lift(_ buf: RustBuffer) throws -> Lo
 #endif
 public func FfiConverterTypeLoginOptionInfo_lower(_ value: LoginOptionInfo) -> RustBuffer {
     return FfiConverterTypeLoginOptionInfo.lower(value)
+}
+
+
+public struct MessageBlock: Equatable, Hashable {
+    public var key: UInt64
+    public var text: String
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(key: UInt64, text: String) {
+        self.key = key
+        self.text = text
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension MessageBlock: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeMessageBlock: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> MessageBlock {
+        return
+            try MessageBlock(
+                key: FfiConverterUInt64.read(from: &buf), 
+                text: FfiConverterString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: MessageBlock, into buf: inout [UInt8]) {
+        FfiConverterUInt64.write(value.key, into: &buf)
+        FfiConverterString.write(value.text, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeMessageBlock_lift(_ buf: RustBuffer) throws -> MessageBlock {
+    return try FfiConverterTypeMessageBlock.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeMessageBlock_lower(_ value: MessageBlock) -> RustBuffer {
+    return FfiConverterTypeMessageBlock.lower(value)
 }
 
 
@@ -19901,10 +20057,10 @@ public struct QueueItem: Equatable, Hashable {
      */
     public var image: String?
     /**
-     * What to say of a row whose files haven't reached the chat's computer
-     * yet: "Uploading photo", or "Sending photo" once it was sent now.
+     * What the row waits for: "Uploading photo", "Sending" once it was sent
+     * now, or why the host holds a steer.
      */
-    public var uploadLabel: String?
+    public var waitsLabel: String?
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
@@ -19916,9 +20072,9 @@ public struct QueueItem: Equatable, Hashable {
          * The first image attachment, for the row's thumbnail.
          */image: String?, 
         /**
-         * What to say of a row whose files haven't reached the chat's computer
-         * yet: "Uploading photo", or "Sending photo" once it was sent now.
-         */uploadLabel: String?) {
+         * What the row waits for: "Uploading photo", "Sending" once it was sent
+         * now, or why the host holds a steer.
+         */waitsLabel: String?) {
         self.id = id
         self.text = text
         self.visibleText = visibleText
@@ -19933,7 +20089,7 @@ public struct QueueItem: Equatable, Hashable {
         self.fromLabel = fromLabel
         self.primaryAction = primaryAction
         self.image = image
-        self.uploadLabel = uploadLabel
+        self.waitsLabel = waitsLabel
     }
 
     
@@ -19966,7 +20122,7 @@ public struct FfiConverterTypeQueueItem: FfiConverterRustBuffer {
                 fromLabel: FfiConverterOptionString.read(from: &buf), 
                 primaryAction: FfiConverterOptionTypeQueuePrimaryAction.read(from: &buf), 
                 image: FfiConverterOptionString.read(from: &buf), 
-                uploadLabel: FfiConverterOptionString.read(from: &buf)
+                waitsLabel: FfiConverterOptionString.read(from: &buf)
         )
     }
 
@@ -19985,7 +20141,7 @@ public struct FfiConverterTypeQueueItem: FfiConverterRustBuffer {
         FfiConverterOptionString.write(value.fromLabel, into: &buf)
         FfiConverterOptionTypeQueuePrimaryAction.write(value.primaryAction, into: &buf)
         FfiConverterOptionString.write(value.image, into: &buf)
-        FfiConverterOptionString.write(value.uploadLabel, into: &buf)
+        FfiConverterOptionString.write(value.waitsLabel, into: &buf)
     }
 }
 
@@ -33917,6 +34073,30 @@ fileprivate struct FfiConverterOptionTypeVisualSession: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterOptionTypeApprovalOptions: FfiConverterRustBuffer {
+    typealias SwiftType = ApprovalOptions?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeApprovalOptions.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeApprovalOptions.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterOptionTypeAppshotLabel: FfiConverterRustBuffer {
     typealias SwiftType = AppshotLabel?
 
@@ -36723,6 +36903,31 @@ fileprivate struct FfiConverterSequenceTypeLoginOptionInfo: FfiConverterRustBuff
         seq.reserveCapacity(Int(len))
         for _ in 0 ..< len {
             seq.append(try FfiConverterTypeLoginOptionInfo.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeMessageBlock: FfiConverterRustBuffer {
+    typealias SwiftType = [MessageBlock]
+
+    public static func write(_ value: [MessageBlock], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeMessageBlock.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [MessageBlock] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [MessageBlock]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeMessageBlock.read(from: &buf))
         }
         return seq
     }
@@ -40687,6 +40892,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_zeron_mobile_checksum_method_layoutframe_index_of() != 52386) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_zeron_mobile_checksum_method_layoutframe_message_blocks() != 11122) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_zeron_mobile_checksum_method_layoutframe_message_text() != 60311) {

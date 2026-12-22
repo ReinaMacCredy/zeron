@@ -1199,29 +1199,16 @@ pub(crate) fn running_command_lines() -> Option<Vec<String>> {
 
 #[cfg(windows)]
 pub(crate) fn running_command_lines() -> Option<Vec<String>> {
-    use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
-    use windows_sys::Win32::System::Diagnostics::ToolHelp::{
-        CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
-        TH32CS_SNAPPROCESS,
-    };
+    use windows_sys::Win32::Foundation::CloseHandle;
     use windows_sys::Win32::System::Threading::{
         OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
         QueryFullProcessImageNameW,
     };
 
     unsafe {
-        let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
-        if snapshot == INVALID_HANDLE_VALUE {
-            return None;
-        }
-        let mut entry = PROCESSENTRY32W {
-            dwSize: size_of::<PROCESSENTRY32W>() as u32,
-            ..Default::default()
-        };
         let mut images = Vec::new();
-        let mut more = Process32FirstW(snapshot, &mut entry) != 0;
-        while more {
-            let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, entry.th32ProcessID);
+        for (pid, _) in crate::windows_process::processes()? {
+            let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
             if !process.is_null() {
                 let mut path = [0u16; 32_768];
                 let mut length = path.len() as u32;
@@ -1236,9 +1223,7 @@ pub(crate) fn running_command_lines() -> Option<Vec<String>> {
                 }
                 CloseHandle(process);
             }
-            more = Process32NextW(snapshot, &mut entry) != 0;
         }
-        CloseHandle(snapshot);
         Some(images)
     }
 }

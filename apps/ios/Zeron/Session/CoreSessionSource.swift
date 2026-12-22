@@ -76,7 +76,7 @@ final class CoreSessionSource: SessionSource {
         next.subtitle = hostName.map { "\(project) @ \($0)" } ?? project
         next.running = c.live.turnRunning && c.live.canInterrupt
         next.resumable = c.live.resumable
-        next.canSteer = c.host.capabilities.midTurnSteering ?? false
+        next.canSteer = c.host.capabilities.midTurnSteering ?? true
         next.placeholder = row?.moveComposerNote ?? "Message \(row?.harnessLabel ?? "the agent")"
         next.closed = row?.moveComposerNote != nil
         next.move = row?.moveBanner
@@ -123,6 +123,8 @@ final class CoreSessionSource: SessionSource {
             if row?.isCloud != true {
                 next.banner = .failed("\(c.host.name ?? "Host") is offline — will send when it's back")
             }
+        } else if c.sendState == .sending, c.transferStalled {
+            next.banner = .working(since: nil, word: "\(c.host.name ?? "Host") isn't answering, still trying")
         } else if c.sendState == .sending {
             next.banner = .sending(progress: c.transferProgress)
         } else if app?.connectivity?.state == .offline {
@@ -139,16 +141,14 @@ final class CoreSessionSource: SessionSource {
         next.uploadProgress = c.transferProgress
         next.prediction = c.prediction
         // Working state is shown at the transcript tail (layout engine), not here.
-        if let input = c.openInput {
-            next.questions = (input.requestId, input.questions.map {
-                SessionChrome.Question(id: $0.id, header: $0.header, text: $0.question, options: $0.options, multiSelect: $0.multiSelect, prefill: $0.prefill, multiline: $0.multiline, secret: $0.secret)
-            })
+        if let input = c.openInput, !input.answered {
+            next.ask = .init(id: input.requestId, questions: input.questions.map(SessionChrome.Question.init), approval: input.approval)
         }
         next.queue = c.queue.map { q in
             let gate: String? = switch q.gate {
             case let .editing(_, _, mine)?: mine ? "Editing" : "Being edited"
             case .reviewRequired?: "Needs review"
-            case nil: q.actionPending ? "Updating" : q.uploadLabel
+            case nil: q.actionPending ? "Updating" : q.waitsLabel
             }
             return SessionChrome.QueuedItem(id: q.id, text: q.visibleText, thumbnail: nil, gate: gate, from: q.fromLabel, action: q.primaryAction, image: q.image)
         }
@@ -305,8 +305,10 @@ final class CoreSessionSource: SessionSource {
         try? handle.interrupt()
     }
 
-    func answer(requestId: String, answers: [(questionId: String, labels: [String])]) {
-        try? handle.respondInput(requestId: requestId, answers: answers.map { UserInputAnswer(questionId: $0.questionId, labels: $0.labels) })
+    func answer(requestId: String, answers: [(questionId: String, labels: [String])]) -> Bool {
+        guard app?.answer(chatId: chatId, requestId: requestId, answers) == true else { return false }
+        refresh()
+        return true
     }
 
     func answerConsent(requestId: String, questionId: String, answer: String) {

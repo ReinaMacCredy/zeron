@@ -10,6 +10,8 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
     private let composer = ComposerBar()
     private let picks = PagePicks()
     private let questions = QuestionPanel()
+    private lazy var dock = AskDock(composer: composer, panel: questions)
+    private var foldedAsk: String?
     private let queue = QueuePanel()
     private let notice = NoticeLine()
     private let needsYou = NeedsYouPill()
@@ -63,6 +65,9 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
         // The app can be killed in the background: the draft goes to disk first.
         backgroundObserver = NotificationCenter.default.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
             self?.saveDraft()
+        }
+        foregroundObserver = NotificationCenter.default.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
+            self?.render(animated: false)
         }
         navigationItem.largeTitleDisplayMode = .never
         navigationItem.titleView = titleView
@@ -144,11 +149,22 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
             guard let self else { return }
             (self.view.window?.rootViewController as? AppRouter)?.openPullRequest(url: url, deviceId: self.app.row(self.chatId)?.deviceId)
         }
-        list.onQuote = { [weak self] text in
+        list.onQuote = { [weak self] quote in
             guard let self else { return }
-            self.composer.quotes.append(text)
+            if self.dock.shown == .question { self.setAskFolded(true) }
+            if let had = self.composer.quotes.first(where: { $0.same(as: quote) }) {
+                self.list.reveal(had)
+            } else {
+                self.list.hold(quote)
+                self.composer.quotes.append(quote)
+            }
             self.composer.becomeFirstResponder()
         }
+        composer.onQuotesChange = { [weak self] in
+            guard let self else { return }
+            self.list.quotes = self.composer.quotes
+        }
+        composer.onQuoteOpen = { [weak self] quote in self?.list.reveal(quote) }
         list.onVisualSend = { [weak self] text in self?.sendFromVisual(text) ?? false }
         view.addSubview(list)
         still.translatesAutoresizingMaskIntoConstraints = false
@@ -245,10 +261,17 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
             self.composer.showCard(card, from: .context)
         }
         questions.onSubmit = { [weak self] answers in
-            guard let self, let id = self.shown.questions?.requestId else { return }
-            self.source.answer(requestId: id, answers: answers)
+            guard let self, let ask = self.shown.ask else { return false }
+            let sent = self.source.answer(requestId: ask.id, answers: answers)
+            Toast.show(sent ? self.answeredNote(ask, answers) : "Couldn't send. Try again.", in: self.view.window, above: self.bottom)
+            return sent
         }
-        questions.onHeightChange = { [weak self] in self?.view.setNeedsLayout() }
+        questions.onResize = { [weak self] in
+            guard let self else { return }
+            Ease.run(0.32) { self.view.layoutIfNeeded() }
+        }
+        questions.onFold = { [weak self] in self?.setAskFolded(true) }
+        dock.bar.addAction(UIAction { [weak self] _ in self?.setAskFolded(false) }, for: .touchUpInside)
         queue.onAction = { [weak self] id, action in
             guard let self else { return }
             if action == .edit { self.beginEdit(id) } else { self.source.queueAction(id, action) }
@@ -319,11 +342,9 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
             }
         }
         moveNotice.isHidden = true
-        for v in [needsYouRow!, notice, pillRow!, queue, questions, moveNotice, composer] { bottom.addArrangedSubview(v) }
-        questions.isHidden = true
+        for v in [needsYouRow!, notice, pillRow!, queue, moveNotice, dock] { bottom.addArrangedSubview(v) }
         queue.isHidden = true
-        questions.setGlassVisible(false, animated: false)
-        queue.setGlassVisible(false, animated: false)
+        queue.alpha = 0
         pillRow.isHidden = true
         view.addSubview(bottom)
         bottomFade.translatesAutoresizingMaskIntoConstraints = false
@@ -355,6 +376,10 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
             jump.bottomAnchor.constraint(equalTo: bottom.topAnchor, constant: -12),
         ])
         bottomRest = pinAboveKeyboard(bottom)
+        let clearOfBar = bottom.topAnchor.constraint(greaterThanOrEqualTo: view.safeAreaLayoutGuide.topAnchor, constant: 8)
+        clearOfBar.priority = .defaultHigh + 1
+        askCap = questions.heightAnchor.constraint(lessThanOrEqualToConstant: 470)
+        NSLayoutConstraint.activate([clearOfBar, askCap])
 
         source.onChange = { [weak self] in self?.render(animated: true) }
         source.onPresent = { [weak self] vc in
@@ -367,7 +392,7 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
         pendingToken = app.observeNeedsYou { [weak self] in self?.syncNeedsYou(animated: true) }
         syncNeedsYou(animated: false)
         app.markSeen(chatId)
-        Self.liveSessions[chatId] = WeakSession(self)
+        Self.liveSessions[chatId, default: []].append(WeakSession(self))
         companionTokens = [
             app.observeSession(chatId) { [weak self] in self?.scheduleCompanionSync() },
             app.observe { [weak self] in self?.scheduleCompanionSync() },
@@ -385,10 +410,10 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
         init(_ session: SessionViewController) { self.session = session }
     }
 
-    nonisolated(unsafe) private static var liveSessions: [String: WeakSession] = [:]
+    nonisolated(unsafe) private static var liveSessions: [String: [WeakSession]] = [:]
 
     static func live(_ chatId: String) -> SessionViewController? {
-        liveSessions[chatId]?.session
+        liveSessions[chatId]?.last { $0.session != nil }?.session
     }
 
     var menuElements: [UIMenuElement] { sessionMenuItems(header: nil) }
@@ -571,12 +596,13 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
     private var hasAppeared = false
     var relocating = false
     private var backgroundObserver: NSObjectProtocol?
+    private var foregroundObserver: NSObjectProtocol?
     private var voiceBar: VoiceBarItem?
     private var voiceToken: AnyObject?
     private var hostsToken: AnyObject?
 
     deinit {
-        if let backgroundObserver { NotificationCenter.default.removeObserver(backgroundObserver) }
+        for case let observer? in [backgroundObserver, foregroundObserver] { NotificationCenter.default.removeObserver(observer) }
     }
 
     private func setAccessory(visible: Bool) {
@@ -707,6 +733,8 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
         super.viewDidAppear(animated)
         hasAppeared = true
         landed = true
+        // A transition that ended early can leave the foot faded out.
+        if !arriving { bottom.alpha = 1 }
         app.openChatIds.insert(chatId)
         if embedded { app.markSeen(chatId) }
         if !isCompanion, !embedded { (splitViewController as? SplitRootController)?.sessionDidAppear(chatId) }
@@ -808,18 +836,22 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
     private func teardown() {
         guard !tornDown else { return }
         tornDown = true
-        if Self.liveSessions[chatId]?.session === self { Self.liveSessions[chatId] = nil }
+        Self.liveSessions[chatId]?.removeAll { $0.session == nil || $0.session === self }
         if app.freshSideChats.contains(chatId), source.isUnused, !Drafts.has(chatId), app.row(chatId)?.preview == nil {
             app.forgetFreshSideChat(chatId)
             app.delete(chatId)
         }
         if mainShell != nil, !isCompanion, !embedded { (splitViewController as? SplitRootController)?.sessionDidClose(chatId) }
-        source.detach()
+        // Another copy of this chat may be on screen by now: detaching under it stops what it shows from updating.
+        if Self.live(chatId) == nil { source.detach() }
         engine.close()
         app.markSeen(chatId)
     }
 
+    private var arriving = false
+
     func prepareArrival() {
+        arriving = true
         loadViewIfNeeded()
         list.beginOwnTurn()
         list.alpha = 0
@@ -840,6 +872,7 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
     func revealArrivalComposer() { bottom.alpha = 1 }
     func revealArrivalTranscript() { list.alpha = 1 }
     func finishArrival() {
+        arriving = false
         list.alpha = 1
         bottom.alpha = 1
     }
@@ -1167,6 +1200,7 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
     override func viewWillLayoutSubviews() {
         super.viewWillLayoutSubviews()
         bottomRest?.constant = -composerRestGap
+        askCap.constant = max(view.bounds.height * 0.55, min(300, view.bounds.height * 0.9))
     }
 
     private let wallpaper = WallpaperView()
@@ -1181,12 +1215,28 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
             list.contentInset.bottom = inset
             list.verticalScrollIndicatorInsets.bottom = inset
             if following { list.contentOffset.y = list.maxOffsetY }
+            list.keepHeld()
         }
+    }
+
+    private var askCap: NSLayoutConstraint!
+
+    private func setAskFolded(_ folded: Bool) {
+        foldedAsk = folded ? shown.ask?.id : nil
+        render(animated: true)
+    }
+
+    private func answeredNote(_ ask: SessionChrome.Ask, _ answers: QuestionPanel.Answers) -> String {
+        guard let labels = answers.first?.labels else {
+            return "Skipped, \(app.row(chatId)?.harnessLabel ?? "the agent") goes on without an answer"
+        }
+        guard let approval = ask.approval, let options = ask.questions.first?.options else { return "Answer sent" }
+        return labels == [options[Int(approval.allow)]] ? "Allowed" : "Denied"
     }
 
     /// As the desktop: refused while the agent waits on an answer, else sent as the composer's own words are.
     private func sendFromVisual(_ text: String) -> Bool {
-        if shown.questions != nil, !shown.running {
+        if shown.ask != nil, !shown.running {
             Toast.show("Answer the agent's question first: that wasn't sent.", in: view.window, above: bottom)
             return false
         }
@@ -1335,7 +1385,8 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
         composer.picks = picks.waiting.map { .init(title: $0.title, detail: $0.leftLabel, drafted: picks.drafted) }
     }
 
-    private func render(animated: Bool) {
+    private func render(animated wanted: Bool) {
+        let animated = wanted && view.window != nil && UIApplication.shared.applicationState != .background
         var c = source.chrome
         if let placeholder, !c.closed { c.placeholder = placeholder }
         if c.banner == .none, let notice = followUpNotice(queueing: composer.isQueueing, steer: composer.preferredDelivery == .steer, canSteer: c.canSteer) {
@@ -1363,6 +1414,7 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
         composer.closed = c.closed
         composer.prediction = editingQueueId == nil ? c.prediction : nil
         composer.controls = c.controls
+        composer.speaker = app.row(chatId)?.harnessLabel ?? "The agent"
         composer.comments = c.comments
         composer.accessMenu = { [weak self] in self?.source.accessMenu() }
         if c.queue.isEmpty { queueOpen = false }
@@ -1371,21 +1423,20 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
         notice.show(banner, credits: credits)
         let summary = activitySummary
         syncActivity(summary)
-        let asking = c.questions != nil
+        if c.ask?.id != foldedAsk { foldedAsk = nil }
+        let asking = c.ask != nil && foldedAsk == nil
         let noticeWanted = credits || banner != .none
         let queueWanted = !c.queue.isEmpty && !asking && (queueOpen || editingQueueId != nil)
         let queuePillWanted = !c.queue.isEmpty && !asking
         let rowWanted = !summary.isEmpty || queuePillWanted
         let queueFlip = queue.isHidden == queueWanted
-        let structural = (old.questions == nil) != asking || old.queue.count != c.queue.count || notice.isHidden == noticeWanted || pillRow.isHidden == rowWanted || queueFlip || (old.move == nil) != (c.move == nil)
+        let structural = old.queue.count != c.queue.count || notice.isHidden == noticeWanted || pillRow.isHidden == rowWanted || queueFlip || (old.move == nil) != (c.move == nil)
         queuePill.configure(count: c.queue.count)
         queuePill.setOpen(queueWanted, animated: animated)
         let changes = {
             let hide = { (v: UIView, hidden: Bool) in if v.isHidden != hidden { v.isHidden = hidden } }
-            hide(self.questions, !asking)
-            hide(self.composer, asking)
-            if let q = c.questions { self.questions.configure(q.items) }
             hide(self.queue, !queueWanted)
+            self.queue.alpha = queueWanted ? 1 : 0
             self.queue.configure(c.queue)
             hide(self.notice, !noticeWanted)
             hide(self.activity, summary.isEmpty)
@@ -1396,16 +1447,6 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
             self.bottom.layoutIfNeeded()
             self.view.layoutIfNeeded()
         }
-        // Panels materialize when their content appears; a first render (the
-        // session reopened with a queue or an open question) shows them at
-        // once — they used to stay dematerialized, so the queue "vanished"
-        // after navigating away and back.
-        if (old.questions == nil) != asking || !animated {
-            questions.setGlassVisible(asking, animated: animated)
-        }
-        if queueFlip || !animated {
-            queue.setGlassVisible(queueWanted, animated: animated)
-        }
         if animated, structural, UIAccessibility.isReduceMotionEnabled {
             UIView.transition(with: bottom, duration: 0.12, options: [.transitionCrossDissolve, .allowUserInteraction, .beginFromCurrentState], animations: changes)
         } else if animated, structural {
@@ -1413,6 +1454,15 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
         } else {
             changes()
         }
+        if let ask = c.ask {
+            questions.configure(ask)
+            dock.bar.text = questions.headline
+        }
+        dock.show(c.ask == nil ? .composer : asking ? .question : .folded, animated: animated) { [weak self] in
+            self?.view.layoutIfNeeded()
+        }
+        // After the panel has its place: putting the keyboard away lays the screen out inside its own animation.
+        if asking { composer.resignFirstResponder() } else { questions.endEditing(true) }
     }
 
     private func syncNeedsYou(animated: Bool) {
@@ -1439,7 +1489,7 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
         let editing = composer.textView.isFirstResponder
         composer.resignFirstResponder()
         NeedsYou.present(app: app, from: self, excluding: chatId) { [weak self] _ in
-            guard let self, editing, self.view.window != nil, !self.composer.isHidden else { return }
+            guard let self, editing, self.view.window != nil, self.dock.shown != .question else { return }
             self.composer.becomeFirstResponder()
         }
     }

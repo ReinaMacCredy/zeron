@@ -2066,17 +2066,37 @@ pub(crate) fn consent_answered(outcome: Option<ConsentOutcome>) -> Vec<Step> {
     vec![Step::Text(reply.into())]
 }
 
-/// A reply that ends by asking a question (prompts containing "?ask").
-pub(crate) fn asking() -> Vec<Step> {
+/// A reply that ends by asking a question (prompts containing "?ask"): "?ask-long" outgrows a
+/// phone's screen, "?ask-twice" is asked word for word again once it is answered.
+pub(crate) fn asking(prompt: &str) -> Vec<Step> {
+    let (header, question, options): (&str, &str, &[&str]) = if prompt.contains("?ask-long") {
+        (
+            "Sidebar",
+            "The sidebar swipe can work three ways and each one costs something different. Closing by a left swipe anywhere is the fastest, but then a row has no swipe of its own on that side. Which one should I build?",
+            &[
+                "Swipe left anywhere closes it, and the row actions move to the long-press menu",
+                "Swipe left closes, swipe right on a row shows Pin, Settle and Archive",
+                "Keep the row swipes and close only from the empty area under the list",
+                "Keep everything as it is now and add a close button at the top right corner",
+                "Decide for me and tell me why afterwards",
+            ],
+        )
+    } else {
+        (
+            "Scope",
+            "Should the fix cover Android too?",
+            &["Yes, both platforms", "iOS only"],
+        )
+    };
     vec![
         Step::Text("Before I continue I need one decision:".into()),
         Step::Question(vec![UserInputQuestion {
             approval: false,
             note: None,
             id: "q1".into(),
-            header: "Scope".into(),
-            question: "Should the fix cover Android too?".into(),
-            options: vec!["Yes, both platforms".into(), "iOS only".into()],
+            header: header.into(),
+            question: question.into(),
+            options: options.iter().map(|o| (*o).to_owned()).collect(),
             prefill: None,
             multiline: false,
             multi_select: false,

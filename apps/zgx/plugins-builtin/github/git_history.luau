@@ -5,7 +5,7 @@ local IconButton = require("@ds/icon_button").IconButton
 local Tooltip = require("@ds/tooltip")
 local people = require("@ds/people")
 
-local BATCH, NO_PR_FOR = 40, 3600
+local BATCH, MOVING_FOR = 40, 3600
 
 local function repository(url: string?): string?
 	if type(url) ~= "string" then
@@ -46,7 +46,7 @@ return function(zeron: any, pulls: any)
 		end
 		local parts: { string } = {}
 		for i, sha in shas do
-			table.insert(parts, `c{i}: object(oid: "{sha}") \{ ... on Commit \{ author \{ user \{ login avatarUrl(size: 64) \} \} associatedPullRequests(first: 1) \{ nodes \{ number title url state merged \} \} \} \}`)
+			table.insert(parts, `c{i}: object(oid: "{sha}") \{ ... on Commit \{ author \{ user \{ login avatarUrl(size: 64) \} \} associatedPullRequests(first: 1) \{ nodes \{ number title url state merged isDraft \} \} \} \}`)
 		end
 		local query = `query($owner: String!, $name: String!) \{ repository(owner: $owner, name: $name) \{ {table.concat(parts, " ")} \} \}`
 		pulls.graphql(query, { owner = owner, name = name }):after(function(data: any)
@@ -67,7 +67,7 @@ return function(zeron: any, pulls: any)
 								number = pr.number,
 								title = pr.title,
 								url = pr.url,
-								state = if pr.merged then "merged" else string.lower(pr.state or "open"),
+								state = if pr.merged then "merged" elseif pr.isDraft and pr.state == "OPEN" then "draft" else string.lower(pr.state or "open"),
 							}
 							else nil,
 					}
@@ -106,7 +106,9 @@ return function(zeron: any, pulls: any)
 		if not asked[key] then
 			asked[key] = true
 			pulls.cached(`commit:{key}`, function(value: any?, at: number?)
-				local fresh = value ~= nil and (value ~= false and (value.pr ~= nil or os.time() - (at or 0) < NO_PR_FOR))
+				local pr = type(value) == "table" and value.pr
+				local done = pr and (pr.state == "merged" or pr.state == "closed")
+				local fresh = type(value) == "table" and (done or os.time() - (at or 0) < MOVING_FOR)
 				if value ~= nil then
 					settle(repo, sha, value)
 				end
@@ -126,11 +128,41 @@ return function(zeron: any, pulls: any)
 		end
 	end
 
+	-- What was done to a pull request shows on its commits.
+	function M.refresh(repo: string, number: number)
+		local shas: { string } = {}
+		for key, record in known:peek() do
+			local sha = string.match(key, "|(%x+)$")
+			if sha and key == `{repo}|{sha}` and type(record) == "table" and record.pr and record.pr.number == number then
+				table.insert(shas, sha)
+			end
+		end
+		for i = 1, #shas, BATCH do
+			ask(repo, table.move(shas, i, math.min(i + BATCH - 1, #shas), 1, {}))
+		end
+	end
+
+	-- On the Git page, the repository its pull requests are listed from.
+	local function for_repo(c: any?, build: (repo: string) -> Node): Node
+		local at = ui.use_context("git_page", nil) :: any
+		local own = c and repository(c.remote_url)
+		if not at then
+			return if own then build(own) else ui.div {}
+		end
+		return ui.presence(function(): string
+			local v = at:get()
+			return (v and pulls.preferred(v.remotes)) or own or ""
+		end, function(repo: string): Node
+			return if repo == "" then ui.div {} else build(repo)
+		end, { shrink = 0 })
+	end
+
 	local function commit_url(repo: string, sha: string): string
 		return `https://github.com/{repo}/commit/{sha}`
 	end
 
 	local function pr_chip(pr: any, session: string?, panel: any?): Node
+		local page = ui.use_context("git_page_open", nil) :: any
 		return ui.row {
 			class = "github-commit-pr",
 			role = "link",
@@ -139,7 +171,9 @@ return function(zeron: any, pulls: any)
 			cursor = "pointer",
 			shrink = 0,
 			on_click = function()
-				if panel and pr.url then
+				if page and pr.url then
+					page:set({ url = pr.url, number = pr.number, title = pr.title })
+				elseif panel and pr.url then
 					panel.open_tab {
 						kind = "github-pr",
 						title = if pr.title and pr.title ~= "" then pr.title else `#{pr.number}`,
@@ -156,31 +190,29 @@ return function(zeron: any, pulls: any)
 		at = "slot:git.commit.face",
 		after = function(): Node
 			local c = zeron.context("git_commit")
-			local repo = c and repository(c.remote_url)
-			if not repo then
-				return ui.div {}
-			end
 			local size = tonumber(zeron.context("git_face")) or 18
-			local known_of = M.commit(repo, c.sha)
-			return ui.show(function(): boolean
-				local k = known_of()
-				return k ~= nil and k.avatar ~= nil
-			end, ui.div {
-				class = "github-commit-face",
-				role = "img",
-				label = function(): string
+			return for_repo(c, function(repo: string): Node
+				local known_of = M.commit(repo, c.sha)
+				return ui.show(function(): boolean
 					local k = known_of()
-					return zeron.s("git_history.picture", { login = (k and k.login) or c.author })
-				end,
-				people.face({
-					id = c.email or c.author,
-					name = c.author,
-					src = function(): string?
+					return k ~= nil and k.avatar ~= nil
+				end, ui.div {
+					class = "github-commit-face",
+					role = "img",
+					label = function(): string
 						local k = known_of()
-						return k and k.avatar
+						return zeron.s("git_history.picture", { login = (k and k.login) or c.author })
 					end,
-				}, size),
-			})
+					people.face({
+						id = c.email or c.author,
+						name = c.author,
+						src = function(): string?
+							local k = known_of()
+							return k and k.avatar
+						end,
+					}, size),
+				})
+			end)
 		end,
 	}
 
@@ -188,28 +220,26 @@ return function(zeron: any, pulls: any)
 		at = "slot:git.commit",
 		after = function(): Node
 			local c = zeron.context("git_commit")
-			local repo = c and repository(c.remote_url)
-			if not repo then
-				return ui.div {}
-			end
 			local panel = zeron.context("panel")
-			local known_of = M.commit(repo, c.sha)
-			local fallback = merged_number(c.subject)
-			return ui.presence(function(): string
-				local k = known_of()
-				if k and k.pr then
-					return `pr:{k.pr.number}:{k.pr.state}`
-				end
-				return if fallback then `n:{fallback}` else ""
-			end, function(key: string): Node
-				local k = known_of()
-				if k and k.pr then
-					return pr_chip(k.pr, c.session, panel)
-				elseif fallback then
-					return pr_chip({ number = fallback, state = "merged", url = `https://github.com/{repo}/pull/{fallback}` }, c.session, panel)
-				end
-				return ui.div {}
-			end, { shrink = 0 })
+			return for_repo(c, function(repo: string): Node
+				local known_of = M.commit(repo, c.sha)
+				local fallback = merged_number(c.subject)
+				return ui.presence(function(): string
+					local k = known_of()
+					if k and k.pr then
+						return `pr:{k.pr.number}:{k.pr.state}`
+					end
+					return if fallback then `n:{fallback}` else ""
+				end, function(key: string): Node
+					local k = known_of()
+					if k and k.pr then
+						return pr_chip(k.pr, c.session, panel)
+					elseif fallback then
+						return pr_chip({ number = fallback, state = "merged", url = `https://github.com/{repo}/pull/{fallback}` }, c.session, panel)
+					end
+					return ui.div {}
+				end, { shrink = 0 })
+			end)
 		end,
 	}
 
@@ -217,34 +247,32 @@ return function(zeron: any, pulls: any)
 		at = "slot:git.commit.head",
 		after = function(): Node
 			local c = zeron.context("git_commit")
-			local repo = c and repository(c.remote_url)
-			if not repo then
-				return ui.div {}
-			end
 			local panel = zeron.context("panel")
-			local known_of = M.commit(repo, c.sha)
-			return ui.row {
-				id = "github-commit-head",
-				gap = "$space.1",
-				items = "center",
-				ui.presence(function(): string
-					local k = known_of()
-					return if k and k.pr then `{k.pr.number}:{k.pr.state}` else ""
-				end, function(key: string): Node
-					local k = known_of()
-					return if key ~= "" and k then pr_chip(k.pr, c.session, panel) else ui.div {}
-				end),
-				IconButton {
-					id = "github-view-commit",
-					icon = "arrow-up-right",
-					label = zeron.s("git_history.view"),
-					size = "sm",
-					tone = "quiet",
-					on_click = function()
-						zeron.open_url(commit_url(repo, c.sha))
-					end,
-				},
-			}
+			return for_repo(c, function(repo: string): Node
+				local known_of = M.commit(repo, c.sha)
+				return ui.row {
+					id = "github-commit-head",
+					gap = "$space.1",
+					items = "center",
+					ui.presence(function(): string
+						local k = known_of()
+						return if k and k.pr then `{k.pr.number}:{k.pr.state}` else ""
+					end, function(key: string): Node
+						local k = known_of()
+						return if key ~= "" and k then pr_chip(k.pr, c.session, panel) else ui.div {}
+					end),
+					IconButton {
+						id = "github-view-commit",
+						icon = "arrow-up-right",
+						label = zeron.s("git_history.view"),
+						size = "sm",
+						tone = "quiet",
+						on_click = function()
+							zeron.open_url(commit_url(repo, c.sha))
+						end,
+					},
+				}
+			end)
 		end,
 	}
 

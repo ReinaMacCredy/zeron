@@ -6,6 +6,13 @@ version = "0.3.35"
 date = "Dec 20"
 
 [[entry.features]]
+id = "git-page"
+title = "See, commit and merge a project's branches on one Git page"
+description = "Click Git in the rail. Your changes and the pull requests of the project are on the left, and the graph of every branch is on the right. It works on the project's folder or on any worktree a chat works in, and needs no chat open. Right-click a commit or a branch to check it out, merge, rebase, cherry-pick, revert, tag, reset or delete."
+details = "What can lose work asks first and says how many commits it touches. A merge, rebase, cherry-pick or revert that conflicts is undone, and Zeron lists the files and offers to start a chat on them. A dot on a branch is the chat that works there, and an arrow marks a commit you have not pushed. Click a commit to open it in place, or a pull request to review and merge it beside the graph. Pull requests moves here from the rail's … menu. A chat's Changes and History tabs stay, with a Git page button to the same checkout."
+visual = "git-page"
+
+[[entry.features]]
 id = "reply-visuals"
 title = "Charts and diagrams draw as the agent writes"
 description = "Ask for numbers, a comparison or how something works, and the chart, table or diagram appears inside the reply while it is being written, instead of after a separate step. A reply can hold several, between its paragraphs, on your computer and on your phone."

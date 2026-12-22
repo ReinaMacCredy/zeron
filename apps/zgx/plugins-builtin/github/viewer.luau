@@ -732,7 +732,7 @@ return function(zeron: any, pulls: any): (props: { tab: any }) -> Node
 	local checks_open = ui.persist("github_checks_open", false)
 	local me_login = ui.persist("github_me", "")
 
-	return ui.component(function(props: { tab: any }): Node
+	return ui.component(function(props: { tab: any, on_acted: ((what: string) -> ())? }): Node
 		local data = props.tab.data or {}
 		local url = data.url
 		local gh = pulls
@@ -859,6 +859,9 @@ return function(zeron: any, pulls: any): (props: { tab: any }) -> Node
 				acting:set(nil)
 				if what == "merge" then
 					zeron.toast(T.s("viewer.toast.merged"))
+				end
+				if props.on_acted then
+					props.on_acted(what)
 				end
 				load(true)
 			end, function(why: any)

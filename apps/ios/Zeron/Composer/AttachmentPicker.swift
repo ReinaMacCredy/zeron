@@ -263,7 +263,7 @@ final class AttachmentPicker: NSObject, PHPickerViewControllerDelegate, UIImageP
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1
         let resized = scale < 1 ? UIGraphicsImageRenderer(size: target, format: format).image { _ in image.draw(in: CGRect(origin: .zero, size: target)) } : image
-        guard let data = resized.jpegData(compressionQuality: 0.86), data.count <= 24 * 1024 * 1024 else { return nil }
+        guard let data = resized.jpegData(compressionQuality: 0.75), data.count <= 24 * 1024 * 1024 else { return nil }
         let fill = min(1, 312 / max(1, min(target.width, target.height)))
         let thumb = resized.preparingThumbnail(of: CGSize(width: (target.width * fill).rounded(), height: (target.height * fill).rounded())) ?? resized
         let id = UUID().uuidString.lowercased()

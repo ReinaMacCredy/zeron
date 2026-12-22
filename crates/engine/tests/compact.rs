@@ -24,6 +24,8 @@ use zeron_proto::{
 
 const CHAT: &str = "chat-compact";
 const WINDOW: u64 = 200_000;
+/// A prompt the in-place harness compacts for by itself, before it answers.
+const FILLS_THE_WINDOW: &str = "one message too many";
 
 /// A `/compact`-capable harness whose compaction run the test can gate and
 /// whose every request is recorded.
@@ -258,8 +260,18 @@ fn live_run(
                 }
                 Some(steer) = steering.recv() => {
                     mailbox.lock().unwrap().push(steer.prompt.clone());
+                    send(vec![steered()]);
+                    if steer.prompt.starts_with(FILLS_THE_WINDOW) {
+                        send(vec![
+                            AgentEvent::Compacting { active: true },
+                            AgentEvent::Compacting { active: false },
+                            AgentEvent::Compacted {
+                                pre_tokens: Some(199_000),
+                                post_tokens: Some(2_326),
+                            },
+                        ]);
+                    }
                     send(vec![
-                        steered(),
                         AgentEvent::TextDelta { text: format!("ack: {}", steer.prompt) },
                         done(None),
                     ]);
@@ -700,6 +712,36 @@ async fn a_steer_during_a_compaction_waits_for_it() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_message_answered_after_a_compaction_stands_under_it() {
+    let tmp = tempfile::tempdir().unwrap();
+    let harness = Arc::new(TestHarness::new(Arc::default(), true));
+    harness.in_place.store(true, Ordering::SeqCst);
+    harness.step_boundary.store(true, Ordering::SeqCst);
+    let core = engine_with_one_turn_by(tmp.path(), harness).await;
+    zeron_rpc::memory_client(core.rpc_service())
+        .call(
+            zeron_rpc::methods::QUEUE_MESSAGE,
+            serde_json::json!({ "chatId": CHAT, "text": FILLS_THE_WINDOW, "holdForTurnEnd": true, "steerNow": true }),
+        )
+        .await
+        .expect("the person sends");
+    wait_for(|| entries(&core).len() >= 5, "the reply after the compaction").await;
+    let told: Vec<(MessageRole, String)> = entries(&core)
+        .iter()
+        .skip(2)
+        .map(|entry| (entry.role, entry_text(entry).chars().take(25).collect()))
+        .collect();
+    assert_eq!(
+        told,
+        [
+            (MessageRole::System, "Compacted, window full · ".to_owned()),
+            (MessageRole::User, FILLS_THE_WINDOW.to_owned()),
+            (MessageRole::Assistant, format!("ack: {FILLS_THE_WINDOW}")),
+        ]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_message_before_the_agent_compaction_cancels_it() {
     let tmp = tempfile::tempdir().unwrap();
     let (core, harness, requests) = engine_with_one_turn(tmp.path()).await;
@@ -721,6 +763,17 @@ async fn a_message_before_the_agent_compaction_cancels_it() {
     let first = request().await.expect("request compact");
     assert_eq!(first["replaced"], false);
     assert_eq!(request().await.expect("again")["replaced"], true);
+    let told = core.sessions.compacted_note(CHAT).expect("the CLI compacts on its own");
+    assert!(
+        told.starts_with("Your queued compaction was cancelled: the chat compacted on its own before it ran.")
+            && told.contains("Its continueWith was: wait for task X, then merge\n\nThis chat's context was just compacted"),
+        "{told}"
+    );
+    assert_eq!(
+        core.sessions.session_status(CHAT).and_then(|s| s.compact_plan),
+        None
+    );
+    assert_eq!(request().await.expect("asked anew")["replaced"], false);
     core.doc_host
         .queue_message(CHAT, "task X is done, merge it now", Vec::new())
         .expect("the person writes");

@@ -672,6 +672,8 @@ impl EngineRpc {
             )
             .await;
         bundles().remove(&move_id);
+        let reply =
+            reply.map_err(|err| self.called_back(err, &moved.device_id, "Try again in a minute."));
         let RpcReply::Value(value) = reply? else {
             return Err(failed("That device answered the move with a stream."));
         };

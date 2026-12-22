@@ -116,7 +116,19 @@ final class ComposerBar: UIView, UITextViewDelegate, UIGestureRecognizerDelegate
     }
     var controlsAlwaysVisible = false { didSet { updateMode(animated: false) } }
     var images: [StagedImage] = [] { didSet { syncThumbs(); refreshAction(animated: true); updateMode(animated: true); onDraftChange?() } }
-    var quotes: [String] = [] { didSet { syncThumbs(); refreshAction(animated: true); updateMode(animated: true) } }
+    var quotes: [Quote] = [] {
+        didSet {
+            guard quotes != oldValue else { return }
+            syncQuotes()
+            refreshAction(animated: true)
+            updateMode(animated: true)
+            onQuotesChange?()
+        }
+    }
+    /// Who a quoted reply is from.
+    var speaker = "" { didSet { if speaker != oldValue { quoteCards.show(quotes, speaker: speaker) } } }
+    var onQuotesChange: (() -> Void)?
+    var onQuoteOpen: ((Quote) -> Void)?
     var comments: SessionChrome.Comments? { didSet { if comments != oldValue { syncThumbs(); refreshAction(animated: true); updateMode(animated: true) } } }
     private var hasComments: Bool { comments?.items.isEmpty == false }
     /// Options picked on the agent's pages (`PagePicks`): the chip opens the tray.
@@ -151,7 +163,8 @@ final class ComposerBar: UIView, UITextViewDelegate, UIGestureRecognizerDelegate
     private var thumbCells: [String: ThumbCell] = [:]
     private var stagingCells: [String: [StagingCell]] = [:]
     private var swappingTiles = false
-    private var quoteChip: UIButton?
+    private let quoteCards = QuoteCards()
+    private var quotesWidth: CGFloat = 0
     private var commentsChipView: UIButton?
     private var picksChip: UIButton?
     private var collapseDelay: TimeInterval = 0
@@ -162,6 +175,7 @@ final class ComposerBar: UIView, UITextViewDelegate, UIGestureRecognizerDelegate
     private let accessTag = UIButton(type: .system)
     private var textHeight: NSLayoutConstraint!
     private var thumbsHeight: NSLayoutConstraint!
+    private var quotesHeight: NSLayoutConstraint!
     private var toolbarHeight: NSLayoutConstraint!
     private var compactConstraints: [NSLayoutConstraint] = []
     private var cardConstraints: [NSLayoutConstraint] = []
@@ -212,6 +226,11 @@ final class ComposerBar: UIView, UITextViewDelegate, UIGestureRecognizerDelegate
         thumbs.translatesAutoresizingMaskIntoConstraints = false
         thumbsScroll.addSubview(thumbs)
         content.addSubview(thumbsScroll)
+        quoteCards.translatesAutoresizingMaskIntoConstraints = false
+        quoteCards.onOpen = { [weak self] in self?.onQuoteOpen?($0) }
+        quoteCards.onRemove = { [weak self] quote in self?.quotes.removeAll { $0.id == quote.id } }
+        quoteCards.onResize = { [weak self] in self?.resizeQuotes() }
+        content.addSubview(quoteCards)
 
         var attach = UIButton.Configuration.filled()
         attach.image = UIImage(systemName: "plus", withConfiguration: UIImage.SymbolConfiguration(pointSize: 15, weight: .semibold))
@@ -282,6 +301,7 @@ final class ComposerBar: UIView, UITextViewDelegate, UIGestureRecognizerDelegate
         let c = Self.control
         textHeight = textView.heightAnchor.constraint(equalToConstant: Self.compactHeight)
         thumbsHeight = thumbsScroll.heightAnchor.constraint(equalToConstant: 0)
+        quotesHeight = quoteCards.heightAnchor.constraint(equalToConstant: 0)
         toolbarHeight = toolbar.heightAnchor.constraint(equalToConstant: 0)
         NSLayoutConstraint.activate([
             glass.topAnchor.constraint(equalTo: topAnchor),
@@ -289,7 +309,11 @@ final class ComposerBar: UIView, UITextViewDelegate, UIGestureRecognizerDelegate
             glass.trailingAnchor.constraint(equalTo: trailingAnchor),
             glass.bottomAnchor.constraint(equalTo: bottomAnchor),
 
-            thumbsScroll.topAnchor.constraint(equalTo: content.topAnchor),
+            quoteCards.topAnchor.constraint(equalTo: content.topAnchor),
+            quoteCards.leadingAnchor.constraint(equalTo: content.leadingAnchor),
+            quoteCards.trailingAnchor.constraint(equalTo: content.trailingAnchor),
+            quotesHeight,
+            thumbsScroll.topAnchor.constraint(equalTo: quoteCards.bottomAnchor),
             thumbsScroll.leadingAnchor.constraint(equalTo: content.leadingAnchor),
             thumbsScroll.trailingAnchor.constraint(equalTo: content.trailingAnchor),
             thumbsHeight,
@@ -824,13 +848,30 @@ final class ComposerBar: UIView, UITextViewDelegate, UIGestureRecognizerDelegate
         images = remaining
     }
 
+    private func syncQuotes() {
+        quoteCards.show(quotes, speaker: speaker)
+        resizeQuotes()
+    }
+
+    private func resizeQuotes() {
+        let animated = window != nil && !UIAccessibility.isReduceMotionEnabled
+        quotesWidth = bounds.width
+        let height = quoteCards.height(width: bounds.width)
+        guard height != quotesHeight.constant else { return }
+        // A new card is laid out where it belongs, so only its own entrance and the room it takes move.
+        UIView.performWithoutAnimation { quoteCards.layoutIfNeeded() }
+        let resize = {
+            self.quotesHeight.constant = height
+            self.onHeightChange?()
+            self.superview?.layoutIfNeeded()
+        }
+        if animated { Ease.run(0.3, Ease.out, resize) } else { resize() }
+    }
+
     private func syncThumbs() {
-        quoteChip?.removeFromSuperview()
-        quoteChip = quotes.isEmpty ? nil : makeQuoteChip()
-        if let quoteChip { thumbs.insertArrangedSubview(quoteChip, at: 0) }
         commentsChipView?.removeFromSuperview()
         commentsChipView = comments.flatMap { $0.items.isEmpty ? nil : commentsChip($0) }
-        if let commentsChipView { thumbs.insertArrangedSubview(commentsChipView, at: quoteChip == nil ? 0 : 1) }
+        if let commentsChipView { thumbs.insertArrangedSubview(commentsChipView, at: 0) }
         picksChip?.removeFromSuperview()
         picksChip = picks.map(makePicksChip)
         if let picksChip { thumbs.insertArrangedSubview(picksChip, at: 0) }
@@ -859,7 +900,7 @@ final class ComposerBar: UIView, UITextViewDelegate, UIGestureRecognizerDelegate
         }
 
         let tiles = !images.isEmpty || !stagingCells.isEmpty
-        let height: CGFloat = tiles ? 118 : quotes.isEmpty && !hasComments && picks == nil ? 0 : 46
+        let height: CGFloat = tiles ? 118 : !hasComments && picks == nil ? 0 : 46
         thumbs.layoutMargins = !tiles
             ? UIEdgeInsets(top: 12, left: 8, bottom: 0, right: 8)
             : UIEdgeInsets(top: 8, left: 8, bottom: 6, right: 8)
@@ -925,31 +966,6 @@ final class ComposerBar: UIView, UITextViewDelegate, UIGestureRecognizerDelegate
         chip.menu = UIMenu(children: [UIDeferredMenuElement.uncached { [weak self] complete in
             complete(self?.picksMenu?().map { [$0] } ?? [])
         }])
-        chip.showsMenuAsPrimaryAction = true
-        return chip
-    }
-
-    private func makeQuoteChip() -> UIButton {
-        var q = UIButton.Configuration.filled()
-        q.title = quoteChipLabel(count: UInt32(quotes.count))
-        q.image = UIImage(systemName: "text.quote", withConfiguration: UIImage.SymbolConfiguration(pointSize: 11.5, weight: .semibold))
-        q.imagePadding = 6
-        q.baseForegroundColor = Palette.text
-        q.baseBackgroundColor = Palette.controlFill
-        q.cornerStyle = .capsule
-        q.contentInsets = NSDirectionalEdgeInsets(top: 7, leading: 11, bottom: 7, trailing: 11)
-        q.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { attrs in
-            var a = attrs
-            a.font = Fonts.ui(.sansMedium, 13.5)
-            return a
-        }
-        let chip = UIButton(configuration: q)
-        chip.accessibilityIdentifier = "composer-quotes"
-        let previews = quotes.map { UIAction(title: $0, attributes: .disabled) { _ in } }
-        let remove = UIAction(title: "Remove", image: UIImage(systemName: "xmark"), attributes: .destructive) { [weak self] _ in
-            self?.quotes = []
-        }
-        chip.menu = UIMenu(children: [UIMenu(options: .displayInline, children: previews), remove])
         chip.showsMenuAsPrimaryAction = true
         return chip
     }
@@ -1080,6 +1096,7 @@ final class ComposerBar: UIView, UITextViewDelegate, UIGestureRecognizerDelegate
 
     override func layoutSubviews() {
         super.layoutSubviews()
+        if !quotes.isEmpty, abs(bounds.width - quotesWidth) > 0.5 { resizeQuotes() }
         if textView.bounds.width > 0, !textView.text.isEmpty, abs(textView.bounds.width - measuredWidth) > 0.5 || abs(textView.contentSize.height - textHeight.constant) > 1 {
             recomputeTextHeight()
         }
@@ -1181,7 +1198,7 @@ final class ComposerBar: UIView, UITextViewDelegate, UIGestureRecognizerDelegate
         }
         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
         let words = mentions.encode(textView.text.trimmingCharacters(in: .whitespacesAndNewlines))
-        let body = withQuotes(text: composePicks?(words) ?? words, quotes: quotes)
+        let body = withQuotes(text: composePicks?(words) ?? words, quotes: quotes.map(\.text))
         let staged = images
         let result = onSend?(body, staged, mode) ?? .sent
         guard result != .kept else { return }
