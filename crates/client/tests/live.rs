@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 
 use chrono::Utc;
 use loro::{ExportMode, LoroDoc};
+use sha2::{Digest, Sha256};
 use support::mock_edge::MockEdge;
 use zeron_client::events::NullListener;
 use zeron_client::{
@@ -601,6 +602,10 @@ fn unb64(input: &str) -> Vec<u8> {
 
 #[derive(Default)]
 struct HostService {
+    /// What `CHART` holds and how often each path was asked for; `old` answers as before hosts named a revision.
+    chart: Mutex<Vec<u8>>,
+    asked: Mutex<Vec<(String, u64)>>,
+    old: std::sync::atomic::AtomicBool,
     chunks: Mutex<std::collections::BTreeMap<(String, u64), String>>,
     committed: Mutex<Vec<(String, String, Vec<u8>)>>,
     spaces: Mutex<Vec<String>>,
@@ -608,6 +613,7 @@ struct HostService {
 
 const HOST_IMAGE: &str = "/Users/dev/.zeron/uploads/host.png";
 const HOST_PAGE: &str = "/Users/dev/.zeron/uploads/html/chat-live/page.html";
+const CHART: &str = "/Users/dev/live/chart.png";
 const READ_CHUNK_BYTES: usize = 384 * 1024;
 
 fn host_image() -> Vec<u8> {
@@ -671,14 +677,25 @@ impl zeron_rpc::RpcService for HostService {
             }
             m::READ_ATTACHMENT_CHUNK => {
                 let offset = params["offset"].as_u64().unwrap_or(0) as usize;
-                let bytes = if params["path"] == HOST_PAGE {
-                    host_page()
-                } else {
-                    host_image()
+                let path = params["path"].as_str().unwrap_or_default();
+                self.asked
+                    .lock()
+                    .unwrap()
+                    .push((path.to_owned(), offset as u64));
+                let bytes = match path {
+                    CHART => self.chart.lock().unwrap().clone(),
+                    HOST_IMAGE => host_image(),
+                    _ => host_page(),
                 };
+                let offset = offset.min(bytes.len());
                 let end = (offset + READ_CHUNK_BYTES).min(bytes.len());
-                json!({ "name": "host.png", "mimeType": "image/png", "data": b64(&bytes[offset..end]),
-                        "nextOffset": end, "done": end == bytes.len() })
+                let mut reply = json!({ "name": "host.png", "mimeType": "image/png", "data": b64(&bytes[offset..end]),
+                        "nextOffset": end, "done": end == bytes.len() });
+                if !self.old.load(std::sync::atomic::Ordering::Relaxed) {
+                    reply["size"] = json!(bytes.len());
+                    reply["revision"] = json!(format!("{:x}", Sha256::digest(&bytes)));
+                }
+                reply
             }
             m::GET_CHAT_WALLPAPER => {
                 let offset = params["offset"].as_u64().unwrap_or(0) as usize;
@@ -924,6 +941,79 @@ async fn host_rpcs_ride_the_device_relay() {
         .unwrap();
     assert!(service.spaces.lock().unwrap().contains(&space_id));
     client.shutdown();
+}
+
+async fn reachable_host(edge: &MockEdge, service: &Arc<HostService>) -> zeron_rpc::HostRelay {
+    let relay = zeron_rpc::HostRelay::spawn(
+        zeron_rpc::HostRelayConfig::new(
+            edge.edge_url(),
+            HOST,
+            Arc::new(zeron_rpc::StaticToken("t".into())),
+        ),
+        service.clone(),
+        Arc::new(|_| true),
+    );
+    while !edge.relay_host_connected(HOST) {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    relay
+}
+
+async fn read(client: &Client, path: &str) -> Vec<u8> {
+    let (client, path) = (client.clone(), path.to_owned());
+    zeron_client::runtime::run(async move { client.read_attachment(HOST, &path).await })
+        .await
+        .unwrap()
+        .to_vec()
+}
+
+/// A relaunch: the process ends without a word, so nothing is cleared.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_file_seen_before_shows_after_a_relaunch_with_no_network() {
+    let edge = MockEdge::start().await;
+    let service = Arc::new(HostService::default());
+    let relay = reachable_host(&edge, &service).await;
+    let dir = tempfile::tempdir().unwrap();
+    let page = format!(
+        "/Users/dev/.zeron/uploads/html/chat-live/{:x}.html",
+        Sha256::digest(host_page())
+    );
+    for (old, kept) in [(true, false), (false, true)] {
+        service.old.store(old, std::sync::atomic::Ordering::Relaxed);
+        *service.chart.lock().unwrap() = b"first".to_vec();
+        let client = phone(&edge, dir.path());
+        assert_eq!(read(&client, &page).await, host_page());
+        assert_eq!(read(&client, CHART).await, b"first");
+        drop(client);
+
+        service.asked.lock().unwrap().clear();
+        let client = phone(&edge, dir.path());
+        assert_eq!(read(&client, &page).await, host_page());
+        assert_eq!(*service.asked.lock().unwrap(), [], "a page never changes");
+        *service.chart.lock().unwrap() = b"second".to_vec();
+        let shown = read(&client, CHART).await;
+        assert_eq!(shown == b"first", kept, "an old host cannot say it changed");
+        let asked = |at| {
+            service
+                .asked
+                .lock()
+                .unwrap()
+                .contains(&(CHART.to_owned(), at))
+        };
+        while kept && !(asked(5) && asked(0)) {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        while read(&client, CHART).await != b"second" {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    drop(relay);
+    let client = phone(&edge, dir.path());
+    assert_eq!(read(&client, CHART).await, b"second");
+    client.shutdown();
+    let mut left = std::fs::read_dir(dir.path().join("attachments")).unwrap();
+    assert!(left.next().is_none(), "signing out takes the files");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

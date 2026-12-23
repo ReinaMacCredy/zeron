@@ -277,8 +277,7 @@ fun SessionScreen(
             openSubagent = { doc, title, running -> onOpenSubagent(chatId, doc, title, running) },
             act = { action -> if (action == "sign-in") signInTarget(model, chatId)?.let { onOpenAccounts(it, true) } },
             loadHtml = { device, path ->
-                val key = (device.ifEmpty { extras.hostDevice }) + "\n" + path
-                htmlPages.get(key) ?: runCatching { core.readAttachment(device.ifEmpty { extras.hostDevice }, path).toString(Charsets.UTF_8) }.getOrNull()?.also { htmlPages.put(key, it) }
+                runCatching { core.readAttachment(device.ifEmpty { extras.hostDevice }, path).toString(Charsets.UTF_8) }.getOrNull()
             },
             card = { action -> performCard(action) },
             quote = { text -> quotes.tryEmit(text) },
@@ -741,8 +740,6 @@ private fun TitleLine(row: uniffi.zeron_core.SessionRow?, lead: String?, host: S
         }
     }
 }
-
-private val htmlPages = android.util.LruCache<String, String>(16)
 
 private fun usageRoute(handle: SessionHandle): String =
     runCatching { handle.composer().host.name }.getOrNull()?.let { "page:usage@$it" } ?: "page:usage"

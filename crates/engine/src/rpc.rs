@@ -39,7 +39,7 @@
 //!   `UploadCommit {uploadId, fileName, chunks?, bytes?}` → `{path}`, or
 //!   `{missing: [seq]}` when fewer than the sender's `chunks` are staged,
 //!   `ReadAttachmentChunk {path, offset}` → `{name, mimeType, data, nextOffset,
-//!   done}` (path-jailed to the uploads dir + workspace-known chat cwds),
+//!   done, size, revision}` (path-jailed to the uploads dir + workspace-known chat cwds),
 //!   `ReadChatImageChunk {chatId, path, offset}` → the same reply, for an image
 //!   a reply names in Markdown (jailed to that one chat's working folder, no
 //!   link followed).

@@ -129,6 +129,15 @@ pub struct AttachmentChunk {
     pub data: String,
     pub next_offset: u64,
     pub done: bool,
+    pub size: u64,
+    /// Changes with the file: a device that kept a copy asks for it alone.
+    pub revision: String,
+}
+
+fn revision(meta: &std::fs::Metadata) -> String {
+    let modified = meta.modified().ok();
+    let since = modified.and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok());
+    format!("{}-{}", meta.len(), since.unwrap_or_default().as_nanos())
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -411,6 +420,8 @@ impl Uploads {
             data: BASE64.encode(&buf),
             next_offset,
             done: next_offset >= size,
+            size,
+            revision: file.revision,
         })
     }
 
@@ -499,6 +510,7 @@ impl Uploads {
                 .unwrap_or_else(|| "attachment".into()),
             mime_type: mime_type.to_string(),
             size: meta.len(),
+            revision: revision(&meta),
             resolved,
         })
     }
@@ -509,6 +521,7 @@ struct InspectedFile {
     name: String,
     mime_type: String,
     size: u64,
+    revision: String,
 }
 
 enum DecodeUploadError {
@@ -736,6 +749,8 @@ pub fn read_chat_image_chunk(
         data: BASE64.encode(&buf),
         next_offset,
         done: next_offset >= size,
+        size,
+        revision: revision(&meta),
     })
 }
 
@@ -1235,6 +1250,11 @@ mod tests {
         }
         assert_eq!(calls, 3);
         assert_eq!(BASE64.decode(joined).unwrap(), page);
+        let revision = || uploads.read_chunk(&path, 0, &[]).unwrap().revision;
+        let first = revision();
+        assert_eq!(revision(), first);
+        std::fs::write(&path, "edited in place").unwrap();
+        assert_ne!(revision(), first);
         // A non-image in a workspace root is still refused.
         let notes = workspace.path().join("notes.md");
         std::fs::write(&notes, "# not an upload").unwrap();

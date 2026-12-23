@@ -10,6 +10,7 @@ use zeron_rpc::{LinkCache, LinkCacheConfig, PeerLiveness, RpcError, methods};
 
 use super::direct_upload::DirectUpload;
 use super::{Bearer, b64};
+use crate::attachments::{HostFile, Revision, named_by_content};
 use crate::client::ClientInner;
 use crate::error::{ClientError, Result};
 use crate::rpc::ProgressFn;
@@ -219,6 +220,12 @@ struct Chunk {
     data: Vec<u8>,
     next: u64,
     done: bool,
+    revision: Revision,
+}
+
+fn revision(reply: &Value) -> Revision {
+    let revision = reply["revision"].as_str();
+    revision.map_or(Revision::Unsaid, |r| Revision::At(r.to_owned()))
 }
 
 async fn read_chunk<F, Fut>(call: &F, offset: u64) -> Result<Chunk>
@@ -249,6 +256,7 @@ where
             .and_then(Value::as_u64)
             .unwrap_or(offset),
         done: reply.get("done").and_then(Value::as_bool).unwrap_or(true),
+        revision: revision(&reply),
     })
 }
 
@@ -256,7 +264,7 @@ where
 /// size the rest are asked `READ_WINDOW` at a time; past the end a host
 /// answers empty and done. A reply that breaks the stride drops the window
 /// and asks again from where it really ended.
-async fn read_chunks<F, Fut>(call: F) -> Result<Vec<u8>>
+async fn read_chunks<F, Fut>(call: F) -> Result<HostFile>
 where
     F: Fn(u64) -> Fut,
     Fut: std::future::Future<Output = Result<Value>>,
@@ -278,7 +286,10 @@ where
             let chunk = chunk?;
             out.extend(chunk.data);
             if chunk.done {
-                return Ok(out);
+                return Ok(HostFile {
+                    bytes: out.into(),
+                    revision: chunk.revision,
+                });
             }
             if chunk.next <= offset {
                 return Err(ClientError::HostError(
@@ -549,15 +560,33 @@ impl Relay {
         Ok(path)
     }
 
-    pub(crate) async fn read_attachment(&self, device_id: &str, path: &str) -> Result<Vec<u8>> {
-        read_chunks(|offset| {
-            self.call(
-                device_id,
-                methods::READ_ATTACHMENT_CHUNK,
-                json!({ "path": path, "offset": offset }),
-            )
-        })
+    pub(crate) async fn read_attachment(&self, device_id: &str, path: &str) -> Result<HostFile> {
+        let mut file = read_chunks(|offset| self.read_piece(device_id, path, offset)).await?;
+        if named_by_content(path, &file.bytes) {
+            file.revision = Revision::Final;
+        }
+        Ok(file)
+    }
+
+    async fn read_piece(&self, device_id: &str, path: &str, offset: u64) -> Result<Value> {
+        self.call(
+            device_id,
+            methods::READ_ATTACHMENT_CHUNK,
+            json!({ "path": path, "offset": offset }),
+        )
         .await
+    }
+
+    /// Asks for what follows the file's last byte: nothing, and the revision it has now.
+    pub(crate) async fn attachment_changed(
+        &self,
+        device_id: &str,
+        path: &str,
+        size: u64,
+        known: &str,
+    ) -> bool {
+        let reply = self.read_piece(device_id, path, size).await;
+        reply.is_ok_and(|reply| revision(&reply) != Revision::At(known.to_owned()))
     }
 
     pub(crate) fn clear_unsupported(&self) {
@@ -1175,7 +1204,7 @@ mod tests {
             std::future::ready(reply)
         })
         .await;
-        assert_eq!(read.unwrap(), page);
+        assert_eq!(*read.unwrap().bytes, page);
         assert_eq!(retried.get(), 4);
 
         let calls = Cell::new(0);
@@ -1205,7 +1234,7 @@ mod tests {
             }
         })
         .await;
-        assert_eq!(read.unwrap(), page);
+        assert_eq!(*read.unwrap().bytes, page);
         assert_eq!(most.get(), READ_WINDOW);
         assert!(started.elapsed() <= Duration::from_secs(2));
     }
@@ -1217,7 +1246,7 @@ mod tests {
             std::future::ready(serve(&page, offset, 60 + (offset as usize % 7) * 10))
         })
         .await;
-        assert_eq!(read.unwrap(), page);
+        assert_eq!(*read.unwrap().bytes, page);
     }
 }
 
