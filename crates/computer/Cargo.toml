@@ -1,0 +1,39 @@
+[package]
+name = "zeron-computer"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[features]
+# The fake desktop, for the tests of the crates above this one.
+test-support = []
+
+[dependencies]
+zeron-proto.workspace = true
+zeron-doc.workspace = true
+zeron-rpc.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+futures.workspace = true
+async-trait.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+anyhow.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+uuid.workspace = true
+chrono.workspace = true
+sha2.workspace = true
+libc.workspace = true
+base64 = "0.22"
+regex = "1"
+pulldown-cmark.workspace = true
+miniz_oxide = "0.8"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+rquickjs = "0.14"
+
+[dev-dependencies]
+tempfile.workspace = true
+tokio = { workspace = true, features = ["test-util"] }

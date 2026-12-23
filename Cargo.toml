@@ -34,6 +34,7 @@ members = [
     "crates/visual-gpu",
     "crates/zatex",
     "crates/plugin-guard",
+    "crates/computer",
     "crates/computer-host",
     "apps/zeron",
 ]
@@ -62,6 +63,7 @@ zeron-sync = { path = "crates/sync" }
 zeron-harness = { path = "crates/harness" }
 zeron-engine = { path = "crates/engine" }
 zeron-rpc = { path = "crates/rpc" }
+zeron-computer = { path = "crates/computer" }
 zeron-computer-host = { path = "crates/computer-host" }
 zeron-mcp = { path = "crates/mcp" }
 zeron-update = { path = "crates/update" }
