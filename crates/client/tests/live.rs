@@ -630,6 +630,8 @@ struct HostService {
     chunks: Mutex<std::collections::BTreeMap<(String, u64), String>>,
     committed: Mutex<Vec<(String, String, Vec<u8>)>>,
     spaces: Mutex<Vec<String>>,
+    folder_gone: Mutex<bool>,
+    refused_watches: Mutex<usize>,
 }
 
 const HOST_IMAGE: &str = "/Users/dev/.zeron/uploads/host.png";
@@ -756,6 +758,11 @@ impl zeron_rpc::RpcService for HostService {
                 json!({ "ok": true })
             }
             m::WATCH_CHECKOUT_CHANGE_REQUEST => {
+                if *self.folder_gone.lock().unwrap() {
+                    *self.refused_watches.lock().unwrap() += 1;
+                    let why = "cwd is not a known checkout on this device";
+                    return Err(zeron_rpc::RpcError::BadParams(why.into()));
+                }
                 let item = json!({
                     "checkoutId": "co-live", "deviceId": HOST, "cwd": params["cwd"], "branch": "feature/live",
                     "changeRequest": { "provider": "github", "number": 7, "title": "Live PR",
@@ -1023,6 +1030,51 @@ async fn a_pr_watch_waits_for_its_hosts_presence_instead_of_dialing() {
         "kept dialing a host that went offline"
     );
     assert_eq!(pr(&client), Some(7), "the PR left the chat with its host");
+    client.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_pull_request_watch_on_a_deleted_folder_ends_until_a_turn_runs_there() {
+    let edge = MockEdge::start().await;
+    let host = HostRegistry::start(&edge).await;
+    let service = Arc::new(HostService::default());
+    *service.folder_gone.lock().unwrap() = true;
+    let refused = || *service.refused_watches.lock().unwrap();
+    let _relay = zeron_rpc::HostRelay::spawn(
+        zeron_rpc::HostRelayConfig::new(
+            edge.edge_url(),
+            HOST,
+            Arc::new(zeron_rpc::StaticToken("t".into())),
+        ),
+        service.clone(),
+        Arc::new(|_| true),
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let client = phone(&edge, dir.path());
+    until("the watch to be refused", 10, || refused() > 0).await;
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    let in_front = refused();
+    client.on_background();
+    client.on_foreground();
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let returned = refused() - in_front;
+    eprintln!("refused: {in_front} in the first 5 s, {returned} in the 2 s after a return");
+    assert_eq!((in_front, returned), (1, 0));
+
+    host.client.set_presence(zeron_client_now() - 46_000);
+    until("the host to read offline", 10, || {
+        client.workspace().device(HOST).is_some_and(|d| !d.online)
+    })
+    .await;
+    host.client.set_presence(zeron_client_now());
+    until("a host that was away to be asked again", 5, || refused() == 2).await;
+
+    *service.folder_gone.lock().unwrap() = false;
+    host.runs(true);
+    until("the PR of the folder the turn made again", 5, || {
+        client.workspace().session(CHAT).and_then(|r| r.pull_request.clone()).map(|pr| pr.number) == Some(7)
+    })
+    .await;
     client.shutdown();
 }
 

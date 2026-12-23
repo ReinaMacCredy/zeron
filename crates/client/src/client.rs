@@ -3,15 +3,17 @@
 pub(crate) mod chat_files;
 mod host_git;
 
-use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::Duration;
 
 use chrono::{TimeZone, Utc};
 use tokio_util::sync::CancellationToken;
 use zeron_doc::RegistryDoc;
-use zeron_proto::{Chat, ChatConfig, SidebarPinChange, SidebarSectionChange, SidebarSettle};
+use zeron_proto::{
+    Chat, ChatConfig, SessionStatus, SidebarPinChange, SidebarSectionChange, SidebarSettle,
+};
 
 use crate::attachments::{self, AttachmentCache};
 use crate::auth::TokenProvider;
@@ -92,6 +94,7 @@ pub(crate) struct ClientInner {
     pub(crate) remote_terminals: zeron_term_link::remote::RemoteTerminals,
     pub(crate) terminals_wake: Arc<tokio::sync::Notify>,
     backgrounded_at: Mutex<Option<std::time::Instant>>,
+    foregrounded_ms: AtomicI64,
 }
 
 impl Drop for ClientInner {
@@ -218,10 +221,16 @@ impl ClientInner {
     }
 
     fn adopt_presence(&self, live: &LiveBackend, presence: HashMap<String, i64>) {
-        let back = newly_fresh(&self.workspace.presence(), &presence, now_ms());
+        let before = self.workspace.presence();
+        let back = newly_fresh(&before, &presence, now_ms());
         self.workspace.replace_presence(presence);
+        let front = self.foregrounded_ms.load(Ordering::Relaxed);
         for device in &back {
             live.relay.peer_alive(device);
+            // While the phone rests every beat runs out; a device was away only when its last one did so in front of it.
+            if before.get(device).is_some_and(|at| at + crate::connectivity::PRESENCE_FRESH_MS > front) {
+                live.relay.watch_again(|key| key.device_id == *device);
+            }
         }
     }
 
@@ -243,18 +252,10 @@ impl ClientInner {
             .chats
             .iter()
             .filter(|c| !c.archived && c.is_person_opened())
-            .filter_map(|c| {
-                let source = c.source_context.as_ref()?;
-                let branch = source.branch.trim();
-                (!branch.is_empty() && !source.repo_root.is_empty()).then(|| {
-                    crate::live::relay::WatchKey {
-                        device_id: c.device_id.clone(),
-                        cwd: source.repo_root.clone(),
-                        branch: branch.to_owned(),
-                    }
-                })
-            })
+            .filter_map(crate::live::relay::WatchKey::of)
             .collect();
+        let at_work = self.folders_at_work();
+        live.relay.watch_again(|key| at_work.contains(key));
         live.relay.reconcile_watches(self, targets);
         let hosts = self
             .workspace
@@ -279,6 +280,23 @@ impl ClientInner {
             .map(|d| d.id.clone())
             .collect();
         live.relay.reconcile_limit_watches(self, limits);
+    }
+
+    /// The folders of running turns. A turn makes a deleted one again, so a watch there is not over.
+    pub(crate) fn folders_at_work(&self) -> HashSet<crate::live::relay::WatchKey> {
+        let (state, _) = self.workspace.state();
+        let working: HashSet<&str> = state
+            .sessions
+            .iter()
+            .filter(|s| s.status == SessionStatus::Working)
+            .map(|s| s.chat_id.as_str())
+            .collect();
+        state
+            .chats
+            .iter()
+            .filter(|c| working.contains(c.id.as_str()))
+            .filter_map(crate::live::relay::WatchKey::of)
+            .collect()
     }
 
     pub(crate) fn limits_changed(
@@ -798,6 +816,7 @@ impl Client {
             remote_terminals: Default::default(),
             terminals_wake: Arc::new(tokio::sync::Notify::new()),
             backgrounded_at: Mutex::new(None),
+            foregrounded_ms: AtomicI64::new(now_ms()),
             credentials: credentials.clone(),
             config,
         });
@@ -2358,6 +2377,7 @@ impl Client {
 
     pub fn on_foreground(&self) {
         self.inner.foreground.store(true, Ordering::Release);
+        self.inner.foregrounded_ms.store(now_ms(), Ordering::Relaxed);
         if !self.inner.is_demo() {
             zeron_sync::wake::set_resting(false);
         }

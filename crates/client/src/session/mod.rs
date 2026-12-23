@@ -995,7 +995,7 @@ impl SessionCore {
                 core.set_token_rate(rate);
                 true
             },
-            || {},
+            |err| matches!(err, zeron_rpc::RpcError::UnknownMethod(_)),
         );
     }
 }
