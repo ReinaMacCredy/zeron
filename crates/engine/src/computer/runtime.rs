@@ -17,10 +17,10 @@ use zeron_rpc::ComputerHost;
 use super::activation::{TurnDispatch, resolve_turn_mode};
 use super::approval_gate::ComputerApprovalGate;
 use super::control_state::ComputerControlState;
-use super::engine_seams::EngineComputerSeams;
 use super::host_wire::{HostRegistration, HostSlot};
 use super::manager::{ComputerManagerSeams, ComputerManagerSubscription, left_open_note};
 use super::pane_host::PaneHost;
+use super::seams::EngineComputerSeams;
 use super::service::{ComputerService, ComputerServiceOptions};
 use super::tool_calls::ComputerCalls;
 use super::tools::native_browser::PaneGrants;
@@ -759,7 +759,7 @@ mod tests {
         assert_eq!(
             second.next().await,
             Some(ComputerHostStreamItem::Refused {
-                retry_after_ms: super::super::host_wire::HOST_BUSY_RETRY_MS
+                retry_after_ms: crate::computer::host_wire::HOST_BUSY_RETRY_MS
             })
         );
         assert_eq!(second.next().await, None);

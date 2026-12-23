@@ -17,7 +17,7 @@ use zeron_rpc::{RpcClient, methods};
 
 use super::*;
 use crate::computer::backend::ComputerBackend;
-use crate::computer::manager::tests::{Scripted, deferred};
+use crate::computer::scripted_backend::{Scripted, deferred};
 use crate::{EngineCore, HarnessRegistry};
 
 const CHAT: &str = "chat-tools";
