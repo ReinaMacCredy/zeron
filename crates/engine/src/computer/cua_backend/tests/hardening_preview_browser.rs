@@ -577,8 +577,10 @@ async fn sends_explicit_include_screenshot_false_on_a_tree_only_get_state() {
         &f.first_args("get_window_state"),
         json!({
             "include_screenshot": false,
-            "max_dimension": 1536,
+            "max_image_dimension": 1536,
             "include_accessibility_tree": true,
+            "tree_format": "elements",
+            "timeout_ms": 10_000,
         }),
     );
     assert!(state.screenshot.is_none());
@@ -596,7 +598,7 @@ async fn keeps_the_capture_arguments_a_pixel_read_needs() {
         &f.first_args("get_window_state"),
         json!({
             "include_screenshot": true,
-            "max_dimension": 1536,
+            "max_image_dimension": 1536,
             "include_accessibility_tree": true,
         }),
     );

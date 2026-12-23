@@ -421,7 +421,7 @@ mod tests {
     }
 
     #[test]
-    fn compact_moves_and_clicks_use_exact_hotspot_without_a_classic_path_or_spring() {
+    fn compact_moves_and_clicks_use_exact_hotspot_without_a_classic_trajectory() {
         let mut c = compact();
         for (x, y) in [(20.0, 30.0), (1900.0, 100.0), (3.0, 4.0)] {
             c.apply_command_base(
@@ -429,17 +429,16 @@ mod tests {
                     x,
                     y,
                     end_heading_radians: 2.0,
+                    target: None,
                 },
                 true,
                 true,
             );
             assert_eq!(c.pos, (x, y));
-            assert!(c.path.is_none());
-            assert!(c.spring.is_none());
+            assert!(c.trajectory.is_none());
             c.apply_command_base(OverlayCommand::ClickPulse { x, y }, true, true);
             assert_eq!(c.pos, (x, y));
             assert!(c.click_t.is_none());
-            assert!(c.spring.is_none());
         }
     }
 
@@ -447,6 +446,7 @@ mod tests {
     fn compact_hops_travel_the_painted_arrow_only() {
         let mut c = compact();
         c.pos = (100.0, 100.0);
+        c.placed = true;
         c.apply_command_base(
             OverlayCommand::SnapTo {
                 x: 600.0,
@@ -529,6 +529,7 @@ mod tests {
     fn compact_chained_travel_continues_from_the_displayed_spot() {
         let mut c = compact();
         c.pos = (100.0, 100.0);
+        c.placed = true;
         c.apply_command_base(
             OverlayCommand::SnapTo {
                 x: 700.0,
@@ -567,6 +568,7 @@ mod tests {
     fn compact_click_leaves_a_ring_that_expands_and_expires() {
         let mut c = compact();
         c.pos = (200.0, 200.0);
+        c.placed = true;
         c.apply_command_base(
             OverlayCommand::ClickPulse { x: 260.0, y: 240.0 },
             true,
@@ -592,6 +594,7 @@ mod tests {
             ..CursorConfig::default()
         });
         c.pos = (100.0, 100.0);
+        c.placed = true;
         c.apply_command_base(
             OverlayCommand::SnapTo {
                 x: 900.0,
@@ -616,6 +619,7 @@ mod tests {
     fn compact_loading_breath_expires_with_the_action() {
         let mut c = compact();
         c.pos = (100.0, 100.0);
+        c.placed = true;
         // Native semantic actions announce begin/end through the cursor event
         // sink; a held action is the cursor's loading state.
         c.apply_command_base(
@@ -645,6 +649,7 @@ mod tests {
     fn compact_persistent_cursor_parks_visibly_without_animation() {
         let mut c = compact();
         c.pos = (100.0, 100.0);
+        c.placed = true;
         c.motion.idle_hide_ms = 0.0;
         c.apply_command_base(
             OverlayCommand::ClickPulse { x: 100.0, y: 100.0 },
@@ -667,6 +672,7 @@ mod tests {
     fn compact_long_idle_backstop_preserves_visible_model_turns_then_fades() {
         let mut c = compact();
         c.pos = (100.0, 100.0);
+        c.placed = true;
         c.motion.idle_hide_ms = 60_000.0;
         c.idle_secs = 10.0;
         c.tick_compact(0.05);
@@ -686,6 +692,7 @@ mod tests {
     fn compact_idle_hide_fades_out_instead_of_popping() {
         let mut c = compact();
         c.pos = (100.0, 100.0);
+        c.placed = true;
         c.motion.idle_hide_ms = 900.0;
         c.idle_secs = 0.95;
         assert!(c.compact_animating(), "the fade needs frame ticks");
@@ -701,6 +708,7 @@ mod tests {
     fn compact_travel_and_ring_paint_pixels() {
         let mut c = compact();
         c.pos = (40.0, 40.0);
+        c.placed = true;
         c.apply_command_base(
             OverlayCommand::SnapTo {
                 x: 160.0,
@@ -728,6 +736,7 @@ mod tests {
     fn compact_artwork_is_stable_across_actions_heading_and_time() {
         let mut c = compact();
         c.pos = (16.0, 16.0);
+        c.placed = true;
         let mut baseline = Pixmap::new(128, 128).unwrap();
         crate::paint_cursor(&mut baseline, &c, 0.0, 0.0, None, 2.0);
         assert!(baseline.pixels().iter().any(|p| p.alpha() != 0));
@@ -753,6 +762,7 @@ mod tests {
     fn compact_hidden_pointer_has_no_pixels_or_hover_poll() {
         let mut c = compact();
         c.pos = (16.0, 16.0);
+        c.placed = true;
         c.apply_command_base(OverlayCommand::SetSessionLabel("Synara".into()), true, true);
         assert!(!c.session_badge_needs_hover_poll());
         c.apply_command_base(OverlayCommand::SetEnabled(false), true, true);
