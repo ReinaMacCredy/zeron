@@ -84,7 +84,7 @@ A file named before it was written joins the list once it exists, and one that h
 
 ## Code and diagrams
 
-Code blocks show their language in the header and have two buttons:
+Code blocks show their language in the header and have two buttons. In a block longer than the view they stay at the top of the chat as you scroll through it:
 
 - **Copy code** copies the block. It reads **Copied** for a moment.
 - The wrap button switches between **Fit content** (long lines wrap) and **Use horizontal scrolling**. The choice applies to every code block and is remembered.

@@ -1835,6 +1835,7 @@ local function component(props: Props): Node
 							max_w = ui.theme.get("zeron.prose.measure") :: number?,
 							px = "$space.6",
 							py = "$space.5",
+							provide = { code_hold = 8 },
 							ui.column { ref = holder, w_full = true, relative = true, Markdown {
 								wash = if notes then function(): string?
 									return layer.wash("doc")

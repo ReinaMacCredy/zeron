@@ -53,13 +53,13 @@ local function running(r: Result?): boolean
 	return r ~= nil and r.state == "running"
 end
 
-function M.Controls(runner: Runner, code: string, live: (() -> boolean)?): Node
+-- Each a child of the row it goes in: in a row of their own, the hidden ones
+-- took a gap each when that row was as wide as what it holds.
+function M.Controls(runner: Runner, code: string, live: (() -> boolean)?): { Child }
 	local function now(): Result?
 		return runner.result(code)
 	end
-	return ui.row {
-		gap = "$space.1",
-		items = "center",
+	return {
 		ui.show(function(): boolean
 			local r = now()
 			return r ~= nil and not running(r)

@@ -56,6 +56,9 @@ text = "In Tandem, the planner can now write files and run commands like the age
 [[entry.improvements]]
 text = "Tandem shows where the pair is. The row over the draft says whether the planner has its role, is planning, or has handed the plan over, how long the executor has been running it, and when it is finished. A Tandem on line in the chat marks the first reply that had the mode, and if the hand-off tool is switched off, the row says so and turns it on."
 
+[[entry.improvements]]
+text = "In a long code block or diagram, Copy and the buttons beside it stay in view at the top of the chat while you scroll through it."
+
 [[entry]]
 version = "0.3.34"
 date = "Dec 20"
