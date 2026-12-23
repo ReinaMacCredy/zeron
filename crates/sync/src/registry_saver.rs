@@ -192,4 +192,60 @@ mod tests {
         assert_eq!(name(&loaded, "d199").as_deref(), Some("Mac"));
         assert_eq!(loaded.pending_len(), 3);
     }
+
+    #[test]
+    fn the_list_is_free_while_a_save_is_written_and_a_failed_save_is_written_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = DocsStore::open(dir.path()).unwrap();
+        let mut rows = RegistryDoc::new("mac");
+        rows.set_local_only(true);
+        for n in 0..20 {
+            rows.upsert_device(&device(&format!("d{n}"), "Mac"))
+                .unwrap();
+        }
+        let doc = Mutex::new(rows);
+        let saver = RegistrySaver::default();
+        saver.save(&store, &doc, false).unwrap();
+        let rename = |id: &str| doc.lock().unwrap().rename_device(id, "Renamed").unwrap();
+        let on_disk = |id: &str| name(&load_registry(&store, "mac").unwrap().unwrap(), id).unwrap();
+        let other = rusqlite::Connection::open(store.path()).unwrap();
+
+        for (compact, during, after) in [(false, "d0", "d1"), (true, "d2", "d3")] {
+            rename(during);
+            other.execute_batch("BEGIN IMMEDIATE").unwrap();
+            std::thread::scope(|scope| {
+                let saving = scope.spawn(|| saver.save(&store, &doc, compact).unwrap());
+                while saver.base.try_lock().is_ok() {
+                    std::thread::yield_now();
+                }
+                std::thread::sleep(std::time::Duration::from_millis(100));
+                rename(after);
+                assert!(!saving.is_finished(), "the disk was not held");
+                other.execute_batch("COMMIT").unwrap();
+                assert_eq!(saving.join().unwrap().whole, compact);
+            });
+            assert_eq!(
+                (on_disk(during).as_str(), on_disk(after).as_str()),
+                ("Renamed", "Mac")
+            );
+            saver.save(&store, &doc, false).unwrap();
+            assert_eq!(on_disk(after), "Renamed");
+        }
+
+        other
+            .execute_batch(
+                "CREATE TRIGGER full BEFORE INSERT ON row_deltas
+                 BEGIN SELECT RAISE(FAIL, 'disk full'); END;",
+            )
+            .unwrap();
+        rename("d4");
+        assert!(saver.save(&store, &doc, false).is_err());
+        rename("d5");
+        other.execute_batch("DROP TRIGGER full").unwrap();
+        assert!(!saver.save(&store, &doc, false).unwrap().whole);
+        assert_eq!(
+            (on_disk("d4").as_str(), on_disk("d5").as_str()),
+            ("Renamed", "Renamed")
+        );
+    }
 }

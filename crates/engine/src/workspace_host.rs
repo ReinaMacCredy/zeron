@@ -153,10 +153,11 @@ struct WorkspaceHostInner {
     whole_saves: std::sync::atomic::AtomicUsize,
 }
 
+// Longer than the 30 s that can pass between two heartbeats, or one working chat has the whole list written at every beat.
 const REGISTRY_COMPACT_WHEN_QUIET: std::time::Duration =
-    std::time::Duration::from_secs(if cfg!(test) { 2 } else { 30 });
+    std::time::Duration::from_secs(if cfg!(test) { 2 } else { 60 });
 const REGISTRY_COMPACT_AT_MOST_EVERY: std::time::Duration =
-    std::time::Duration::from_secs(if cfg!(test) { 5 } else { 300 });
+    std::time::Duration::from_secs(if cfg!(test) { 5 } else { 3600 });
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct PublishedVersions {
