@@ -266,13 +266,7 @@ impl RpcService for RelayGuard {
         method: &str,
         params: serde_json::Value,
     ) -> Result<crate::RpcReply, RpcError> {
-        if crate::peer_refused(method, &params) {
-            return Err(RpcError::Failed(if crate::local_only(method) {
-                format!("{method} is only answered over this device's local IPC")
-            } else {
-                format!("{method}: only this device's own window can do that")
-            }));
-        }
+        crate::refuse_peer(method, &params)?;
         // Every dial waits on this answer and none reads it.
         if method == crate::methods::LIST_HARNESSES && is_liveness_probe(method, &params) {
             return Ok(crate::RpcReply::Value(serde_json::json!([])));

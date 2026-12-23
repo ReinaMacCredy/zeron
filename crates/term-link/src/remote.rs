@@ -40,6 +40,8 @@ pub trait Relay: Send + Sync + 'static {
 pub trait Direct: Send + Sync + 'static {
     async fn ready(&self, device: &str) -> bool;
     async fn open(&self, device: &str, service: &str) -> anyhow::Result<BoxIo>;
+    /// Has the two devices reach for each other, in the background.
+    fn warm(&self, _device: &str) {}
     async fn changed(&self) {
         futures::future::pending::<()>().await
     }
@@ -54,6 +56,9 @@ impl Direct for zeron_preview::viewer::ViewerPeers {
         Ok(Box::new(
             zeron_preview::viewer::ViewerPeers::open(self, device, service).await?,
         ))
+    }
+    fn warm(&self, device: &str) {
+        zeron_preview::viewer::ViewerPeers::warm(self, device);
     }
     async fn changed(&self) {
         zeron_preview::viewer::ViewerPeers::changed(self).await
@@ -73,6 +78,9 @@ impl Direct for zeron_preview::PreviewService {
     }
     async fn open(&self, device: &str, service: &str) -> anyhow::Result<BoxIo> {
         Ok(Box::new(self.open_peer_stream(device, service).await?))
+    }
+    fn warm(&self, device: &str) {
+        self.warm_peer(device);
     }
 }
 

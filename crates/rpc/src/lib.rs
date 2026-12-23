@@ -770,6 +770,18 @@ pub fn peer_refused(method: &str, params: &serde_json::Value) -> bool {
     }
 }
 
+/// The answer to a request [`peer_refused`] keeps here, the same on every way another device can reach this one.
+pub fn refuse_peer(method: &str, params: &serde_json::Value) -> Result<(), RpcError> {
+    if !peer_refused(method, params) {
+        return Ok(());
+    }
+    Err(RpcError::Failed(if local_only(method) {
+        format!("{method} is only answered over this device's local IPC")
+    } else {
+        format!("{method}: only this device's own window can do that")
+    }))
+}
+
 pub fn app_forward_only(method: &str, params: &serde_json::Value) -> bool {
     match method {
         methods::REVIEW_PLUGIN | methods::STAGE_PLUGIN_PACKAGE => true,

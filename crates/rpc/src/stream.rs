@@ -7,10 +7,13 @@ use tokio::sync::mpsc;
 
 use crate::{RpcClient, RpcService, serve_connection};
 
-/// The uploads a device takes over a direct connection: [`crate::methods::UPLOAD_CHUNK`] and its commit.
+/// Files between two devices over a direct connection. Hosts from before 2026-12-23 answer only
+/// [`crate::methods::UPLOAD_CHUNK`] and its commit on it, and any method they don't know as unknown.
 pub const DIRECT_UPLOADS: &str = "uploads/1";
 
-const MAX_FRAME_BYTES: usize = 1 << 20;
+/// Above the biggest answer there is, a workspace file of 8 MiB in base64. Before 2026-12-23 it was 1 MiB,
+/// but no device asked for more than a small answer this way then.
+const MAX_FRAME_BYTES: usize = 16 << 20;
 
 async fn pump<S>(io: S, mut out: mpsc::Receiver<String>, inbound: mpsc::Sender<String>)
 where
