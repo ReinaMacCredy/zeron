@@ -2984,26 +2984,32 @@ impl SessionsEngine {
         let chat_id = chat_id
             .split_once("--sub--")
             .map_or(chat_id, |(parent, _)| parent);
-        let events = match self.inner.journal.replay(chat_id, 0) {
-            Ok(events) => events,
-            Err(err) => {
-                tracing::warn!(chat = %chat_id, error = %err, "journal scan for tool diff failed");
-                return None;
-            }
-        };
-        events.into_iter().rev().find_map(|(_, event)| {
-            let event = match event {
-                AgentEvent::Subagent { event, .. } => *event,
-                other => other,
-            };
-            match event {
-                AgentEvent::ToolResult {
-                    id,
-                    diff: Some(diff),
-                    ..
-                } if id == part_id => Some(diff),
-                _ => None,
-            }
+        let found = self
+            .inner
+            .journal
+            .events_rev_with(chat_id, &[part_id])
+            .and_then(|mut events| {
+                events
+                    .find_map(|item| {
+                        let event = match item {
+                            Ok((_, AgentEvent::Subagent { event, .. })) => *event,
+                            Ok((_, other)) => other,
+                            Err(err) => return Some(Err(err)),
+                        };
+                        match event {
+                            AgentEvent::ToolResult {
+                                id,
+                                diff: Some(diff),
+                                ..
+                            } if id == part_id => Some(Ok(diff)),
+                            _ => None,
+                        }
+                    })
+                    .transpose()
+            });
+        found.unwrap_or_else(|err| {
+            tracing::warn!(chat = %chat_id, error = %err, "journal scan for tool diff failed");
+            None
         })
     }
 
@@ -9227,45 +9233,61 @@ impl Inner {
         request.forked_at = self.forked_at(chat_id);
     }
 
+    /// A fork's journal opens with the instant it was made, before its first run.
     fn forked_at(&self, chat_id: &str) -> Option<String> {
-        let mut forked = lock(&self.forked_at);
-        if let Some(at) = forked.get(chat_id) {
+        if let Some(at) = lock(&self.forked_at).get(chat_id) {
             return at.clone();
         }
         let at = self
             .journal
-            .replay(chat_id, 0)
+            .events(chat_id)
             .ok()?
-            .into_iter()
-            .filter_map(|(_, event)| match event {
-                AgentEvent::BranchPending { forked_at, .. } => forked_at,
-                _ => None,
+            .find_map(|item| match item {
+                Ok((
+                    _,
+                    AgentEvent::BranchPending {
+                        forked_at: Some(at),
+                        ..
+                    },
+                )) => Some(Ok(Some(at))),
+                Ok((_, AgentEvent::SessionStarted { .. })) => Some(Ok(None)),
+                Ok(_) => None,
+                Err(err) => Some(Err(err)),
             })
-            .last();
-        forked.insert(chat_id.to_string(), at.clone());
-        at
+            .transpose()
+            .ok()?
+            .flatten();
+        lock(&self.forked_at)
+            .entry(chat_id.to_string())
+            .or_insert(at)
+            .clone()
     }
 
     /// The branch the chat's next run must apply: the live map, else the
     /// journal (a `BranchPending` newer than the last `SessionStarted`).
     fn pending_branch(&self, chat_id: &str) -> Option<SessionBranch> {
-        let mut branches = lock(&self.pending_branches);
-        if let Some(branch) = branches.get(chat_id) {
+        if let Some(branch) = lock(&self.pending_branches).get(chat_id) {
             return branch.clone();
         }
-        let events = self.journal.replay(chat_id, 0).ok()?;
-        let mut pending = None;
-        for (_, event) in events {
-            match event {
-                AgentEvent::BranchPending { keep, drop, .. } => {
-                    pending = Some(SessionBranch { keep, drop })
+        let pending = self
+            .journal
+            .events_rev_with(chat_id, &["branchPending", "sessionStarted"])
+            .ok()?
+            .find_map(|item| match item {
+                Ok((_, AgentEvent::BranchPending { keep, drop, .. })) => {
+                    Some(Ok(Some(SessionBranch { keep, drop })))
                 }
-                AgentEvent::SessionStarted { .. } => pending = None,
-                _ => {}
-            }
-        }
-        branches.insert(chat_id.to_string(), pending.clone());
-        pending
+                Ok((_, AgentEvent::SessionStarted { .. })) => Some(Ok(None)),
+                Ok(_) => None,
+                Err(err) => Some(Err(err)),
+            })
+            .transpose()
+            .ok()?
+            .flatten();
+        lock(&self.pending_branches)
+            .entry(chat_id.to_string())
+            .or_insert(pending)
+            .clone()
     }
 
     fn set_pending_branch(&self, chat_id: &str, branch: SessionBranch, forked_at: Option<String>) {
@@ -15514,6 +15536,63 @@ mod tests {
             lock(&sessions.inner.pending_branches).get("chat"),
             Some(None)
         ));
+
+        let journal = sessions.inner.journal.clone();
+        let say = |bytes: usize| {
+            journal
+                .append(
+                    "long",
+                    &AgentEvent::TextDelta {
+                        text: "x".repeat(bytes),
+                    },
+                )
+                .unwrap()
+        };
+        let started = AgentEvent::SessionStarted {
+            harness: HarnessId::ClaudeCode,
+            model: "m".into(),
+            tools: Vec::new(),
+            cwd: "/tmp".into(),
+            session_id: "session".into(),
+            assistant_message_id: "a".into(),
+        };
+        journal.append("long", &started).unwrap();
+        for _ in 0..8 {
+            say(1024 * 1024);
+        }
+        journal.append("long", &started).unwrap();
+        say(100);
+        let rewound = SessionBranch {
+            keep: Some("reply-9".into()),
+            drop: Some("prompt-10".into()),
+        };
+        for branch in [None, Some(rewound)] {
+            if let Some(SessionBranch { keep, drop }) = branch.clone() {
+                journal
+                    .append(
+                        "long",
+                        &AgentEvent::BranchPending {
+                            keep,
+                            drop,
+                            forked_at: None,
+                        },
+                    )
+                    .unwrap();
+            }
+            let restarted = SessionsEngine::new(
+                "host".into(),
+                journal.clone(),
+                Arc::new(HarnessRegistry::new()),
+            );
+            let read = crate::run_journal::BLOCKS_READ.get();
+            assert_eq!(restarted.inner.pending_branch("long"), branch);
+            assert_eq!(restarted.inner.forked_at("long"), None);
+            assert_eq!(
+                crate::run_journal::BLOCKS_READ.get() - read,
+                1,
+                "read past the last run"
+            );
+        }
     }
 
     #[test]

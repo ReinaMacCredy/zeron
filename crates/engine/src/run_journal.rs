@@ -493,13 +493,39 @@ impl RunJournal {
         last_valid_line(&path)
     }
 
+    pub fn events(
+        &self,
+        chat_id: &str,
+    ) -> Result<impl Iterator<Item = Result<(u64, AgentEvent), JournalError>> + use<>, JournalError>
+    {
+        let path = self.path_for(chat_id)?;
+        self.flush(chat_id);
+        events(path)
+    }
+
     pub fn events_rev(
         &self,
         chat_id: &str,
-    ) -> Result<impl Iterator<Item = Result<(u64, AgentEvent), JournalError>>, JournalError> {
+    ) -> Result<impl Iterator<Item = Result<(u64, AgentEvent), JournalError>> + use<>, JournalError>
+    {
+        self.events_rev_with(chat_id, &[])
+    }
+
+    /// Newest first, parsing only the lines that hold one of `strings` as a JSON string.
+    pub fn events_rev_with(
+        &self,
+        chat_id: &str,
+        strings: &[&str],
+    ) -> Result<impl Iterator<Item = Result<(u64, AgentEvent), JournalError>> + use<>, JournalError>
+    {
         let path = self.path_for(chat_id)?;
         self.flush(chat_id);
-        RevEvents::open(&path)
+        let mut events = RevEvents::open(&path)?;
+        events.needles = strings
+            .iter()
+            .map(serde_json::to_string)
+            .collect::<Result<_, _>>()?;
+        Ok(events)
     }
 
     pub fn tool_exchange(
@@ -721,18 +747,24 @@ fn contains(haystack: &[u8], needle: &[u8]) -> bool {
 }
 
 fn read_lines(path: &Path) -> Result<Vec<(u64, AgentEvent)>, JournalError> {
-    let file = match File::open(path) {
-        Ok(f) => f,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+    events(path.to_path_buf())?.collect()
+}
+
+fn events(
+    path: PathBuf,
+) -> Result<impl Iterator<Item = Result<(u64, AgentEvent), JournalError>>, JournalError> {
+    let file = match File::open(&path) {
+        Ok(f) => Some(f),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
         Err(e) => return Err(e.into()),
     };
-    let mut out = Vec::new();
-    for line in BufReader::new(file).lines() {
-        if let Some(parsed) = parse_line(path, &line?) {
-            out.push(parsed);
-        }
-    }
-    Ok(out)
+    let lines = file
+        .into_iter()
+        .flat_map(|file| BufReader::new(file).lines());
+    Ok(lines.filter_map(move |line| match line {
+        Ok(line) => parse_line(&path, &line).map(Ok),
+        Err(err) => Some(Err(err.into())),
+    }))
 }
 
 fn parse_journal_line(path: &Path, line: &str) -> Option<JournalLine> {
@@ -773,7 +805,7 @@ const TAIL_CHUNK: usize = 64 * 1024;
 
 #[cfg(test)]
 thread_local! {
-    static BLOCKS_READ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(crate) static BLOCKS_READ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 struct RevLines {
@@ -842,6 +874,7 @@ impl RevLines {
 struct RevEvents {
     path: PathBuf,
     lines: Option<RevLines>,
+    needles: Vec<String>,
 }
 
 impl RevEvents {
@@ -853,6 +886,7 @@ impl RevEvents {
         Self {
             path: path.to_path_buf(),
             lines,
+            needles: Vec::new(),
         }
     }
 }
@@ -873,6 +907,11 @@ impl Iterator for RevEvents {
                     return Some(Err(err.into()));
                 }
             };
+            if !self.needles.is_empty()
+                && !self.needles.iter().any(|n| contains(&raw, n.as_bytes()))
+            {
+                continue;
+            }
             let Ok(line) = std::str::from_utf8(&raw) else {
                 tracing::warn!(path = %self.path.display(), "journal: skipping non-UTF-8 line");
                 continue;
