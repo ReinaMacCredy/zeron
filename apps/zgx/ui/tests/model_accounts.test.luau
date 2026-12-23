@@ -50,9 +50,14 @@ test("Hide email addresses hides them in the row and the list, and a press still
 	local all = app:tree()
 	expect(string.find(all, "wing@example.test", 1, true)).to_be(nil)
 	expect(string.find(all, "work@example.test", 1, true)).to_be(nil)
-	expect(app:has('~"Pro · 5h 5% · Week 91%"')).to_be(true)
+	local folded = app:tree("#model-picker-accounts-fold")
+	expect(folded).to_contain("Pro")
+	expect(folded).to_contain("5h")
+	expect(folded).to_contain("5%")
+	expect(folded).to_contain("Week")
+	expect(folded).to_contain("91%")
 	expect(app:has('role:switch "Show email"')).to_be(false)
-	app:click('~"Pro · 5h 5% · Week 91%"')
+	app:click('#model-picker-accounts-fold >> role:button ~"Pro"')
 	app:frames(30)
 	expect(app:state("calls")).to_contain("switch_on::claude-code:a2")
 end)
@@ -171,7 +176,7 @@ test("one not in use says what's wrong with it; one that can't be switched to is
 	app:frames(30)
 	app:click("#model-picker-account")
 	app:frames(30)
-	expect(app:has('~"Pro · Signed out — sign in again"')).to_be(true)
+	expect(app:tree("#model-picker-accounts-fold")).to_contain("Signed out — sign in again")
 	app:click('~"work@example.test"')
 	app:frames(30)
 	expect(string.find(app:state("calls"), "switch_on", 1, true)).to_be(nil)
@@ -227,8 +232,8 @@ test("an agent Zeron can't add an account to ends its list at its last account",
 	app:frames(30)
 	app:click("#model-picker-account")
 	app:frames(30)
-	local list = box_of(app, ' listbox "Account"') :: any
-	local last = box_of(app, ' option "work@example.test') :: any
+	local list = box_of(app, '#model-picker-accounts-fold') :: any
+	local last = box_of(app, ' button "work@example.test') :: any
 	expect(list).never.to_be_nil()
 	expect(last).never.to_be_nil()
 	local under = (list.y + list.h) - (last.y + last.h)

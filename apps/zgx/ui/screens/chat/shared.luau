@@ -2400,7 +2400,7 @@ local function group_windows(account: any, harness: string, model: string): { an
 	local mine = {}
 	for _, w in account.windows do
 		if string.sub(w.label, 1, #group) == group then
-			table.insert(mine, { label = string.sub(w.label, #group + 1), used = w.used })
+			table.insert(mine, { label = string.sub(w.label, #group + 1), used = w.used, resets = w.resets })
 		end
 	end
 	return mine
@@ -2497,7 +2497,7 @@ function M.model_accounts(device: () -> string?): any
 					can_switch = a.can_switch,
 					used = account_used(a, harness, model),
 					detail = account_detail(a, harness, model),
-					windows = if mine and #mine > 0 then mine else a.windows,
+					windows = mine or a.windows,
 				}
 			end
 			return out
