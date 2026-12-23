@@ -1444,6 +1444,66 @@ async fn a_dropped_handle_ends_its_viewers_streams() {
     host.shutdown_workers().await;
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn reading_chats_hosted_here_dials_no_room() {
+    use zeron_rpc::{RpcReply, RpcService as _, methods};
+    let _budget_guard = SYNC_TEST_LOCK.lock().await;
+    let relay = relay(Hold::Backfill).await;
+    relay.release.send_replace(true);
+    let dir = tempfile::tempdir().unwrap();
+    let core = crate::EngineCore::assemble_with_profile(
+        crate::EngineProfile::local(dir.path()).unwrap(),
+        Arc::new(crate::registry::HarnessRegistry::new()),
+        HarnessId::Mock,
+        Some(EdgeConfig::with_static_token(&relay.url, "test")),
+    )
+    .unwrap();
+    let ids: Vec<String> = (0..50).map(|n| format!("own-{n:02}")).collect();
+    for id in &ids {
+        core.workspace
+            .create_chat(id, None, Some(&core.device_id), None, None)
+            .unwrap();
+        core.doc_host
+            .inner
+            .store
+            .initialize_chat_outbox(id, &[])
+            .unwrap();
+    }
+    let rpc = core.rpc_service();
+    for id in &ids {
+        let reply = rpc
+            .handle(
+                methods::GET_THREAD_SUMMARY,
+                serde_json::json!({ "chatId": id }),
+            )
+            .await
+            .unwrap();
+        assert!(matches!(reply, RpcReply::Value(summary) if summary["entryCount"] == 0));
+    }
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let joins = || {
+        let joined = lock(&relay.joins_by_chat);
+        ids.iter().filter_map(|id| joined.get(id)).sum::<usize>()
+    };
+    let listed = joins();
+    let beating = ids[49].as_str();
+    for _ in 0..3 {
+        core.sessions.cache_state(beating);
+        crate::delegation::current_turn(&core.doc_host, beating);
+        tokio::time::sleep(Duration::from_millis(300)).await;
+    }
+    eprintln!(
+        "50 summaries: {listed} dials; 3 heartbeats: {:?}",
+        core.doc_host.chat_sync_state(beating)
+    );
+    assert_eq!(joins(), 0);
+    assert_eq!(
+        core.doc_host.chat_sync_state(beating),
+        zeron_proto::ChatSyncState::Local
+    );
+    core.shutdown().await;
+}
+
 const ROOM_HOST: &str = "host-device";
 
 struct HostPeer {

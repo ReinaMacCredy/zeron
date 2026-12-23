@@ -3147,7 +3147,7 @@ impl EngineRpc {
     fn featured_file_paths(&self, chat_id: &str) -> Vec<String> {
         let mut paths = Vec::new();
         let mut seen = HashSet::new();
-        if let Ok(handle) = self.doc_host.open(chat_id)
+        if let Ok(handle) = self.doc_host.open_to_read(chat_id)
             && let Ok(entries) = handle.doc().read_entries()
         {
             for entry in entries.into_iter().rev() {
@@ -5967,7 +5967,7 @@ impl EngineRpc {
                 };
                 let entries = self
                     .doc_host
-                    .open(&p.chat_id)
+                    .open_to_read(&p.chat_id)
                     .map_err(|e| RpcError::Failed(e.to_string()))?
                     .watch_messages()
                     .borrow()
@@ -6618,19 +6618,9 @@ impl EngineRpc {
             methods::GET_THREAD_SUMMARY => {
                 let p: ChatParams = parse_params(params)?;
                 let host = self.doc_host.clone();
+                // A list of chats must not open and sync each one.
                 let summary = tokio::task::spawn_blocking(move || {
-                    // A list of another device's chats must not open and sync each one.
-                    if !host.is_host(&p.chat_id) {
-                        return host
-                            .peek_thread_summary(&p.chat_id)
-                            .map_err(|e| RpcError::Failed(e.to_string()));
-                    }
-                    let handle = host
-                        .open(&p.chat_id)
-                        .map_err(|e| RpcError::Failed(e.to_string()))?;
-                    handle
-                        .doc()
-                        .thread_summary()
+                    host.peek_thread_summary(&p.chat_id)
                         .map_err(|e| RpcError::Failed(e.to_string()))
                 })
                 .await
@@ -7013,7 +7003,7 @@ impl EngineRpc {
                     }
                     return Err(RpcError::Failed("Chat id already exists".into()));
                 }
-                let source_doc = self.doc_host.open(&p.source_chat_id).map_err(failed)?;
+                let source_doc = self.doc_host.open_to_read(&p.source_chat_id).map_err(failed)?;
                 let entries = source_doc
                     .doc()
                     .read_entries()

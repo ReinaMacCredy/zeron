@@ -2559,6 +2559,16 @@ impl DocHost {
         Ok(handle)
     }
 
+    /// For a caller that only reads: this engine writes the chats it hosts, so
+    /// their copy here is current without a socket.
+    pub(crate) fn open_to_read(&self, doc_id: &str) -> Result<Arc<ChatDocHandle>, EngineError> {
+        if self.hosted_here(doc_id) {
+            self.open_local(doc_id)
+        } else {
+            self.open(doc_id)
+        }
+    }
+
     // No open: a search over every chat must not cache handles or start their sync.
     pub fn transcript_prose(&self, chat_id: &str) -> Option<Vec<zeron_doc::EntryProse>> {
         let live = lock(&self.inner.handles).get(chat_id).cloned();
@@ -4874,7 +4884,7 @@ impl DocHost {
     }
 
     pub(crate) fn pending_input(&self, chat_id: &str) -> Result<Option<String>, EngineError> {
-        let handle = self.open(chat_id)?;
+        let handle = self.open_to_read(chat_id)?;
         let entries = handle.doc.read_entries_shared()?;
         Ok(entries.iter().rev().flat_map(|e| e.parts.iter().rev()).find_map(|part| match part {
             zeron_doc::MessagePart::Input { request_id, resolved: false, .. } => Some(request_id.clone()),
@@ -4949,7 +4959,10 @@ impl DocHost {
 
     /// Whether the chat's open question `request_id` asks for a secret.
     pub(crate) fn input_is_secret(&self, chat_id: &str, request_id: &str) -> bool {
-        let Ok(entries) = self.open(chat_id).and_then(|handle| Ok(handle.doc.read_entries()?)) else {
+        let Ok(entries) = self
+            .open_to_read(chat_id)
+            .and_then(|handle| Ok(handle.doc.read_entries()?))
+        else {
             return false;
         };
         entries.iter().flat_map(|e| &e.parts).any(|part| {
@@ -5272,7 +5285,7 @@ impl DocHost {
 
     pub fn last_person_message(&self, chat_id: &str) -> Result<Option<String>, EngineError> {
         Ok(self
-            .open(chat_id)?
+            .open_to_read(chat_id)?
             .doc
             .read_entries()?
             .into_iter()
@@ -5292,7 +5305,7 @@ impl DocHost {
 
     pub fn last_user_entry(&self, chat_id: &str) -> Result<Option<String>, EngineError> {
         Ok(self
-            .open(chat_id)?
+            .open_to_read(chat_id)?
             .doc
             .read_entries()?
             .into_iter()
@@ -5722,7 +5735,7 @@ impl DocHost {
             return;
         };
         let running = self
-            .open(chat_id)
+            .open_to_read(chat_id)
             .ok()
             .and_then(|lead| lead.doc.read_entries().ok())
             .is_some_and(|entries| {
@@ -6430,7 +6443,7 @@ impl DocHost {
     }
 
     pub(crate) fn sends_once_files_land(&self, chat_id: &str, id: &str) -> bool {
-        self.open(chat_id)
+        self.open_to_read(chat_id)
             .and_then(|handle| Ok(handle.doc.read_queue()?))
             .is_ok_and(|queue| {
                 queue
@@ -8292,6 +8305,17 @@ impl DocHost {
         self.workspace().is_none_or(|ws| ws.is_host(chat_id))
     }
 
+    /// Unlike `is_host`, false for a chat the registry has no row for. A
+    /// sub-agent's transcript goes with its chat.
+    fn hosted_here(&self, doc_id: &str) -> bool {
+        let chat_id = doc_id
+            .split_once("--sub--")
+            .map_or(doc_id, |(chat, _)| chat);
+        self.workspace()
+            .and_then(|ws| ws.chat(chat_id).ok().flatten())
+            .is_some_and(|chat| chat.device_id == self.inner.config.device_id)
+    }
+
     /// Whether this device's copy of the chat holds all the relay has, once
     /// opened and synced for at most `within`.
     pub async fn caught_up_within(
@@ -8300,7 +8324,7 @@ impl DocHost {
         within: std::time::Duration,
     ) -> Result<bool, EngineError> {
         let (host, id) = (self.clone(), chat_id.to_owned());
-        let handle = tokio::task::spawn_blocking(move || host.open(&id))
+        let handle = tokio::task::spawn_blocking(move || host.open_to_read(&id))
             .await
             .map_err(|e| EngineError::Other(e.to_string()))??;
         if self.inner.config.edge.is_none() || self.is_host(chat_id) {
