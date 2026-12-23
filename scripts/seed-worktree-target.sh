@@ -24,12 +24,18 @@ fi
 
 "$SCRIPTS/sweep-cold-targets.sh" || echo "seed: sweep failed; continuing"
 
-# incremental/ is about 24G of a worktree's target/debug and 6G of its apps/zgx one.
-if [ ! -e "$WORKTREE/.cargo/config.toml" ]; then
-  mkdir -p "$WORKTREE/.cargo"
-  printf '[build]\nincremental = false\n' >"$WORKTREE/.cargo/config.toml"
-  echo "seed: wrote $WORKTREE/.cargo/config.toml (incremental off)"
-fi
+# incremental/ is about 24G of a worktree's target/debug and 6G of its apps/zgx one. The worktree's own
+# .cargo/config.toml is in git, so this goes in the folder that holds the worktrees: cargo reads both.
+CONFIG="$(dirname "$WORKTREE")/.cargo/config.toml"
+case "$WORKTREE" in
+  "$ROOT"/* | */.zeron/worktrees/*)
+    if [ ! -e "$CONFIG" ]; then
+      mkdir -p "$(dirname "$CONFIG")"
+      printf '[build]\nincremental = false\n' >"$CONFIG"
+      echo "seed: wrote $CONFIG (incremental off for every worktree there)"
+    fi
+    ;;
+esac
 
 ram() {
   local target="$WORKTREE/$1" dest="$RAM/$(basename "$WORKTREE")/$2"
