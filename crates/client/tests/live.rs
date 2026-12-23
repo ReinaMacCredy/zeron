@@ -30,6 +30,14 @@ fn wait_for(what: &str, timeout: Duration, mut f: impl FnMut() -> bool) {
     }
 }
 
+async fn until(what: &str, secs: u64, mut f: impl FnMut() -> bool) {
+    let start = Instant::now();
+    while !f() {
+        assert!(start.elapsed() < Duration::from_secs(secs), "timed out waiting for {what}");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
 fn host_rows(now: chrono::DateTime<Utc>) -> (Device, Space, Chat) {
     let device = Device {
         id: HOST.into(),
@@ -599,8 +607,17 @@ fn unb64(input: &str) -> Vec<u8> {
     out
 }
 
+#[derive(Default, Clone, Copy, PartialEq)]
+enum Models {
+    #[default]
+    Lists,
+    Silent,
+    Refuses,
+}
+
 #[derive(Default)]
 struct HostService {
+    models: Mutex<Models>,
     chunks: Mutex<std::collections::BTreeMap<(String, u64), String>>,
     committed: Mutex<Vec<(String, String, Vec<u8>)>>,
     spaces: Mutex<Vec<String>>,
@@ -635,10 +652,18 @@ impl zeron_rpc::RpcService for HostService {
                 {"id": "mock", "name": "Mock", "supportsSteering": false,
                  "steeringMode": "turn-boundary", "reasoningLevels": [], "installed": true, "canInstall": false},
             ]),
-            m::LIST_MODELS => json!([
-                {"id": "claude-opus-5-5", "label": "claude-opus-5-5", "reasoningLevels": ["high"], "options": []},
-                {"id": "claude-opus-5-5[1m]", "label": "Opus 5.5 (1M)", "reasoningLevels": ["high"], "options": []},
-            ]),
+            m::LIST_MODELS => {
+                while *self.models.lock().unwrap() == Models::Silent {
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+                if *self.models.lock().unwrap() == Models::Refuses {
+                    return Err(zeron_rpc::RpcError::Failed("model discovery failed: no CLI".into()));
+                }
+                json!([
+                    {"id": "claude-opus-5-5", "label": "claude-opus-5-5", "reasoningLevels": ["high"], "options": []},
+                    {"id": "claude-opus-5-5[1m]", "label": "Opus 5.5 (1M)", "reasoningLevels": ["high"], "options": []},
+                ])
+            }
             m::LIST_REFS => {
                 json!([{ "name": "main", "current": true }, { "name": "feature/live", "current": false, "worktreePath": "/wt/live" }])
             }
@@ -928,13 +953,6 @@ async fn host_rpcs_ride_the_device_relay() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_pr_watch_waits_for_its_hosts_presence_instead_of_dialing() {
-    async fn until(what: &str, secs: u64, mut f: impl FnMut() -> bool) {
-        let start = Instant::now();
-        while !f() {
-            assert!(start.elapsed() < Duration::from_secs(secs), "timed out waiting for {what}");
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-    }
     let pr = |client: &Client| {
         client
             .workspace()
@@ -996,6 +1014,70 @@ async fn a_pr_watch_waits_for_its_hosts_presence_instead_of_dialing() {
         "kept dialing a host that went offline"
     );
     assert_eq!(pr(&client), Some(7), "the PR left the chat with its host");
+    client.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_silent_host_leaves_what_the_phone_last_knew_of_its_models() {
+    use zeron_client::model_menu::{MenuModels, MenuScope, ModelMenu, ModelProvider};
+    let edge = MockEdge::start().await;
+    let _host = HostRegistry::start(&edge).await;
+    let service = Arc::new(HostService::default());
+    let answers = |how: Models| *service.models.lock().unwrap() = how;
+    let _relay = zeron_rpc::HostRelay::spawn(
+        zeron_rpc::HostRelayConfig::new(
+            edge.edge_url(),
+            HOST,
+            Arc::new(zeron_rpc::StaticToken("t".into())),
+        ),
+        service.clone(),
+        Arc::new(|_| true),
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let client = phone(&edge, dir.path());
+    until("the host", 10, || {
+        edge.relay_host_connected(HOST)
+            && client.workspace().device(HOST).is_some_and(|d| d.online)
+    })
+    .await;
+    let open = || {
+        let scope = MenuScope { agents: true, accounts: true };
+        client.open_model_menu(HOST, vec![ModelProvider::agent("claude-code")], scope, || {})
+    };
+    let shows = |menu: &ModelMenu| {
+        let groups = menu.groups();
+        let claude = groups.iter().find(|g| g.provider == ModelProvider::agent("claude-code"));
+        claude.expect("the provider in use is always listed").models.clone()
+    };
+    let opus = |models: &MenuModels| {
+        matches!(models, MenuModels::Ready(list) if list.len() == 1 && list[0].label == "Opus 5.5")
+    };
+
+    answers(Models::Silent);
+    let asked = Instant::now();
+    let menu = open();
+    assert_eq!(shows(&menu), MenuModels::Loading, "nothing is known of a device never seen");
+    until("the not-loaded state", 12, || shows(&menu) == MenuModels::Failed(None)).await;
+    let gave_up = asked.elapsed();
+    assert!(gave_up >= Duration::from_secs(9), "gave up after {gave_up:?}");
+    answers(Models::Lists);
+    until("the late answer", 5, || opus(&shows(&menu))).await;
+    let agents: Vec<_> = menu.groups().into_iter().map(|g| g.provider.harness).collect();
+    assert_eq!(agents, ["claude-code"], "an agent the host does not offer went away");
+
+    answers(Models::Silent);
+    let asked = Instant::now();
+    let menu = open();
+    let known = shows(&menu);
+    let shown = asked.elapsed();
+    assert!(opus(&known), "{known:?}");
+    assert!(shown < Duration::from_millis(100), "the known list took {shown:?}");
+    let ask = tokio::time::timeout(Duration::from_secs(2), client.list_models(HOST, "claude-code"));
+    assert!(ask.await.is_err(), "the host answered");
+    answers(Models::Refuses);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(opus(&shows(&menu)), "a refusal took the list away");
+    eprintln!("nothing known: not loaded after {gave_up:?}; known: listed after {shown:?}");
     client.shutdown();
 }
 

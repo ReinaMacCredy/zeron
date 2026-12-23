@@ -12,6 +12,16 @@ enum ModelStars {
     }
 }
 
+final class ModelMenuRelay: ModelMenuListener, @unchecked Sendable {
+    private let changed: () -> Void
+
+    init(_ changed: @escaping () -> Void) { self.changed = changed }
+
+    func onChange() {
+        DispatchQueue.main.async { self.changed() }
+    }
+}
+
 final class ModelCardViewController: ComposerCard, UITextFieldDelegate, UITableViewDataSource, UITableViewDelegate {
     struct Access: Equatable {
         var title: String
@@ -30,7 +40,6 @@ final class ModelCardViewController: ComposerCard, UITextFieldDelegate, UITableV
         var access: Access?
         var extend: ContextExtend?
         var profiles: [ProfileRow] = []
-        var catalog: [ModelChoice] = []
     }
 
     struct Profiles {
@@ -42,7 +51,7 @@ final class ModelCardViewController: ComposerCard, UITextFieldDelegate, UITableV
     struct Row {
         enum Action {
             case pick(() -> Void)
-            case retry(@MainActor () async -> Void)
+            case retry(() -> Void)
             case menu(UIMenu)
             case none
         }
@@ -53,6 +62,7 @@ final class ModelCardViewController: ComposerCard, UITextFieldDelegate, UITableV
         var detail: String?
         var image: UIImage?
         var current = false
+        var group = ""
         var action: Action
 
         var star: String? { agent.map { "\($0)|\(id)" } }
@@ -62,10 +72,32 @@ final class ModelCardViewController: ComposerCard, UITextFieldDelegate, UITableV
         var title: String
         var harness: String
         var instance: String?
+        var loading = false
         var rows: [Row]
-
-        var key: String { "\(harness)|\(instance ?? "")" }
     }
+
+    static func groups(of menu: ModelMenu, pick: @escaping (ModelMenuGroup, ModelInfo) -> Void) -> [Group] {
+        menu.groups().map { group in
+            let harness = group.provider.harness
+            let title = group.account ?? vendor(harness)
+            let rows: [Row]
+            if group.loading {
+                rows = [.init(id: "loading", title: loadingText, action: .none)]
+            } else if let error = group.error {
+                rows = [
+                    .init(id: "failed", title: title, detail: error, image: UIImage(systemName: "exclamationmark.triangle"), action: .none),
+                    .init(id: "retry", title: profileMenuLabels().retry, image: UIImage(systemName: "arrow.clockwise"), action: .retry { menu.retry(provider: group.provider) }),
+                ]
+            } else {
+                rows = group.models.map { m in
+                    .init(id: m.id, agent: harness, title: m.label, detail: m.description, action: .pick { pick(group, m) })
+                }
+            }
+            return Group(title: title, harness: harness, instance: group.provider.instanceId, loading: group.loading, rows: rows)
+        }
+    }
+
+    private static let loadingText = "Loading models…"
 
     static func vendor(_ harness: String) -> String {
         harness == "claude-code" ? "Claude" : HarnessNames.label(harness)
@@ -82,6 +114,13 @@ final class ModelCardViewController: ComposerCard, UITextFieldDelegate, UITableV
         case head(String)
         case row(Row)
         case message(String)
+
+        var key: String {
+            switch self {
+            case let .head(text), let .message(text): text
+            case let .row(row): "\(row.group)|\(row.id)"
+            }
+        }
     }
 
     private let state: () -> State
@@ -90,11 +129,10 @@ final class ModelCardViewController: ComposerCard, UITextFieldDelegate, UITableV
     private let setExtend: (Int) -> Void
     private let accessMenu: () -> UIMenu?
     private let profiles: Profiles?
-    private let groups: @MainActor () async -> [Group]
+    private let groups: () -> [Group]
 
     private var shown = State()
-    private var loaded: [Group]?
-    private var loads = 0
+    private var listing: [Group] = []
     private var filter = Filter.all
     private var items: [Item] = []
 
@@ -121,7 +159,7 @@ final class ModelCardViewController: ComposerCard, UITextFieldDelegate, UITableV
     private static let foldOpen: (height: CGFloat, gap: CGFloat) = (83, 1)
     private static let foldShut: (height: CGFloat, gap: CGFloat) = (0, 9)
 
-    init(state: @escaping () -> State, setEffort: @escaping (String) -> Void, toggleFast: @escaping () -> Void, setExtend: @escaping (Int) -> Void = { _ in }, accessMenu: @escaping () -> UIMenu?, profiles: Profiles? = nil, groups: @escaping @MainActor () async -> [Group]) {
+    init(state: @escaping () -> State, setEffort: @escaping (String) -> Void, toggleFast: @escaping () -> Void, setExtend: @escaping (Int) -> Void = { _ in }, accessMenu: @escaping () -> UIMenu?, profiles: Profiles? = nil, groups: @escaping () -> [Group]) {
         self.state = state
         self.setEffort = setEffort
         self.toggleFast = toggleFast
@@ -159,8 +197,11 @@ final class ModelCardViewController: ComposerCard, UITextFieldDelegate, UITableV
         guard next != old else { return }
         shown = next
         render(from: old)
-        relist()
-        if next.harness != old.harness || next.instance != old.instance || next.catalog != old.catalog { load() }
+        load()
+    }
+
+    func modelsChanged() {
+        if isViewLoaded { load() }
     }
 
     // MARK: Head
@@ -255,9 +296,9 @@ final class ModelCardViewController: ComposerCard, UITextFieldDelegate, UITableV
 
     private func syncTabs() {
         var wanted: [Filter] = [.starred, .all]
-        for group in loaded ?? [] where !wanted.contains(.harness(group.harness)) { wanted.append(.harness(group.harness)) }
+        for group in listing where !group.rows.isEmpty && !wanted.contains(.harness(group.harness)) { wanted.append(.harness(group.harness)) }
         if profiles != nil, !shown.profiles.isEmpty { wanted.append(.profiles) }
-        if !wanted.contains(filter), loaded != nil || filter == .profiles { filter = .all }
+        if !wanted.contains(filter) { filter = .all }
         if wanted != chips.map(\.filter) {
             chips.forEach { $0.button.removeFromSuperview() }
             chips = wanted.map { f in
@@ -522,27 +563,21 @@ final class ModelCardViewController: ComposerCard, UITextFieldDelegate, UITableV
     }
 
     private func load() {
+        listing = groups()
         relist()
-        loads += 1
-        let load = loads
-        Task { @MainActor [weak self] in
-            guard let self else { return }
-            let found = await self.groups()
-            guard load == self.loads else { return }
-            let order = (self.loaded ?? []).map(\.key)
-            self.loaded = found.enumerated().sorted { a, b in
-                let x = order.firstIndex(of: a.element.key) ?? order.count + a.offset
-                let y = order.firstIndex(of: b.element.key) ?? order.count + b.offset
-                return x < y
-            }.map(\.element)
-            self.relist()
-        }
     }
 
     private func relist() {
         syncTabs()
+        let top = table.contentOffset.y
+        let anchor = top > 0 ? table.indexPathsForVisibleRows?.first : nil
+        let held = anchor.map { (key: items[$0.row].key, at: table.rectForRow(at: $0).minY) }
         items = listed()
         table.reloadData()
+        guard let held, let row = items.firstIndex(where: { $0.key == held.key }) else { return }
+        table.layoutIfNeeded()
+        let end = max(0, table.contentSize.height + table.adjustedContentInset.bottom - table.bounds.height)
+        table.contentOffset.y = min(end, top + table.rectForRow(at: IndexPath(row: row, section: 0)).minY - held.at)
     }
 
     private func listed() -> [Item] {
@@ -555,20 +590,23 @@ final class ModelCardViewController: ComposerCard, UITextFieldDelegate, UITableV
             let rows = profileRows().filter { matches([$0.title, $0.detail]) }
             return rows.isEmpty ? [.message("No profiles match “\(query)”")] : rows.map { .row($0) }
         }
-        guard let loaded else { return [.message("Loading models…")] }
         let stars = ModelStars.all
-        let kept: [Group] = loaded.compactMap { group in
-            if case let .harness(h) = filter, group.harness != h { return nil }
+        let wanted = listing.filter { group in
+            if case let .harness(h) = filter { group.harness == h } else { true }
+        }
+        let kept: [Group] = wanted.compactMap { group in
             var out = group
             out.rows = group.rows.filter { row in
                 if filter == .starred, row.star.map(stars.contains) != true { return false }
                 return matches([row.title, row.detail, group.title, Self.vendor(group.harness)])
             }
-            for i in out.rows.indices where out.rows[i].agent != nil {
-                out.rows[i].current = group.harness == shown.harness && group.instance == shown.instance && out.rows[i].id == shown.modelId
+            for i in out.rows.indices {
+                out.rows[i].group = "\(group.harness)|\(group.instance ?? "")"
+                out.rows[i].current = out.rows[i].agent != nil && group.harness == shown.harness && group.instance == shown.instance && out.rows[i].id == shown.modelId
             }
             return out.rows.isEmpty ? nil : out
         }
+        if kept.allSatisfy(\.loading), wanted.contains(where: \.loading) { return [.message(Self.loadingText)] }
         guard !kept.isEmpty else {
             return [filter == .starred && query.isEmpty ? .message("No starred models yet.\nTap a star to keep one here.") : query.isEmpty ? .message("No models found") : none]
         }
@@ -621,11 +659,7 @@ final class ModelCardViewController: ComposerCard, UITextFieldDelegate, UITableV
                 case let .pick(pick):
                     UISelectionFeedbackGenerator().selectionChanged()
                     pick()
-                case let .retry(retry):
-                    Task { @MainActor in
-                        await retry()
-                        self?.load()
-                    }
+                case let .retry(retry): retry()
                 case .menu, .none: break
                 }
             }

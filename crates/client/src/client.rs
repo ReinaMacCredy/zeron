@@ -24,6 +24,7 @@ use crate::demo::DemoHost;
 use crate::error::{ClientError, Result};
 use crate::events::{ClientEvent, ClientListener, EventPump};
 use crate::live::LiveBackend;
+use crate::model_menu::ModelProvider;
 use crate::rpc::{FolderListing, ProgressFn, QUEUED_ATTACHMENTS_MIN, RepoRef, capability};
 use crate::session::{HostCapabilities, OutgoingAttachment, RoomState, SessionCore, SessionHandle};
 use crate::workspace::{
@@ -2071,41 +2072,17 @@ impl Client {
     }
 
     pub async fn list_models(&self, device_id: &str, harness: &str) -> Vec<ModelInfo> {
-        match self.inner.backend() {
-            Backend::Demo(demo) => demo.list_models(harness).await,
-            Backend::Live(_) if zeron_proto::is_cloud_device(device_id, "") => {
-                self.cloud_models(harness).await
-            }
-            Backend::Live(live) => {
-                let cache = catalog::DiskCatalog::new(&self.inner.config.data_dir);
-                let reply = live
-                    .relay
-                    .call(
-                        device_id,
-                        zeron_rpc::methods::LIST_MODELS,
-                        serde_json::json!({ "harness": harness }),
-                    )
-                    .await
-                    .and_then(|v| {
-                        catalog::decode_models(v).map_err(|e| ClientError::HostError(e.to_string()))
-                    });
-                match reply {
-                    Ok(list) if !list.is_empty() => {
-                        let list = catalog::normalize_models(harness, list);
-                        cache.put_models(device_id, harness, &list);
-                        self.inner.recompute_workspace();
-                        list
-                    }
-                    _ => match cache.models(device_id, harness) {
-                        Some(list) => {
-                            catalog::learn_labels(harness, &list);
-                            list
-                        }
-                        None => catalog::fallback_models(harness),
-                    },
-                }
-            }
+        let provider = ModelProvider::agent(harness);
+        match self.ask_models(device_id, &provider, false).await {
+            Ok(list) if !list.is_empty() => return list,
+            _ => {}
         }
+        let known = self.known_models(device_id, harness);
+        if known.is_empty() {
+            return catalog::fallback_models(harness);
+        }
+        catalog::learn_labels(harness, &known);
+        known
     }
 
     pub async fn register_push_target(

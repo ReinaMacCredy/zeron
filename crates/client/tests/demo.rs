@@ -1053,7 +1053,7 @@ fn the_roster_lists_subagents_and_shells_and_stops_them() {
 
 #[test]
 fn the_model_menu_lists_instances_and_applies_profiles() {
-    use zeron_client::model_menu::InstanceCatalog;
+    use zeron_client::model_menu::{MenuModels, MenuScope, ModelProvider};
     let (client, _dir) = demo(fast());
     let session = client.open_session("chat-home").unwrap();
     session.set_view_attached(true);
@@ -1072,13 +1072,20 @@ fn the_model_menu_lists_instances_and_applies_profiles() {
         .unwrap();
     let labels: Vec<_> = instances.iter().map(|i| i.label.as_str()).collect();
     assert_eq!(labels, ["Claude · Personal", "Codex · Work", "Work", "Gemini CLI"]);
-    assert_eq!(
-        rt.block_on(client.list_instance_models(&device, "codex", "codex_work", true)),
-        InstanceCatalog::Failed("timed out after 20s".into())
-    );
-    let InstanceCatalog::Ready(models) =
-        rt.block_on(client.list_instance_models(&device, "claude-code", "claude_personal", false))
-    else {
+    let scope = MenuScope { agents: false, accounts: true };
+    let menu = client.open_model_menu(&device, vec![ModelProvider::agent("claude-code")], scope, || {});
+    let account = |id: &str| {
+        let groups = menu.groups().into_iter();
+        groups.filter(|g| g.provider.instance_id.as_deref() == Some(id)).last()
+    };
+    let settled = |id: &str| account(id).is_some_and(|g| g.models != MenuModels::Loading);
+    wait_for("the accounts' models", Duration::from_secs(5), || {
+        settled("codex_work") && settled("claude_personal")
+    });
+    let failing = account("codex_work").unwrap();
+    assert_eq!(failing.account.as_deref(), Some("Codex · Work"));
+    assert_eq!(failing.models, MenuModels::Failed(Some("timed out after 20s".into())));
+    let MenuModels::Ready(models) = account("claude_personal").unwrap().models else {
         panic!("a working instance lists its models");
     };
     assert!(!models.is_empty());

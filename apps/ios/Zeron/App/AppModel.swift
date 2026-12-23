@@ -922,39 +922,11 @@ final class AppModel {
         client?.devices().first { $0.id == id }?.name ?? "Unknown device"
     }
 
-    func models(for deviceId: String) async -> (harnesses: [HarnessInfo], models: [ModelChoice]) {
-        guard let client else { return ([], []) }
-        let harnesses = (try? await client.listHarnesses(deviceId: deviceId)) ?? fallbackHarnesses()
-        var out: [ModelChoice] = []
-        for h in harnesses where h.offered {
-            let models = (try? await client.listModels(deviceId: deviceId, harness: h.id)) ?? fallbackModels(harness: h.id)
-            out += models.map { ModelChoice(harness: h.id, harnessLabel: h.label, id: $0.id, label: $0.label, efforts: $0.reasoningLevels, detail: $0.description, info: $0) }
-        }
-        return (harnesses, out)
-    }
-
     private var unsentCloudChat: (key: String, chatId: String)?
 
     static let cloudHarnesses = [
         "claude-code", "codex", "cursor", "devin", "grok", "hermes", "fx", "pi", "opencode", "antigravity", "muse",
     ]
-
-    func cloudModels() async -> [ModelChoice] {
-        guard let client else { return [] }
-        let lists = await withTaskGroup(of: (Int, [ModelChoice]).self) { group in
-            for (i, h) in Self.cloudHarnesses.enumerated() {
-                group.addTask {
-                    let label = HarnessNames.label(h)
-                    let models = await client.cloudModels(harness: h).map { ModelChoice(harness: h, harnessLabel: label, id: $0.id, label: $0.label, efforts: $0.reasoningLevels, detail: $0.description, info: $0) }
-                    return (i, models)
-                }
-            }
-            var byIndex: [Int: [ModelChoice]] = [:]
-            for await (i, models) in group { byIndex[i] = models }
-            return byIndex
-        }
-        return Self.cloudHarnesses.indices.flatMap { lists[$0] ?? [] }
-    }
 
     func listFolders(deviceId: String, path: String?) async -> FolderListing? {
         try? await client?.listFolders(deviceId: deviceId, path: path)
