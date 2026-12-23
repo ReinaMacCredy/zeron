@@ -322,10 +322,7 @@ impl HostRelay {
                                     outcome = &mut session => break outcome,
                                     _ = token_changed(&mut token_changes) => {
                                         if matches!(config.token.token().await, Err(TokenError::SignedOut)) {
-                                            tracing::info!(
-                                                "device-room: credentials removed; closing host session"
-                                            );
-                                            break Ok(());
+                                            break Ok("credentials removed");
                                         }
                                     }
                                 }
@@ -333,8 +330,12 @@ impl HostRelay {
                         };
                         let healthy = started.elapsed() >= HOST_HEALTHY_SESSION;
                         match outcome {
-                            Ok(()) => {
-                                tracing::info!("device-room: host session ended; reconnecting");
+                            Ok(reason) => {
+                                tracing::info!(
+                                    reason,
+                                    lasted_s = started.elapsed().as_secs(),
+                                    "device-room: host session ended; reconnecting"
+                                );
                                 delay = HOST_REJOIN_MIN;
                             }
                             Err(err) => {
@@ -477,7 +478,7 @@ async fn host_session(
     service: &Arc<dyn RpcService>,
     on_nudge: &NudgeHandler,
     on_connected: Option<&Arc<dyn Fn() + Send + Sync>>,
-) -> Result<(), RpcError> {
+) -> Result<&'static str, RpcError> {
     let (ws, _) = zeron_sync::dial::connect_link(url)
         .await
         .map_err(|e| RpcError::Transport(format!("device room unreachable: {e}")))?;
@@ -509,12 +510,11 @@ async fn host_session(
             handle_host_frame(&bytes, &mut conns, service, &outbox, on_nudge).await;
         }
     };
-    tokio::select! {
-        _ = transport => {},
-        _ = dispatch => {},
-        _ = feed => {},
-    }
-    Ok(())
+    Ok(tokio::select! {
+        _ = transport => "the room or the network ended the socket",
+        _ = dispatch => "frames from the room could no longer be read",
+        _ = feed => "answers could no longer be sent",
+    })
 }
 
 fn binary_frame(frame: WsMessage) -> Option<Vec<u8>> {
@@ -1011,7 +1011,7 @@ impl LinkCache {
                     return Ok(link.client());
                 }
                 Err(err) => {
-                    tracing::debug!(device = %device_id, attempt, error = %err, "peer: dial attempt failed");
+                    tracing::info!(device = %device_id, attempt, error = %err, "peer: dial attempt failed");
                     last_err = Some(err);
                 }
             }
@@ -1198,7 +1198,8 @@ impl LinkCache {
                 .get(&device_id)
                 .is_some_and(|l| Arc::as_ptr(l) as usize == link_ptr)
             {
-                tracing::info!(device = %device_id, "peer: link dropped — evicting");
+                let reason = closed.borrow().clone().unwrap_or_default();
+                tracing::info!(device = %device_id, %reason, "peer: link dropped — evicting");
                 links.remove(&device_id);
             }
         });

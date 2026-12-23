@@ -3475,6 +3475,12 @@ impl EngineRpc {
                 ))
             }
             Err(_) => {
+                tracing::info!(
+                    device = %target,
+                    method,
+                    after_s = deadline.as_secs(),
+                    "a call to another device got no answer in time"
+                );
                 links.invalidate(target);
                 Err(RpcError::Transport(format!(
                     "no reply from device {target} for {method} within {}s",
