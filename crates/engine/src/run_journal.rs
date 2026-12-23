@@ -44,6 +44,7 @@ const FLUSH_AFTER: std::time::Duration = std::time::Duration::from_millis(100);
 const FLUSH_BYTES: usize = 64 * 1024;
 const IDLE_FLUSH: std::time::Duration = std::time::Duration::from_secs(1);
 const MAX_PENDING: usize = 8 * 1024 * 1024;
+const OPEN_FILE_CAP: usize = 64;
 
 struct ChatJournal {
     file: File,
@@ -52,6 +53,7 @@ struct ChatJournal {
     pending: Vec<u8>,
     pending_since: Option<std::time::Instant>,
     failing: bool,
+    used_at: std::time::Instant,
 }
 
 impl ChatJournal {
@@ -397,15 +399,17 @@ impl RunJournal {
         let path = self.path_for(chat_id)?;
         let mut files = self.lock();
         if !files.contains_key(chat_id) {
-            const OPEN_FILE_CAP: usize = 16;
-            if files.len() >= OPEN_FILE_CAP {
-                for (chat, journal) in files.iter_mut() {
-                    let _ = journal.write_pending(chat);
-                    if !journal.pending.is_empty() {
-                        tracing::error!(chat = %chat, bytes = journal.pending.len(), "journal closed with unwritten events");
-                    }
+            if files.len() >= OPEN_FILE_CAP
+                && let Some(chat) = files
+                    .iter()
+                    .min_by_key(|(_, journal)| journal.used_at)
+                    .map(|(chat, _)| chat.clone())
+                && let Some(mut journal) = files.remove(&chat)
+            {
+                let _ = journal.write_pending(&chat);
+                if !journal.pending.is_empty() {
+                    tracing::error!(chat = %chat, bytes = journal.pending.len(), "journal closed with unwritten events");
                 }
-                files.clear();
             }
             let (next_seq, needs_newline) = scan_tail(&path)?;
             let file = OpenOptions::new().create(true).append(true).open(&path)?;
@@ -418,6 +422,7 @@ impl RunJournal {
                     pending: Vec::new(),
                     pending_since: None,
                     failing: false,
+                    used_at: std::time::Instant::now(),
                 },
             );
         }
@@ -426,6 +431,7 @@ impl RunJournal {
                 "journal entry vanished under lock",
             )));
         };
+        journal.used_at = std::time::Instant::now();
         let seq = journal.next_seq;
         let line = serde_json::to_vec(&JournalLineRef {
             seq,
@@ -765,6 +771,11 @@ fn scan_tail(path: &Path) -> Result<(u64, bool), JournalError> {
 
 const TAIL_CHUNK: usize = 64 * 1024;
 
+#[cfg(test)]
+thread_local! {
+    static BLOCKS_READ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 struct RevLines {
     file: File,
     pos: u64,
@@ -789,6 +800,8 @@ impl RevLines {
     }
 
     fn fill(&mut self) -> std::io::Result<()> {
+        #[cfg(test)]
+        BLOCKS_READ.set(BLOCKS_READ.get() + 1);
         let want = TAIL_CHUNK.max(self.buf.len()) as u64;
         let n = want.min(self.pos);
         self.pos -= n;
@@ -945,6 +958,42 @@ mod tests {
             .into_iter()
             .map(|(seq, _)| seq)
             .collect()
+    }
+
+    #[test]
+    fn chats_that_keep_writing_keep_their_files_open() {
+        let dir = tempfile::tempdir().unwrap();
+        let journal = RunJournal::open(dir.path()).unwrap();
+        let reopened = BLOCKS_READ.get();
+        for _ in 0..500 {
+            for chat in 0..20 {
+                journal
+                    .append(&format!("busy-{chat}"), &text("word"))
+                    .unwrap();
+            }
+        }
+        for chat in 0..2 * OPEN_FILE_CAP {
+            journal
+                .append(&format!("once-{chat}"), &text("word"))
+                .unwrap();
+            for chat in 0..20 {
+                journal
+                    .append(&format!("busy-{chat}"), &text("word"))
+                    .unwrap();
+            }
+        }
+        assert_eq!(
+            BLOCKS_READ.get(),
+            reopened,
+            "a chat still writing had its file reopened"
+        );
+        assert_eq!(journal.lock().len(), OPEN_FILE_CAP);
+        assert_eq!(
+            on_disk(dir.path(), "once-0"),
+            vec![1],
+            "closed after its event was written"
+        );
+        assert_eq!(journal.append("once-0", &text("later")).unwrap(), 2);
     }
 
     #[test]
