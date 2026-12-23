@@ -18,9 +18,10 @@ use objc2_foundation::{NSNotification, NSNotificationCenter, NSString};
 use serde_json::json;
 use zeron_computer_host::host::{
     ComputerInputMonitorState, CuaDriverHost, CuaDriverHostOptions, PhysicalComputerInput,
-    sweep_orphaned_cua_drivers,
+    TakeoverEvent, sweep_orphaned_cua_drivers,
 };
 use zeron_proto::computer::ComputerHostStreamItem;
+use zeron_proto::control::ControlReport;
 use zeron_rpc::ComputerHost;
 
 use crate::engine::rpc::{Rpc, Watch};
@@ -190,6 +191,20 @@ fn start(binary_path: PathBuf, bundle_id: String) -> std::io::Result<Desktop> {
         let monitor = monitor.clone();
         move |armed| monitor.set_armed(armed)
     }));
+    // The driver says it from its own thread.
+    let (touched, mut touches) = tokio::sync::mpsc::unbounded_channel();
+    options.on_takeover = Some(Box::new(move |event| {
+        let _ = touched.send(event);
+    }));
+    crate::engine::get().spawn(async move {
+        while let Some(event) = touches.recv().await {
+            let (chat, report) = match event {
+                TakeoverEvent::Paused { thread_id, .. } => (thread_id, ControlReport::Took),
+                TakeoverEvent::Resumed { thread_id } => (thread_id, ControlReport::GaveBack),
+            };
+            crate::browser_control::report(&chat, report);
+        }
+    });
     let driver = CuaDriverHost::new(options)?;
     let _ = events.host.set(driver.clone());
     let lifecycle = desktop_events::DesktopLifecycleWatch::start(
