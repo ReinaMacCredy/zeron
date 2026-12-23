@@ -4,6 +4,7 @@ use serde_json::{Map, Value, json};
 use zeron_proto::computer::{
     ComputerAccessibilityStatus, ComputerDeliveryMode, ComputerLaunchWindowStatus, ComputerTarget,
 };
+use zeron_proto::control::StepOutcome;
 
 use super::args::{
     read_action_name, read_click_gesture, read_clipboard_text, read_delta, read_drag_duration_ms,
@@ -24,7 +25,7 @@ use super::tool_input::{
 };
 use super::{
     COMPUTER_RUN_MAX_STEPS, ComputerToolContext, ComputerTools, RUN_CONDITION_FIELDS,
-    RUN_STEP_TYPES, run_step_fields,
+    RUN_STEP_TYPES, StepCall, StepPicture, refusal_code, run_step_fields,
 };
 use crate::backend::{
     COMPUTER_ACTION_OBSERVATION_MAX_DIMENSION, ComputerCaptureRequest, ComputerError,
@@ -50,6 +51,20 @@ struct PreparedStep<'a> {
     unless_element: Option<ComputerTarget>,
     continue_on_error: bool,
     run: StepFuture<'a>,
+}
+
+fn step_outcome(ran: &Result<Value, ToolFailure>) -> StepOutcome {
+    let Err(error) = ran else {
+        return StepOutcome::Ok;
+    };
+    let entry = run_step_error(error);
+    if error.computer().is_some_and(ComputerError::control_revoked)
+        || entry["code"].as_str().is_some_and(refusal_code)
+    {
+        StepOutcome::Refused
+    } else {
+        StepOutcome::Failed
+    }
 }
 
 fn aborted() -> bool {
@@ -601,8 +616,37 @@ impl ComputerTools {
                 }));
                 continue;
             }
-            let activity = cursor_tool_activity(&format!("computer_{}", prepared_step.step_type));
-            match cursor.during(thread, activity, prepared_step.run).await {
+            let tool = format!("computer_{}", prepared_step.step_type);
+            let window = self.step_window(&raw_steps[index], thread);
+            let entry = StepCall {
+                tool: &tool,
+                args: raw_steps[index].as_object().unwrap_or(args),
+                window_id: window.as_deref(),
+                waits: false,
+            };
+            let ran = match context.seams.begin_step(entry).await {
+                Ok(step) => {
+                    let activity = cursor_tool_activity(&tool);
+                    let ran = cursor.during(thread, activity, prepared_step.run).await;
+                    if let Some(step) = step {
+                        let shown = ran.as_ref().ok().and_then(|value| {
+                            value
+                                .get("windowId")
+                                .and_then(Value::as_str)
+                                .map(str::to_owned)
+                        });
+                        step.finish(
+                            step_outcome(&ran),
+                            shown
+                                .or(window)
+                                .map_or(StepPicture::None, StepPicture::Window),
+                        );
+                    }
+                    ran
+                }
+                Err(error) => Err(error.into()),
+            };
+            match ran {
                 Ok(value) => {
                     if let Some(window_id) = value.get("windowId").and_then(Value::as_str) {
                         last_window_id = Some(window_id.to_owned());

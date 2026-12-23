@@ -2,6 +2,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::driver::{CuaComputerTask, CuaReply};
+use crate::control::HoldControlParams;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -590,7 +591,23 @@ pub struct ZeronBrowserHostRequest {
     pub args: Value,
     #[serde(default)]
     pub grant: ZeronBrowserGrant,
+    /// Epoch milliseconds after which the engine has given the call up: the app must not start it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub not_after_ms: Option<i64>,
 }
+
+/// One item of `WatchZeronBrowserHost`.
+#[derive(Debug, Clone, Serialize)]
+#[serde(untagged)]
+pub enum ZeronBrowserHostItem {
+    Request(Box<ZeronBrowserHostRequest>),
+    /// The person took the chat's tabs somewhere else in the app, or handed them back.
+    Hold(HoldControlParams),
+}
+
+/// The app's refusal of a call on a tab the person has.
+pub const ZERON_BROWSER_TAKEN: &str =
+    "The user took over this tab. Only the user can resume agent control.";
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -662,4 +679,8 @@ pub struct RespondZeronBrowserParams {
     pub result: Option<super::driver::CuaToolResult>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// The page once the call was done: a base64 JPEG, long side at most 1000 px, masked as the
+    /// agent's own screenshots are. None from a page that refuses screenshots.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub picture: Option<String>,
 }

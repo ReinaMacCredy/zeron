@@ -1372,7 +1372,7 @@ impl crate::tools::native_browser::PaneTransport for FakePane {
         args: ToolArgs,
         grant: zeron_proto::computer::ZeronBrowserGrant,
         _signal: tokio_util::sync::CancellationToken,
-    ) -> Result<ComputerBrowserCallResult, crate::backend::ComputerError> {
+    ) -> Result<crate::tools::native_browser::PaneReply, crate::backend::ComputerError> {
         let reply = match &self.reply {
             Some(reply) => reply(&args, &grant),
             None => ComputerBrowserCallResult {
@@ -1386,7 +1386,10 @@ impl crate::tools::native_browser::PaneTransport for FakePane {
             args,
             grant,
         ));
-        Ok(reply)
+        Ok(crate::tools::native_browser::PaneReply {
+            result: reply,
+            picture: Some("page".into()),
+        })
     }
 }
 
@@ -1631,6 +1634,166 @@ async fn native_browser_asks_once_per_origin_and_reports_a_declined_one() {
     );
     grants.forget(THREAD, &evidence.path().join("browser-evidence"));
     assert!(!kept.exists(), "forgetting the chat drops its screenshot");
+}
+
+/// The engine's side of a step: its log, and a person who hands a tab back when asked.
+#[derive(Clone, Default)]
+struct Watched(Arc<Mutex<Vec<String>>>);
+
+struct LoggedStep {
+    log: Watched,
+    action: String,
+}
+
+impl crate::tools::ComputerStep for LoggedStep {
+    fn waited(&self) -> bool {
+        false
+    }
+
+    fn set_place(&self, place: zeron_proto::control::ControlPlace) {
+        self.log.add(format!("{} at {}", self.action, place.name()));
+    }
+
+    fn finish(
+        self: Box<Self>,
+        outcome: zeron_proto::control::StepOutcome,
+        picture: crate::tools::StepPicture,
+    ) {
+        let picture = match picture {
+            crate::tools::StepPicture::Image(image) => format!(" with {image}"),
+            _ => String::new(),
+        };
+        self.log
+            .add(format!("{} {outcome:?}{picture}", self.action));
+    }
+}
+
+impl Watched {
+    fn add(&self, line: String) {
+        self.0.lock().unwrap().push(line);
+    }
+}
+
+#[async_trait::async_trait]
+impl ComputerToolSeams for Watched {
+    fn assert_turn_active(&self) -> Result<(), ComputerError> {
+        Ok(())
+    }
+
+    async fn foreground_authorization(
+        &self,
+        _target: Option<&ToolArgs>,
+    ) -> ComputerForegroundAuthorization {
+        ComputerForegroundAuthorization {
+            user_requested_visible_use: false,
+        }
+    }
+
+    async fn begin_step(
+        &self,
+        call: crate::tools::StepCall<'_>,
+    ) -> Result<Option<Box<dyn crate::tools::ComputerStep>>, ComputerError> {
+        Ok(Some(Box::new(LoggedStep {
+            log: self.clone(),
+            action: call.args["action"].as_str().unwrap_or_default().to_owned(),
+        })))
+    }
+
+    async fn person_has_tab(&self) -> Result<bool, ComputerError> {
+        self.add("handed back".into());
+        Ok(true)
+    }
+}
+
+#[tokio::test]
+async fn native_browser_goes_on_after_a_hand_back_but_never_sends_an_action_twice() {
+    use crate::tools::native_browser;
+    use zeron_proto::computer::ZERON_BROWSER_TAKEN;
+    let browser = built_in();
+    let h = &browser.h;
+    pane_cards(h, |_| false);
+    let pane = FakePane::replying(|args, _| {
+        let page = json!({ "url": "https://site.test/cart?code=1" });
+        match (
+            args["action"].as_str(),
+            args.get("control_token").and_then(Value::as_str),
+        ) {
+            (Some("list"), _) => structured(json!({
+                "tabs": [{ "tab_id": "t", "control_token": "new" }],
+            })),
+            (Some("click"), Some("old")) => ComputerBrowserCallResult {
+                is_error: Some(true),
+                structured_content: None,
+                ..with_text(Value::Null, ZERON_BROWSER_TAKEN)
+            },
+            // They took it while this one ran, so it may have happened.
+            (Some("press"), _) => ComputerBrowserCallResult {
+                is_error: Some(true),
+                ..structured(json!({ "error": ZERON_BROWSER_TAKEN, "page": page }))
+            },
+            _ => structured(json!({ "effect": "dispatched-unknown", "page": page })),
+        }
+    });
+    let grants = native_browser::PaneGrants::default();
+    let env = pane_env(&grants, None);
+    let watched = Watched::default();
+    let context = ComputerToolContext {
+        seams: Arc::new(watched.clone()),
+        ..h.context()
+    };
+    let ran = native_browser::call(
+        &h.tools,
+        &pane,
+        &env,
+        args(json!({
+            "action": "steps", "tab_id": "t", "control_token": "old",
+            "steps": [
+                { "action": "click", "ref": "r:1" },
+                { "action": "type", "ref": "r:2", "text": "a" },
+                { "action": "press", "key": "Enter" },
+            ],
+        })),
+        &context,
+    )
+    .await;
+    assert_eq!(result_json(&ran)["steps"][0]["control_token"], json!("new"));
+    assert_eq!(result_json(&ran)["stopped_at"], json!(2));
+    let sent: Vec<String> = pane
+        .seen
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|(_, _, args, _)| {
+            let field = |name: &str| args.get(name).and_then(Value::as_str).unwrap_or("-");
+            format!("{} {}", field("action"), field("control_token"))
+        })
+        .collect();
+    assert_eq!(
+        sent,
+        ["click old", "list -", "click new", "type new", "press new"]
+    );
+    let refused = native_browser::call(
+        &h.tools,
+        &pane,
+        &env,
+        args(json!({ "action": "open", "url": "https://declined.test/" })),
+        &context,
+    )
+    .await;
+    assert!(refused.is_error);
+    assert_eq!(
+        *watched.0.lock().unwrap(),
+        [
+            "handed back",
+            "click at site.test",
+            "click Ok with page",
+            "type at site.test",
+            "type Ok with page",
+            "press at site.test",
+            "press Failed with page",
+            "open Refused",
+        ]
+    );
 }
 
 #[tokio::test]

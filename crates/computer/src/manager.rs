@@ -225,6 +225,9 @@ pub trait ComputerManagerSeams: Send + Sync {
     }
 
     fn note(&self, _chat_id: &str, _text: &str) {}
+
+    /// The person used the app the agent drives, or the agent has read it again since.
+    fn person_touched_app(&self, _chat_id: &str, _touched: bool) {}
 }
 
 pub struct DefaultComputerManagerSeams;

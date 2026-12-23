@@ -435,6 +435,452 @@ async fn a_revoked_turn_is_refused_with_user_revoked_not_capability_denied() {
     rig.core.shutdown().await;
 }
 
+fn wide_screenshot() -> zeron_proto::computer::ComputerScreenshot {
+    use base64::Engine as _;
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::RgbImage::new(1600, 800)
+        .write_to(&mut png, image::ImageFormat::Png)
+        .unwrap();
+    zeron_proto::computer::ComputerScreenshot {
+        mime_type: zeron_proto::computer::ComputerPngMimeType::Png,
+        width: 1600,
+        height: 800,
+        size_bytes: png.get_ref().len() as u64,
+        bytes_base64: base64::engine::general_purpose::STANDARD.encode(png.get_ref()),
+        window_id: None,
+        region: None,
+        scale: None,
+        captured_at: "2026-12-23T00:00:00.000Z".into(),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_person_watches_holds_and_stops_what_an_agent_does_in_an_app() {
+    use zeron_proto::control::{ControlState, StepOutcome};
+    let backend = Scripted::default_fake();
+    backend.hooks().check_input_ready = Some(Arc::new(|_, _| async { Ok(()) }.boxed()));
+    backend.hooks().capture_screenshot =
+        Some(Arc::new(|_, _| async { Ok(wide_screenshot()) }.boxed()));
+    let rig = Arc::new(Rig::new(Some(backend.clone())).await);
+    rig.settings(true);
+    let secret = rig.run("c1", "type").await;
+    let control = rig.core.computer.control().clone();
+    let shown = || control.current(CHAT).expect("a session");
+    let window = |more: Value| {
+        let mut args = json!({ "window_id": "fake-terminal", "include_screenshot": false });
+        args.as_object_mut()
+            .unwrap()
+            .extend(more.as_object().unwrap().clone());
+        args
+    };
+    let hold = |held: bool| {
+        let params = json!({ "chatId": CHAT, "held": held });
+        rig.client.call(methods::HOLD_CONTROL, params)
+    };
+
+    rig.action(&secret, "computer_list_windows", json!({}), 1)
+        .await
+        .unwrap();
+    assert!(control.current(CHAT).is_none(), "a lookup is no step");
+    let typed = window(json!({ "text": "hunter2" }));
+    rig.action(&secret, "computer_type_text", typed.clone(), 2)
+        .await
+        .unwrap();
+    wait_for(|| shown().steps[0].picture, "the step's picture").await;
+    let session = shown();
+    assert_eq!(
+        (session.turn.as_str(), session.state),
+        ("m-c1", ControlState::Running)
+    );
+    let step = &session.steps[0];
+    assert_eq!(step.outcome, StepOutcome::Ok);
+    assert_eq!(step.label, format!("Typed text in {}", step.at));
+    let picture = rig
+        .client
+        .call(
+            methods::GET_CONTROL_PICTURE,
+            json!({ "chatId": CHAT, "turn": "m-c1", "seq": 0 }),
+        )
+        .await
+        .unwrap();
+    let jpeg = crate::control::step_jpeg(picture["picture"]["data"].as_str().unwrap()).unwrap();
+    assert_eq!(
+        image::guess_format(&jpeg).unwrap(),
+        image::ImageFormat::Jpeg
+    );
+    let size = image::load_from_memory(&jpeg).unwrap();
+    assert_eq!((size.width(), size.height()), (1000, 500));
+
+    hold(true).await.unwrap();
+    assert_eq!(shown().state, ControlState::Held);
+    let waiting = {
+        let (rig, secret, typed) = (rig.clone(), secret.clone(), typed.clone());
+        tokio::spawn(async move { rig.action(&secret, "computer_type_text", typed, 3).await })
+    };
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    assert!(!waiting.is_finished(), "the next step waits for them");
+    hold(false).await.unwrap();
+    let refused = waiting.await.unwrap().unwrap();
+    assert_eq!(
+        payload(&refused)["error"]["code"],
+        json!("computer_input_paused"),
+        "they may have changed the window, so it is read before anything is typed"
+    );
+    assert_eq!(backend.calls_for("typeText").len(), 1);
+    let read = window(json!({}));
+    rig.action(&secret, "computer_get_state", read.clone(), 4)
+        .await
+        .unwrap();
+    let typed_again = rig
+        .action(&secret, "computer_type_text", typed.clone(), 5)
+        .await
+        .unwrap();
+    assert!(!typed_again.is_error, "{typed_again:?}");
+
+    rig.core
+        .computer
+        .calls()
+        .set_person_wait(Duration::from_millis(100));
+    hold(true).await.unwrap();
+    let kept = rig
+        .action(&secret, "computer_type_text", typed.clone(), 6)
+        .await
+        .unwrap();
+    assert_eq!(payload(&kept)["error"]["code"], json!("user_has_control"));
+    hold(false).await.unwrap();
+    rig.action(&secret, "computer_get_state", read.clone(), 7)
+        .await
+        .unwrap();
+
+    backend.hooks().scroll = Some(Arc::new(|_, _| {
+        async {
+            let message = "The user is using this window.";
+            Err(super::super::backend::ComputerBackendError {
+                input_pause: Some(zeron_proto::computer::ComputerInputPause {
+                    window_id: Some("fake-terminal".into()),
+                    pid: None,
+                    message: message.into(),
+                    user_takeover: true,
+                }),
+                ..super::super::backend::ComputerBackendError::new(message)
+            }
+            .into())
+        }
+        .boxed()
+    }));
+    let touched = rig
+        .action(
+            &secret,
+            "computer_scroll",
+            window(json!({ "delta_y": 100 })),
+            8,
+        )
+        .await
+        .unwrap();
+    assert!(touched.is_error, "{touched:?}");
+    assert_eq!(shown().state, ControlState::Held);
+    assert_eq!(shown().steps.last().unwrap().outcome, StepOutcome::Refused);
+    rig.action(&secret, "computer_get_state", read, 9)
+        .await
+        .unwrap();
+    assert_eq!(shown().state, ControlState::Running, "a fresh read goes on");
+
+    rig.client
+        .call(methods::STOP_CONTROL, json!({ "chatId": CHAT }))
+        .await
+        .unwrap();
+    assert_eq!(shown().state, ControlState::Stopped);
+    let steps = shown().steps.len();
+    let stopped = rig
+        .action(&secret, "computer_type_text", typed, 10)
+        .await
+        .unwrap();
+    assert_eq!(payload(&stopped)["error"]["code"], json!("user_revoked"));
+    assert_eq!(shown().steps.len(), steps);
+    assert!(
+        rig.core.sessions.turn_in_flight(CHAT),
+        "the agent may answer"
+    );
+    rig.core.shutdown().await;
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_person_answers_watches_holds_and_stops_the_browser() {
+    use zeron_proto::control::{ControlPlace, ControlState};
+    let rig = Arc::new(Rig::new(None).await);
+    let secret = rig.run("c1", "hello").await;
+    let control = rig.core.computer.control().clone();
+    let shown = || control.current(CHAT).expect("a session");
+    let mut items = rig
+        .client
+        .subscribe(methods::WATCH_ZERON_BROWSER_HOST, json!({}))
+        .await
+        .unwrap();
+    let heard: Arc<Mutex<Vec<String>>> = Arc::default();
+    let app = {
+        let (rig, heard) = (rig.clone(), heard.clone());
+        tokio::spawn(async move {
+            while let Some(item) = items.recv().await {
+                let Some(id) = item["id"].as_str() else {
+                    heard.lock().unwrap().push(format!("held {}", item["held"]));
+                    continue;
+                };
+                if item["kind"] != "call" {
+                    heard.lock().unwrap().push(item["kind"].to_string());
+                    continue;
+                }
+                let args = &item["args"];
+                let token = args["control_token"].as_str().unwrap_or("-");
+                heard
+                    .lock()
+                    .unwrap()
+                    .push(format!("{} {token}", args["action"].as_str().unwrap()));
+                let page = "https://shop.test/reset/hunter2?code=hunter2";
+                let answer = match args["action"].as_str() {
+                    Some("open") => json!({ "tab_id": "t", "control_token": "one", "url": page }),
+                    Some("list") => {
+                        json!({ "tabs": [{ "tab_id": "t", "control_token": "two" }] })
+                    }
+                    _ => json!({ "page": { "url": page } }),
+                };
+                let reply = json!({
+                    "id": id,
+                    "result": { "structuredContent": answer },
+                    "picture": wide_screenshot().bytes_base64,
+                });
+                rig.client
+                    .call(methods::RESPOND_ZERON_BROWSER, reply)
+                    .await
+                    .unwrap();
+            }
+        })
+    };
+    let act = |args: Value, id: i64| {
+        let (rig, secret) = (rig.clone(), secret.clone());
+        tokio::spawn(async move { rig.action(&secret, "browser", args, id).await.unwrap() })
+    };
+    wait_for(|| rig.core.computer.service().is_some(), "the service").await;
+
+    let opening = act(json!({ "action": "open", "url": "https://shop.test/a" }), 1);
+    let manager = rig.manager();
+    wait_for(|| manager.pending_request(CHAT).is_some(), "the site card").await;
+    let card = manager.pending_request(CHAT).unwrap().input_id;
+    assert_eq!(
+        (shown().state, shown().asks.as_deref()),
+        (ControlState::Asking, Some(card.as_str()))
+    );
+    rig.command(
+        "allow",
+        SessionCommandPayload::RespondInput {
+            request_id: card,
+            answers: vec![zeron_proto::UserInputAnswer {
+                question_id: "consent".into(),
+                labels: vec!["Allow".into()],
+                note: None,
+            }],
+        },
+    );
+    let opened = opening.await.unwrap();
+    assert!(!opened.is_error, "{opened:?}");
+    wait_for(|| shown().steps[0].picture, "the page's picture").await;
+    assert_eq!(shown().steps[0].label, "Opened shop.test");
+    assert_eq!(
+        shown().place,
+        Some(ControlPlace::Browser {
+            tab: "t".into(),
+            origin: Some("https://shop.test".into()),
+        })
+    );
+
+    let report = |event: &str| {
+        let params = json!({ "chatId": CHAT, "event": event });
+        rig.client.call(methods::REPORT_CONTROL, params)
+    };
+    report("took").await.unwrap();
+    assert_eq!(shown().state, ControlState::Held);
+    let click = json!({ "action": "click", "tab_id": "t", "control_token": "one", "ref": "r" });
+    let clicking = act(click.clone(), 2);
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    assert!(!clicking.is_finished(), "the next step waits for them");
+    report("gaveBack").await.unwrap();
+    let clicked = clicking.await.unwrap();
+    assert_eq!(
+        payload(&clicked)["control_token"],
+        json!("two"),
+        "{clicked:?}"
+    );
+
+    rig.client
+        .call(methods::STOP_CONTROL, json!({ "chatId": CHAT }))
+        .await
+        .unwrap();
+    assert_eq!(shown().state, ControlState::Stopped);
+    let stopped = act(click, 3).await.unwrap();
+    assert_eq!(
+        payload(&stopped)["error"]["message"],
+        json!(steps::BROWSER_USER_STOPPED)
+    );
+    assert!(
+        rig.core.sessions.turn_in_flight(CHAT),
+        "the agent may answer"
+    );
+    assert!(rig.system_notes().is_empty(), "{:?}", rig.system_notes());
+    wait_for(
+        || {
+            heard
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|item| item.contains("revoke"))
+        },
+        "the app to hear the stop",
+    )
+    .await;
+    assert_eq!(
+        *heard.lock().unwrap(),
+        [
+            "open -",
+            "held true",
+            "held false",
+            "list -",
+            "click two",
+            "\"revoke\"",
+        ]
+    );
+    let stored = files_under(&rig._dir.path().join("control"));
+    assert!(!stored.contains("hunter2"), "{stored}");
+    app.abort();
+    rig.core.shutdown().await;
+}
+
+fn files_under(dir: &std::path::Path) -> String {
+    std::fs::read_dir(dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .map(|path| {
+            if path.is_dir() {
+                files_under(&path)
+            } else {
+                String::from_utf8_lossy(&std::fs::read(path).unwrap()).into_owned()
+            }
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn typed_text_queries_and_scripts_never_reach_a_session_a_label_or_its_file() {
+    use zeron_proto::control::StepOutcome;
+    let dir = tempfile::tempdir().unwrap();
+    let control = ControlSessions::new(dir.path());
+    let steps = Arc::new(Steps {
+        control: control.clone(),
+        manager: Weak::new(),
+        chat: CHAT.into(),
+        turn: Some("m-1".into()),
+        signal: CancellationToken::new(),
+        wait: Duration::from_secs(1),
+    });
+    let url = "https://me:hunter2@shop.example/reset/hunter2?code=hunter2#hunter2";
+    let calls = [
+        ("browser", json!({ "action": "open", "url": url })),
+        (
+            "browser",
+            json!({ "action": "open", "url": url.replace("me:hunter2@", "") }),
+        ),
+        (
+            "browser",
+            json!({ "action": "type", "text": "hunter2", "label": "Password hunter2" }),
+        ),
+        (
+            "browser",
+            json!({ "action": "type", "text": "hunter2", "label": "Password" }),
+        ),
+        ("browser", json!({ "action": "select", "value": "hunter2" })),
+        (
+            "browser",
+            json!({ "action": "dialog", "accept": true, "prompt_text": "hunter2" }),
+        ),
+        ("browser", json!({ "action": "state", "find": "hunter2" })),
+        (
+            "browser",
+            json!({ "action": "evaluate", "script": "send('hunter2')" }),
+        ),
+        (
+            "computer_type_text",
+            json!({ "text": "hunter2", "label": "hunter2" }),
+        ),
+        (
+            "computer_set_value",
+            json!({ "value": "hunter2", "label": "hunter2" }),
+        ),
+        (
+            "computer_select_text",
+            json!({ "text": "hunter2", "prefix": "hunter2" }),
+        ),
+        ("computer_paste", json!({ "text": "hunter2" })),
+        ("computer_write_clipboard", json!({ "text": "hunter2" })),
+        (
+            "computer_wait",
+            json!({ "label": "hunter2", "duration_ms": 1000 }),
+        ),
+        (
+            "computer_drag",
+            json!({ "from": { "label": "hunter2" }, "to": { "label": "hunter2" } }),
+        ),
+        (
+            "computer_invoke_menu",
+            json!({ "path": ["Edit", "hunter2"] }),
+        ),
+        (
+            "computer_browser_type",
+            json!({ "text": "hunter2", "ref": 1 }),
+        ),
+        ("computer_browser_navigate", json!({ "url": url })),
+        (
+            "computer_inspect",
+            json!({ "tool": "computer_zoom", "arguments": { "label": "hunter2" } }),
+        ),
+    ];
+    let count = calls.len();
+    for (tool, args) in calls {
+        let args = args.as_object().unwrap().clone();
+        let call = StepCall {
+            tool,
+            args: &args,
+            window_id: None,
+            waits: true,
+        };
+        let step = steps.open(call).await.ok().flatten().expect(tool);
+        Box::new(step).finish(StepOutcome::Ok, super::super::tools::StepPicture::None);
+    }
+    control.turn_ended(CHAT, "m-1");
+    let session = control.current(CHAT).unwrap();
+    let labels: Vec<&str> = session
+        .steps
+        .iter()
+        .map(|step| step.label.as_str())
+        .collect();
+    assert_eq!(labels.len(), count);
+    assert_eq!(
+        labels[..4],
+        [
+            "Opened a page",
+            "Opened shop.example",
+            "Typed into a field",
+            "Typed into “Password”",
+        ]
+    );
+    let stored = files_under(dir.path());
+    assert!(stored.contains("Typed into “Password”"), "{stored}");
+    for text in [serde_json::to_string(&*session).unwrap(), stored] {
+        assert!(
+            !text.contains("hunter2") && !text.contains("reset"),
+            "{text}"
+        );
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn stop_using_an_app_refuses_only_that_app_for_the_rest_of_the_turn() {
     let backend = Scripted::default_fake();
@@ -738,26 +1184,15 @@ async fn a_dropped_caller_before_any_mutation_interrupts_nothing() {
 async fn turn_end_and_stop_cancel_the_chats_in_flight_calls() {
     let calls = ComputerCalls::default();
     let tokens: Vec<CancellationToken> = (0..3).map(|_| CancellationToken::new()).collect();
-    assert!(calls.register(
-        (CHAT.into(), McpRequestId::Number(1)),
-        Some("t1".into()),
-        tokens[0].clone()
-    ));
-    assert!(!calls.register(
-        (CHAT.into(), McpRequestId::Number(1)),
-        Some("t1".into()),
-        tokens[0].clone()
-    ));
-    assert!(calls.register(
-        (CHAT.into(), McpRequestId::Number(2)),
-        Some("t2".into()),
-        tokens[1].clone()
-    ));
-    assert!(calls.register(
-        ("other".into(), McpRequestId::Number(1)),
-        Some("t1".into()),
-        tokens[2].clone()
-    ));
+    let call = |turn: &str, n: usize| InFlight {
+        turn_id: Some(turn.into()),
+        token: tokens[n].clone(),
+        browser: false,
+    };
+    assert!(calls.register((CHAT.into(), McpRequestId::Number(1)), call("t1", 0)));
+    assert!(!calls.register((CHAT.into(), McpRequestId::Number(1)), call("t1", 0)));
+    assert!(calls.register((CHAT.into(), McpRequestId::Number(2)), call("t2", 1)));
+    assert!(calls.register(("other".into(), McpRequestId::Number(1)), call("t1", 2)));
     assert_eq!(calls.cancel_chat(CHAT, Some("t1")), 1);
     assert!(tokens[0].is_cancelled() && !tokens[1].is_cancelled());
     assert_eq!(calls.cancel_chat(CHAT, None), 1);
@@ -1135,6 +1570,14 @@ async fn a_granted_app_authorizes_before_the_message_walk_and_only_that_app() {
         chat_id: CHAT.into(),
         turn_id: run.turn_id.clone(),
         call_grant: Arc::default(),
+        steps: Arc::new(Steps {
+            control: rig.core.computer.control().clone(),
+            manager: Weak::new(),
+            chat: CHAT.into(),
+            turn: run.turn_id.clone(),
+            signal: CancellationToken::new(),
+            wait: Duration::from_secs(1),
+        }),
     };
     let terminal = foreground_key().as_object().unwrap().clone();
     let calculator = json!({ "window_id": "fake-calculator" })
@@ -1380,7 +1823,7 @@ async fn an_unanswered_foreground_question_expires_settles_and_says_not_to_retry
     rig.core
         .computer
         .calls()
-        .set_foreground_wait(Duration::from_millis(300));
+        .set_person_wait(Duration::from_millis(300));
     let secret = rig.run("c1", "press enter in the terminal").await;
     let call = spawn_action(&rig, &secret, foreground_key(), 1);
     let expired = call.await.unwrap();

@@ -12,6 +12,7 @@ use zeron_proto::computer::{
     ComputerAllowedApp, ComputerConsentApp, ComputerEvent, ComputerHostStreamItem,
     ComputerSettings, ComputerStillFrame, RespondComputerHostRequestParams,
 };
+use zeron_proto::control::{ControlPlace, ControlReport};
 use zeron_rpc::ComputerHost;
 
 use super::activation::{TurnDispatch, resolve_turn_mode};
@@ -63,7 +64,11 @@ impl ComputerRuntime {
             .unwrap_or_default();
         let approval_gate = ComputerApprovalGate::default();
         approval_gate.set_always_allowed(always_allowed_ids(&settings));
-        let engine_seams = Arc::new(EngineComputerSeams::new(approval_gate.clone()));
+        let control = ControlSessions::new(data_dir);
+        let engine_seams = Arc::new(EngineComputerSeams::new(
+            approval_gate.clone(),
+            control.clone(),
+        ));
         let runtime = Arc::new(Self {
             data_dir: data_dir.to_path_buf(),
             control_state: Arc::default(),
@@ -81,7 +86,7 @@ impl ComputerRuntime {
             calls: Arc::default(),
             pane: Arc::default(),
             pane_grants: Arc::default(),
-            control: ControlSessions::new(data_dir),
+            control,
         });
         let weak = Arc::downgrade(&runtime);
         runtime
@@ -263,12 +268,45 @@ impl ComputerRuntime {
         &self.control
     }
 
-    /// The person ends the browser and the apps for the rest of the turn; the agent goes on.
-    pub async fn stop_control(&self, chat_id: &str) {
-        self.control.stop(chat_id);
-        self.pane
-            .notify(zeron_proto::computer::ZeronBrowserHostKind::Revoke, chat_id);
-        self.revoke_desktop(chat_id, RevokeSource::Stop).await;
+    /// The person takes the tab or the app from the card, or hands it back.
+    pub fn hold_control(&self, chat_id: &str, held: bool) {
+        if self.control.hold(chat_id, held) {
+            self.drive_hold(chat_id, held);
+        }
+    }
+
+    pub fn report_control(&self, chat_id: &str, report: ControlReport) {
+        if let Some(held) = self.control.report(chat_id, report) {
+            self.drive_hold(chat_id, held);
+        }
+    }
+
+    fn drive_hold(&self, chat_id: &str, held: bool) {
+        let place = self
+            .control
+            .current(chat_id)
+            .and_then(|now| now.place.clone());
+        match (place, self.service()) {
+            // Handing an app back leaves its pause until the agent has read the window again.
+            (Some(ControlPlace::App { .. }), Some(service)) if held => {
+                service.manager.pause_input(chat_id);
+            }
+            (Some(ControlPlace::App { .. }), _) => {}
+            _ => self.pane.hold(chat_id, held),
+        }
+    }
+
+    /// The person ends the browser and the apps for the rest of the turn; the agent goes on. False
+    /// when no turn runs or they already did.
+    pub async fn stop_control(&self, chat_id: &str, source: RevokeSource) -> bool {
+        let Some(sessions) = self.engine_seams.sessions() else {
+            return false;
+        };
+        if sessions.revoke_computer_turn(chat_id).is_none() {
+            return false;
+        }
+        self.finish_stop(&sessions, chat_id, source).await;
+        true
     }
 
     pub fn stop_chat(&self, chat_id: &str, doc_generation: u64) {
@@ -295,13 +333,15 @@ impl ComputerRuntime {
     }
 
     pub async fn emergency_stop(&self) -> Vec<String> {
-        let Some(service) = self.service() else {
-            return Vec::new();
-        };
         let sessions = self.engine_seams.sessions();
-        let latched: Vec<String> = service
-            .manager
-            .desktop_holders()
+        let service = self.service();
+        let mut driving = self.control.live();
+        if let Some(service) = &service {
+            driving.extend(service.manager.desktop_holders());
+            driving.sort();
+            driving.dedup();
+        }
+        let latched: Vec<String> = driving
             .into_iter()
             .filter(|chat_id| {
                 sessions
@@ -309,34 +349,27 @@ impl ComputerRuntime {
                     .is_some_and(|sessions| sessions.revoke_computer_turn(chat_id).is_some())
             })
             .collect();
-        let (mut stopped, result) = service.manager.emergency_stop().await;
-        if let Err(error) = result {
-            tracing::warn!(%error, "computer emergency stop relay failed");
+        let mut stopped = Vec::new();
+        if let Some(service) = service {
+            let result;
+            (stopped, result) = service.manager.emergency_stop().await;
+            if let Err(error) = result {
+                tracing::warn!(%error, "computer emergency stop relay failed");
+            }
         }
         if let Some(sessions) = &sessions {
             for chat_id in &latched {
-                self.finish_revoke(sessions, chat_id, RevokeSource::Escape)
+                self.finish_stop(sessions, chat_id, RevokeSource::Escape)
                     .await;
             }
         }
         for chat_id in stopped.iter().filter(|chat_id| !latched.contains(chat_id)) {
-            self.revoke_desktop(chat_id, RevokeSource::Escape).await;
+            self.stop_control(chat_id, RevokeSource::Escape).await;
         }
         stopped.extend(latched);
         stopped.sort();
         stopped.dedup();
         stopped
-    }
-
-    pub async fn revoke_desktop(&self, chat_id: &str, source: RevokeSource) -> bool {
-        let Some(sessions) = self.engine_seams.sessions() else {
-            return false;
-        };
-        if sessions.revoke_computer_turn(chat_id).is_none() {
-            return false;
-        }
-        self.finish_revoke(&sessions, chat_id, source).await;
-        true
     }
 
     pub async fn stop_app(&self, chat_id: &str, app: &ComputerConsentApp) -> bool {
@@ -358,7 +391,15 @@ impl ComputerRuntime {
             .is_some()
     }
 
-    async fn finish_revoke(&self, sessions: &SessionsEngine, chat_id: &str, source: RevokeSource) {
+    async fn finish_stop(&self, sessions: &SessionsEngine, chat_id: &str, source: RevokeSource) {
+        let browsing = matches!(
+            self.control.current(chat_id).as_deref(),
+            Some(now) if matches!(now.place, Some(ControlPlace::Browser { .. }))
+        );
+        self.control.stop(chat_id);
+        self.calls.cancel_browser(chat_id);
+        self.pane
+            .notify(zeron_proto::computer::ZeronBrowserHostKind::Revoke, chat_id);
         match self.service() {
             Some(service) => {
                 for pending in service.manager.drain_pending_requests(chat_id, None) {
@@ -373,12 +414,15 @@ impl ComputerRuntime {
                 "computer desktop revoke latched the turn with no computer service to drain"
             ),
         }
-        sessions.write_system_note(chat_id, COMPUTER_DESKTOP_REVOKED_NOTE, Some(source.hint()));
+        // The note is about the desktop; of the browser the session says it.
+        if !browsing {
+            sessions.write_system_note(chat_id, COMPUTER_DESKTOP_REVOKED_NOTE, Some(source.hint()));
+        }
     }
 
     pub fn turn_ended(&self, chat_id: &str, turn_id: &str) {
-        self.control.turn_ended(chat_id, turn_id);
         self.calls.cancel_chat(chat_id, Some(turn_id));
+        self.control.turn_ended(chat_id, turn_id);
         self.pane.notify(
             zeron_proto::computer::ZeronBrowserHostKind::Release,
             chat_id,

@@ -10485,7 +10485,7 @@ impl EngineRpc {
                     Some(app) => computer.stop_app(&p.chat_id, app).await,
                     None => {
                         computer
-                            .revoke_desktop(&p.chat_id, crate::computer::runtime::RevokeSource::Stop)
+                            .stop_control(&p.chat_id, crate::computer::runtime::RevokeSource::Stop)
                             .await
                     }
                 };
@@ -10517,17 +10517,19 @@ impl EngineRpc {
             }
             methods::STOP_CONTROL => {
                 let p: ChatParams = parse_params(params)?;
-                self.computer()?.stop_control(&p.chat_id).await;
+                self.computer()?
+                    .stop_control(&p.chat_id, crate::computer::runtime::RevokeSource::Stop)
+                    .await;
                 RpcReply::value(&serde_json::json!({}))
             }
             methods::HOLD_CONTROL => {
                 let p: zeron_proto::control::HoldControlParams = parse_params(params)?;
-                self.computer()?.control().hold(&p.chat_id, p.held);
+                self.computer()?.hold_control(&p.chat_id, p.held);
                 RpcReply::value(&serde_json::json!({}))
             }
             methods::REPORT_CONTROL => {
                 let p: zeron_proto::control::ReportControlParams = parse_params(params)?;
-                self.computer()?.control().report(&p.chat_id, p.report);
+                self.computer()?.report_control(&p.chat_id, p.report);
                 RpcReply::value(&serde_json::json!({}))
             }
             methods::WATCH_COMPUTER_EVENTS => {

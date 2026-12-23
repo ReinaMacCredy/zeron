@@ -18,11 +18,78 @@ const SESSION_FILE: &str = "session.json";
 /// What a chat's pictures may take; the oldest turns go first.
 const CHAT_MAX_BYTES: u64 = 60 * 1024 * 1024;
 
+/// Long side of a step's picture.
+pub const PICTURE_MAX_SIDE: u32 = 1000;
+const PICTURE_MAX_ENCODED: usize = 24 * 1024 * 1024;
+const PICTURE_QUALITY: u8 = 80;
+
 type Shown = Option<Arc<ControlSession>>;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum Hold {
+    #[default]
+    Free,
+    /// They used the app the agent drives. The computer host holds the agent's next read until their
+    /// input goes quiet, and that read ends this.
+    Touched,
+    /// They keep it until they hand it back.
+    Taken,
+}
+
+/// What the person's side of the current turn looks like; the session's state follows from it.
+#[derive(Default)]
+struct Waits {
+    asks: Vec<String>,
+    hold: Hold,
+    since: Option<i64>,
+}
+
+struct Chat {
+    shown: watch::Sender<Shown>,
+    waits: Waits,
+}
+
+impl Default for Chat {
+    fn default() -> Self {
+        Self {
+            shown: watch::channel(None).0,
+            waits: Waits::default(),
+        }
+    }
+}
+
+impl Waits {
+    /// Brings the session's state in line, and takes the time spent waiting on the person off the
+    /// steps that were running.
+    fn settle(&mut self, session: &mut ControlSession) {
+        if session.state.over() {
+            self.asks.clear();
+            self.hold = Hold::Free;
+        } else {
+            session.state = match (self.hold, self.asks.is_empty()) {
+                (Hold::Touched | Hold::Taken, _) => ControlState::Held,
+                (Hold::Free, false) => ControlState::Asking,
+                (Hold::Free, true) => ControlState::Running,
+            };
+        }
+        let asking = session.state == ControlState::Asking;
+        session.asks = self.asks.first().filter(|_| asking).cloned();
+        if asking || session.state == ControlState::Held {
+            self.since.get_or_insert_with(crate::now_ms);
+        } else if let Some(since) = self.since.take() {
+            let now = crate::now_ms();
+            for step in &mut session.steps {
+                if step.outcome == StepOutcome::Running {
+                    step.started_ms += (now - since.max(step.started_ms)).max(0);
+                }
+            }
+        }
+    }
+}
 
 pub struct ControlSessions {
     dir: PathBuf,
-    chats: Mutex<HashMap<String, watch::Sender<Shown>>>,
+    chats: Mutex<HashMap<String, Chat>>,
 }
 
 /// One step while it runs. Dropped unfinished, it counts as failed.
@@ -42,36 +109,92 @@ impl ControlSessions {
         })
     }
 
-    fn chats(&self) -> MutexGuard<'_, HashMap<String, watch::Sender<Shown>>> {
+    fn chats(&self) -> MutexGuard<'_, HashMap<String, Chat>> {
         self.chats.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     pub fn watch(&self, chat: &str) -> watch::Receiver<Shown> {
         self.chats()
             .entry(chat.to_owned())
-            .or_insert_with(|| watch::channel(None).0)
+            .or_default()
+            .shown
             .subscribe()
     }
 
     pub fn current(&self, chat: &str) -> Shown {
-        self.chats().get(chat).and_then(|tx| tx.borrow().clone())
+        self.chats()
+            .get(chat)
+            .and_then(|chat| chat.shown.borrow().clone())
+    }
+
+    /// Chats whose turn has a session that is not over.
+    pub fn live(&self) -> Vec<String> {
+        self.chats()
+            .iter()
+            .filter(|(_, chat)| {
+                let shown = chat.shown.borrow();
+                shown.as_ref().is_some_and(|session| !session.state.over())
+            })
+            .map(|(id, _)| id.clone())
+            .collect()
     }
 
     /// Changes the session of `turn`, if it is still the chat's current one.
-    fn change(&self, chat: &str, turn: &str, change: impl FnOnce(&mut ControlSession) -> bool) {
-        let chats = self.chats();
-        let Some(tx) = chats.get(chat) else { return };
-        tx.send_if_modified(|shown| {
+    fn change(
+        &self,
+        chat: &str,
+        turn: &str,
+        change: impl FnOnce(&mut ControlSession, &mut Waits),
+    ) -> bool {
+        let mut chats = self.chats();
+        let Some(Chat { shown, waits }) = chats.get_mut(chat) else {
+            return false;
+        };
+        shown.send_if_modified(|shown| {
             let Some(now) = shown.as_ref().filter(|session| session.turn == turn) else {
                 return false;
             };
             let mut next = ControlSession::clone(now);
-            if !change(&mut next) {
+            change(&mut next, waits);
+            waits.settle(&mut next);
+            if next == **now {
                 return false;
             }
             next.version += 1;
             *shown = Some(Arc::new(next));
             true
+        })
+    }
+
+    /// The same, for a turn whose session may not be open yet.
+    fn open(&self, chat: &str, turn: &str, change: impl FnOnce(&mut ControlSession, &mut Waits)) {
+        let mut chats = self.chats();
+        let Chat { shown, waits } = chats.entry(chat.to_owned()).or_default();
+        shown.send_modify(|shown| {
+            let mut session = match shown.as_deref() {
+                Some(now) if now.turn == turn => now.clone(),
+                before => {
+                    *waits = Waits::default();
+                    // A turn that goes on after a restart keeps its steps.
+                    let mut session = self.read(chat, turn).unwrap_or_else(|| ControlSession {
+                        chat_id: chat.to_owned(),
+                        turn: turn.to_owned(),
+                        version: 0,
+                        state: ControlState::Running,
+                        place: None,
+                        asks: None,
+                        steps: Vec::new(),
+                        dropped: 0,
+                    });
+                    session.state = ControlState::Running;
+                    session.version = session.version.max(before.map_or(0, |now| now.version));
+                    session
+                }
+            };
+            change(&mut session, waits);
+            waits.settle(&mut session);
+            session.version += 1;
+            *shown = Some(Arc::new(session));
         });
     }
 
@@ -84,48 +207,57 @@ impl ControlSessions {
         label: &str,
     ) -> StepGuard {
         let mut seq = 0;
-        {
-            let mut chats = self.chats();
-            let tx = chats
-                .entry(chat.to_owned())
-                .or_insert_with(|| watch::channel(None).0);
-            tx.send_modify(|shown| {
-                let mut session = match shown.as_deref() {
-                    Some(now) if now.turn == turn => now.clone(),
-                    before => ControlSession {
-                        chat_id: chat.to_owned(),
-                        turn: turn.to_owned(),
-                        version: before.map_or(0, |before| before.version),
-                        state: ControlState::Running,
-                        place: None,
-                        asks: None,
-                        steps: Vec::new(),
-                        dropped: 0,
-                    },
-                };
-                seq = session.step_count() as u32;
-                session.steps.push(ControlStep {
-                    seq,
-                    label: short(label),
-                    at: place.name().to_owned(),
-                    outcome: StepOutcome::Running,
-                    started_ms: crate::now_ms(),
-                    ended_ms: None,
-                    picture: false,
-                });
-                if session.steps.len() > CONTROL_MAX_STEPS {
-                    let gone = session.steps.remove(0);
-                    session.dropped += 1;
-                    let _ = std::fs::remove_file(self.picture_file(chat, turn, gone.seq));
-                }
-                if session.state == ControlState::Done {
-                    session.state = ControlState::Running;
-                }
-                session.place = Some(place);
-                session.version += 1;
-                *shown = Some(Arc::new(session));
+        self.open(chat, turn, |session, _| {
+            if session.state == ControlState::Done {
+                session.state = ControlState::Running;
+            }
+            seq = session.step_count() as u32;
+            session.steps.push(ControlStep {
+                seq,
+                label: short(label),
+                at: place.name().to_owned(),
+                outcome: StepOutcome::Running,
+                started_ms: crate::now_ms(),
+                ended_ms: None,
+                picture: false,
             });
-        }
+            if session.steps.len() > CONTROL_MAX_STEPS {
+                let gone = session.steps.remove(0);
+                session.dropped += 1;
+                let _ = std::fs::remove_file(self.picture_file(chat, turn, gone.seq));
+            }
+            session.place = Some(place);
+        });
+        self.guard(chat, turn, seq)
+    }
+
+    /// The turn's last step goes on, if it went well and is the one named: one long scroll is several
+    /// calls.
+    pub fn go_on(
+        self: &Arc<Self>,
+        chat: &str,
+        turn: &str,
+        done: &str,
+        label: &str,
+    ) -> Option<StepGuard> {
+        let mut seq = None;
+        self.change(chat, turn, |session, _| {
+            let last = session
+                .steps
+                .last_mut()
+                .filter(|step| step.outcome == StepOutcome::Ok && step.label == short(done));
+            if let Some(step) = last {
+                step.outcome = StepOutcome::Running;
+                step.label = short(label);
+                step.ended_ms = None;
+                step.picture = false;
+                seq = Some(step.seq);
+            }
+        });
+        seq.map(|seq| self.guard(chat, turn, seq))
+    }
+
+    fn guard(self: &Arc<Self>, chat: &str, turn: &str, seq: u32) -> StepGuard {
         StepGuard {
             sessions: self.clone(),
             chat: chat.to_owned(),
@@ -136,83 +268,115 @@ impl ControlSessions {
     }
 
     pub fn set_place(&self, chat: &str, turn: &str, place: ControlPlace) {
-        self.change(chat, turn, |session| {
-            let moved = session.place.as_ref() != Some(&place);
-            session.place = Some(place);
-            moved
-        });
+        self.change(chat, turn, |session, _| session.place = Some(place));
     }
 
-    /// A question of this turn's opens, or closes with None.
+    /// A question of this turn's opens; None closes every one of them.
     pub fn set_asking(&self, chat: &str, turn: &str, request: Option<&str>) {
-        self.change(chat, turn, |session| {
-            if session.state.over() || session.asks.as_deref() == request {
-                return false;
+        let Some(request) = request else {
+            self.change(chat, turn, |_, waits| waits.asks.clear());
+            return;
+        };
+        self.open(chat, turn, |_, waits| {
+            if !waits.asks.iter().any(|open| open == request) {
+                waits.asks.push(request.to_owned());
             }
-            session.asks = request.map(str::to_owned);
-            session.state = match (request, session.state) {
-                (Some(_), _) => ControlState::Asking,
-                (None, ControlState::Asking) => ControlState::Running,
-                (None, state) => state,
-            };
-            true
         });
     }
 
-    /// The person takes the tab or the app, or hands it back.
-    pub fn hold(&self, chat: &str, held: bool) {
-        self.set_current(chat, |state| match (state, held) {
-            (ControlState::Running | ControlState::Asking, true) => Some(ControlState::Held),
-            (ControlState::Held, false) => Some(ControlState::Running),
-            _ => None,
-        });
+    /// One question closed, answered or not. Another may still be open: calls run side by side.
+    pub fn answered(&self, chat: &str, request: &str) {
+        self.change_current(chat, |_, waits| waits.asks.retain(|open| open != request));
     }
 
-    pub fn report(&self, chat: &str, report: ControlReport) {
-        match report {
-            ControlReport::Took => self.hold(chat, true),
-            ControlReport::GaveBack => self.hold(chat, false),
+    /// The person takes the tab or the app, or hands it back. True when that changed who has it.
+    pub fn hold(&self, chat: &str, held: bool) -> bool {
+        self.set_hold(chat, |_| if held { Hold::Taken } else { Hold::Free })
+    }
+
+    /// The person used the app the agent drives, or the agent has read it again since.
+    pub fn touched(&self, chat: &str, touched: bool) -> bool {
+        self.set_hold(chat, |now| match (now, touched) {
+            (Hold::Taken, _) => Hold::Taken,
+            (_, true) => Hold::Touched,
+            (_, false) => Hold::Free,
+        })
+    }
+
+    fn set_hold(&self, chat: &str, next: impl FnOnce(Hold) -> Hold) -> bool {
+        let mut changed = false;
+        self.change_current(chat, |session, waits| {
+            if !session.state.over() {
+                let next = next(waits.hold);
+                changed = waits.hold != next;
+                waits.hold = next;
+            }
+        });
+        changed
+    }
+
+    /// Whether the person keeps the tab or the app until they hand it back.
+    pub fn taken(&self, chat: &str) -> bool {
+        self.chats()
+            .get(chat)
+            .is_some_and(|chat| chat.waits.hold == Hold::Taken)
+    }
+
+    /// Returns once the person does not keep it. True when that took a wait.
+    pub async fn wait_until_free(&self, chat: &str) -> bool {
+        let mut seen = self.watch(chat);
+        let mut waited = false;
+        while self.taken(chat) {
+            waited = true;
+            if seen.changed().await.is_err() {
+                break;
+            }
+        }
+        waited
+    }
+
+    /// What the desktop app saw. Some when the person took it or gave it back.
+    pub fn report(&self, chat: &str, report: ControlReport) -> Option<bool> {
+        let session = self.current(chat)?;
+        let shown = |tab: &str| matches!(&session.place, Some(ControlPlace::Browser { tab: now, .. }) if now == tab);
+        let app = matches!(session.place, Some(ControlPlace::App { .. }));
+        let (held, changed) = match report {
+            ControlReport::Took if app => (true, self.touched(chat, true)),
+            ControlReport::Took => (true, self.hold(chat, true)),
+            ControlReport::GaveBack if app => (false, self.touched(chat, false)),
+            ControlReport::GaveBack => (false, self.hold(chat, false)),
             ControlReport::Moved { tab, origin } => {
-                let Some(session) = self.current(chat) else {
-                    return;
-                };
-                if matches!(&session.place, Some(ControlPlace::Browser { tab: now, .. }) if *now == tab)
-                {
+                if shown(&tab) {
                     self.set_place(chat, &session.turn, ControlPlace::Browser { tab, origin });
                 }
+                return None;
             }
-            ControlReport::Closed { .. } => {}
-        }
+            // Nothing is left to hand back.
+            ControlReport::Closed { tab } if shown(&tab) => (false, self.hold(chat, false)),
+            ControlReport::Closed { .. } => return None,
+        };
+        changed.then_some(held)
     }
 
     /// Ends it for the rest of the turn.
     pub fn stop(&self, chat: &str) {
-        self.set_current(chat, |state| {
-            (!state.over()).then_some(ControlState::Stopped)
-        });
-    }
-
-    fn set_current(&self, chat: &str, next: impl FnOnce(ControlState) -> Option<ControlState>) {
-        let Some(turn) = self.current(chat).map(|session| session.turn.clone()) else {
-            return;
-        };
-        self.change(chat, &turn, |session| match next(session.state) {
-            Some(state) => {
-                session.state = state;
-                session.asks = session
-                    .asks
-                    .take()
-                    .filter(|_| state == ControlState::Asking);
-                true
+        let stopped = self.change_current(chat, |session, _| {
+            if !session.state.over() {
+                session.state = ControlState::Stopped;
             }
-            None => false,
         });
-        if self
-            .current(chat)
-            .is_some_and(|session| session.state.over())
-        {
+        if stopped {
             self.save(chat);
         }
+    }
+
+    fn change_current(
+        &self,
+        chat: &str,
+        change: impl FnOnce(&mut ControlSession, &mut Waits),
+    ) -> bool {
+        self.current(chat)
+            .is_some_and(|session| self.change(chat, &session.turn, change))
     }
 
     pub fn state(&self, chat: &str, turn: &str) -> Option<ControlState> {
@@ -222,18 +386,11 @@ impl ControlSessions {
     }
 
     pub fn turn_ended(&self, chat: &str, turn: &str) {
-        self.change(chat, turn, |session| {
-            for step in &mut session.steps {
-                if step.outcome == StepOutcome::Running {
-                    step.outcome = StepOutcome::Failed;
-                    step.ended_ms = Some(crate::now_ms());
-                }
-            }
-            session.asks = None;
-            if !session.state.over() {
-                session.state = ControlState::Done;
-            }
-            true
+        self.change(chat, turn, |session, waits| {
+            waits.asks.clear();
+            waits.hold = Hold::Free;
+            waits.settle(session);
+            end_session(session);
         });
         self.save(chat);
     }
@@ -303,9 +460,46 @@ impl ControlSessions {
         if let Some(live) = self.current(chat).filter(|session| session.turn == turn) {
             return Some(live);
         }
-        let file = self.chat_dir(chat).join(file_name(turn)).join(SESSION_FILE);
-        let session: ControlSession = serde_json::from_slice(&std::fs::read(file).ok()?).ok()?;
+        let mut session = self.read(chat, turn)?;
+        // Nothing runs it any more: the engine went away in the middle of the turn.
+        end_session(&mut session);
         Some(Arc::new(session))
+    }
+
+    fn read(&self, chat: &str, turn: &str) -> Option<ControlSession> {
+        let file = self.chat_dir(chat).join(file_name(turn)).join(SESSION_FILE);
+        serde_json::from_slice(&std::fs::read(file).ok()?).ok()
+    }
+
+    /// The picture of a step that is over, while its turn is still the chat's current one.
+    pub fn add_picture(&self, chat: &str, turn: &str, seq: u32, jpeg: &[u8]) {
+        let kept = |session: &ControlSession| {
+            let over = |step: &ControlStep| step.seq == seq && step.outcome != StepOutcome::Running;
+            session.turn == turn && session.steps.iter().any(over)
+        };
+        if !self.current(chat).is_some_and(|session| kept(&session))
+            || !self.write_picture(chat, turn, seq, jpeg)
+        {
+            return;
+        }
+        self.change(chat, turn, |session, _| {
+            if let Some(step) = session.steps.iter_mut().find(|step| step.seq == seq) {
+                step.picture = true;
+            }
+        });
+        self.save(chat);
+    }
+
+    fn write_picture(&self, chat: &str, turn: &str, seq: u32, jpeg: &[u8]) -> bool {
+        let file = self.picture_file(chat, turn, seq);
+        let written = file
+            .parent()
+            .map_or(Ok(()), std::fs::create_dir_all)
+            .and_then(|()| std::fs::write(&file, jpeg));
+        if let Err(error) = &written {
+            tracing::warn!(chat = %chat, %error, "control step picture not kept");
+        }
+        written.is_ok()
     }
 
     pub fn picture(&self, chat: &str, turn: &str, seq: u32) -> Option<ControlPicture> {
@@ -349,30 +543,22 @@ impl StepGuard {
         self.seq
     }
 
-    fn change(&self, change: impl FnOnce(&mut ControlStep) -> bool) {
-        self.sessions.change(&self.chat, &self.turn, |session| {
-            session
-                .steps
-                .iter_mut()
-                .find(|step| step.seq == self.seq)
-                .is_some_and(change)
+    fn change(&self, change: impl FnOnce(&mut ControlStep)) {
+        self.sessions.change(&self.chat, &self.turn, |session, _| {
+            if let Some(step) = session.steps.iter_mut().find(|step| step.seq == self.seq) {
+                change(step);
+            }
         });
     }
 
     /// A better name for the running step, once the page or the app has given it.
     pub fn set_label(&self, label: &str) {
-        self.change(|step| {
-            let label = short(label);
-            let changed = step.label != label;
-            step.label = label;
-            changed
-        });
+        self.change(|step| step.label = short(label));
     }
 
     /// Where it really ran, when that is known only after it began.
     pub fn set_place(&self, place: ControlPlace) {
-        let at = place.name().to_owned();
-        self.change(|step| std::mem::replace(&mut step.at, at.clone()) != at);
+        self.change(|step| step.at = place.name().to_owned());
         self.sessions.set_place(&self.chat, &self.turn, place);
     }
 
@@ -383,16 +569,9 @@ impl StepGuard {
 
     fn end(&mut self, outcome: StepOutcome, label: Option<&str>, picture: Option<&[u8]>) {
         self.ended = true;
-        let kept = picture.is_some_and(|bytes| {
-            let file = self.sessions.picture_file(&self.chat, &self.turn, self.seq);
-            let written = file
-                .parent()
-                .map_or(Ok(()), std::fs::create_dir_all)
-                .and_then(|()| std::fs::write(&file, bytes));
-            if let Err(error) = &written {
-                tracing::warn!(chat = %self.chat, %error, "control step picture not kept");
-            }
-            written.is_ok()
+        let kept = picture.is_some_and(|jpeg| {
+            self.sessions
+                .write_picture(&self.chat, &self.turn, self.seq, jpeg)
         });
         self.change(|step| {
             step.outcome = outcome;
@@ -401,7 +580,6 @@ impl StepGuard {
             if let Some(label) = label {
                 step.label = short(label);
             }
-            true
         });
         // Each step, not only the last: a restart mid-turn would leave pictures nothing names.
         self.sessions.save(&self.chat);
@@ -414,6 +592,44 @@ impl Drop for StepGuard {
             self.end(StepOutcome::Failed, None, None);
         }
     }
+}
+
+fn end_session(session: &mut ControlSession) {
+    for step in &mut session.steps {
+        if step.outcome == StepOutcome::Running {
+            step.outcome = StepOutcome::Failed;
+            step.ended_ms = Some(crate::now_ms());
+        }
+    }
+    session.asks = None;
+    if !session.state.over() {
+        session.state = ControlState::Done;
+    }
+}
+
+/// A step's picture out of any image the app or the driver sent, in base64.
+pub fn step_jpeg(encoded: &str) -> Option<Vec<u8>> {
+    use image::ImageFormat;
+    if encoded.len() > PICTURE_MAX_ENCODED {
+        return None;
+    }
+    let bytes = BASE64.decode(encoded).ok()?;
+    let format = image::guess_format(&bytes).ok()?;
+    let image = image::load_from_memory_with_format(&bytes, format).ok()?;
+    let fits = image.width().max(image.height()) <= PICTURE_MAX_SIDE;
+    if fits && format == ImageFormat::Jpeg {
+        return Some(bytes);
+    }
+    let image = if fits {
+        image
+    } else {
+        image.thumbnail(PICTURE_MAX_SIDE, PICTURE_MAX_SIDE)
+    };
+    let mut jpeg = Vec::new();
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, PICTURE_QUALITY)
+        .encode_image(&image.into_rgb8())
+        .ok()?;
+    Some(jpeg)
 }
 
 fn short(label: &str) -> String {
@@ -535,6 +751,76 @@ mod tests {
             state(),
             ControlState::Stopped,
             "a stopped turn stays stopped"
+        );
+    }
+
+    #[tokio::test]
+    async fn waiting_on_the_person_is_no_part_of_a_step_and_an_app_they_touched_holds_nobody_back()
+    {
+        let dir = tempfile::tempdir().unwrap();
+        let sessions = ControlSessions::new(dir.path());
+        let shown = || {
+            let now = sessions.current("chat").unwrap();
+            (now.state, now.asks.clone())
+        };
+        sessions.set_asking("chat", "m-1", Some("r1"));
+        assert_eq!(shown(), (ControlState::Asking, Some("r1".into())));
+        assert!(sessions.current("chat").unwrap().steps.is_empty());
+        let step = sessions.begin("chat", "m-1", site("https://a.example"), "Clicking");
+        sessions.set_asking("chat", "m-1", Some("r2"));
+        std::thread::sleep(std::time::Duration::from_millis(400));
+        sessions.answered("chat", "r1");
+        assert_eq!(shown(), (ControlState::Asking, Some("r2".into())));
+        assert!(sessions.hold("chat", true));
+        sessions.answered("chat", "r2");
+        assert_eq!(shown(), (ControlState::Held, None));
+        assert!(sessions.hold("chat", false));
+        assert_eq!(shown().0, ControlState::Running);
+        step.finish(StepOutcome::Ok, "Clicked", None);
+        let step = sessions.current("chat").unwrap().steps[0].clone();
+        assert!(step.ended_ms.unwrap() - step.started_ms < 400, "{step:?}");
+
+        assert!(sessions.touched("chat", true));
+        assert_eq!(shown().0, ControlState::Held);
+        assert!(!sessions.wait_until_free("chat").await);
+        assert!(sessions.hold("chat", true));
+        assert!(!sessions.touched("chat", false), "only they hand it back");
+        let waiting = tokio::spawn({
+            let sessions = sessions.clone();
+            async move { sessions.wait_until_free("chat").await }
+        });
+        tokio::task::yield_now().await;
+        assert!(!waiting.is_finished());
+        sessions.stop("chat");
+        assert!(waiting.await.unwrap());
+        assert_eq!(shown().0, ControlState::Stopped);
+    }
+
+    #[test]
+    fn a_turn_cut_off_by_a_restart_reads_as_over_and_goes_on_where_it_was() {
+        let dir = tempfile::tempdir().unwrap();
+        let begin = |sessions: &Arc<ControlSessions>| {
+            sessions.begin("chat", "m-1", site("https://a.example"), "Scrolling")
+        };
+        let before = ControlSessions::new(dir.path());
+        begin(&before).finish(StepOutcome::Ok, "Scrolled", None);
+        before.add_picture("chat", "m-1", 0, b"jpeg");
+        let after = ControlSessions::new(dir.path());
+        let cut = after.recorded("chat", "m-1").unwrap();
+        assert_eq!(
+            (cut.state, cut.steps[0].picture),
+            (ControlState::Done, true)
+        );
+        let next = begin(&after);
+        assert_eq!(next.seq(), 1);
+        next.finish(StepOutcome::Ok, "Scrolled", None);
+        let more = after.go_on("chat", "m-1", "Scrolled", "Scrolling").unwrap();
+        assert_eq!(more.seq(), 1, "one long scroll is one step");
+        more.finish(StepOutcome::Failed, "Scrolling", None);
+        assert!(
+            after
+                .go_on("chat", "m-1", "Scrolled", "Scrolling")
+                .is_none()
         );
     }
 
