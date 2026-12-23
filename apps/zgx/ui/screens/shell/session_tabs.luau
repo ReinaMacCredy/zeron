@@ -920,9 +920,12 @@ local function face_row(id: string, hovered: any, active: () -> boolean): { any 
 end
 
 local hover_key = ui.state("shell_session_tab_hover", nil :: string?)
+-- The tab pressed since the pointer came to it: its card is gone. (An interactive one would stay, and a tab pulled down over its own card is over that, not the strip.)
+local pressed = ui.state("shell_session_tab_pressed", nil :: string?)
 local function hover(key: string, inside: boolean)
 	if inside then
 		hover_key:set(key)
+		pressed:set(nil)
 	elseif hover_key:peek() == key then
 		hover_key:set(nil)
 	end
@@ -1389,6 +1392,12 @@ local function carried_now(id: string): boolean
 	return d ~= nil and d.key == id
 end
 
+local function card_at_rest(id: string, card: Node): Node
+	return ui.show(function(): boolean
+		return pressed:get() ~= id
+	end, card)
+end
+
 -- What lets a tab or a pin be carried: along its row to its place, a pin down to unpin, on into the page as a card.
 local function carriable(id: string, own: any): { [string]: any }
 	local lift_at = ui.use_state(nil :: Lift?)
@@ -1407,6 +1416,9 @@ local function carriable(id: string, own: any): { [string]: any }
 		lifting = anime.animate(lift_t, motion.params({ value = if out then 1 else 0, duration = LIFT_MORPH_MS, ease = motion.EASE_OUT }))
 	end)
 	return {
+		on_press = function()
+			pressed:set(id)
+		end,
 		on_drag = function(): any
 			local on = table.find(splits.pinned:peek(), id) ~= nil
 			local w = width_of(id)
@@ -1606,7 +1618,7 @@ local Tab = ui.component(function(props: { chat: string, motion: TabStrip.Motion
 		return fold_t:get() > 0
 	end, ui.div {
 		absolute = true,
-		tooltip = tile_card(id, own),
+		tooltip = card_at_rest(id, tile_card(id, own)),
 		tooltip_placement = { side = "bottom", align = "center", offset = 4 },
 		tooltip_interactive = true,
 		left = 0,
@@ -1691,7 +1703,7 @@ local Pin = ui.component(function(props: { chat: string }): Node
 		opacity = function(): number
 			return if carried_now(id) then 0 else 1
 		end,
-		tooltip = pin_card(id, own),
+		tooltip = card_at_rest(id, pin_card(id, own)),
 		tooltip_placement = { side = "bottom", align = "start", offset = 8 },
 		tooltip_delay = CARD_REST,
 		tooltip_interactive = true,
