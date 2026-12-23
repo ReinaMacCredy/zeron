@@ -91,7 +91,7 @@ use std::{
 
 use serde_json::{Value as Json, json};
 use zeron_proto::threads::{Links, WorksFor};
-use zeron_proto::{ChatIndicator, SeenMarks, Session, SleepState};
+use zeron_proto::{Chat, ChatIndicator, SeenMarks, Session, SleepState};
 use zgx_desktop::WindowContext;
 use zgx_script::{ScriptHost, Shared, Value};
 
@@ -158,6 +158,8 @@ struct Sessions {
     watches: RefCell<Vec<Watch>>,
     listening: RefCell<Vec<lists::Listening>>,
     chats_at: RefCell<lists::Index>,
+    /// The chats something asked for, parsed, until their row changes.
+    parsed: RefCell<HashMap<String, Option<Rc<Chat>>>>,
     live_at: RefCell<lists::Index>,
     devices_at: RefCell<lists::Index>,
     live_rows: RefCell<LiveRows>,
@@ -1017,6 +1019,18 @@ pub(crate) fn with_chats<R>(f: impl FnOnce(&Json, &dyn Fn(&str) -> Option<Sessio
     })
 }
 
+/// A chat of `with_chats`' list by its id.
+pub(crate) fn parsed(id: &str, chat: &Json) -> Option<Rc<Chat>> {
+    SESSIONS.with(|s| {
+        if let Some(kept) = s.parsed.borrow().get(id) {
+            return kept.clone();
+        }
+        let parsed = <Chat as serde::Deserialize>::deserialize(chat).ok().map(Rc::new);
+        s.parsed.borrow_mut().insert(id.to_owned(), parsed.clone());
+        parsed
+    })
+}
+
 #[cfg(test)]
 pub(crate) fn delete_action_for_tests(host: &ScriptHost) {
     delete_action(host, SESSIONS.with(Rc::clone));
@@ -1739,6 +1753,7 @@ impl Sessions {
 
     fn chats_replaced(&self) {
         self.chats_at.borrow_mut().forget();
+        self.parsed.borrow_mut().clear();
         self.layout.borrow_mut().take();
         let mut wakes = self.wakes.borrow_mut();
         wakes.clear();
@@ -1756,7 +1771,9 @@ impl Sessions {
         let mut at = self.chats_at.borrow_mut();
         let mut wakes = self.wakes.borrow_mut();
         let mut layout = self.layout.borrow_mut();
+        let mut parsed = self.parsed.borrow_mut();
         for id in touched {
+            parsed.remove(*id);
             let entry = at.find(rows, "id", id).map(|i| &rows[i]);
             wakes.put(id, entry.and_then(wake_at).into_iter().collect());
             if let Some(l) = layout.as_mut() {
@@ -1777,7 +1794,7 @@ impl Sessions {
             }
         }
         self.dirty_rows.borrow_mut().extend(touched.iter().map(|c| c.to_string()));
-        drop(layout);
+        drop((layout, parsed));
         if !at.covers(rows) {
             drop((wakes, at, chats));
             self.chats_replaced();
@@ -3819,7 +3836,7 @@ mod bench {
     fn a_frame_costs_a_join_of_every_chat_only_as_it_moves_a_thread_s_row() {
         use crate::threads::tests as threads;
         let now = now_seconds();
-        let chats = led(1700, 1000, 80, now);
+        let mut chats = led(1700, 1000, 80, now);
         let s = SESSIONS.with(Rc::clone);
         s.heard_list(Slot::Chats, &Frame::for_tests(&chats, None, "id"));
         s.heard_list(Slot::Live, &Frame::for_tests(&json!([]), None, "chatId"));
@@ -3859,6 +3876,18 @@ mod bench {
         assert_eq!(word(&threads::row("chat-0", "chat-80"), "activity"), None);
         assert_eq!(word(&threads::row("chat-1", "chat-80"), "activity"), None);
         threads::stand_as_joined_anew();
+
+        let held = |id: &str| s.parsed.borrow()[id].clone().unwrap();
+        let (was, other) = (held("chat-80"), held("chat-81"));
+        let t = std::time::Instant::now();
+        for i in 0..100 {
+            chats[80]["title"] = json!(format!("Named {i}"));
+            let changes = Changes { changed: vec![chats[80].clone()], removed: vec![], reordered: false };
+            s.heard_list(Slot::Chats, &Frame::for_tests(&chats, Some(&changes), "id"));
+        }
+        println!("100 changes of one chat: {:.0} µs a frame", t.elapsed().as_secs_f64() * 1e4);
+        assert_eq!(word(&threads::row("chat-0", "chat-80"), "title").as_deref(), Some("Named 99"));
+        assert!(!Rc::ptr_eq(&was, &held("chat-80")) && Rc::ptr_eq(&other, &held("chat-81")), "a chat that did not change was parsed again");
     }
 
     #[test]

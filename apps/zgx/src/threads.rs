@@ -178,6 +178,7 @@ fn tell(rows: &mut [Row], said: &HashMap<String, Activity>) -> bool {
 
 struct Inputs<'a> {
     chats: &'a Json,
+    parsed: &'a dyn Fn(&str, &Json) -> Option<Rc<Chat>>,
     live: &'a dyn Fn(&str) -> Option<Session>,
     now: chrono::DateTime<chrono::Utc>,
     steps: &'a [TaskStep],
@@ -298,18 +299,13 @@ fn join(i: &Inputs) -> HashMap<String, Lead> {
         }
     }
     wanted.extend(leads.iter().copied());
-    let chats: HashMap<&str, Chat> = rows
-        .iter()
-        .filter_map(|c| {
-            let id = c["id"].as_str().filter(|id| wanted.contains(id))?;
-            Some((id, serde_json::from_value(c.clone()).ok()?))
-        })
-        .collect();
+    let parsed: Vec<Rc<Chat>> = rows.iter().filter_map(|c| (i.parsed)(c["id"].as_str().filter(|id| wanted.contains(id))?, c)).collect();
+    let chats: HashMap<&str, &Chat> = parsed.iter().map(|c| (c.id.as_str(), &**c)).collect();
     let indicator = |c: &Chat| indicator(c, (i.live)(&c.id).as_ref(), i.now);
     let mut children: HashMap<&str, Vec<&Chat>> = HashMap::new();
     let mut put_away: HashMap<&str, Vec<&Chat>> = HashMap::new();
     let mut yours: HashMap<&str, Vec<&Chat>> = HashMap::new();
-    for c in chats.values() {
+    for c in chats.values().copied() {
         let Some(relation) = c.relation_in(i.steps) else { continue };
         let to = match relation.works_for {
             WorksFor::Lead if c.archived => &mut put_away,
@@ -326,10 +322,10 @@ fn join(i: &Inputs) -> HashMap<String, Lead> {
     }
     let mut out = HashMap::new();
     for lead_id in leads {
-        let Some(lead) = chats.get(lead_id) else { continue };
+        let Some(lead) = chats.get(lead_id).copied() else { continue };
         let all: Vec<&TaskStep> = route_preview::plan_steps(lead_id, i.steps);
         let plan: Vec<&TaskStep> = all.iter().copied().filter(|s| lead.in_current_plan(s)).collect();
-        let thread_of = |s: &TaskStep| s.chat_id.as_deref().and_then(|id| chats.get(id)).filter(|c| !c.left_its_step());
+        let thread_of = |s: &TaskStep| s.chat_id.as_deref().and_then(|id| chats.get(id).copied()).filter(|c| !c.left_its_step());
         let states_of = |plan: &[&TaskStep]| -> Vec<ThreadState> { plan.iter().map(|s| zeron_proto::step_state(s, thread_of(s), thread_of(s).map(indicator))).collect() };
         let rows_of = |plan: &[&TaskStep], states: &[ThreadState], targets: &mut dyn Iterator<Item = Option<RouteTarget>>| -> Vec<Row> {
             let shows = threads::shown_at(plan);
@@ -693,7 +689,7 @@ impl Threads {
             let followed: HashSet<String> = self.followed.borrow().keys().cloned().collect();
             crate::sessions::with_chats(|chats, live, now| {
                 self.follow_peers(chats);
-                let inputs = Inputs { chats, live, now, steps: &steps, peers: &peers, followed: &followed, previews: &previews, activity: &activity, turns_at: Cell::new(None) };
+                let inputs = Inputs { chats, parsed: &crate::sessions::parsed, live, now, steps: &steps, peers: &peers, followed: &followed, previews: &previews, activity: &activity, turns_at: Cell::new(None) };
                 (join(&inputs), inputs.turns_at.get())
             })
         };
@@ -966,6 +962,7 @@ pub(crate) fn join_for_tests(chats: Json, steps: Vec<TaskStep>) {
     THREADS.with(|t| {
         let leads = join(&Inputs {
             chats: &chats,
+            parsed: &tests::parse,
             live: &|_| None,
             now: chrono::Utc::now(),
             steps: &steps,
@@ -982,6 +979,10 @@ pub(crate) fn join_for_tests(chats: Json, steps: Vec<TaskStep>) {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    pub(super) fn parse(_: &str, chat: &Json) -> Option<Rc<Chat>> {
+        serde_json::from_value(chat.clone()).ok().map(Rc::new)
+    }
 
     pub(crate) fn joins() -> usize {
         JOINS.with(Cell::get)
@@ -1069,7 +1070,7 @@ pub(crate) mod tests {
 
     fn inputs<'a>(chats: &'a Json, steps: &'a [TaskStep], peers: &'a HashMap<String, Vec<String>>, previews: &'a HashMap<String, (String, Option<Preview>)>, live: &'a dyn Fn(&str) -> Option<Session>, activity: &'a HashMap<String, Activity>) -> Inputs<'a> {
         static NONE: std::sync::LazyLock<HashSet<String>> = std::sync::LazyLock::new(HashSet::new);
-        Inputs { chats, live, now: chrono::Utc::now(), steps, peers, followed: &NONE, previews, activity, turns_at: Cell::new(None) }
+        Inputs { chats, parsed: &parse, live, now: chrono::Utc::now(), steps, peers, followed: &NONE, previews, activity, turns_at: Cell::new(None) }
     }
 
     fn joined(chats: Json, steps: &[TaskStep], peers: HashMap<String, Vec<String>>, live: &dyn Fn(&str) -> Option<Session>) -> HashMap<String, Lead> {
