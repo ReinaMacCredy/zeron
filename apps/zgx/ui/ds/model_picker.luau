@@ -1441,7 +1441,8 @@ return ui.component(function(props: Props): Node
 
 	local function account_row(): Node
 		local function height(a: Account?): number
-			return if a and #(a.windows or {}) > 0 then 48 else 32
+			local n = if a then #(a.windows or {}) else 0
+			return if n > 0 then 48 + 17 * (math.ceil(n / 2) - 1) else 32
 		end
 		local function row(get: () -> Account?, main: boolean, clickable: boolean): Node
 			local p: any = {
@@ -1608,57 +1609,77 @@ return ui.component(function(props: Props): Node
 						local a = get()
 						return a ~= nil and #(a.windows or {}) > 0
 					end,
-					ui.row {
+					ui.column {
 						w_full = true,
-						h = 15,
 						shrink = 0,
 						mt = ui.raw(2, "Q1's gap between lines"),
 						pl = ui.raw(26, "under the email, past the orb"),
-						gap = "$space.3",
 						ui.each(
-							ui.computed(function(): { context_usage.Window }
+							ui.computed(function(): { { context_usage.Window } }
 								local a = get()
-								return if a then a.windows or {} else {}
+								local groups: { { context_usage.Window } } = {}
+								for i, w in if a then a.windows or {} else {} do
+									if i % 2 == 1 then
+										table.insert(groups, {} :: { context_usage.Window })
+									end
+									table.insert(groups[#groups], w)
+								end
+								return groups
 							end),
-							function(w: context_usage.Window): Node
-								return ui.row {
-									grow = 1,
-									basis = 0,
-									min_w = 0,
-									gap = ui.raw(6, "Q1's meter spacing"),
-									items = "center",
-									text_size = ui.raw(11.5, "Q1's meter line"),
-									line_height = 15,
-									ui.text {
-										if w.label == "Week" or w.label == "Weekly"
-											then locale.s("ds.model_picker.week")
-											else context_usage.window_short(w.label),
-										color = "$text.tertiary",
-										shrink = 0,
-									},
-									ui.div {
-										grow = 1,
-										min_w = ui.raw(14, "Q1's shortest bar"),
-										h = 4,
-										rounded = "$radius.full",
-										overflow = "hidden",
-										bg = "$hover",
-										ui.div {
-											h_full = true,
-											w = `{math.clamp(w.used, 0, 1) * 100}%`,
-											rounded = "$radius.full",
-											bg = context_usage.usage_ink(w.used),
-										},
-									},
-									ui.text {
-										percent(w.used),
-										color = if w.used >= 0.8 then context_usage.usage_ink(w.used) else "$text.primary",
-										tabular = true,
-										shrink = 0,
-									},
-								}
+							function(pair: { context_usage.Window }): Node
+								local cells: any = { w_full = true, h = 15, shrink = 0, gap = "$space.3" }
+								for _, w in pair do
+									table.insert(
+										cells,
+										ui.row {
+											grow = 1,
+											basis = 0,
+											min_w = 0,
+											gap = ui.raw(6, "Q1's meter spacing"),
+											items = "center",
+											text_size = ui.raw(11.5, "Q1's meter line"),
+											line_height = 15,
+											ui.text {
+												if w.label == "Week" or w.label == "Weekly"
+													then locale.s("ds.model_picker.week")
+													else context_usage.window_short(w.label),
+												color = "$text.tertiary",
+												shrink = 1,
+												min_w = 0,
+												truncate = true,
+											},
+											ui.div {
+												grow = 1,
+												min_w = ui.raw(14, "Q1's shortest bar"),
+												shrink = 0,
+												basis = 14,
+												h = 4,
+												rounded = "$radius.full",
+												overflow = "hidden",
+												bg = "$hover",
+												ui.div {
+													h_full = true,
+													w = `{math.clamp(w.used, 0, 1) * 100}%`,
+													rounded = "$radius.full",
+													bg = context_usage.usage_ink(w.used),
+												},
+											},
+											ui.text {
+												percent(w.used),
+												color = if w.used >= 0.8 then context_usage.usage_ink(w.used) else "$text.primary",
+												tabular = true,
+												shrink = 0,
+											},
+										}
+									)
+								end
+								local a = get()
+								if #pair == 1 and a and #(a.windows or {}) > 2 then
+									table.insert(cells, ui.div { grow = 1, basis = 0, min_w = 0 })
+								end
+								return ui.row(cells)
 							end,
-							{ gap = "$space.3" }
+							{ w_full = true, gap = ui.raw(2, "Q1's gap between meter lines") }
 						),
 					}
 				)
