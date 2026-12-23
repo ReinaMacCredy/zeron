@@ -14,13 +14,14 @@ use super::{
     ComputerCaller, ComputerConsent, ComputerConsentCard, ComputerConsentScope,
     ComputerConsentTarget, ComputerManager,
 };
-use crate::approval_gate::{AppGrant, ApprovalDecision, ApprovalPublish, ApprovalRequest};
+use crate::approval_gate::{
+    AppGrant, ApprovalDecision, ApprovalPublish, ApprovalRequest, PROFILE_GRANT_PREFIX,
+};
 use crate::backend::ComputerError;
 
 pub const COMPUTER_BROWSER_PROFILE_CONSENT_TOOL: &str = "computer_browser_prepare";
 pub const COMPUTER_PANE_CONSENT_TOOL: &str = zeron_proto::tools::BROWSER_TOOL;
 pub const COMPUTER_BROWSER_PROFILE_CONSENT_PARAMS: &str = r#"{"strategy":"existing_profile"}"#;
-const PROFILE_GRANT_PREFIX: &str = "browser-profile:";
 
 impl ComputerManager {
     pub async fn authorize_browser_profile(

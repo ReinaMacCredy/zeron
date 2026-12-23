@@ -14,6 +14,8 @@ pub const COMPUTER_APPROVAL_QUEUE_FULL_CODE: &str = "approval_queue_full";
 pub const COMPUTER_APPROVAL_QUEUE_GLOBAL_LIMIT: usize = 128;
 pub const COMPUTER_APPROVAL_QUEUE_THREAD_LIMIT: usize = 8;
 pub const COMPUTER_APPROVAL_TIMEOUT: Duration = Duration::from_secs(5 * 60);
+/// Marks the grant for a browser the person is signed in with, apart from the browser app.
+pub(crate) const PROFILE_GRANT_PREFIX: &str = "browser-profile:";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ApprovalDecision {
@@ -114,6 +116,8 @@ struct GateState {
     /// Apps the person allowed for as long as the chat goes on.
     chats: HashMap<String, HashSet<String>>,
     permission_asks: HashMap<(String, Option<String>), Arc<PermissionAsk>>,
+    /// Chats that go on without pictures: Screen Recording alone is not asked for again.
+    without_pictures: HashSet<String>,
     next_task: u64,
     always: HashSet<String>,
     on_always: Option<AlwaysAllowHook>,
@@ -231,7 +235,17 @@ impl ComputerApprovalGate {
 
     /// The chat is gone: what it was allowed goes with it.
     pub fn forget_chat(&self, chat_id: &str) {
-        self.state().chats.remove(chat_id);
+        let mut state = self.state();
+        state.chats.remove(chat_id);
+        state.without_pictures.remove(chat_id);
+    }
+
+    pub fn goes_without_pictures(&self, chat_id: &str) -> bool {
+        self.state().without_pictures.contains(chat_id)
+    }
+
+    pub fn go_without_pictures(&self, chat_id: &str) {
+        self.state().without_pictures.insert(chat_id.to_owned());
     }
 
     pub fn permission_ask(&self, chat_id: &str, turn_id: Option<&str>) -> Arc<PermissionAsk> {
@@ -397,8 +411,12 @@ impl ComputerApprovalGate {
         let gate = self.clone();
         let chat_id = request.chat_id.clone();
         let signal = request.signal.clone();
-        // An app Zeron could not confirm may be another one next turn.
-        let confirmed = request.app.clone().filter(|app| app.always.is_some());
+        // An app Zeron could not confirm may be another one next turn, and the person's own
+        // sign-ins are asked for every turn.
+        let lasting = request
+            .app
+            .clone()
+            .filter(|app| app.always.is_some() && !app.key.starts_with(PROFILE_GRANT_PREFIX));
         let handle = tokio::spawn(async move {
             let result = gate.request(request).await;
             let mut state = gate.state();
@@ -420,7 +438,7 @@ impl ComputerApprovalGate {
                 && let Some(AppGrant {
                     key,
                     always: Some(app),
-                }) = confirmed
+                }) = lasting
                 && !state.always.contains(&app.bundle_id)
             {
                 state.chats.entry(chat_id).or_default().insert(key);
@@ -1083,6 +1101,20 @@ mod tests {
         gate.cancel_thread("a", None);
         assert_eq!(gate.request_task(next).await, Ok(true));
         assert_eq!(opened(&log).len(), 4, "a chat that is gone kept nothing");
+        for turn in ["turn-3", "turn-3", "turn-4"] {
+            let profile = for_app(
+                turn,
+                "browser-profile:com.google.Chrome",
+                Some("browser-profile:com.google.Chrome"),
+                answering(&gate, &log, ApprovalDecision::Accept),
+            );
+            assert_eq!(gate.request_task(profile).await, Ok(true));
+        }
+        assert_eq!(
+            opened(&log).len(),
+            6,
+            "signed-in tabs are asked for each turn"
+        );
     }
 
     #[tokio::test]

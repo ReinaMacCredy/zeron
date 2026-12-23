@@ -13,6 +13,8 @@ pub const COMPUTER_ALLOWED_SITE_PREFIX: &str = "site:";
 pub const COMPUTER_PERMISSIONS_TOOL: &str = "computer_permissions";
 /// What `pane_consent_kind` calls that card.
 pub const COMPUTER_PERMISSIONS_KIND: &str = "permissions";
+/// What it calls the card for a browser profile the person is signed in with.
+pub const COMPUTER_PROFILE_KIND: &str = "profile";
 pub const COMPUTER_FOREGROUND_ALLOW: &str = "Allow for this turn";
 pub const COMPUTER_FOREGROUND_DECLINE: &str = "No";
 pub const COMPUTER_CONTROL_ON_DISCLOSURE: &str = "Computer control is on for this turn. If the user uses an app you are driving, input pauses: read fresh state and continue. If a computer tool returns user_revoked, the user pressed Stop: stop using computer tools and summarize.";
@@ -230,12 +232,18 @@ pub fn pane_consent_kind(question: &UserInputQuestion) -> Option<String> {
     if tool == COMPUTER_PERMISSIONS_TOOL {
         return Some(COMPUTER_PERMISSIONS_KIND.to_owned());
     }
+    let fields = serde_json::from_str::<serde_json::Value>(params?).ok()?;
+    if asks_profile(&fields) {
+        return Some(COMPUTER_PROFILE_KIND.to_owned());
+    }
     if !is_pane_consent(tool, params) {
         return None;
     }
-    serde_json::from_str::<serde_json::Value>(params?).ok()?["kind"]
-        .as_str()
-        .map(str::to_owned)
+    fields["kind"].as_str().map(str::to_owned)
+}
+
+fn asks_profile(params: &serde_json::Value) -> bool {
+    params["strategy"] == "existing_profile"
 }
 
 pub fn consent_action_sentence(
@@ -365,7 +373,7 @@ pub fn consent_words(
         });
     }
     let detail = match app {
-        Some(app) if fields["strategy"] == "existing_profile" => {
+        Some(app) if asks_profile(&fields) => {
             return Some((
                 format!("Let the agent use your {}?", app.name),
                 "It reads and acts in the tabs you are signed in to.".to_owned(),
@@ -505,11 +513,16 @@ pub fn consent_choices(
 ) -> Vec<(ConsentChoice, String)> {
     let always = match pane {
         Some("origin") => app.map(|app| site_always_label(&app.name)),
-        None if scope == ComputerConsentScope::Task => app.and_then(consent_always_label),
+        None | Some(COMPUTER_PROFILE_KIND) if scope == ComputerConsentScope::Task => {
+            app.and_then(consent_always_label)
+        }
         _ => None,
     };
     let (allow, decline) = match (pane, scope) {
         (Some(COMPUTER_PERMISSIONS_KIND), _) => ("Open System Settings", "Not now"),
+        (Some(COMPUTER_PROFILE_KIND), ComputerConsentScope::Task) => {
+            ("Allow for this task", COMPUTER_CONSENT_DECLINE)
+        }
         _ if always.is_some() => ("Allow in this chat", COMPUTER_CONSENT_DECLINE),
         (None, ComputerConsentScope::Task) => ("Allow for this task", COMPUTER_CONSENT_DECLINE),
         _ => ("Allow once", COMPUTER_CONSENT_DECLINE),
@@ -637,7 +650,8 @@ pub fn consent_event_label(
             ConsentOutcome::Cancelled => format!("Asked for {what}"),
         };
     }
-    if let Some(kind) = pane {
+    let profile = pane == Some(COMPUTER_PROFILE_KIND);
+    if let Some(kind) = pane.filter(|_| !profile) {
         let site = name.map_or("this site", site_name);
         let what = match kind {
             "sign_in" => format!("sign-in on {site}"),
@@ -657,7 +671,7 @@ pub fn consent_event_label(
     }
     match (outcome, scope, name) {
         (ConsentOutcome::Allowed, ComputerConsentScope::Task, Some(name))
-            if app.is_some_and(ComputerConsentApp::verified) =>
+            if !profile && app.is_some_and(ComputerConsentApp::verified) =>
         {
             format!("Allowed {name} in this chat")
         }
@@ -922,6 +936,27 @@ mod tests {
         assert_eq!(
             labels(consent_choices(task, None, None)),
             ["Allow for this task", "Deny"]
+        );
+        let profile = consent(
+            task,
+            Some(verified.clone()),
+            Some("computer_browser_prepare"),
+            Some(r#"{"strategy":"existing_profile"}"#),
+            "",
+        );
+        let kind = pane_consent_kind(&profile);
+        assert_eq!(
+            labels(consent_choices(task, Some(&verified), kind.as_deref())),
+            ["Allow for this task", "Always", "Deny"]
+        );
+        assert_eq!(
+            consent_event_label(
+                ConsentOutcome::Allowed,
+                task,
+                Some(&verified),
+                kind.as_deref()
+            ),
+            "Allowed Safari for this task"
         );
     }
 

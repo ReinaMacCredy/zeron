@@ -56,6 +56,10 @@ async fn ask_and_wait(
         Some(missing) if !missing.is_empty() => missing,
         _ => return Ok(service),
     };
+    let gate = service.manager.approval_gate().clone();
+    if !computer_grants_block_control(&missing) && gate.goes_without_pictures(&caller.chat_id) {
+        return Ok(service);
+    }
     let mut opened = false;
     let mut problem = None;
     while refused.is_none() {
@@ -95,6 +99,7 @@ async fn ask_and_wait(
             *refused == Some(ApprovalDecision::Decline),
         ))
     } else {
+        gate.go_without_pictures(&caller.chat_id);
         Ok(service)
     }
 }
@@ -194,12 +199,19 @@ mod tests {
         }
 
         fn call(&self) -> JoinHandle<Result<Arc<ComputerService>, McpToolResult>> {
+            self.call_in("turn")
+        }
+
+        fn call_in(
+            &self,
+            turn: &'static str,
+        ) -> JoinHandle<Result<Arc<ComputerService>, McpToolResult>> {
             let service = self.services.borrow().clone().expect("a service");
             let services = self.services.subscribe();
             tokio::spawn(async move {
                 let caller = ComputerCaller {
                     chat_id: "chat".into(),
-                    turn_id: Some("turn".into()),
+                    turn_id: Some(turn.into()),
                 };
                 permitted_service(service, &services, &caller, &CancellationToken::new()).await
             })
@@ -276,6 +288,11 @@ mod tests {
                 assert_eq!(call.await.unwrap().is_ok(), goes_on, "{missing:?}");
             }
             assert_eq!(rig.cards().len(), 1, "{missing:?}");
+            let next = rig.call_in("turn-2");
+            seconds(3).await;
+            let asked = if goes_on { 1 } else { 2 };
+            assert_eq!(rig.cards().len(), asked, "next turn, {missing:?}");
+            assert_eq!(next.is_finished(), goes_on, "{missing:?}");
         }
     }
 
