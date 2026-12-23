@@ -1,6 +1,6 @@
 use std::{
     cell::{Cell, RefCell},
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     rc::Rc,
 };
 
@@ -27,6 +27,7 @@ struct Threads {
     shared: RefCell<Vec<(u64, Shared)>>,
     next_window: Cell<u64>,
     leads: RefCell<HashMap<String, Lead>>,
+    values: RefCell<BTreeMap<String, Value>>,
     previews: RefCell<HashMap<String, (String, Option<Preview>)>>,
     followed: RefCell<HashMap<String, Option<String>>>,
     peers: RefCell<HashMap<String, Vec<String>>>,
@@ -160,6 +161,19 @@ fn activities(item: &Json) -> HashMap<String, Activity> {
             (id.clone(), activity)
         })
         .collect()
+}
+
+/// What each working row's thread does now; whether any row says something else for it.
+fn tell(rows: &mut [Row], said: &HashMap<String, Activity>) -> bool {
+    let mut moved = false;
+    for row in rows.iter_mut().filter(|r| r.state == ThreadState::Working) {
+        let doing = row.chat.as_ref().and_then(|id| said.get(id));
+        if row.activity.as_ref() != doing {
+            row.activity = doing.cloned();
+            moved = true;
+        }
+    }
+    moved
 }
 
 struct Inputs<'a> {
@@ -417,8 +431,8 @@ fn join(i: &Inputs) -> HashMap<String, Lead> {
         for peer in i.peers.get(lead_id).into_iter().flatten().filter_map(|id| chats.get(id.as_str())).filter(|c| !c.archived) {
             rows.push(thread_row(peer, "peer", zeron_proto::chat_state(peer, indicator(peer)), None));
         }
+        tell(&mut rows, i.activity);
         for row in rows.iter_mut().filter(|r| r.state == ThreadState::Working) {
-            row.activity = row.chat.as_ref().and_then(|id| i.activity.get(id)).cloned();
             row.turn_started_at = row.chat.as_deref().and_then(i.live).and_then(|s| s.started_at).map(|at| at.timestamp());
         }
         let lead_session = (i.live)(lead_id);
@@ -643,12 +657,6 @@ fn lead_value(lead: &Lead) -> Value {
     ])
 }
 
-fn leads_value(leads: &HashMap<String, Lead>) -> Value {
-    let mut ids: Vec<&String> = leads.keys().collect();
-    ids.sort();
-    Value::record(ids.into_iter().map(|id| (id.as_str(), lead_value(&leads[id]))))
-}
-
 pub(crate) fn indicator(chat: &Chat, session: Option<&Session>, now: chrono::DateTime<chrono::Utc>) -> ChatIndicator {
     zeron_proto::view::task_thread_status(zeron_proto::view::display_status(chat, session, now), session, now)
 }
@@ -691,15 +699,50 @@ impl Threads {
         };
         self.look_again(turns_at);
         self.fetch_previews(&leads);
-        let value = leads_value(&leads);
         let moved = *self.leads.borrow() != leads;
-        *self.leads.borrow_mut() = leads;
-        for (_, shared) in self.shared.borrow().iter() {
-            shared.set(value.clone());
+        if moved {
+            let was = self.leads.replace(leads);
+            for (id, lead) in self.leads.borrow().iter().filter(|(id, lead)| was.get(*id) != Some(*lead)) {
+                self.write(id, lead);
+            }
+            self.values.borrow_mut().retain(|id, _| self.leads.borrow().contains_key(id));
+            self.publish();
         }
         crate::tasks::publish();
         if moved {
             crate::chat::publish_waiting();
+        }
+    }
+
+    fn heard_activity(&self, item: &Json) {
+        let said = activities(item);
+        let mut moved = false;
+        for (id, lead) in self.leads.borrow_mut().iter_mut() {
+            if tell(&mut lead.rows, &said) {
+                self.write(id, lead);
+                moved = true;
+            }
+        }
+        *self.activity.borrow_mut() = said;
+        if moved {
+            self.publish();
+        }
+    }
+
+    fn write(&self, id: &str, lead: &Lead) {
+        let mut values = self.values.borrow_mut();
+        let was = values.get(id).cloned().unwrap_or(Value::Nil);
+        values.insert(id.to_owned(), lead_value(lead).reconcile(&was));
+    }
+
+    fn value(&self) -> Value {
+        Value::record(self.values.borrow().iter().map(|(id, lead)| (id.as_str(), lead.clone())))
+    }
+
+    fn publish(&self) {
+        // Read again for each: a write can call `threads.follow` before the next window has its own.
+        for (_, shared) in self.shared.borrow().iter() {
+            shared.set(self.value());
         }
     }
 
@@ -862,7 +905,7 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
     let t = THREADS.with(Rc::clone);
     let window = t.next_window.get();
     t.next_window.set(window + 1);
-    t.shared.borrow_mut().push((window, host.shared("chat.threads", leads_value(&t.leads.borrow()))));
+    t.shared.borrow_mut().push((window, host.shared("chat.threads", t.value())));
     let me = Rc::downgrade(&t);
     cx.on_closed(move || {
         if let Some(t) = me.upgrade() {
@@ -884,8 +927,7 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
             let heard = Rc::downgrade(&t);
             *t.activity_watch.borrow_mut() = Some(rpc.watch("WatchThreadActivity", json!({}), move |item| {
                 if let Some(t) = heard.upgrade() {
-                    *t.activity.borrow_mut() = activities(&item);
-                    t.recompute();
+                    t.heard_activity(&item);
                 }
             }));
         });
@@ -943,6 +985,24 @@ pub(crate) mod tests {
 
     pub(crate) fn joins() -> usize {
         JOINS.with(Cell::get)
+    }
+
+    pub(crate) fn hear_activity(item: &Json) {
+        THREADS.with(|t| t.heard_activity(item));
+    }
+
+    pub(crate) fn published() -> Value {
+        THREADS.with(|t| t.value())
+    }
+
+    pub(crate) fn stand_as_joined_anew() {
+        THREADS.with(|t| {
+            let (kept, said) = (t.leads.take(), t.value());
+            t.values.borrow_mut().clear();
+            t.recompute();
+            assert!(kept == *t.leads.borrow(), "the kept rows are not what a join gives");
+            assert!(said == t.value(), "what was published is not what the rows say");
+        });
     }
 
     pub(crate) fn looks_again_at() -> Option<i64> {

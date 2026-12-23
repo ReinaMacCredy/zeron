@@ -3833,6 +3833,32 @@ mod bench {
         }
         println!("100 connectivity frames: {} joins, {:.0} µs a frame", threads::joins() - before, t.elapsed().as_secs_f64() * 1e4);
         assert_eq!(threads::joins() - before, 0);
+
+        let working: Vec<String> = (0..24).map(|k| format!("chat-{}", 80 + k)).collect();
+        let doing = |i: usize| {
+            let told = working.iter().enumerate().map(|(k, id)| (id.clone(), json!({ "activity": format!("Run step {}", (i + 24 - k) / 24), "activityAt": now })));
+            json!({ "threads": told.collect::<serde_json::Map<_, _>>() })
+        };
+        threads::hear_activity(&doing(0));
+        let frames: Vec<Json> = (1..=100).map(doing).collect();
+        let mut held = threads::published();
+        let (said, t) = (threads::joins(), std::time::Instant::now());
+        for frame in &frames {
+            threads::hear_activity(frame);
+            held = threads::published().reconcile(&held);
+        }
+        println!("100 activity frames: {} joins, {:.0} µs a frame", threads::joins() - said, t.elapsed().as_secs_f64() * 1e4);
+        assert_eq!(threads::joins() - before, 0);
+
+        assert_eq!(word(&threads::row("chat-0", "chat-80"), "activity").as_deref(), Some("Run step 5"));
+        assert_eq!(word(&threads::row("chat-1", "chat-80"), "activity").as_deref(), Some("Run step 5"), "one watched from another lead says it there too");
+        threads::stand_as_joined_anew();
+        let mut left = doing(100);
+        left["threads"].as_object_mut().unwrap().remove("chat-80");
+        threads::hear_activity(&left);
+        assert_eq!(word(&threads::row("chat-0", "chat-80"), "activity"), None);
+        assert_eq!(word(&threads::row("chat-1", "chat-80"), "activity"), None);
+        threads::stand_as_joined_anew();
     }
 
     #[test]
