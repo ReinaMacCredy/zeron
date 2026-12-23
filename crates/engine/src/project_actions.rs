@@ -503,8 +503,8 @@ pub(crate) fn persist_json<T: Serialize>(path: &Path, value: &T) -> Result<(), E
 }
 
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
 struct ProjectFile {
+    #[serde(default)]
     actions: Vec<ProjectFileAction>,
 }
 
@@ -816,7 +816,15 @@ mod tests {
 
         std::fs::write(
             project_root.join(PROJECT_FILE),
-            r#"{"actions":[],"unexpected":true}"#,
+            r#"{"checks":[{"name":"Tests","command":"npm test"}],"later":true}"#,
+        )
+        .unwrap();
+        let newer = store.snapshot("space", &project_root).unwrap();
+        assert!(newer.project_file_issue.is_none(), "keys this reader doesn't know");
+
+        std::fs::write(
+            project_root.join(PROJECT_FILE),
+            r#"{"actions":[{"name":"Dev","command":"pnpm dev","icon":"play","unexpected":true}]}"#,
         )
         .unwrap();
         let invalid = store.snapshot("space", &project_root).unwrap();

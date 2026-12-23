@@ -191,6 +191,7 @@ pub mod methods {
     /// input. `{chatId, add?, remove?}` → `{watching: [chatId]}`.
     pub const SET_THREAD_WATCHES: &str = "SetThreadWatches";
     pub const SET_TAKEOVER: &str = "SetTakeover";
+    pub const MERGE_QUEUE: &str = "MergeQueue";
     pub const GET_TAKEOVER: &str = "GetTakeover";
     pub const WATCH_TAKEOVER: &str = "WatchTakeover";
     pub const CLOSE_TAKEOVER_TABS: &str = "CloseTakeoverTabs";
@@ -752,6 +753,8 @@ pub fn local_only(method: &str) -> bool {
             // Who looks after this device's threads is its person's to say, here.
             | methods::SET_TAKEOVER
             | methods::CLOSE_TAKEOVER_TABS
+            // It merges into this device's checkout and runs its project's commands.
+            | methods::MERGE_QUEUE
             | methods::REPORT_TABS
             | methods::REPORT_PERSON_TYPING
     )
@@ -868,6 +871,7 @@ pub fn fork_agent_allowed(method: &str) -> bool {
             | methods::LIST_AGENT_PROFILES
             | methods::LIST_PROJECT_ACTIONS
             | methods::LIST_TERMINALS
+            | methods::MERGE_QUEUE
             | methods::MID_TURN_NUDGE
             | methods::PRE_COMPACT_NOTE
             | methods::COMPACTED_NOTE

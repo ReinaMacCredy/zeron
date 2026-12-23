@@ -2,7 +2,7 @@ use std::path::Path;
 
 use zeron_proto::compare::{CompareMerge, KeepOutcome};
 
-async fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
+pub(crate) async fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
     let mut cmd = tokio::process::Command::new("git");
     #[cfg(windows)]
     {

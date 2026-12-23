@@ -146,6 +146,10 @@ pub const TOOL_GROUPS: &[ToolGroupInfo] = &[
                 "Manage the saved commands in the project's Actions menu.",
             ),
             tool(
+                "merge_queue",
+                "Hand in a finished branch; one chat tests the waiting ones together and merges them.",
+            ),
+            tool(
                 "tasks",
                 "Write, update and assign tasks on the person's Tasks list.",
             ),

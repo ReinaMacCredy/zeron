@@ -182,6 +182,10 @@ impl Repos {
         }
     }
 
+    pub(crate) fn worktrees_root(&self) -> PathBuf {
+        self.inner.worktrees.root()
+    }
+
     pub fn worktree_settings(&self) -> zeron_proto::WorktreeSettingsStatus {
         self.inner.worktrees.status()
     }

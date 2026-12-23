@@ -115,7 +115,7 @@ const FILE_SEARCH_RPC_TIMEOUT: Duration = Duration::from_secs(6);
 const FILE_SEARCH_FEATURED_PATHS: usize = 32;
 /// Under the 30-minute MCP call ceiling the harnesses are configured with, so
 /// the call returns here instead of being abandoned; the card stays open.
-const ASK_USER_WAIT: Duration = Duration::from_secs(25 * 60);
+pub(crate) const ASK_USER_WAIT: Duration = Duration::from_secs(25 * 60);
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -6772,6 +6772,16 @@ impl EngineRpc {
                     self.doc_host.release_takeover(agent.as_deref())
                 };
                 RpcReply::value(&view.map_err(|e| RpcError::Failed(e.to_string()))?)
+            }
+            methods::MERGE_QUEUE => {
+                let p: crate::doc_host::MergeQueueParams = parse_params(params)?;
+                if p.action.needs_full_access() && !self.chat_in_full_access(Some(&p.chat_id)) {
+                    return Err(RpcError::Failed(
+                        "This chat isn't in full access, and running a merge queue runs the project's commands and moves its branch outside a chat's sandbox: tell the person, who can change the chat's access in Zeron".into(),
+                    ));
+                }
+                let done = Box::pin(self.doc_host.merge_queue_action(p)).await;
+                RpcReply::value(&done.map_err(RpcError::Failed)?)
             }
             methods::GET_TAKEOVER => RpcReply::value(&self.doc_host.takeover_view()),
             methods::WATCH_TAKEOVER => {

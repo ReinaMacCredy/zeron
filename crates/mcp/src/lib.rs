@@ -280,6 +280,7 @@ pub(crate) const OUTSIDE_REFUSED: &[(&str, &str)] = &[
     (zeron_proto::ADVISOR_TOOL, "it reviews the calling chat's transcript, and a client's chat has none"),
     ("watch_threads", "its news wakes the calling chat, and a client's chat runs no agent: wait with wait_threads"),
     ("takeover", NO_WAKE),
+    ("merge_queue", NO_WAKE),
     ("ask_user", "the question shows in the calling chat, and the person cannot see a client's chat: ask them yourself"),
     ("move_thread", "it moves the calling chat's conversation, and a client's is not in Zeron"),
     ("request_secret", NOT_SEEN),
@@ -919,6 +920,43 @@ fn thread_tool_list() -> Value {
                     "command": { "type": "string", "maxLength": 16384 },
                     "icon": { "type": "string", "enum": ["play", "test", "lint", "configure", "build", "debug"] },
                     "runOnWorktreeCreate": { "type": "boolean" }
+                },
+                "required": ["action"],
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "merge_queue",
+            "description": "This project's merge queue: threads hand in finished branches, and the one chat the person picked tests the waiting ones together and merges them. To hand in: commit, run the checks of what you changed, then `submit` with `asked` (what the person asked for, in their words) and `visible` (whether they can see or feel the change); `branch` defaults to this chat's. Never merge it yourself after that. You are woken when it is merged or returned; after a fix, commit and `submit` again. `return` with your own entryId takes it back. `status` lists the queue. The rest is for the managing chat: `manage` (when the person asks this chat to run it; `target` is the branch to merge into) returns the rules, `release` gives it up, and then `batch`, `check`, `stop`, `mark_visible`, `return`, `merge`, and `ask_checks`, `ask_merge`, `ask_waive`, cards only the person answers. `checks` are the project's test commands, kept in zeron.json; Zeron runs only the copy the person allowed.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "action": { "type": "string", "enum": ["status", "submit", "return", "manage", "release", "batch", "check", "stop", "mark_visible", "ask_checks", "ask_merge", "ask_waive", "merge"] },
+                    "branch": { "type": "string" },
+                    "asked": { "type": "string" },
+                    "visible": { "type": "boolean" },
+                    "note": { "type": "string", "description": "For submit: what you checked, and which platforms' code changed." },
+                    "entryId": { "type": "string" },
+                    "reason": { "type": "string", "description": "For return: what failed and how to see it." },
+                    "target": { "type": "string" },
+                    "entryIds": { "type": "array", "items": { "type": "string" }, "description": "For batch: which waiting branches; default all." },
+                    "names": { "type": "array", "items": { "type": "string" }, "description": "For check: which checks; default those the batch still needs." },
+                    "name": { "type": "string", "description": "For ask_waive: a check that fails without the batch too." },
+                    "checks": {
+                        "type": "array",
+                        "description": "For ask_checks; default the ones in the batch's zeron.json. `paths` (gitignore patterns): needed only when those files change. `heavy`: one such check at a time on this device.",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "name": { "type": "string" },
+                                "command": { "type": "string" },
+                                "paths": { "type": "array", "items": { "type": "string" } },
+                                "heavy": { "type": "boolean" }
+                            },
+                            "required": ["name", "command"],
+                            "additionalProperties": false
+                        }
+                    }
                 },
                 "required": ["action"],
                 "additionalProperties": false
@@ -1653,6 +1691,7 @@ impl ThreadTools {
             "run_on_device" => self.run_on_device(args).await,
             "fetch_work" => self.fetch_work(args).await,
             "project_actions" => self.project_actions(args).await,
+            "merge_queue" => self.merge_queue(args).await,
             "tasks" => self.tasks(args).await,
             "plan" => self.plan(args).await,
             "agent_profiles" => self.manage_agent_profiles(args).await,
@@ -5110,6 +5149,13 @@ impl ThreadTools {
         }
     }
 
+    async fn merge_queue(&self, args: &Value) -> Result<Value, String> {
+        let mut params = args.clone();
+        params["chatId"] = json!(self.chat_id);
+        params["runSecret"] = json!(self.secret());
+        self.call_engine(methods::MERGE_QUEUE, params).await
+    }
+
     pub async fn tasks(&self, args: &Value) -> Result<Value, String> {
         let task_id = args["taskId"].as_str().filter(|id| !id.is_empty());
         let required = || task_id.ok_or("taskId is required");
@@ -7350,7 +7396,7 @@ mod tests {
 
     use super::*;
 
-    const THREAD_TOOLS: [&str; 69] = [
+    const THREAD_TOOLS: [&str; 70] = [
         "list_threads",
         "thread_status",
         "read_thread",
@@ -7374,6 +7420,7 @@ mod tests {
         "project_actions",
         "app_inspect",
         "app_drive",
+        "merge_queue",
         "tasks",
         "plan",
         "agent_profiles",
