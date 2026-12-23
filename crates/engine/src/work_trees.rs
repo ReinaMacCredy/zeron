@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
@@ -12,6 +12,7 @@ use crate::repos::Repos;
 use crate::workspace_host::WorkspaceHost;
 
 const BASE_WATCH_DEBOUNCE: Duration = Duration::from_millis(300);
+const LOOK_APART: Duration = Duration::from_secs(5);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Worktree {
@@ -72,6 +73,41 @@ fn in_unlisted_worktree(path: &Path, listing: &[Worktree]) -> bool {
 pub(crate) struct BranchFacts {
     pub ahead: u32,
     pub made_commits: Option<bool>,
+}
+
+impl BranchFacts {
+    const NONE: Self = Self {
+        ahead: 0,
+        made_commits: Some(false),
+    };
+}
+
+fn base_of(listing: &[Worktree]) -> Option<&String> {
+    let main = listing.first()?;
+    main.branch.as_ref().or(main.head.as_ref())
+}
+
+fn describe(
+    listing: &[Worktree],
+    worktree: &Worktree,
+    facts: BranchFacts,
+    dirty_files: u32,
+    previous: Option<&ChatWorkTree>,
+) -> ChatWorkTree {
+    let previous =
+        previous.filter(|previous| canonical(Path::new(&previous.path)) == worktree.path);
+    ChatWorkTree {
+        state: classify(
+            worktree.branch.as_deref(),
+            base_of(listing).map(String::as_str),
+            facts,
+            previous.map(|previous| previous.state),
+        ),
+        dirty_files,
+        branch: worktree.branch.clone(),
+        path: worktree.path.to_string_lossy().into_owned(),
+        removed: false,
+    }
 }
 
 pub(crate) fn classify(
@@ -142,8 +178,52 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// One repo's refreshes: they run one at a time, and a pass serves every
-/// request made before it began.
+/// Where a branch can move: `HEAD`, `packed-refs` and `refs/heads`, watched as folders.
+fn moves_a_branch(event: &notify::Event, in_heads: bool) -> bool {
+    if matches!(event.kind, notify::EventKind::Access(_)) {
+        return false;
+    }
+    event.need_rescan()
+        || event.paths.is_empty()
+        || event.paths.iter().any(|path| {
+            path.extension().is_none_or(|end| end != "lock")
+                && (in_heads
+                    || path
+                        .file_name()
+                        .is_some_and(|name| name == "HEAD" || name == "packed-refs"))
+        })
+}
+
+/// Runs a look at one path at most once every `LOOK_APART`. A request made
+/// before a look begins is served by it, so the last one always is.
+#[derive(Default)]
+struct Pace {
+    queued: std::sync::atomic::AtomicBool,
+    last: tokio::sync::Mutex<Option<tokio::time::Instant>>,
+}
+
+impl Pace {
+    fn request(self: &Arc<Self>, look: impl Future<Output = ()> + Send + 'static) {
+        use std::sync::atomic::Ordering;
+        if self.queued.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let pace = self.clone();
+        tokio::spawn(async move {
+            let mut last = pace.last.lock().await;
+            if let Some(last) = *last {
+                tokio::time::sleep_until(last + LOOK_APART).await;
+            }
+            *last = Some(tokio::time::Instant::now());
+            pace.queued.store(false, Ordering::SeqCst);
+            look.await;
+        });
+    }
+}
+
+/// One repo's passes: they take turns, each listing the worktrees once it has
+/// the turn, so an older listing is never applied over a newer one. A listing
+/// serves every request made before it began.
 #[derive(Default)]
 struct RepoRefresh {
     requested: std::sync::atomic::AtomicU64,
@@ -161,9 +241,14 @@ struct Inner {
     device_id: String,
     listings: Mutex<HashMap<PathBuf, Vec<Worktree>>>,
     refreshing: Mutex<HashMap<PathBuf, Arc<RepoRefresh>>>,
+    paces: Mutex<HashMap<(PathBuf, PathBuf), Arc<Pace>>>,
+    /// Chats given a worktree here; the published chat list has them a moment later.
+    recorded: Mutex<HashSet<String>>,
     shell_starts: Mutex<HashMap<String, Vec<Worktree>>>,
     base_watches: Mutex<HashMap<PathBuf, Vec<FsWatch>>>,
     turn_diff: std::sync::OnceLock<CheckoutDiffSync>,
+    #[cfg(test)]
+    statuses: std::sync::atomic::AtomicUsize,
 }
 
 impl WorkTrees {
@@ -175,9 +260,13 @@ impl WorkTrees {
                 device_id: device_id.to_string(),
                 listings: Mutex::new(HashMap::new()),
                 refreshing: Mutex::new(HashMap::new()),
+                paces: Mutex::new(HashMap::new()),
+                recorded: Mutex::new(HashSet::new()),
                 shell_starts: Mutex::new(HashMap::new()),
                 base_watches: Mutex::new(HashMap::new()),
                 turn_diff: std::sync::OnceLock::new(),
+                #[cfg(test)]
+                statuses: std::sync::atomic::AtomicUsize::new(0),
             }),
         };
         let boot = work_trees.clone();
@@ -205,15 +294,38 @@ impl WorkTrees {
     }
 
     pub fn note_checkout_changed(&self, root: &Path) {
-        let repos: Vec<PathBuf> = lock(&self.inner.listings)
+        let repos: Vec<(PathBuf, bool)> = lock(&self.inner.listings)
             .iter()
-            .filter(|(_, listing)| listing.iter().any(|worktree| worktree.path == root))
-            .map(|(main, _)| main.clone())
+            .filter_map(|(main, listing)| {
+                let at = listing.iter().position(|worktree| worktree.path == root)?;
+                Some((main.clone(), at > 0))
+            })
             .collect();
-        for main in repos {
-            let this = self.clone();
-            tokio::spawn(async move { this.refresh_repo(&main).await });
+        for (main, linked) in repos {
+            self.refresh_soon(main, root.to_path_buf(), linked);
         }
+    }
+
+    /// Looks at the worktree at `root`, or, when `root` is the repo's main
+    /// folder, at where the branches stand.
+    fn refresh_soon(&self, main: PathBuf, root: PathBuf, linked: bool) {
+        let pace = lock(&self.inner.paces)
+            .entry((main.clone(), root.clone()))
+            .or_default()
+            .clone();
+        let inner = Arc::downgrade(&self.inner);
+        pace.request(async move {
+            let Some(inner) = inner.upgrade() else { return };
+            let this = WorkTrees { inner };
+            let refreshed = if linked {
+                this.refresh_worktree(&main, &root).await
+            } else {
+                this.refresh_branches(&main).await
+            };
+            if let Err(error) = refreshed {
+                tracing::debug!(root = %root.display(), %error, "work trees: refresh failed");
+            }
+        });
     }
 
     pub async fn select(
@@ -256,6 +368,9 @@ impl WorkTrees {
         self.inner
             .workspace
             .set_chat_work_tree(&chat.id, work_tree)?;
+        if work_tree.is_some() {
+            lock(&self.inner.recorded).insert(chat.id.clone());
+        }
         if work_tree.is_some_and(|work_tree| work_tree.removed) {
             return Ok(());
         }
@@ -315,6 +430,11 @@ impl WorkTrees {
         call: &ToolCall,
         finished: bool,
     ) -> Result<(), EngineError> {
+        if !matches!(call, ToolCall::Exec { .. } | ToolCall::ApplyPatch { .. })
+            && written_path(call).is_none()
+        {
+            return Ok(());
+        }
         let Some(chat) = self.inner.workspace.chat(chat_id)? else {
             return Ok(());
         };
@@ -341,7 +461,7 @@ impl WorkTrees {
                 let before = lock(&self.inner.shell_starts)
                     .remove(chat_id)
                     .or_else(|| lock(&self.inner.listings).get(&main).cloned());
-                let after = self.list(&main).await?;
+                let after = self.refresh_listed(&main).await?;
                 before.and_then(|before| worktree_made_by(command, &before, &after).cloned())
             }
             call => match written_path(call) {
@@ -380,18 +500,9 @@ impl WorkTrees {
                 }
             }
         }
-        let linked = lock(&self.inner.listings)
-            .get(&main)
-            .is_some_and(|listing| listing.len() > 1);
-        let attributed_anywhere = self
-            .inner
-            .workspace
-            .watch_chats()
-            .borrow()
-            .iter()
-            .any(|chat| chat.live_work_tree().is_some());
-        if linked || attributed_anywhere {
-            self.refresh_repo(&main).await;
+        let chat = self.inner.workspace.chat(chat_id)?;
+        if let Some(own) = chat.as_ref().and_then(Chat::live_work_tree) {
+            self.refresh_soon(main, canonical(Path::new(&own.path)), true);
         }
         Ok(())
     }
@@ -412,74 +523,152 @@ impl WorkTrees {
         }
     }
 
-    /// Returns once the chats reflect a listing taken after the call: a
-    /// caller that arrives during another's pass waits for one that began
-    /// after its own request, and runs it if nobody has.
-    async fn refresh_repo(&self, main: &Path) {
-        use std::sync::atomic::Ordering;
-        let repo = lock(&self.inner.refreshing)
+    fn repo(&self, main: &Path) -> Arc<RepoRefresh> {
+        lock(&self.inner.refreshing)
             .entry(main.to_path_buf())
             .or_default()
-            .clone();
-        let request = repo.requested.fetch_add(1, Ordering::SeqCst) + 1;
-        let mut served = repo.served.lock().await;
-        if *served >= request {
-            return;
-        }
-        let serving = repo.requested.load(Ordering::SeqCst);
-        if let Err(error) = self.refresh_pass(main).await {
-            tracing::debug!(repo = %main.display(), %error, "work trees: refresh failed");
-        }
-        *served = serving;
+            .clone()
     }
 
-    async fn refresh_pass(&self, main: &Path) -> Result<(), EngineError> {
-        let chats: Vec<Chat> = self
-            .inner
-            .workspace
-            .read_chats()?
-            .into_iter()
-            .filter(|chat| {
-                chat.device_id == self.inner.device_id
-                    && chat.work_tree.is_some()
-                    && self.main_folder(chat).as_deref() == Some(main)
-            })
-            .collect();
-        let live = chats.iter().any(|chat| chat.live_work_tree().is_some());
-        self.watch_base(main, live).await;
-        if chats.is_empty() {
+    /// `git status` in every worktree a chat of this repo holds. Like the
+    /// other refreshes it returns once the chats reflect a listing taken after
+    /// the call.
+    async fn refresh_repo(&self, main: &Path) {
+        let mut counted = HashMap::new();
+        for (_, path) in self.holders(main) {
+            if let std::collections::hash_map::Entry::Vacant(entry) = counted.entry(path) {
+                let dirty = self.dirty_files(entry.key()).await;
+                entry.insert(dirty);
+            }
+        }
+        let repo = self.repo(main);
+        let _turn = repo.served.lock().await;
+        if let Err(error) = self.refresh_pass(main, &counted, true).await {
+            tracing::debug!(repo = %main.display(), %error, "work trees: refresh failed");
+        }
+    }
+
+    async fn refresh_worktree(&self, main: &Path, root: &Path) -> Result<(), EngineError> {
+        if !self.holders(main).iter().any(|(_, path)| path == root) {
             return Ok(());
         }
+        let counted = HashMap::from([(root.to_path_buf(), self.dirty_files(root).await)]);
+        let repo = self.repo(main);
+        let _turn = repo.served.lock().await;
+        self.refresh_pass(main, &counted, false).await.map(drop)
+    }
+
+    async fn refresh_branches(&self, main: &Path) -> Result<(), EngineError> {
+        let repo = self.repo(main);
+        let _turn = repo.served.lock().await;
+        if self.holders(main).is_empty() {
+            self.watch_base(main, false).await;
+            return Ok(());
+        }
+        self.refresh_pass(main, &HashMap::new(), true)
+            .await
+            .map(drop)
+    }
+
+    async fn refresh_listed(&self, main: &Path) -> Result<Vec<Worktree>, EngineError> {
+        use std::sync::atomic::Ordering;
+        let repo = self.repo(main);
+        let request = repo.requested.fetch_add(1, Ordering::SeqCst) + 1;
+        let mut served = repo.served.lock().await;
+        let known = lock(&self.inner.listings).get(main).cloned();
+        if let Some(listing) = known.filter(|_| *served >= request) {
+            return Ok(listing);
+        }
+        let serving = repo.requested.load(Ordering::SeqCst);
+        let listing = self.refresh_pass(main, &HashMap::new(), false).await?;
+        *served = serving;
+        Ok(listing)
+    }
+
+    /// The chats of this repo that hold a worktree, each with its folder.
+    fn holders(&self, main: &Path) -> Vec<(Chat, PathBuf)> {
+        let here = |chat: &Chat| chat.device_id == self.inner.device_id;
+        let mut ids = lock(&self.inner.recorded).clone();
+        ids.extend(
+            self.inner
+                .workspace
+                .watch_chats()
+                .borrow()
+                .iter()
+                .filter(|chat| chat.work_tree.is_some() && here(chat))
+                .map(|chat| chat.id.clone()),
+        );
+        ids.iter()
+            .filter_map(|id| self.inner.workspace.chat(id).ok().flatten())
+            .filter(|chat| here(chat) && self.main_folder(chat).as_deref() == Some(main))
+            .filter_map(|chat| {
+                let path = canonical(Path::new(&chat.work_tree.as_ref()?.path));
+                Some((chat, path))
+            })
+            .collect()
+    }
+
+    /// Writes what a listing taken now says to the chats: a worktree that is
+    /// gone or changed its branch, the dirty counts in `counted`, and with
+    /// `branches` where every held branch stands. Runs with the repo's turn held.
+    async fn refresh_pass(
+        &self,
+        main: &Path,
+        counted: &HashMap<PathBuf, u32>,
+        branches: bool,
+    ) -> Result<Vec<Worktree>, EngineError> {
+        let chats = self.holders(main);
+        let live = chats
+            .iter()
+            .any(|(chat, _)| chat.live_work_tree().is_some());
+        self.watch_base(main, live).await;
         let listing = self.list(main).await?;
-        let mut observed: HashMap<PathBuf, ChatWorkTree> = HashMap::new();
-        for chat in chats {
+        let mut facts: HashMap<PathBuf, BranchFacts> = HashMap::new();
+        for (chat, path) in chats {
             let Some(current) = chat.work_tree.as_ref() else {
                 continue;
             };
-            let path = canonical(Path::new(&current.path));
             let next = match listing
                 .iter()
                 .skip(1)
                 .find(|worktree| worktree.path == path)
             {
-                Some(worktree) => match observed.get(&path) {
-                    Some(work_tree) => work_tree.clone(),
-                    None => {
-                        let work_tree = self.observe(&listing, worktree, Some(current)).await;
-                        observed.insert(path, work_tree.clone());
-                        work_tree
+                Some(worktree) => {
+                    let counted = counted.get(&path).copied();
+                    let same = !current.removed && worktree.branch == current.branch;
+                    if same && !branches && counted.is_none() {
+                        continue;
                     }
-                },
+                    let facts = match facts.get(&path) {
+                        Some(facts) => *facts,
+                        None => {
+                            let found = self.branch_facts(&listing, worktree).await;
+                            facts.insert(path.clone(), found);
+                            found
+                        }
+                    };
+                    let dirty_files = match counted {
+                        Some(count) => count,
+                        None if current.removed => self.dirty_files(&path).await,
+                        None => current.dirty_files,
+                    };
+                    describe(&listing, worktree, facts, dirty_files, Some(current))
+                }
                 None => ChatWorkTree {
                     removed: true,
                     ..current.clone()
                 },
             };
-            if &next != current {
+            // The chat may have moved to another worktree since it was read.
+            let moved = || -> Result<bool, EngineError> {
+                let now = self.inner.workspace.chat(&chat.id)?;
+                Ok(now.is_none_or(|now| now.work_tree != chat.work_tree))
+            };
+            if &next != current && !moved()? {
                 self.record(&chat, Some(&next)).await?;
             }
         }
-        Ok(())
+        Ok(listing)
     }
 
     // A merge into base from a shell outside Zeron touches no worktree that diff-sync watches.
@@ -505,8 +694,9 @@ impl WorkTrees {
             .into_iter()
             .map(|(path, mode)| {
                 let tx = tx.clone();
+                let in_heads = matches!(mode, notify::RecursiveMode::Recursive);
                 hub.watch(&path, mode, move |event| {
-                    if !matches!(event.kind, notify::EventKind::Access(_)) {
+                    if moves_a_branch(event, in_heads) {
                         let _ = tx.send(());
                     }
                 })
@@ -528,13 +718,17 @@ impl WorkTrees {
                 let Some(inner) = inner.upgrade() else {
                     return;
                 };
-                WorkTrees { inner }.refresh_boxed(main.clone()).await;
+                WorkTrees { inner }.branches_moved(main.clone()).await;
             }
         });
     }
 
-    fn refresh_boxed(self, main: PathBuf) -> futures::future::BoxFuture<'static, ()> {
-        Box::pin(async move { self.refresh_repo(&main).await })
+    fn branches_moved(self, main: PathBuf) -> futures::future::BoxFuture<'static, ()> {
+        Box::pin(async move {
+            if let Err(error) = self.refresh_branches(&main).await {
+                tracing::debug!(repo = %main.display(), %error, "work trees: refresh failed");
+            }
+        })
     }
 
     async fn observe(
@@ -543,35 +737,21 @@ impl WorkTrees {
         worktree: &Worktree,
         previous: Option<&ChatWorkTree>,
     ) -> ChatWorkTree {
-        let main = listing.first();
-        let base = main.and_then(|main| main.branch.clone().or_else(|| main.head.clone()));
-        let facts = match (&worktree.branch, &base, main) {
-            (Some(branch), Some(base), Some(main)) if branch != base => {
-                self.branch_facts(&main.path, base, branch).await
-            }
-            _ => BranchFacts {
-                ahead: 0,
-                made_commits: Some(false),
-            },
-        };
-        let path = worktree.path.to_string_lossy().into_owned();
-        let previous =
-            previous.filter(|previous| canonical(Path::new(&previous.path)) == worktree.path);
-        ChatWorkTree {
-            state: classify(
-                worktree.branch.as_deref(),
-                base.as_deref(),
-                facts,
-                previous.map(|previous| previous.state),
-            ),
-            dirty_files: self.dirty_files(&worktree.path).await,
-            branch: worktree.branch.clone(),
-            path,
-            removed: false,
-        }
+        let facts = self.branch_facts(listing, worktree).await;
+        let dirty_files = self.dirty_files(&worktree.path).await;
+        describe(listing, worktree, facts, dirty_files, previous)
     }
 
-    async fn branch_facts(&self, main: &Path, base: &str, branch: &str) -> BranchFacts {
+    async fn branch_facts(&self, listing: &[Worktree], worktree: &Worktree) -> BranchFacts {
+        let (Some(main), Some(base), Some(branch)) =
+            (listing.first(), base_of(listing), &worktree.branch)
+        else {
+            return BranchFacts::NONE;
+        };
+        if branch == base {
+            return BranchFacts::NONE;
+        }
+        let main = main.path.as_path();
         let range = format!("{base}..refs/heads/{branch}");
         let ahead = self
             .inner
@@ -607,6 +787,10 @@ impl WorkTrees {
     }
 
     async fn dirty_files(&self, path: &Path) -> u32 {
+        #[cfg(test)]
+        self.inner
+            .statuses
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         // No index write, or diff-sync's watch would loop on this probe.
         self.inner
             .repos
@@ -802,6 +986,24 @@ mod tests {
         fn work_tree(&self, chat: &str) -> Option<ChatWorkTree> {
             self.workspace.chat(chat).unwrap().unwrap().work_tree
         }
+
+        fn statuses(&self) -> usize {
+            self.work_trees
+                .inner
+                .statuses
+                .load(std::sync::atomic::Ordering::SeqCst)
+        }
+
+        async fn holder(&self, name: &str) -> (String, PathBuf) {
+            let chat = format!("holds-{name}");
+            let cwd = self.main.to_string_lossy().into_owned();
+            self.workspace
+                .create_chat(&chat, Some("space"), Some("dev"), None, Some(cwd))
+                .unwrap();
+            let path = self.add_worktree(name);
+            self.work_trees.select(&chat, path.to_str()).await.unwrap();
+            (chat, path)
+        }
     }
 
     fn write(path: &Path) -> ToolCall {
@@ -877,6 +1079,47 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn reads_run_no_git_status_in_any_worktree() {
+        let lab = Lab::new();
+        let (chat, path) = lab.holder("w0").await;
+        for n in 1..10 {
+            lab.holder(&format!("w{n}")).await;
+        }
+        let before = lab.statuses();
+        for _ in 0..20 {
+            lab.tool(
+                &chat,
+                ToolCall::ReadFile {
+                    path: path.join("a.txt").to_string_lossy().into_owned(),
+                },
+            )
+            .await;
+        }
+        assert_eq!(lab.statuses() - before, 0, "git status runs for 20 reads");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn looks_at_one_path_are_spaced_and_serve_the_last_request() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let pace = Arc::new(Pace::default());
+        let asked = Arc::new(AtomicUsize::new(0));
+        let looks = Arc::new(Mutex::new(Vec::new()));
+        let started = tokio::time::Instant::now();
+        for n in 1..=20 {
+            asked.store(n, Ordering::SeqCst);
+            let (asked, looks) = (asked.clone(), looks.clone());
+            pace.request(async move {
+                let at = started.elapsed().as_secs();
+                lock(&looks).push((at, asked.load(Ordering::SeqCst)));
+                tokio::time::sleep(Duration::from_secs(1)).await;
+            });
+            tokio::time::sleep(Duration::from_millis(400)).await;
+        }
+        tokio::time::sleep(Duration::from_secs(30)).await;
+        assert_eq!(*lock(&looks), [(0, 1), (5, 13), (10, 20)]);
+    }
+
+    #[tokio::test]
     async fn state_follows_commits_merges_and_dirty_files() {
         let lab = Lab::new();
         let x = lab.add_worktree("x");
@@ -901,6 +1144,11 @@ mod tests {
         );
 
         std::fs::write(x.join("left.txt"), "dirty\n").unwrap();
+        lab.work_trees
+            .refresh_worktree(&lab.main, &x)
+            .await
+            .unwrap();
+        let counted = lab.statuses();
         git(&lab.main, &["merge", "-q", "--no-edit", "feat/x"]);
         let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
         while lab.work_tree("one").unwrap().state != WorkTreeState::Merged {
@@ -913,6 +1161,7 @@ mod tests {
         let merged = lab.work_tree("one").unwrap();
         assert_eq!(merged.state, WorkTreeState::Merged);
         assert_eq!(merged.dirty_files, 1);
+        assert_eq!(lab.statuses(), counted, "a moved branch counts no files");
 
         let mut refs = vec![zeron_proto::RepoRef {
             name: "feat/x".into(),
