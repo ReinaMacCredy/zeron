@@ -82,7 +82,7 @@ M.Card = ui.component(function(props: Props): Node
 		local ok, p = pcall(send)
 		account:set("")
 		secret:set("")
-		if not ok or type(p) ~= "table" or not p.after then
+		if not ok or p == nil then
 			CARDS:set_key(ask.request, { failure = "failed" })
 			return
 		end
@@ -93,7 +93,9 @@ M.Card = ui.component(function(props: Props): Node
 				CARDS:set_key(ask.request, { failure = why })
 			end
 		end, function(e: any)
-			CARDS:set_key(ask.request, { failure = FAILURES[tostring(if type(e) == "table" then e.message else e)] or "failed" })
+			-- (A host's refusal is a userdata with a message.)
+			local why = if type(e) == "table" or type(e) == "userdata" then (e :: any).message else e
+			CARDS:set_key(ask.request, { failure = FAILURES[tostring(why)] or "failed" })
 		end)
 	end
 	local function fill()
