@@ -206,6 +206,8 @@ final class SessionFlowTests: XCTestCase {
         let ready = "/tmp/zeron-push-ready"
         try? FileManager.default.removeItem(atPath: ready)
         let app = launch(["-route", "more"])
+        XCTAssertTrue(app.cells["settings-notifications"].waitForExistence(timeout: 5))
+        app.cells["settings-notifications"].tap()
         let toggle = app.switches["toggle-notify:enabled"]
         XCTAssertTrue(toggle.waitForExistence(timeout: 5))
         if (toggle.value as? String) != "1" {
@@ -292,6 +294,8 @@ final class SessionFlowTests: XCTestCase {
     func testMathSettings() {
         let app = launch(["-route", "more"])
         XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 10))
+        app.cells["settings-appearance"].tap()
+        XCTAssertTrue(app.navigationBars["Appearance"].waitForExistence(timeout: 5))
         let toggle = app.switches["toggle-math:render"]
         for _ in 0..<6 where !toggle.exists || !toggle.isHittable { app.swipeUp() }
         XCTAssertTrue(toggle.waitForExistence(timeout: 5))
@@ -313,11 +317,11 @@ final class SessionFlowTests: XCTestCase {
         size.tap()
         XCTAssertTrue(app.buttons["150%"].waitForExistence(timeout: 5))
         app.buttons["135%"].tap()
-        XCTAssertTrue(app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS '135% of the text around it'")).firstMatch.waitForExistence(timeout: 5))
+        XCTAssertTrue(size.staticTexts["135%"].waitForExistence(timeout: 5))
         size.tap()
         XCTAssertTrue(app.buttons["100%"].waitForExistence(timeout: 5))
         app.buttons["100%"].tap()
-        XCTAssertTrue(app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS '100% of the text around it'")).firstMatch.waitForExistence(timeout: 5))
+        XCTAssertTrue(size.staticTexts["100%"].waitForExistence(timeout: 5))
         toggle.tap()
         XCTAssertFalse(font.waitForExistence(timeout: 1), "font row hidden while off")
         XCTAssertFalse(size.exists, "size row hidden while off")
@@ -928,7 +932,7 @@ final class SessionFlowTests: XCTestCase {
         XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 10))
         app.cells["settings-appearance"].tap()
         XCTAssertTrue(app.navigationBars["Appearance"].waitForExistence(timeout: 5))
-        let effect = app.staticTexts["Effect"]
+        let effect = app.cells["settings-wallpaper:effect"]
         for _ in 0..<4 where !effect.isHittable { app.swipeUp() }
         XCTAssertTrue(effect.waitForExistence(timeout: 5))
         XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Halftone'")).firstMatch.exists)
@@ -938,9 +942,9 @@ final class SessionFlowTests: XCTestCase {
         if chats.value as? String == "0" { chats.tap() }
         let blur = app.staticTexts["Blur"]
         for _ in 0..<4 where !blur.isHittable { app.swipeUp() }
-        XCTAssertTrue(app.segmentedControls["segment-wallpaper:placement"].exists)
+        XCTAssertTrue(app.cells["settings-wallpaper:placement"].exists)
         XCTAssertTrue(app.sliders["slider-wallpaper:opacity"].exists)
-        XCTAssertTrue(app.staticTexts["Darkens the artwork toward the bottom so text stays readable."].exists)
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'so text stays readable.'")).firstMatch.exists)
         snapshot(app, "chat-background-settings")
         let remove = app.staticTexts["Remove Wallpaper"]
         for _ in 0..<4 where !remove.isHittable { app.swipeDown() }
@@ -948,7 +952,7 @@ final class SessionFlowTests: XCTestCase {
         let choose = app.staticTexts["Choose Wallpaper…"]
         for _ in 0..<3 where !choose.waitForExistence(timeout: 2) { app.swipeDown() }
         XCTAssertTrue(choose.exists)
-        XCTAssertFalse(app.staticTexts["Effect"].exists)
+        XCTAssertFalse(effect.exists)
     }
 
     func testNewSessionHeadlineStaysAboveComposer() {
