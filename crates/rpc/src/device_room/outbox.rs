@@ -54,6 +54,8 @@ struct Lane {
     big: VecDeque<Waiting>,
     /// Requests whose answers nobody waits for and that are not here yet.
     unwanted: HashSet<u64>,
+    /// The device said it unpacks.
+    gzip: bool,
 }
 
 #[derive(Default)]
@@ -173,6 +175,19 @@ impl Outbox {
         lock(&self.state).lanes.entry(conn.to_owned()).or_default();
     }
 
+    pub(super) fn announce_gzip(&self, conn: &str) {
+        if let Some(lane) = lock(&self.state).lanes.get_mut(conn) {
+            lane.gzip = true;
+        }
+    }
+
+    pub(super) fn takes_gzip(&self, conn: &str) -> bool {
+        lock(&self.state)
+            .lanes
+            .get(conn)
+            .is_some_and(|lane| lane.gzip)
+    }
+
     /// Its device has gone: nothing still waiting for it is worth the wire.
     pub(super) fn close(&self, conn: &str) {
         {
@@ -216,7 +231,7 @@ impl Outbox {
                     || waiting
                         .frames
                         .front()
-                        .is_some_and(|f| f.len() > SMALL_BYTES);
+                        .is_some_and(|f| f.len() > SMALL_BYTES || super::is_piece(f));
                 let (line, turn) = if big {
                     (&mut lane.big, &mut state.big_turn)
                 } else {

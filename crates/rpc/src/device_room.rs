@@ -1,9 +1,13 @@
 use std::collections::HashMap;
+use std::io::{Read, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
+use flate2::Compression;
+use flate2::read::GzDecoder;
+use flate2::write::GzEncoder;
 use futures::StreamExt;
 use futures::stream::FuturesUnordered;
 use serde::{Deserialize, Serialize};
@@ -23,6 +27,8 @@ const RPC_CHUNKS_STREAM: &str = "rpc.chunks";
 const RPC_CHUNK_KIND: &str = "rpc-chunk";
 const CHUNK_MORE: &str = "more";
 const CHUNK_LAST: &str = "last";
+/// The pieces up to this one are one gzip stream.
+const CHUNK_LAST_GZIP: &str = "last-gz";
 const RPC_CHUNK_BYTES: usize = outbox::PIECE_BYTES;
 const MAX_UNCHUNKED_REPLY_BYTES: usize = (16 << 20) - 4096;
 const MAX_REASSEMBLED_BYTES: usize = 512 << 20;
@@ -51,6 +57,12 @@ static CLIENT_PING_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU
 static CLIENT_ECHO_DEADLINE_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 pub const READINESS_PROBE_PARAM: &str = "readinessProbe";
+/// Beside it: this device unpacks. A host from before ignores it and sends plain pieces.
+const UNPACKS_PARAM: &str = "gzip";
+
+fn readiness_probe() -> serde_json::Value {
+    serde_json::json!({ READINESS_PROBE_PARAM: true, UNPACKS_PARAM: true })
+}
 
 pub fn is_liveness_probe(method: &str, params: &serde_json::Value) -> bool {
     method == crate::methods::ENGINE_READY
@@ -271,6 +283,9 @@ impl RpcService for RelayGuard {
         crate::refuse_peer(method, &params)?;
         // Every dial waits on this answer and none reads it.
         if method == crate::methods::LIST_HARNESSES && is_liveness_probe(method, &params) {
+            if params.get(UNPACKS_PARAM) == Some(&serde_json::Value::Bool(true)) {
+                self.outbox.announce_gzip(&self.conn);
+            }
             return Ok(crate::RpcReply::Value(serde_json::json!([])));
         }
         let caller = crate::Caller::Peer { device: self.device.clone() };
@@ -393,25 +408,57 @@ struct VirtualConn {
     device: Option<String>,
 }
 
+/// Shorter answers cross in one frame that gzip would hardly shrink.
+const PACK_FROM: usize = 4 << 10;
+/// Packing takes about 7 ms a megabyte: more than that is done off the async threads.
+const PACK_ASIDE_FROM: usize = 1 << 20;
+
+/// The text back when gzip does not make it smaller.
+fn pack(text: String) -> Result<Vec<u8>, String> {
+    let mut gzip = GzEncoder::new(Vec::new(), Compression::fast());
+    match gzip.write_all(text.as_bytes()).and_then(|()| gzip.finish()) {
+        Ok(packed) if packed.len() < text.len() => Ok(packed),
+        _ => Err(text),
+    }
+}
+
+fn unpack(packed: &[u8]) -> std::io::Result<String> {
+    let mut text = String::new();
+    GzDecoder::new(packed)
+        .take(MAX_REASSEMBLED_BYTES as u64 + 1)
+        .read_to_string(&mut text)?;
+    if text.len() > MAX_REASSEMBLED_BYTES {
+        return Err(std::io::Error::other("too large"));
+    }
+    Ok(text)
+}
+
+/// The device adds a piece to whatever came before it, so even an answer of one waits its turn.
+fn is_piece(frame: &[u8]) -> bool {
+    decode_device_frame(frame).is_ok_and(|(header, _)| header.k == RPC_CHUNK_KIND)
+}
+
+fn pieces(conn_id: &str, answer: &[u8], last: &str) -> Result<Vec<Vec<u8>>, RpcError> {
+    let count = answer.len().div_ceil(RPC_CHUNK_BYTES);
+    answer
+        .chunks(RPC_CHUNK_BYTES)
+        .enumerate()
+        .map(|(index, piece)| {
+            let s = if index + 1 == count { last } else { CHUNK_MORE };
+            encode_device_frame(
+                &DeviceFrameHeader::new(s, RPC_CHUNK_KIND).with_to(conn_id),
+                piece,
+            )
+        })
+        .collect()
+}
+
 fn reply_frames(conn_id: &str, chunks: bool, text: String) -> Result<Vec<Vec<u8>>, RpcError> {
     let frame = |s: &str, k: &str, payload: &[u8]| {
         encode_device_frame(&DeviceFrameHeader::new(s, k).with_to(conn_id), payload)
     };
     if text.len() > RPC_CHUNK_BYTES && chunks {
-        let count = text.len().div_ceil(RPC_CHUNK_BYTES);
-        return text
-            .as_bytes()
-            .chunks(RPC_CHUNK_BYTES)
-            .enumerate()
-            .map(|(index, piece)| {
-                let s = if index + 1 == count {
-                    CHUNK_LAST
-                } else {
-                    CHUNK_MORE
-                };
-                frame(s, RPC_CHUNK_KIND, piece)
-            })
-            .collect();
+        return pieces(conn_id, text.as_bytes(), CHUNK_LAST);
     }
     if text.len() > MAX_UNCHUNKED_REPLY_BYTES {
         #[derive(Deserialize)]
@@ -455,7 +502,21 @@ fn make_virtual_conn(
     tokio::spawn(async move {
         while let Some(text) = srv_out_rx.recv().await {
             let answers = outbox::answers(&text);
-            match reply_frames(&conn_id, chunks, text) {
+            let packed = if text.len() <= PACK_FROM || !chunks || !outbox.takes_gzip(&conn_id) {
+                Err(text)
+            } else if text.len() <= PACK_ASIDE_FROM {
+                pack(text)
+            } else {
+                match tokio::task::spawn_blocking(move || pack(text)).await {
+                    Ok(packed) => packed,
+                    Err(_) => return,
+                }
+            };
+            let frames = match packed {
+                Ok(packed) => pieces(&conn_id, &packed, CHUNK_LAST_GZIP),
+                Err(text) => reply_frames(&conn_id, chunks, text),
+            };
+            match frames {
                 Ok(frames) => {
                     if !outbox.push(&conn_id, frames, answers).await {
                         return;
@@ -738,12 +799,20 @@ impl DeviceLink {
                                             break "reply too large".to_string();
                                         }
                                         reassembling.extend_from_slice(&payload);
-                                        if header.s == CHUNK_LAST {
-                                            let whole = std::mem::take(&mut reassembling);
-                                            let text = String::from_utf8_lossy(&whole).into_owned();
-                                            if in_tx.send(text).await.is_err() {
-                                                break "client dropped".to_string();
+                                        if header.s != CHUNK_LAST && header.s != CHUNK_LAST_GZIP {
+                                            continue;
+                                        }
+                                        let whole = std::mem::take(&mut reassembling);
+                                        let text = if header.s == CHUNK_LAST {
+                                            String::from_utf8_lossy(&whole).into_owned()
+                                        } else {
+                                            match unpack(&whole) {
+                                                Ok(text) => text,
+                                                Err(err) => break format!("an answer did not unpack: {err}"),
                                             }
+                                        };
+                                        if in_tx.send(text).await.is_err() {
+                                            break "client dropped".to_string();
                                         }
                                     }
                                     Ok((header, _)) if header.k == ECHO_KIND => {
@@ -1209,10 +1278,7 @@ impl LinkCache {
         }
         let link = Arc::new(link);
         let client = link.client();
-        let probe = client.call(
-            crate::methods::LIST_HARNESSES,
-            serde_json::json!({ READINESS_PROBE_PARAM: true }),
-        );
+        let probe = client.call(crate::methods::LIST_HARNESSES, readiness_probe());
         tokio::time::timeout(self.config.probe_timeout, probe)
             .await
             .map_err(|_| {
@@ -1452,7 +1518,7 @@ mod tests {
         assert_eq!(lock(&link.last_used).elapsed(), Duration::ZERO);
     }
 
-    /// Answers "Text" with that many bytes that hardly compress, after `wait` seconds.
+    /// Answers "Text" with that many bytes that hardly compress, after `wait` seconds, and "Source" with code.
     struct Library;
 
     fn text_of(bytes: usize) -> String {
@@ -1469,8 +1535,10 @@ mod tests {
     #[async_trait]
     impl RpcService for Library {
         async fn handle(&self, method: &str, params: serde_json::Value) -> Result<crate::RpcReply, RpcError> {
-            if method != "Text" {
-                std::future::pending::<()>().await;
+            match method {
+                "Text" => {}
+                "Source" => return Ok(crate::RpcReply::Value(include_str!("lib.rs").into())),
+                _ => std::future::pending::<()>().await,
             }
             tokio::time::sleep(Duration::from_secs(params["wait"].as_u64().unwrap_or(0))).await;
             Ok(crate::RpcReply::Value(text_of(params["bytes"].as_u64().unwrap() as usize).into()))
@@ -1541,6 +1609,31 @@ mod tests {
         assert!(hung.is_none());
         assert_eq!(asked.elapsed().as_secs(), QUIET.as_secs());
         assert_eq!(client.outstanding(), 0, "a call given up holds no link open");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn answers_are_packed_for_a_device_that_said_it_unpacks() {
+        let source = include_str!("lib.rs");
+        let timed = async |client: Arc<RpcClient>| {
+            // The short one is a single piece, and must not land in the middle of the long one.
+            let long = client.call("Text", serde_json::json!({ "bytes": 100_000 }));
+            let code = client.call("Source", serde_json::Value::Null);
+            let short = client.call("Text", serde_json::json!({ "bytes": 4_500 }));
+            let (long, code, short) = tokio::join!(long, code, short);
+            assert_eq!(long.unwrap(), text_of(100_000));
+            assert_eq!(code.unwrap(), source);
+            assert_eq!(short.unwrap(), text_of(4_500));
+            let asked = tokio::time::Instant::now();
+            assert_eq!(client.call("Source", serde_json::Value::Null).await.unwrap(), source);
+            asked.elapsed()
+        };
+        let link = slow_link().await;
+        let plain = timed(link.client()).await;
+        link.client().call(crate::methods::LIST_HARNESSES, readiness_probe()).await.unwrap();
+        let packed = timed(link.client()).await;
+        println!("{} KB of code: {plain:?} plain, {packed:?} packed", source.len() / 1000);
+        assert!(packed < plain / 2);
+        assert!(unpack(&pack(source.to_owned()).unwrap()).is_ok_and(|text| text == source));
     }
 
     #[tokio::test(start_paused = true)]

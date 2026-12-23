@@ -301,6 +301,17 @@ impl Drop for StreamGuard {
     }
 }
 
+/// Two-byte characters that gzip shrinks by a quarter, so that a big answer stays one on the wire.
+fn noise(bytes: usize) -> String {
+    let mut state = 1u32;
+    std::iter::repeat_with(|| {
+        state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        char::from_u32(0x100 + (state >> 22)).unwrap()
+    })
+    .take(bytes / 2)
+    .collect()
+}
+
 #[async_trait]
 impl RpcService for TestService {
     async fn handle(&self, method: &str, params: serde_json::Value) -> Result<RpcReply, RpcError> {
@@ -311,7 +322,7 @@ impl RpcService for TestService {
             )),
             "Big" => {
                 let bytes = params.get("bytes").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
-                Ok(RpcReply::Value(serde_json::json!("é".repeat(bytes / 2))))
+                Ok(RpcReply::Value(serde_json::json!(noise(bytes))))
             }
             "Count" => {
                 let n = params.get("n").and_then(|v| v.as_u64()).unwrap_or(0);
@@ -337,7 +348,7 @@ impl RpcService for TestService {
                         rx.changed().await.ok()?;
                         let n = *rx.borrow_and_update();
                         let at = started.elapsed().as_millis() as u64;
-                        Some((serde_json::json!({ "n": n, "at": at, "fill": "x".repeat(bytes) }), rx))
+                        Some((serde_json::json!({ "n": n, "at": at, "fill": noise(bytes) }), rx))
                     })
                     .boxed(),
                 ))
@@ -990,12 +1001,12 @@ async fn a_slow_host_uplink_carries_small_answers_past_big_ones_and_only_the_new
 
     let started = std::time::Instant::now();
     let mut watch = watcher
-        .subscribe("Newest", serde_json::json!({ "bytes": 60_000 }))
+        .subscribe("Newest", serde_json::json!({ "bytes": 80_000 }))
         .await
         .expect("watch");
     let big = tokio::spawn({
         let reader = reader.clone();
-        async move { reader.call("Big", serde_json::json!({ "bytes": 1_200_000 })).await }
+        async move { reader.call("Big", serde_json::json!({ "bytes": 1_600_000 })).await }
     });
     let watched = tokio::spawn(async move {
         let (mut last, mut stalest) = (0, 0);
@@ -1018,7 +1029,7 @@ async fn a_slow_host_uplink_carries_small_answers_past_big_ones_and_only_the_new
     // About 0.9 s of either is what the loopback's own buffers hold.
     assert!(slowest < Duration::from_millis(1_800), "an acknowledgement waited {slowest:?} behind the big answers");
     assert!(stalest < 2_000, "a watch showed a value {stalest} ms old");
-    assert_eq!(big.await.unwrap().expect("whole").as_str().unwrap().len(), 1_200_000);
+    assert_eq!(big.await.unwrap().expect("whole").as_str().unwrap().len(), 1_600_000);
 }
 
 #[tokio::test]
@@ -1135,6 +1146,39 @@ async fn a_client_that_cant_reassemble_keeps_its_link_when_a_reply_is_too_big() 
 
     let echoed = raw_call(&mut old, 3, "Echo", serde_json::json!(1)).await;
     assert_eq!(echoed["ok"]["params"], 1);
+}
+
+#[tokio::test]
+async fn a_client_from_before_packed_answers_gets_the_pieces_it_knows() {
+    let relay = FakeRelay::start().await;
+    let _host = HostRelay::spawn(relay_config(&relay.edge_url(), 100), TestService::new("host"), noop_nudge());
+    relay.wait_host_connected().await;
+    let mut old = raw_client(&relay, "old-client").await;
+    for (id, method, params) in [
+        (1, methods::LIST_HARNESSES, serde_json::json!({ "readinessProbe": true })),
+        (2, "Big", serde_json::json!({ "bytes": 100_000 })),
+    ] {
+        let request = serde_json::json!({ "id": id, "method": method, "params": params });
+        let header = DeviceFrameHeader::new("rpc.chunks", "rpc");
+        let frame = encode_device_frame(&header, request.to_string().as_bytes()).unwrap();
+        old.send(WsMessage::Binary(frame)).await.unwrap();
+    }
+    let mut joined = Vec::new();
+    loop {
+        let message = tokio::time::timeout(Duration::from_secs(10), old.next()).await.unwrap().unwrap().unwrap();
+        let (header, payload) = decode_device_frame(&message.into_data()).unwrap();
+        if header.k != "rpc-chunk" {
+            continue;
+        }
+        joined.extend(payload);
+        match header.s.as_str() {
+            "more" => {}
+            "last" => break,
+            other => panic!("it does not know {other}"),
+        }
+    }
+    let reply: serde_json::Value = serde_json::from_slice(&joined).unwrap();
+    assert_eq!(reply["ok"], noise(100_000));
 }
 
 #[tokio::test(flavor = "multi_thread")]
