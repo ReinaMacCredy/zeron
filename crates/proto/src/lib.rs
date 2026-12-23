@@ -43,6 +43,7 @@ pub mod comments;
 pub mod compaction;
 pub mod compare;
 pub mod computer;
+pub mod control;
 pub mod device_hub;
 pub mod cloud;
 pub mod device_paths;

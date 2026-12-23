@@ -565,6 +565,19 @@ pub mod methods {
     pub const COMPUTER_REVOKE_DESKTOP: &str = "ComputerRevokeDesktop";
     /// No params → stream of `ComputerEvent`, across desktop host changes.
     pub const WATCH_COMPUTER_EVENTS: &str = "WatchComputerEvents";
+    /// What a chat's agent does in the browser or the Mac's apps (`zeron_proto::control`).
+    /// `{chatId}` → stream of `{session: ControlSession | null}`, the newest at once.
+    pub const WATCH_CONTROL: &str = "WatchControl";
+    /// `{chatId, turn}` → `{session}`, of a turn long over too.
+    pub const GET_CONTROL_SESSION: &str = "GetControlSession";
+    /// `{chatId, turn, seq}` → `{picture: ControlPicture | null}`.
+    pub const GET_CONTROL_PICTURE: &str = "GetControlPicture";
+    /// Ends the browser and the apps for the rest of the turn; the agent goes on. `{chatId}` → `{}`.
+    pub const STOP_CONTROL: &str = "StopControl";
+    /// The person takes over or hands back, on the engine's own machine. `{chatId, held}` → `{}`.
+    pub const HOLD_CONTROL: &str = "HoldControl";
+    /// The desktop app's own sightings: `ReportControlParams` → `{}`.
+    pub const REPORT_CONTROL: &str = "ReportControl";
     /// Device-local agent CLI update lifecycle. The stream emits the complete
     /// ordered status list initially and after every transition.
     pub const WATCH_HARNESS_UPDATES: &str = "WatchHarnessUpdates";

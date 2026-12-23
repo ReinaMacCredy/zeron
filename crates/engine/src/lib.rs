@@ -50,6 +50,7 @@ mod advisor;
 mod commit_messages;
 mod instruction_drafts;
 pub mod computer;
+pub mod control;
 pub mod device_hub;
 mod cloud_accounts;
 pub mod cloud_client;
@@ -1068,6 +1069,8 @@ fn relay_refused(method: &str) -> bool {
             | methods::COMPUTER_ACTION
             | methods::COMPUTER_EMERGENCY_STOP
             | methods::WATCH_COMPUTER_EVENTS
+            | methods::HOLD_CONTROL
+            | methods::REPORT_CONTROL
             | methods::SET_TAKEOVER
             | methods::GET_TAKEOVER
             | methods::WATCH_TAKEOVER

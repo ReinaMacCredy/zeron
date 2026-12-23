@@ -24,6 +24,7 @@ use super::pane_host::PaneHost;
 use super::service::{ComputerService, ComputerServiceOptions};
 use super::tool_calls::ComputerCalls;
 use super::tools::native_browser::PaneGrants;
+use crate::control::ControlSessions;
 use crate::sessions::{ComputerStoppedApp, SessionsEngine};
 
 const SETTINGS_FILE: &str = "computer-settings.json";
@@ -51,6 +52,7 @@ pub struct ComputerRuntime {
     calls: Arc<ComputerCalls>,
     pane: Arc<PaneHost>,
     pane_grants: Arc<PaneGrants>,
+    control: Arc<ControlSessions>,
 }
 
 impl ComputerRuntime {
@@ -79,6 +81,7 @@ impl ComputerRuntime {
             calls: Arc::default(),
             pane: Arc::default(),
             pane_grants: Arc::default(),
+            control: ControlSessions::new(data_dir),
         });
         let weak = Arc::downgrade(&runtime);
         runtime
@@ -122,6 +125,7 @@ impl ComputerRuntime {
         let Some(workspace) = sessions.workspace() else {
             return;
         };
+        self.control.sweep(|chat| workspace.chat_deleted(chat));
         let mut chats = workspace.watch_chats();
         let weak = Arc::downgrade(self);
         let watcher = tokio::spawn(async move {
@@ -152,6 +156,17 @@ impl ComputerRuntime {
     }
 
     async fn apply_chat_change(&self, change: ChatChange) {
+        if let ChatChange::Deleted(chat_id) = &change {
+            // Off the list is not always deleted: a profile switch empties it.
+            let deleted = self
+                .engine_seams
+                .sessions()
+                .and_then(|sessions| sessions.workspace().map(|w| w.chat_deleted(chat_id)));
+            if deleted == Some(true) {
+                self.control.forget(chat_id);
+            }
+            return;
+        }
         if let ChatChange::Removed(chat_id) = &change {
             self.calls.forget_chat(chat_id);
             self.pane_grants.forget(chat_id, &self.pane_evidence_dir());
@@ -165,6 +180,7 @@ impl ComputerRuntime {
         };
         let manager = &service.manager;
         match change {
+            ChatChange::Deleted(_) => {}
             ChatChange::Removed(chat_id) => manager.handle_thread_removed(&chat_id).await,
             ChatChange::Restored(chat_id) => manager.handle_thread_restored(&chat_id).await,
             ChatChange::Titled(chat_id, title) => {
@@ -243,7 +259,20 @@ impl ComputerRuntime {
         self.service.send_replace(Some(Arc::new(service)));
     }
 
+    pub fn control(&self) -> &Arc<ControlSessions> {
+        &self.control
+    }
+
+    /// The person ends the browser and the apps for the rest of the turn; the agent goes on.
+    pub async fn stop_control(&self, chat_id: &str) {
+        self.control.stop(chat_id);
+        self.pane
+            .notify(zeron_proto::computer::ZeronBrowserHostKind::Revoke, chat_id);
+        self.revoke_desktop(chat_id, RevokeSource::Stop).await;
+    }
+
     pub fn stop_chat(&self, chat_id: &str, doc_generation: u64) {
+        self.control.stop(chat_id);
         self.calls.cancel_chat(chat_id, None);
         self.pane
             .notify(zeron_proto::computer::ZeronBrowserHostKind::Revoke, chat_id);
@@ -348,6 +377,7 @@ impl ComputerRuntime {
     }
 
     pub fn turn_ended(&self, chat_id: &str, turn_id: &str) {
+        self.control.turn_ended(chat_id, turn_id);
         self.calls.cancel_chat(chat_id, Some(turn_id));
         self.pane.notify(
             zeron_proto::computer::ZeronBrowserHostKind::Release,
@@ -602,7 +632,10 @@ fn always_allowed_ids(settings: &ComputerSettings) -> impl Iterator<Item = &str>
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum ChatChange {
+    /// Archived or deleted.
     Removed(String),
+    /// Off the list.
+    Deleted(String),
     Restored(String),
     Titled(String, Option<String>),
 }
@@ -615,6 +648,9 @@ fn chat_changes(
     for (chat_id, (archived, _)) in known {
         if !*archived && current.get(chat_id).is_none_or(|(now, _)| *now) {
             changes.push(ChatChange::Removed(chat_id.clone()));
+        }
+        if !current.contains_key(chat_id) {
+            changes.push(ChatChange::Deleted(chat_id.clone()));
         }
     }
     for (chat_id, (archived, title)) in current {
@@ -1020,7 +1056,7 @@ mod tests {
     }
 
     #[test]
-    fn chat_changes_report_removal_restore_and_retitle_only() {
+    fn chat_changes_report_removal_deletion_restore_and_retitle_only() {
         let rows = |rows: &[(&str, bool, Option<&str>)]| {
             rows.iter()
                 .map(|(id, archived, title)| {
@@ -1048,6 +1084,8 @@ mod tests {
         assert_eq!(
             changes,
             vec![
+                ChatChange::Deleted("deleted".into()),
+                ChatChange::Deleted("gone-while-archived".into()),
                 ChatChange::Removed("archived-now".into()),
                 ChatChange::Removed("deleted".into()),
                 ChatChange::Restored("restored".into()),
