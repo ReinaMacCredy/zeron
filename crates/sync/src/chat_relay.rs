@@ -13,6 +13,7 @@ use crate::chat_frames::{self as wire, WireFrame, frame_type};
 const SYNC_FRAGMENT: usize = 64 * 1024;
 const SYNC_WINDOW: usize = 512 * 1024;
 const SYNC_STALL: Duration = Duration::from_secs(60);
+const OPENING_PATIENCE: Duration = Duration::from_secs(3);
 const EXPORT_TTL: Duration = Duration::from_secs(60);
 const EXPORT_CAP: usize = 4;
 const GAP_GRACE: Duration = Duration::from_millis(750);
@@ -240,8 +241,11 @@ struct Round {
     last_progress: Instant,
     xfer: String,
     buf: Vec<u8>,
+    requested: usize,
     version: Vec<u8>,
     host_ask: u64,
+    /// Asked of the host on joining, before anything said it is here.
+    opening: bool,
 }
 
 struct Driver {
@@ -290,7 +294,7 @@ impl Driver {
     fn next_deadline(&self) -> Option<Instant> {
         [
             self.want.as_ref().filter(|_| self.round.is_none()).map(|(_, at)| *at),
-            self.round.as_ref().map(|r| r.last_progress + SYNC_STALL),
+            self.round.as_ref().map(|r| self.opening_ends(r).unwrap_or(r.last_progress + SYNC_STALL)),
             (!self.held.is_empty()).then(|| Instant::now() + HELD_RETRY),
             self.announce_soon,
             self.announce_settle,
@@ -302,6 +306,16 @@ impl Driver {
         .into_iter()
         .flatten()
         .min()
+    }
+
+    /// When to stop waiting for a host nothing was heard from: sooner when another device has what is missing. One that
+    /// has announced itself since the join got the request right behind the hello, so it is only slow.
+    fn opening_ends(&self, round: &Round) -> Option<Instant> {
+        if !round.opening || !round.xfer.is_empty() || self.peers.contains_key(&round.peer) {
+            return None;
+        }
+        let other = self.want.as_ref().filter(|(peer, _)| *peer != round.peer).map(|(_, at)| *at);
+        Some(other.into_iter().fold(round.last_progress + OPENING_PATIENCE, Instant::min))
     }
 
     fn room_open(&self) -> bool {
@@ -316,10 +330,12 @@ impl Driver {
                 self.room = Some(tx);
                 self.held.clear();
                 self.round = None;
+                self.peers.clear();
                 self.queue_req_owed = false;
                 self.send_queue_req();
                 self.announce(true);
                 self.want_host_answer(now);
+                self.ask_host_on_joining(now);
             }
             Input::RoomFrame(frame) => {
                 self.counters.room_frames_received.fetch_add(1, Relaxed);
@@ -375,8 +391,30 @@ impl Driver {
         }
     }
 
+    /// Only where the hello wakes an absent host anyway: in a stored chat (generation 2) this would wake it for nothing.
+    fn ask_host_on_joining(&mut self, now: Instant) {
+        let asked = self.host_ask > self.counters.host_answered.load(Relaxed);
+        if asked || self.policy.confirm_queue || !self.counters.knows_relay_gen.load(Relaxed) {
+            return;
+        }
+        let Some(host) = self.host.clone() else {
+            return;
+        };
+        self.want = None;
+        self.fruitless = 0;
+        self.start_round(host, now);
+        if let Some(round) = self.round.as_mut() {
+            round.opening = true;
+        }
+    }
+
     fn tick(&mut self, now: Instant) {
         self.flush_held(now);
+        if self.round.as_ref().and_then(|r| self.opening_ends(r)).is_some_and(|at| now >= at) {
+            tracing::debug!("chat relay: the host isn't here");
+            self.round = None;
+            self.ask_who_is_ahead(now);
+        }
         if self.round.as_ref().is_some_and(|r| now >= r.last_progress + SYNC_STALL) {
             let round = self.round.take().expect("just checked");
             self.stalls += 1;
@@ -469,6 +507,7 @@ impl Driver {
                 self.want = Some((from.clone(), now));
             } else {
                 round.last_progress = now;
+                round.requested = round.buf.len() + SYNC_WINDOW;
                 let (xfer, offset) = (round.xfer.clone(), round.buf.len());
                 self.direct(&from, frame_type::SYNC_REQ, json!({ "xfer": xfer, "offset": offset }), &[]);
             }
@@ -508,8 +547,10 @@ impl Driver {
             last_progress: now,
             xfer: String::new(),
             buf: Vec::new(),
+            requested: SYNC_WINDOW,
             version: version.clone(),
             host_ask,
+            opening: false,
         });
         self.direct(&peer, frame_type::SYNC_REQ, json!({}), &version);
     }
@@ -614,7 +655,11 @@ impl Driver {
             round.xfer = xfer.clone();
             round.buf.reserve_exact(total.min(64 * 1024 * 1024));
         }
-        if round.xfer != xfer || offset != round.buf.len() {
+        if round.xfer != xfer {
+            // Still on its way from a request made before this one.
+            return;
+        }
+        if offset != round.buf.len() {
             self.round = None;
             self.want = Some((from, now + GAP_GRACE));
             return;
@@ -628,8 +673,10 @@ impl Driver {
             self.sink.relay_import(&blob, true);
             let _ = self.events.send(RelayEvent::Applied);
             self.round_finished(now);
-        } else if received % SYNC_WINDOW == 0 {
-            self.direct(&from, frame_type::SYNC_REQ, json!({ "xfer": xfer, "offset": received }), &[]);
+        } else if round.requested < total && received + SYNC_WINDOW / 2 >= round.requested {
+            let next = round.requested;
+            round.requested += SYNC_WINDOW;
+            self.direct(&from, frame_type::SYNC_REQ, json!({ "xfer": xfer, "offset": next }), &[]);
         }
     }
 
@@ -640,25 +687,33 @@ impl Driver {
         if round.host_ask > 0 {
             self.counters.host_answered.fetch_max(round.host_ask, Relaxed);
         }
+        if self.want.as_ref().is_some_and(|(peer, _)| *peer == round.peer)
+            && self.peers.get(&round.peer).is_some_and(|version| !self.sink.relay_lacks(version))
+        {
+            self.want = None;
+        }
         self.want_host_answer(now);
         let version = self.sink.relay_version().unwrap_or_default();
         self.fruitless = if version == round.version { self.fruitless + 1 } else { 0 };
         if std::mem::take(&mut self.parked_queue) {
             self.read_queue_again();
         }
-        if self.fruitless >= MAX_FRUITLESS_ROUNDS {
-            return;
+        if self.fruitless < MAX_FRUITLESS_ROUNDS {
+            self.ask_who_is_ahead(now);
         }
-        let behind: Vec<String> = self
+    }
+
+    fn ask_who_is_ahead(&mut self, now: Instant) {
+        let ahead: Vec<String> = self
             .peers
             .iter()
             .filter(|(_, vv)| self.sink.relay_lacks(vv))
             .map(|(peer, _)| peer.clone())
             .collect();
-        let pick = behind
+        let pick = ahead
             .iter()
             .find(|peer| self.host.as_deref() == Some(peer.as_str()))
-            .or_else(|| behind.first())
+            .or_else(|| ahead.first())
             .cloned();
         if let Some(peer) = pick {
             self.want_soon(peer, now);
