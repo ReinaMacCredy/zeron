@@ -128,6 +128,7 @@ pub struct TurnControl {
     /// `REPL`, whose outer `tool_use` block is hidden from `stream-json` so
     /// `open_tools` drops to 0 between inner `host-row` calls).
     running_tool: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    awaits_subagent: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
 #[derive(Default)]
@@ -358,6 +359,19 @@ impl TurnControl {
 
     pub fn running_tool(&self) -> bool {
         self.running_tool.load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    pub fn set_awaits_subagent(&self, active: bool) {
+        self.awaits_subagent
+            .store(active, std::sync::atomic::Ordering::Release);
+    }
+
+    /// Driver-reported: the turn waits on a subagent it runs in the
+    /// foreground. Stopping the turn would end that subagent, so a steer goes
+    /// to the driver as it is.
+    pub fn awaits_subagent(&self) -> bool {
+        self.awaits_subagent
+            .load(std::sync::atomic::Ordering::Acquire)
     }
 
     /// Host: supply the transcript-wrapped prompt a driver should send if
