@@ -1,5 +1,5 @@
 #!/bin/bash
-# One heavy job at a time on this Mac, and Reina's PC takes the checks and tests it can run.
+# One heavy job at a time on this Mac, the merge gate's next, and Reina's PC takes the checks and tests it can run.
 # Linked as cargo, xcodebuild and xcrun in ~/.local/bin, so every agent and every script passes here.
 # Outside a zeron-fork or zgx checkout, or typed in a terminal, it runs the real program at once.
 #   scripts/heavy <command ...>               run another heavy command in this Mac's turn
@@ -82,11 +82,16 @@ queue() {
     say "waiting for this Mac's turn:"
     jobs_list >&2
   fi
-  exec /usr/bin/lockf -k "$LOCK" "$SELF" --run "$$" "$@"
+  # The merge gate waits for the lock itself. Everyone else waits for a place in front of it first, which the
+  # running job keeps to its end, so whatever the gate has waiting is next.
+  case "$PWD/" in */.maestro/worktree/batch/*) exec /usr/bin/lockf -k "$LOCK" "$SELF" --run "$$" "$@" ;; esac
+  exec /usr/bin/lockf -k "$LOCK.line" /usr/bin/lockf -k "$LOCK" "$SELF" --run "$$" "$@"
 }
 
 run() {
   local job="$STATE/jobs/$1" start since code
+  # Stopped while it waited in the front place: only the outer lockf got the signal.
+  kill -0 "$1" 2>/dev/null || exit 143
   shift
   start="$(date +%s)"
   since="$(cut -f1 "$job" 2>/dev/null)"
