@@ -5020,8 +5020,7 @@
       "close_idle": "Close idle and done",
       "pin": "Pin tab",
       "unpin": "Unpin tab",
-      "unpin_short": "Unpin",
-      "drag_to_unpin": "or drag down",
+      "pinned": "Pinned tabs",
       "new_session": "New session",
       "group": {
         "count": "{n, plural, one {# chat in this group} other {# chats in this group}}",

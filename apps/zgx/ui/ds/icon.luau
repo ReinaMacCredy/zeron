@@ -46,6 +46,7 @@ export type Name =
 	| "archive-minimalistic"
 	| "archive-up-minimalistic"
 	| "pin"
+	| "unpin"
 	| "bell"
 	| "clock-circle"
 	| "pull-request"
