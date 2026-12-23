@@ -1661,6 +1661,7 @@ async fn native_browser_turns_a_pane_request_for_consent_into_a_card() {
             Some("diagnostics") => structured(json!({
                 "page": {"url": "https://moved.test/landing", "title": "Landing"},
                 "console_errors": [{"text": "boom"}],
+                "changes": {"new_page": true, "text": "Welcome"},
             })),
             _ => structured(
                 json!({"effect":"dispatched-unknown","page":{"url":"https://site.test/x"}}),
@@ -1753,6 +1754,7 @@ async fn native_browser_turns_a_pane_request_for_consent_into_a_card() {
     assert!(body.get("pending_origin").is_none());
     assert_eq!(body["page"]["url"], "https://moved.test/landing");
     assert_eq!(body["console_errors"][0]["text"], "boom");
+    assert_eq!(body["changes"]["text"], "Welcome");
     assert!(
         body["untrusted"]["fields"]
             .as_array()
@@ -1970,6 +1972,37 @@ async fn native_browser_steps_run_in_order_and_stop_at_the_first_failure() {
         pane.seen.lock().unwrap()[1].2["tab_id"],
         "t",
         "steps inherit the tab"
+    );
+    let from = pane.calls();
+    native_browser::call(
+        &h.tools,
+        &pane,
+        &env,
+        args(
+            json!({"action":"steps","tab_id":"t","control_token":"c","steps":[
+                {"action":"type","ref":"r:1","text":"a"},
+                {"action":"press","ref":"r:1","key":"Enter"},
+                {"action":"screenshot"}
+            ]}),
+        ),
+        &context,
+    )
+    .await;
+    for step in [
+        json!({"action":"press","ref":"r:1","key":"Enter"}),
+        json!({"action":"state"}),
+    ] {
+        native_browser::call(&h.tools, &pane, &env, args(step), &context).await;
+    }
+    use zeron_proto::computer::ZeronBrowserFollow::{Changes, Nothing, Quiet};
+    let follow: Vec<_> = pane.seen.lock().unwrap()[from..]
+        .iter()
+        .map(|call| call.3.follow)
+        .collect();
+    assert_eq!(
+        follow,
+        [Quiet, Quiet, Changes, Changes, Nothing],
+        "only the last step answers with what changed, for all of them"
     );
 }
 

@@ -30,6 +30,7 @@ mod batch_and_diffs;
 mod browser;
 mod catalog;
 mod codex_parity;
+mod driver_calls;
 mod hung_host;
 mod invariants;
 mod menus_frames;

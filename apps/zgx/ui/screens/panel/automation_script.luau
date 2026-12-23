@@ -100,9 +100,13 @@ return [==[
       }
       return out({href: location.href, masked: saved.length, frames});
     }
+    if (request.action === 'mark') {
+      globalThis.__zeronLeft = request.snapshot_id;
+      return out({url: location.href});
+    }
+    if (request.action === 'pulse') return out({url: location.href, left: globalThis.__zeronLeft, ready: document.readyState === 'complete', idle: diag ? Date.now() - diag.lastChange : undefined, inflight: diag ? diag.inflight : 0});
     const previous = globalThis.__zeronAutomation;
-    if (request.action === 'state') {
-      const token = request.snapshot_id;
+    const survey = (request, name) => {
       const elements = new Map();
       const rows = [];
       let scope = null;
@@ -126,7 +130,7 @@ return [==[
             const tag = el.tagName.toLowerCase();
             const value = sensitive(el) || payment(el) ? (el.value ? '[redacted]' : '') : (el.isContentEditable && tag === 'body' ? String(el.innerText || '').slice(0, 500) : String(el.value ?? '').slice(0, 500));
             if (find && !(label + ' ' + value + ' ' + tag).toLowerCase().includes(find)) continue;
-            const ref = token.slice(0, 8) + ':' + rows.length;
+            const ref = name(el);
             elements.set(ref, el);
             const row = {ref, tag, role: el.getAttribute('role') || undefined, label, type: el.type || undefined, value: value || undefined,
               disabled: el.disabled || undefined, checked: (el.type === 'checkbox' || el.type === 'radio') ? !!el.checked : undefined,
@@ -139,13 +143,107 @@ return [==[
         const body = scope && scope.ownerDocument === doc ? scope : doc.body;
         if (body) texts.push((frame === null ? '' : '[frame ' + frame + ']\n') + (body.innerText || ''));
       }
-      globalThis.__zeronAutomation = {elements, url: location.href};
       let text = texts.join('\n');
       if (find) text = text.split('\n').filter((line) => line.toLowerCase().includes(find)).slice(0, 200).join('\n');
-      const truncated = text.length > 24000;
+      return {elements, rows, text};
+    };
+    const naming = (prefix, names, next) => {
+      const name = (el) => {
+        if (!names.has(el)) names.set(el, prefix + ':' + name.next++);
+        return names.get(el);
+      };
+      name.next = next;
+      return name;
+    };
+    const linesOf = (text) => {
+      const counts = new Map();
+      for (const raw of text.split('\n')) {
+        const line = raw.trim().replace(/\s+/g, ' ');
+        if (line) counts.set(line, (counts.get(line) || 0) + 1);
+      }
+      return counts;
+    };
+    const remember = (page, elements, prefix, names, next) => {
+      globalThis.__zeronAutomation = {elements, url: location.href, prefix, names, next, rows: new Map(page.rows.map((row) => [row.ref, row])), lines: linesOf(page.text)};
+    };
+    if (request.action === 'state') {
+      const prefix = request.snapshot_id.slice(0, 8);
+      const names = new Map();
+      const name = naming(prefix, names, 0);
+      const page = survey(request, name);
+      const whole = request.find || request.ref ? survey({}, name) : page;
+      remember(whole, new Map([...whole.elements, ...page.elements]), prefix, names, name.next);
+      const truncated = page.text.length > 24000;
       const frames = docs.length - 1;
-      return out({url: location.href, title: document.title, text: text.slice(0, 24000), truncated: truncated || undefined, elements: rows,
+      return out({url: location.href, title: document.title, text: page.text.slice(0, 24000), truncated: truncated || undefined, elements: page.rows,
         scope: 'Top frame, ' + frames + ' same-origin frame(s) and open shadow roots; cross-origin frames are not read.'});
+    }
+    if (request.action === 'changes') {
+      if (!previous) {
+        const prefix = request.snapshot_id.slice(0, 8);
+        const names = new Map();
+        const name = naming(prefix, names, 0);
+        const page = survey({}, name);
+        remember(page, page.elements, prefix, names, name.next);
+        return out({new_page: true, title: document.title, text: page.text.slice(0, 8000), elements: page.rows.slice(0, 100), truncated: page.text.length > 8000 || page.rows.length > 100 || undefined});
+      }
+      const name = naming(previous.prefix, previous.names, previous.next);
+      const page = survey({}, name);
+      const elements = new Map([...previous.elements, ...page.elements]);
+      const content = (row) => JSON.stringify({...row, ref: undefined});
+      const tally = (rows) => {
+        const counts = new Map();
+        for (const row of rows) counts.set(content(row), (counts.get(content(row)) || 0) + 1);
+        return counts;
+      };
+      const shown = new Set(page.rows.map((row) => row.ref));
+      const beyond = [], left = new Map();
+      for (const [ref, row] of previous.rows) {
+        if (shown.has(ref)) continue;
+        const el = elements.get(ref);
+        if (el && el.isConnected && visible(el)) beyond.push(row); else left.set(content(row), row);
+      }
+      // A redraw swaps a node for an identical one; its ref carries over only when no other element looks the same.
+      const was = tally(previous.rows.values()), is = tally(page.rows);
+      for (const row of page.rows) {
+        const key = content(row);
+        if (previous.rows.has(row.ref) || !left.has(key) || was.get(key) !== 1 || is.get(key) !== 1) continue;
+        const el = elements.get(row.ref);
+        elements.delete(row.ref);
+        row.ref = left.get(key).ref;
+        previous.names.set(el, row.ref);
+        elements.set(row.ref, el);
+        left.delete(key);
+      }
+      const came = [], changed = [];
+      for (const row of page.rows) {
+        const old = previous.rows.get(row.ref);
+        if (!old) { came.push(row); continue; }
+        const now = {ref: row.ref, label: row.label};
+        let differs = false;
+        for (const key of new Set([...Object.keys(old), ...Object.keys(row)])) {
+          if (JSON.stringify(old[key]) === JSON.stringify(row[key])) continue;
+          now[key] = row[key] === undefined ? null : row[key];
+          differs = true;
+        }
+        if (differs) changed.push(now);
+      }
+      const gone = [];
+      for (const [ref, row] of previous.rows) {
+        if (page.rows.some((now) => now.ref === ref) || beyond.includes(row)) continue;
+        gone.push({ref, label: row.label});
+        elements.delete(ref);
+      }
+      const lines = linesOf(page.text);
+      const labels = new Set([...came, ...changed].map((row) => row.label));
+      const extra = (more, less) => [...more].filter(([line, count]) => count > (less.get(line) || 0) && !labels.has(line)).map(([line]) => line);
+      const added = extra(lines, previous.lines).join('\n'), removed = extra(previous.lines, lines).join('\n');
+      const most = 40;
+      const cut = came.length > most || changed.length > most || gone.length > most || added.length > 4000 || removed.length > 1000;
+      remember({rows: [...page.rows, ...beyond], text: page.text}, elements, previous.prefix, previous.names, name.next);
+      const list = (rows) => rows.length ? rows.slice(0, most) : undefined;
+      return out({came: list(came), changed: list(changed), gone: list(gone), text: added.slice(0, 4000) || undefined, text_gone: removed.slice(0, 1000) || undefined,
+        truncated: cut || undefined, nothing: !(came.length || changed.length || gone.length || added || removed) || undefined});
     }
     if (request.action === 'wait_check') {
       let met = location.href !== 'about:blank';

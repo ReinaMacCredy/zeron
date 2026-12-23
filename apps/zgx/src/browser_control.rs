@@ -9,8 +9,8 @@ use serde::Deserialize;
 use serde_json::{Value as Json, json};
 use zeron_proto::computer::presentation::{computer_action_label, zeron_browser_safe_url};
 use zeron_proto::computer::{
-    CuaContent, CuaToolResult, ZeronBrowserGrant, ZeronBrowserHostKind, ZeronBrowserHostRequest,
-    web_origin,
+    CuaContent, CuaToolResult, ZeronBrowserFollow, ZeronBrowserGrant, ZeronBrowserHostKind,
+    ZeronBrowserHostRequest, web_origin,
 };
 use zeron_proto::tools::BROWSER_TOOL;
 use zgx_script::{ScriptHost, Shared, Value};
@@ -265,6 +265,12 @@ const KEPT: usize = 50;
 const DRAIN_WAIT: Duration = Duration::from_secs(4);
 const WAIT_DEFAULT: f64 = 5000.0;
 const WAIT_STEP: Duration = Duration::from_millis(250);
+const QUIET_MS: u64 = 300;
+const QUIET_BETWEEN_STEPS_MS: u64 = 100;
+const SLOW_REQUEST: Duration = Duration::from_millis(1500);
+const SETTLE_LIMIT: Duration = Duration::from_secs(3);
+const LOAD_LIMIT: Duration = Duration::from_secs(14);
+const NAVIGATION_START: Duration = Duration::from_secs(1);
 
 const STOPPED: &str =
     "The turn ended or was stopped before this browser call ran; nothing was sent.";
@@ -279,6 +285,32 @@ struct Asked {
 }
 
 type TabKey = (usize, String);
+
+struct Followed<'a> {
+    chat: &'a str,
+    window: usize,
+    tab: &'a str,
+    grant: &'a ZeronBrowserGrant,
+    guard: &'a Guard,
+    called: std::time::Instant,
+}
+
+impl Followed<'_> {
+    // No presence: a read must not move the agent's cursor again or play its click twice.
+    fn read(&self, action: &str, snapshot: &str) -> Json {
+        let body = json!({
+            "action": action,
+            "snapshot_id": snapshot,
+            "origins": self.grant.origins,
+        });
+        json!({ "op": "page", "chat": self.chat, "tab": self.tab, "request": body.to_string() })
+    }
+}
+
+struct Leaving {
+    mark: String,
+    url: String,
+}
 
 enum Job {
     Call(Rpc, ZeronBrowserHostRequest, u64),
@@ -1172,6 +1204,27 @@ impl Pane {
                 })
                 .map_err(plain)?;
                 self.publish();
+                let guard = Guard {
+                    chat: chat.to_owned(),
+                    epoch,
+                    control: Some((
+                        window,
+                        tab["tab"].as_str().unwrap_or_default().to_owned(),
+                        described["control_token"].as_str().map(str::to_owned),
+                    )),
+                };
+                let at = Followed {
+                    chat,
+                    window,
+                    tab: tab["tab"].as_str().unwrap_or_default(),
+                    grant,
+                    guard: &guard,
+                    called: std::time::Instant::now(),
+                };
+                if let Some(changes) = self.follow(&at, None).await {
+                    described["loading"] = json!(false);
+                    described["changes"] = changes;
+                }
                 described["new_tabs"] = json!(self.new_tabs(chat, grant));
                 Ok(described)
             }
@@ -1191,6 +1244,7 @@ impl Pane {
         seen: &[(usize, Json)],
         args: &Json,
     ) -> Result<Json, (String, Json)> {
+        let called = std::time::Instant::now();
         let (window, tab) = self
             .owned(chat, request.tab_id.as_deref(), seen)
             .ok_or_else(|| {
@@ -1273,6 +1327,27 @@ impl Pane {
                 body.extend(extra.clone());
             }
             json!({ "op": "page", "chat": chat, "tab": tab_id, "request": body.to_string(), "presence": presence })
+        };
+        let at = Followed {
+            chat,
+            window,
+            tab: &tab_id,
+            grant,
+            guard: &guard,
+            called,
+        };
+        let moves = matches!(
+            request.action,
+            Action::Navigate | Action::Back | Action::Forward | Action::Reload
+        );
+        let leaving = if moves && grant.follow != ZeronBrowserFollow::Nothing {
+            let mark = random_id();
+            self.peek(&at, "mark", &mark).await.and_then(|page| {
+                let url = page["url"].as_str()?.to_owned();
+                Some(Leaving { mark, url })
+            })
+        } else {
+            None
         };
         let result = match request.action {
             Action::Diagnostics if dialog.is_some() => Ok(json!({ "effect": "none" })),
@@ -1449,11 +1524,24 @@ impl Pane {
         {
             return result.map_err(plain);
         }
+        let changes = if result.is_ok() {
+            self.follow(&at, leaving).await
+        } else {
+            None
+        };
+        let drain = |action: &str, _: Json| at.read(action, "");
         let mut envelope = self
-            .envelope(chat, window, &tab, &key, &page, &guard, grant)
+            .envelope(chat, window, &tab, &key, &drain, &guard, grant)
             .await;
+        let followed = changes.is_some();
+        if let Some(changes) = changes {
+            envelope["changes"] = changes;
+        }
         match result {
             Ok(Json::Object(mut value)) => {
+                if followed {
+                    value.remove("note");
+                }
                 if let Some(extra) = envelope.as_object_mut() {
                     value.extend(std::mem::take(extra));
                 }
@@ -1495,6 +1583,104 @@ impl Pane {
             ));
         }
         Ok(value)
+    }
+
+    async fn peek(
+        self: &Rc<Self>,
+        at: &Followed<'_>,
+        action: &str,
+        snapshot: &str,
+    ) -> Option<Json> {
+        let done = self
+            .exec(
+                at.window,
+                at.read(action, snapshot),
+                at.guard.clone(),
+                DRAIN_WAIT,
+            )
+            .await
+            .ok()?;
+        serde_json::from_str::<Json>(done["value"].as_str()?)
+            .ok()
+            .filter(|value| value.get("error").is_none() && value.get("dialog_opened").is_none())
+    }
+
+    async fn loading(self: &Rc<Self>, at: &Followed<'_>) -> bool {
+        let probe = json!({ "op": "probe", "chat": at.chat, "hosts": at.grant.hosts });
+        self.ask(vec![at.window], probe, PROBE_WAIT, None)
+            .await
+            .iter()
+            .flat_map(|(_, answer)| answer["tabs"].as_array().into_iter().flatten())
+            .find(|tab| tab["tab"].as_str() == Some(at.tab))
+            .is_some_and(|tab| tab["loading"].as_bool() == Some(true))
+    }
+
+    /// Whether the page went quiet; none when there is no page the agent may read.
+    async fn settled(self: &Rc<Self>, at: &Followed<'_>, leaving: Option<Leaving>) -> Option<bool> {
+        let quiet = match at.grant.follow {
+            ZeronBrowserFollow::Changes => QUIET_MS,
+            _ => QUIET_BETWEEN_STEPS_MS,
+        };
+        let key = (at.window, at.tab.to_owned());
+        let began = std::time::Instant::now();
+        let mut ready: Option<std::time::Instant> = None;
+        loop {
+            if self.refusal(at.guard).is_some() || self.dialogs.borrow().contains_key(&key) {
+                return None;
+            }
+            if at.called.elapsed() >= LOAD_LIMIT {
+                return Some(false);
+            }
+            let elapsed = began.elapsed();
+            let mut pause = quiet.min(100);
+            if let Some(page) = self.peek(at, "pulse", "").await {
+                let elsewhere = page.get("needs").is_some();
+                let arrived = page["url"] != "about:blank"
+                    && leaving.as_ref().is_none_or(|leaving| {
+                        page["left"] != leaving.mark.as_str() || page["url"] != leaving.url.as_str()
+                    });
+                if elsewhere || !arrived {
+                    if elapsed >= NAVIGATION_START && !self.loading(at).await {
+                        return (!elsewhere).then_some(true);
+                    }
+                } else if page["ready"].as_bool() == Some(true) {
+                    let ready = *ready.get_or_insert_with(std::time::Instant::now);
+                    let idle = page["idle"]
+                        .as_u64()
+                        .unwrap_or(u64::MAX)
+                        .min(began.elapsed().as_millis() as u64);
+                    let calm = idle >= quiet
+                        && (page["inflight"].as_u64().unwrap_or_default() == 0
+                            || ready.elapsed() >= SLOW_REQUEST);
+                    if (calm || ready.elapsed() >= SETTLE_LIMIT) && !self.loading(at).await {
+                        return Some(calm);
+                    }
+                    pause = quiet.saturating_sub(idle).clamp(30, 150);
+                }
+            }
+            zgx::timer::sleep(Duration::from_millis(pause)).await;
+        }
+    }
+
+    async fn follow(self: &Rc<Self>, at: &Followed<'_>, leaving: Option<Leaving>) -> Option<Json> {
+        if at.grant.follow == ZeronBrowserFollow::Nothing {
+            return None;
+        }
+        let began = std::time::Instant::now();
+        let calm = self.settled(at, leaving).await?;
+        let waited = began.elapsed().as_millis() as u64;
+        if at.grant.follow != ZeronBrowserFollow::Changes {
+            return None;
+        }
+        let mut changes = self
+            .peek(at, "changes", &random_id())
+            .await
+            .filter(|changes| changes.get("needs").is_none())?;
+        changes["waited_ms"] = json!(waited);
+        if !calm {
+            changes["still_busy"] = json!(true);
+        }
+        Some(changes)
     }
 
     async fn wait(

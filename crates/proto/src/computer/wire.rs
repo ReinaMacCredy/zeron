@@ -592,6 +592,24 @@ pub struct ZeronBrowserHostRequest {
     pub grant: ZeronBrowserGrant,
 }
 
+/// What the app does with the page after an action, before it answers.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ZeronBrowserFollow {
+    #[default]
+    Nothing,
+    /// Waits until the page is quiet, so the next step finds it drawn.
+    Quiet,
+    /// Waits, then answers with what changed since the agent last saw the page.
+    Changes,
+}
+
+impl ZeronBrowserFollow {
+    fn is_nothing(&self) -> bool {
+        *self == Self::Nothing
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ZeronBrowserGrant {
@@ -605,6 +623,8 @@ pub struct ZeronBrowserGrant {
     pub upload: Option<ZeronBrowserUpload>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub hosts: Vec<String>,
+    #[serde(default, skip_serializing_if = "ZeronBrowserFollow::is_nothing")]
+    pub follow: ZeronBrowserFollow,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
