@@ -1830,6 +1830,45 @@ fn sidebar_groups_take_in_the_chats_a_chat_opens() {
 }
 
 #[test]
+fn a_group_cleared_out_comes_back_with_undo_or_with_the_next_chat_its_lead_opens() {
+    let (mut server, mut seq) = (HashMap::new(), 0u64);
+    let mut a = RegistryDoc::new("a");
+    let mut b = RegistryDoc::new("b");
+    a.upsert_chat(&chat("lead", "a")).unwrap();
+    let ids: Vec<String> = (0..450).map(|n| format!("kid-{n:03}")).collect();
+    for id in &ids {
+        a.upsert_chat(&chat(id, "a")).unwrap();
+        a.group_opened("lead", id, "Lead").unwrap();
+    }
+    let own = "opened:lead".to_owned();
+    section_change(&mut a, zeron_proto::SidebarSectionChange::Collapse { id: own.clone(), collapsed: true });
+    server_round(&mut server, &mut seq, &mut [&mut a, &mut b]);
+    let before = b.sidebar_preferences().unwrap();
+    let away = |doc: &RegistryDoc| doc.read_chats().unwrap().iter().filter(|c| c.archived).count();
+
+    b.archive_chats(&ids, std::slice::from_ref(&own), true).unwrap();
+    server_round(&mut server, &mut seq, &mut [&mut a, &mut b]);
+    assert_eq!(away(&a), 450);
+    assert!(a.sidebar_preferences().unwrap().sections.is_empty());
+    b.archive_chats(&ids, std::slice::from_ref(&own), false).unwrap();
+    server_round(&mut server, &mut seq, &mut [&mut a, &mut b]);
+    assert_eq!(away(&a), 0);
+    assert_eq!(a.sidebar_preferences().unwrap(), before);
+
+    a.archive_chats(&ids, std::slice::from_ref(&own), true).unwrap();
+    a.upsert_chat(&chat("next", "a")).unwrap();
+    a.group_opened("lead", "next", "Lead").unwrap();
+    let section = a.sidebar_preferences().unwrap().sections.remove(0);
+    assert!(!section.collapsed);
+    assert!(section.session_ids.contains(&"lead".to_owned()) && section.session_ids.contains(&"next".to_owned()));
+    // The person's own Delete stands, whatever cleared the group before.
+    section_change(&mut a, zeron_proto::SidebarSectionChange::Delete { id: own.clone() });
+    a.group_opened("lead", "next", "Lead").unwrap();
+    a.archive_chats(&[], std::slice::from_ref(&own), false).unwrap();
+    assert!(a.sidebar_preferences().unwrap().sections.is_empty());
+}
+
+#[test]
 fn sidebar_sections_concurrent_pin_and_section_moves_converge() {
     use zeron_proto::{SidebarPinChange, SidebarSectionChange::*};
     for reverse in [false, true] {

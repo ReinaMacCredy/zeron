@@ -1831,6 +1831,15 @@ impl WorkspaceHost {
         Ok(self.mutate(|doc| doc.set_chat_archived(chat_id, archived))?)
     }
 
+    pub fn archive_chats(
+        &self,
+        chat_ids: &[String],
+        section_ids: &[String],
+        archived: bool,
+    ) -> Result<(), EngineError> {
+        Ok(self.mutate(|doc| doc.archive_chats(chat_ids, section_ids, archived))?)
+    }
+
     /// Leaves a finished child in the person's lists, with its owner's reason.
     pub fn keep_chat(&self, chat_id: &str, reason: &str) -> Result<bool, EngineError> {
         let kept = self.update_chat_delegation(chat_id, |d| {

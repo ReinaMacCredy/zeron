@@ -913,7 +913,11 @@ pub(crate) fn derive(
             .min()
             .unwrap_or(usize::MAX)
     };
-    section_views.sort_by_key(|s| (!s.pinned, if s.pinned { 0 } else { newest(s) }));
+    // The person's own stand as they put them, a chat's own (`opened:`) by its newest member.
+    section_views.sort_by_key(|s| {
+        let own = !s.id.starts_with("opened:");
+        (!s.pinned, !s.pinned && !own, if s.pinned || own { 0 } else { newest(s) })
+    });
     let (mut settled_chats, unsettled): (Vec<&Chat>, Vec<&Chat>) = front_order
         .iter()
         .copied()

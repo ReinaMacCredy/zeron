@@ -1700,6 +1700,42 @@ impl RegistryDoc {
         Ok(true)
     }
 
+    /// Puts chats away with the groups they were cleared out of, or brings both back.
+    pub fn archive_chats(
+        &mut self,
+        chat_ids: &[String],
+        section_ids: &[String],
+        archived: bool,
+    ) -> Result<(), DocError> {
+        let mut ops = Vec::with_capacity(chat_ids.len());
+        for id in chat_ids {
+            if !self.row_exists(KIND_CHATS, id) {
+                continue;
+            }
+            let mut set = fields([("archived", json!(archived))]);
+            // Brought back: its owner's next turn must not put it away again.
+            if !archived
+                && let Some(mut delegation) = self.chat(id)?.and_then(|chat| chat.delegation)
+                && std::mem::take(&mut delegation.auto_archive)
+            {
+                set.insert("delegation".into(), serde_json::to_value(delegation)?);
+            }
+            ops.push(RowOp {
+                kind: KIND_CHATS.into(),
+                id: id.clone(),
+                op: OpKind::Update,
+                set: Some(set),
+                hlc: self.next_hlc(),
+                clocks: None,
+            });
+        }
+        self.enqueue_ops(ops);
+        for id in section_ids {
+            self.clear_sidebar_section(id, archived);
+        }
+        Ok(())
+    }
+
     pub fn set_chat_settle(
         &mut self,
         chat_id: &str,

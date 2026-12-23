@@ -215,6 +215,18 @@ impl CoreClient {
         Ok(self.client.unarchive_session(&chat_id)?)
     }
 
+    pub fn clear_group(&self, section_id: String) -> ClearOut {
+        self.client.clear_group(&section_id).into()
+    }
+
+    pub fn clear_settled(&self, chat_ids: Vec<String>) -> ArchiveLoad {
+        self.client.clear_settled(&chat_ids).into()
+    }
+
+    pub fn archive_sessions(&self, load: ArchiveLoad, archived: bool) -> CoreResult<()> {
+        Ok(self.client.archive_sessions(&load.into(), archived)?)
+    }
+
     pub fn set_session_settled(&self, chat_id: String, settled: bool) -> CoreResult<()> {
         Ok(self.client.set_session_settled(&chat_id, settled)?)
     }

@@ -11,7 +11,7 @@
 //! - `WatchSessions` → stream of `Session[]`: this engine's live statuses merged with
 //!   remote devices' workspace session rows
 //! - `Mutate {op, …}` → `{ok}` — workspace entity mutations (createChat, renameChat,
-//!   setChatArchived, deleteChat, renameDevice, removeDevice, markChatSeen)
+//!   setChatArchived, archiveChats, deleteChat, renameDevice, removeDevice, markChatSeen)
 //! - `EngineInfo` → `{deviceId, workspaceScope}` — this runtime's fixed identity
 //!   and data boundary (never forwarded)
 //! - `LocalDevice` → `{deviceId}` — legacy engine identity (never forwarded)
@@ -1296,6 +1296,14 @@ enum MutateParams {
     SetChatHost { chat_id: String, device_id: String },
     #[serde(rename_all = "camelCase")]
     SetChatArchived { chat_id: String, archived: bool },
+    /// Many at once, with the groups they were cleared out of (`zeron_proto::clear_out`).
+    #[serde(rename_all = "camelCase")]
+    ArchiveChats {
+        chat_ids: Vec<String>,
+        #[serde(default)]
+        section_ids: Vec<String>,
+        archived: bool,
+    },
     #[serde(rename_all = "camelCase")]
     KeepChat { chat_id: String, reason: String },
     #[serde(rename_all = "camelCase")]
@@ -4214,18 +4222,18 @@ impl EngineRpc {
                     .map_err(failed)
                     .map(drop)
             }
-            MutateParams::SetChatArchived { chat_id, archived } => {
-                if !archived {
-                    // Brought back: its owner's next turn must not put it away again.
-                    self.workspace
-                        .update_chat_delegation(&chat_id, |d| std::mem::take(&mut d.auto_archive))
-                        .map_err(failed)?;
-                }
-                self.workspace
-                    .set_chat_archived(&chat_id, archived)
-                    .map_err(failed)
-                    .map(drop)
-            }
+            MutateParams::SetChatArchived { chat_id, archived } => self
+                .workspace
+                .archive_chats(&[chat_id], &[], archived)
+                .map_err(failed),
+            MutateParams::ArchiveChats {
+                chat_ids,
+                section_ids,
+                archived,
+            } => self
+                .workspace
+                .archive_chats(&chat_ids, &section_ids, archived)
+                .map_err(failed),
             MutateParams::KeepChat { chat_id, reason } => self
                 .workspace
                 .keep_chat(&chat_id, &reason)

@@ -11,7 +11,7 @@ use std::time::Duration;
 use chrono::{TimeZone, Utc};
 use tokio_util::sync::CancellationToken;
 use zeron_doc::RegistryDoc;
-use zeron_proto::{Chat, ChatConfig, SidebarPinChange, SidebarSectionChange, SidebarSettle};
+use zeron_proto::{Chat, ChatConfig, ChatIndicator, SidebarPinChange, SidebarSectionChange, SidebarSettle, clear_out};
 
 use crate::attachments::{self, AttachmentCache};
 use crate::auth::TokenProvider;
@@ -1537,7 +1537,51 @@ impl Client {
     }
 
     pub fn unarchive_session(&self, chat_id: &str) -> Result<()> {
-        self.chat_write(chat_id, |doc| doc.set_chat_archived(chat_id, false))
+        self.inner
+            .registry_write(|doc| doc.archive_chats(&[chat_id.to_owned()], &[], false))
+    }
+
+    /// What clearing the group `section_id` puts away, its main thread left standing.
+    pub fn clear_group(&self, section_id: &str) -> clear_out::ClearOut {
+        self.clearing(|chats, prefs| {
+            clear_out::group(section_id, chats, &prefs.sections, &prefs.pinned_session_ids)
+        })
+    }
+
+    /// What clearing `chat_ids` off the Settled shelf puts away.
+    pub fn clear_settled(&self, chat_ids: &[String]) -> clear_out::Load {
+        self.clearing(|chats, prefs| {
+            clear_out::settled(chat_ids, chats, &prefs.sections, &prefs.pinned_session_ids)
+        })
+    }
+
+    fn clearing<R>(
+        &self,
+        plan: impl FnOnce(&[clear_out::Standing], &zeron_proto::SidebarPreferences) -> R,
+    ) -> R {
+        let (state, prefs) = self.inner.workspace.state();
+        let rows = self.workspace();
+        let working = |id: &str| {
+            rows.session(id).is_some_and(|row| {
+                matches!(
+                    row.indicator,
+                    ChatIndicator::Working | ChatIndicator::AwaitingInput | ChatIndicator::Waiting
+                )
+            })
+        };
+        let chats: Vec<_> = state
+            .chats
+            .iter()
+            .filter(|chat| !chat.archived && !chat.is_system())
+            .map(|chat| clear_out::Standing::new(&chat.id, chat.relation(), working(&chat.id)))
+            .collect();
+        plan(&chats, &prefs.unwrap_or_default())
+    }
+
+    /// Puts a clearing away, or brings it back with its groups.
+    pub fn archive_sessions(&self, load: &clear_out::Load, archived: bool) -> Result<()> {
+        self.inner
+            .registry_write(|doc| doc.archive_chats(&load.chat_ids, &load.section_ids, archived))
     }
 
     /// Settle / Unsettle, as the desktop's `setChatSettled`; holds until the chat's next message.

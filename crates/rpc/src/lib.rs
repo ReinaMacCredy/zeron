@@ -307,8 +307,8 @@ pub mod methods {
     pub const WATCH_BOTS: &str = "WatchBots";
     /// Entity mutations against the workspace doc (feature-inventory §2 DataRpc).
     /// Params are tagged `{op: createChat|createSpace|renameSpace|setSpaceIcon|
-    /// deleteSpace|renameChat|setChatArchived|deleteChat|renameDevice|removeDevice|
-    /// markChatSeen, …}`.
+    /// deleteSpace|renameChat|setChatArchived|archiveChats|deleteChat|renameDevice|
+    /// removeDevice|markChatSeen, …}`.
     pub const MUTATE: &str = "Mutate";
     pub const LOCAL_DEVICE: &str = "LocalDevice";
     pub const ENGINE_INFO: &str = "EngineInfo";
