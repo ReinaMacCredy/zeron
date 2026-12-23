@@ -8162,6 +8162,12 @@ impl Inner {
         {
             tracing::warn!(chat = %chat_id, %error, "couldn't wake a sleeping chat");
         }
+        if status == SessionStatus::Working
+            && (status != was || !known)
+            && let Some(host) = self.doc_host()
+        {
+            host.sync_for_turn(chat_id);
+        }
     }
 
     fn set_runtime_wait(&self, chat_id: &str, waiting: Option<zeron_proto::SessionWaiting>) {

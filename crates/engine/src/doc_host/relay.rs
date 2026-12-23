@@ -272,18 +272,21 @@ impl ChatRelayState {
 
 impl ChatDocHandle {
     pub(super) fn relay_lets_socket_close(&self) -> bool {
+        let lingers = lock(&self.relay)
+            .as_ref()
+            .is_some_and(|state| state.relay.recently_active(LINGER_AFTER_PEER));
+        !lingers && !self.owes_checkpoint()
+    }
+
+    pub(super) fn owes_checkpoint(&self) -> bool {
         let Some(state) = lock(&self.relay).clone() else {
-            return true;
-        };
-        if state.too_large.load(Ordering::Acquire) {
-            return !state.relay.recently_active(LINGER_AFTER_PEER);
-        }
-        if state.relay.recently_active(LINGER_AFTER_PEER) || state.heal_owed.load(Ordering::Acquire) {
             return false;
-        }
-        !(state.relaying()
-            && crate::runner::session().is_some()
-            && !state.checkpoint_covers(&self.doc.doc().oplog_vv()))
+        };
+        !state.too_large.load(Ordering::Acquire)
+            && (state.heal_owed.load(Ordering::Acquire)
+                || (state.relaying()
+                    && crate::runner::session().is_some()
+                    && !state.checkpoint_covers(&self.doc.doc().oplog_vv())))
     }
 
     pub(crate) fn note_journaled(&self, ordinal: i64) {

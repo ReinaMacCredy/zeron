@@ -3067,6 +3067,45 @@ impl DocHost {
         self.inner.sync_kick.notify_one();
     }
 
+    /// A steer or a wake starts a turn without opening the chat, so nothing has
+    /// asked for its socket yet.
+    pub(crate) fn sync_for_turn(&self, chat_id: &str) {
+        let loaded = lock(&self.inner.handles).get(chat_id).cloned();
+        if let Some(handle) = loaded {
+            self.activate_sync(&handle);
+        }
+    }
+
+    /// A lease or a view keeps the document. Only a running turn, or a chat
+    /// another device hosts, also needs its socket: whatever an idle chat gets
+    /// to send later, and any wake for it, puts it in line by itself.
+    fn needs_socket(&self, handle: &ChatDocHandle) -> bool {
+        let Some(sessions) = self.sessions() else {
+            return handle.sync_protected();
+        };
+        let running = sessions
+            .session_status(&handle.chat_id)
+            .is_some_and(|session| {
+                matches!(
+                    session.status,
+                    zeron_proto::SessionStatus::Working | zeron_proto::SessionStatus::AwaitingInput
+                )
+            });
+        // A sub-agent's transcript has no session row: its lease says it runs.
+        let sub_runs =
+            || handle.chat_id.contains("--sub--") && handle.writers.load(Ordering::Acquire) > 0;
+        running || (handle.sync_protected() && (sub_runs() || !self.hosted_here(&handle.chat_id)))
+    }
+
+    fn leave_sync_line(&self, handle: &Arc<ChatDocHandle>) {
+        handle.sync_requested.store(false, Ordering::Release);
+        handle.sync_wait_since.store(0, Ordering::Release);
+        // A turn that started since the pass looked has already asked.
+        if self.needs_socket(handle) {
+            self.activate_sync(handle);
+        }
+    }
+
     fn prepare_sync_admission(
         &self,
         handle: &ChatDocHandle,
@@ -3142,6 +3181,7 @@ impl DocHost {
             let mut disk_cursor = String::new();
             let mut handoff: Option<(String, bool)> = None;
             let mut contention_since = None;
+            let mut lined_up = false;
             let mut stopping = FuturesUnordered::<tokio::task::JoinHandle<String>>::new();
             let mut stopping_ids = HashSet::new();
             loop {
@@ -3381,14 +3421,46 @@ impl DocHost {
                 ).count();
                 let available = ACTIVE_SYNC_CAP.saturating_sub(running);
                 let now = now_ms();
-                let contended = available == 0 && !waiting.is_empty();
                 let budget = zeron_sync::budget::shared().stats();
                 let global_contended = !budget.resource_paused && budget.sockets >= budget.socket_limit && budget.socket_waiting > 0;
+                let needing: HashSet<String> = if waiting.is_empty() && !global_contended {
+                    HashSet::new()
+                } else {
+                    handles.iter().filter(|h| host.needs_socket(h)).map(|h| h.chat_id.clone()).collect()
+                };
+                if available == 0 && host.sessions().is_some() {
+                    waiting.retain(|(id, h, wake)| {
+                        let Some(h) = h.as_ref().filter(|h| {
+                            h.room_gen >= 2
+                                && wake.is_none()
+                                && !needing.contains(id)
+                                && !h.owes_checkpoint()
+                                && handoff.as_ref().is_none_or(|(chat, _)| chat != id)
+                                && host.hosted_here(id)
+                                && !host.inner.store.has_pending_chat_updates(id).unwrap_or(true)
+                        }) else {
+                            return true;
+                        };
+                        host.leave_sync_line(h);
+                        false
+                    });
+                }
+                let contended = available == 0 && !waiting.is_empty();
+                let held = handles.iter().filter(|h|
+                    h.sync_started.load(Ordering::Acquire) && needing.contains(&h.chat_id)
+                ).count();
+                let asking = waiting.iter().filter(|(id, _, _)| needing.contains(id)).count();
+                let crowded = held >= ACTIVE_SYNC_CAP || held + asking > ACTIVE_SYNC_CAP;
+                // With room for every chat in need, none waits for an idle one to finish.
+                let urgent = !crowded && asking > 0;
                 busy |= global_contended
                     || (budget.resource_paused
                         && budget.sockets >= budget.socket_limit
                         && budget.socket_waiting > 0);
-                if available > 0 && waiting.is_empty() {
+                // Stored work shows up a page at a time, so only a whole sweep
+                // without a waiter says that nobody waits.
+                lined_up |= !waiting.is_empty();
+                if !durable_more && !std::mem::take(&mut lined_up) {
                     contention_since = None;
                 }
                 let since = if !waiting.is_empty() { *contention_since.get_or_insert(now) } else { now };
@@ -3404,7 +3476,7 @@ impl DocHost {
                 }).max();
                 let oldest_waiter = waiting.iter().filter(|(_, h, _)| {
                     now - h.as_ref().map_or(since, |h| h.sync_wait_since.load(Ordering::Acquire)) >= SYNC_QUANTUM_MS
-                }).min_by_key(|(id, h, _)| (
+                }).filter(|(id, _, _)| !urgent || needing.contains(id)).min_by_key(|(id, h, _)| (
                     h.as_ref().map_or(0, |h| h.sync_last_started.load(Ordering::Acquire)), id.clone(),
                 ));
                 let fair = oldest_waiter.is_some() && (newest_focus.is_none() || (turn + 1) % 4 == 0);
@@ -3421,32 +3493,39 @@ impl DocHost {
                             || h.sync_service_until.load(Ordering::Acquire) > now {
                             continue;
                         }
-                        let protected = h.sync_protected();
+                        let needs = needing.contains(&h.chat_id);
                         let focus = h.last_focus.load(Ordering::Acquire);
                         let caught_up = lock(&h.chat2).as_ref().is_some_and(|c| c.caught_up());
                         if !contended && !caught_up { continue; }
                         let pending = host.inner.store.has_pending_chat_updates(&h.chat_id).unwrap_or(true);
                         let age = now - h.sync_last_started.load(Ordering::Acquire);
                         let service_complete = (caught_up && age >= SYNC_QUANTUM_MS) || age >= SYNC_CATCH_UP_QUANTUM_MS;
-                        let eligible = if !protected {
-                            (caught_up && !pending) || service_complete
+                        let closes = h.relay_lets_socket_close();
+                        let eligible = if !needs {
+                            (caught_up && !pending && (closes || !h.sync_protected())) || service_complete || urgent
+                        } else if contended && !crowded {
+                            false
                         } else if fair || !contended {
                             service_complete && (focus == 0 || focus != latest_focus || running == 1)
                         } else {
                             newest_focus.as_ref().is_some_and(|(newest, _)| *newest > focus)
                         };
                         if eligible {
-                            victims.push((protected, h.writers.load(Ordering::Acquire) > 0, focus,
-                                h.sync_last_started.load(Ordering::Acquire), h.clone(), caught_up, pending));
+                            let settled = caught_up && !pending;
+                            victims.push(((needs, !needs && !(settled && closes), h.writers.load(Ordering::Acquire) > 0, focus,
+                                h.sync_last_started.load(Ordering::Acquire), h.chat_id.clone()), h.clone(), settled));
                         }
                     }
-                    victims.sort_by_key(|(protected, writer, focus, started, h, _, _)|
-                        (*protected, *writer, *focus, *started, h.chat_id.clone()));
-                    if let Some((protected, _, _, _, handle, caught_up, pending)) = victims.into_iter().next() {
-                        let unfinished = protected || !caught_up || pending
+                    victims.sort_by(|(a, _, _), (b, _, _)| a.cmp(b));
+                    if let Some(((needs, ..), handle, settled)) = victims.into_iter().next() {
+                        let unfinished = needs || !settled || handle.owes_checkpoint()
                             || host.inner.store.sync_job_version(&handle.chat_id, "wake").map_or(true, |v| v.is_some());
-                        handle.sync_requested.store(unfinished, Ordering::Release);
-                        handle.sync_wait_since.store(now, Ordering::Release);
+                        if unfinished {
+                            handle.sync_requested.store(true, Ordering::Release);
+                            handle.sync_wait_since.store(now, Ordering::Release);
+                        } else {
+                            host.leave_sync_line(&handle);
+                        }
                         handoff = winner.map(|id| (id, fair));
                         stopping_ids.insert(handle.chat_id.clone());
                         stopping.push(host.inner.tasks.spawn(host.stop_sync_owned(handle)));
@@ -3460,16 +3539,23 @@ impl DocHost {
                 let mut admitted = 0;
                 while admitted < admission_limit && !waiting.is_empty() {
                     turn += 1;
-                    waiting.sort_by_key(|(id, h, _)| {
-                        let protected = h.as_ref().is_some_and(|h| h.sync_protected());
+                    let background_first = crowded && turn % 4 == 0;
+                    waiting.sort_by_key(|(id, h, wake)| {
+                        let rank = if needing.contains(id) {
+                            0
+                        } else if wake.is_some() && !crowded {
+                            1
+                        } else {
+                            2
+                        };
                         let focus = h.as_ref().map_or(0, |h| {
                             let focus = h.last_focus.load(Ordering::Acquire);
                             if focus > h.sync_focus_served.load(Ordering::Acquire) { focus } else { 0 }
                         });
                         (
                             handoff.as_ref().map(|(chat, _)| chat) != Some(id),
-                            if turn % 4 == 0 { protected } else { !protected },
-                            std::cmp::Reverse(if turn % 4 == 0 { 0 } else { focus }),
+                            if background_first { 2 - rank } else { rank },
+                            std::cmp::Reverse(if background_first { 0 } else { focus }),
                             h.as_ref().map_or(0, |h| h.sync_last_started.load(Ordering::Acquire)),
                             id.clone(),
                         )

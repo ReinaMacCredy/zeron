@@ -45,6 +45,20 @@ for its teardown before another handoff. Transcript/queue views
 and agent writer leases protect resident documents, but transport ownership is
 now scheduled separately.
 
+A leased or viewed chat needs its socket only while its turn runs or waits for
+an answer, while it is a leased sub-agent transcript, or when another device
+hosts it. The lease of an idle agent process keeps the document and nothing
+else. While 28 or fewer chats need a socket, none of them rotates: a chat whose
+turn starts takes the slot of an idle one at once. An idle chat that lost its
+slot, or found none free, leaves the line instead of queueing again. Its next
+write is a durable batch and a command or a waking peer is a durable wake job;
+either puts it back in line, and a wake goes ahead of background work. Only when
+chats in need hold all 28 slots does background work that waited 30 seconds take
+a turn from one of them. An idle chat keeps its slot for 15 seconds after a relay
+peer's last frame unless a running turn has no other slot to take, and one that
+still owes the room a checkpoint queues again until it has posted it. Reading a
+chat this device hosts, a thread summary included, asks for no socket at all.
+
 ## Focus and service turns
 
 `FocusChat {chatId}` records explicit viewport navigation, including returning to
@@ -54,8 +68,9 @@ output, watch retries and socket reconnects do not refresh this priority. Frozen
 subagent transcripts still use static blobs and do not request a socket on focus.
 
 With spare slots, a new document connects without displacing another. At local
-capacity, a new focus first reclaims an eligible unprotected connection, then a
-view-only connection, then an active writer's connection. Within those classes,
+capacity, a new focus first reclaims the connection of a chat that needs none,
+then a view-only connection, then an active writer's connection. The last two
+yield only when more than 28 chats need one. Within those classes,
 the least recently focused document yields first. One handoff reserves one
 released slot until teardown finishes; a displaced focus cannot immediately win
 it back merely by reconnecting. User navigation can request it again explicitly.
@@ -67,12 +82,12 @@ oldest-service order. Three focus admissions are followed by one overdue service
 admission when both compete. An admitted service turn resists focus preemption
 for 30 seconds, so repeated navigation cannot continually cancel it. The latest
 focused resident stays connected while other protected connections rotate.
-Protected residents yield to fairness after 30 seconds of service and catch-up,
-or after five minutes if catch-up remains incomplete. Eligible unprotected,
-caught-up clients without outgoing updates can yield immediately. Pending
+Connections in need yield to fairness after 30 seconds of service and catch-up,
+or after five minutes if catch-up remains incomplete. Caught-up clients in no
+need and without outgoing updates can yield immediately. Pending
 outboxes can yield after 30 seconds; their durable batches remain queued.
 Cold-job age survives disk-page boundaries and teardown gaps. A full set of
-writers therefore delays background work instead of starving it indefinitely.
+running turns therefore delays background work instead of starving it indefinitely.
 These deadlines bound scheduling opportunities on a healthy transport, not
 completion time under an unavailable server or arbitrarily large backlog.
 

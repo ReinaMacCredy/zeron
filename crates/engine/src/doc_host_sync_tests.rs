@@ -2,6 +2,7 @@ use super::*;
 use futures::{SinkExt, StreamExt};
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use zeron_proto::SessionStatus;
 use zeron_sync::chat_frames::{decode, encode, frame_type};
 
 #[derive(Clone, Copy)]
@@ -1444,6 +1445,52 @@ async fn a_dropped_handle_ends_its_viewers_streams() {
     host.shutdown_workers().await;
 }
 
+/// A host that owns `ids` in its registry and knows their sessions.
+fn host_with_sessions(
+    dir: &std::path::Path,
+    relay: &Relay,
+    ids: &[String],
+) -> (DocHost, SessionsEngine, Arc<DocsStore>) {
+    let store = Arc::new(DocsStore::open(dir).unwrap());
+    let workspace = workspace(store.clone());
+    for id in ids {
+        workspace
+            .create_chat(id, None, Some("host"), None, None)
+            .unwrap();
+        store.initialize_chat_outbox(id, &[]).unwrap();
+    }
+    let host = host(store.clone(), relay);
+    host.set_workspace(workspace);
+    let sessions = SessionsEngine::new(
+        "host".into(),
+        Arc::new(crate::RunJournal::open(dir.join("journals")).unwrap()),
+        Arc::new(crate::registry::HarnessRegistry::new()),
+    );
+    sessions.set_doc_host(host.clone());
+    host.set_sessions(sessions.clone());
+    (host, sessions, store)
+}
+
+fn synced(handle: &ChatDocHandle) -> bool {
+    lock(&handle.chat2).as_ref().is_some_and(|c| c.caught_up())
+}
+
+/// Moves every clock the scheduler reads on these chats.
+fn time_passes(handles: &[Arc<ChatDocHandle>], ms: i64) {
+    for h in handles {
+        for at in [
+            &h.sync_last_started,
+            &h.last_access,
+            &h.sync_wait_since,
+            &h.sync_service_until,
+        ] {
+            if at.load(Ordering::Acquire) != 0 {
+                at.fetch_sub(ms, Ordering::AcqRel);
+            }
+        }
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn reading_chats_hosted_here_dials_no_room() {
     use zeron_rpc::{RpcReply, RpcService as _, methods};
@@ -1502,6 +1549,168 @@ async fn reading_chats_hosted_here_dials_no_room() {
         zeron_proto::ChatSyncState::Local
     );
     core.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn running_chats_keep_their_sockets_among_more_leases_than_slots() {
+    let _budget_guard = SYNC_TEST_LOCK.lock().await;
+    let relay = relay(Hold::Backfill).await;
+    relay.release.send_replace(true);
+    let dir = tempfile::tempdir().unwrap();
+    let ids: Vec<String> = (0..12)
+        .map(|n| format!("idle-{n:02}"))
+        .chain((0..16).map(|n| format!("run-{n:02}")))
+        .chain((0..5).map(|n| format!("wait-{n:02}")))
+        .collect();
+    let (host, sessions, _store) = host_with_sessions(dir.path(), &relay, &ids);
+    for id in &ids {
+        let status = if id.starts_with("run") {
+            SessionStatus::Working
+        } else {
+            SessionStatus::Idle
+        };
+        sessions.seed_status(id, status);
+    }
+    let handles: Vec<_> = ids.iter().map(|id| host.open(id).unwrap()).collect();
+    let _leases: Vec<_> = handles.iter().map(|h| h.writer()).collect();
+    let running: Vec<_> = handles
+        .iter()
+        .filter(|h| h.chat_id.starts_with("run"))
+        .collect();
+    until(|| running.iter().all(|h| synced(h))).await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let joins = relay.joins.load(Ordering::SeqCst);
+    let mut dark = HashSet::new();
+    for round in 0..10 {
+        time_passes(&handles, SYNC_QUANTUM_MS);
+        for h in &running {
+            h.doc
+                .doc()
+                .get_text("reply")
+                .insert(0, &format!("{round};"))
+                .unwrap();
+            h.doc.doc().commit();
+        }
+        for h in handles.iter().filter(|h| h.chat_id.starts_with("wait")) {
+            sessions.cache_state(&h.chat_id);
+        }
+        for _ in 0..30 {
+            dark.extend(
+                running
+                    .iter()
+                    .filter(|h| !h.sync_started.load(Ordering::Acquire))
+                    .map(|h| (round, h.chat_id.clone())),
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+    let after = relay.joins.load(Ordering::SeqCst);
+    eprintln!(
+        "33 leases, 16 running, 5 minutes: dials {joins} -> {after}, running chats without a socket {}",
+        dark.len()
+    );
+    assert!(dark.is_empty(), "running chats lost their socket: {dark:?}");
+    assert_eq!(after, joins, "idle chats took turns on the slots");
+
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let passes = host.inner.scheduler_passes.load(Ordering::Relaxed);
+    let loads = host.inner.document_loads.load(Ordering::Relaxed);
+    for _ in 0..5 {
+        host.open_local("cold").unwrap();
+        tokio::time::sleep(Duration::from_millis(400)).await;
+    }
+    let passes = host.inner.scheduler_passes.load(Ordering::Relaxed) - passes;
+    let loads = host.inner.document_loads.load(Ordering::Relaxed) - loads;
+    eprintln!("2 quiet seconds: {passes} passes, {loads} loads of one chat read 5 times");
+    sessions.clear_doc_host();
+    host.shutdown_workers().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_turn_or_a_wake_takes_an_idle_agents_slot_at_once() {
+    let _budget_guard = SYNC_TEST_LOCK.lock().await;
+    let relay = relay(Hold::Backfill).await;
+    relay.release.send_replace(true);
+    let dir = tempfile::tempdir().unwrap();
+    let ids: Vec<String> = (0..ACTIVE_SYNC_CAP + 1)
+        .map(|n| format!("agent-{n:02}"))
+        .collect();
+    let (host, sessions, store) = host_with_sessions(dir.path(), &relay, &ids);
+    let mut leases = Vec::new();
+    let handles: Vec<_> = ids
+        .iter()
+        .map(|id| {
+            sessions.seed_status(id, SessionStatus::Idle);
+            let h = host.open_local(id).unwrap();
+            let remote = loro::LoroDoc::new();
+            remote.import(&h.doc.export_snapshot().unwrap()).unwrap();
+            lock(&relay.received).insert(id.clone(), remote);
+            leases.push(h.writer());
+            h
+        })
+        .collect();
+    let (starting, idle) = handles.split_last().unwrap();
+    for h in idle {
+        host.activate_sync(h);
+    }
+    until(|| idle.iter().all(|h| synced(h))).await;
+    let joins = || relay.joins.load(Ordering::SeqCst);
+    assert_eq!(joins(), ACTIVE_SYNC_CAP);
+
+    let asked = std::time::Instant::now();
+    sessions.seed_status(&starting.chat_id, SessionStatus::Working);
+    until(|| synced(starting)).await;
+    let turn_ms = asked.elapsed().as_millis();
+    let displaced: Vec<_> = idle
+        .iter()
+        .filter(|h| !h.sync_started.load(Ordering::Acquire))
+        .collect();
+    assert_eq!(displaced.len(), 1);
+    let displaced = displaced[0];
+    assert!(
+        !displaced.sync_requested.load(Ordering::Acquire),
+        "an idle agent stands in line again"
+    );
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(joins(), ACTIVE_SYNC_CAP + 1);
+
+    displaced
+        .doc
+        .doc()
+        .get_text("late")
+        .insert(0, "delivered")
+        .unwrap();
+    displaced.doc.doc().commit();
+    until(|| {
+        lock(&relay.received)[&displaced.chat_id]
+            .get_text("late")
+            .to_string()
+            == "delivered"
+    })
+    .await;
+    assert_eq!(joins(), ACTIVE_SYNC_CAP + 2);
+
+    let asleep = idle
+        .iter()
+        .find(|h| !h.sync_started.load(Ordering::Acquire))
+        .unwrap();
+    let asked = std::time::Instant::now();
+    host.enqueue_wakeup(&asleep.chat_id).unwrap();
+    until(|| {
+        store
+            .sync_job_version(&asleep.chat_id, "wake")
+            .unwrap()
+            .is_none()
+    })
+    .await;
+    eprintln!(
+        "a new turn has its socket after {turn_ms} ms, a wake is served after {:?}",
+        asked.elapsed()
+    );
+    assert_eq!(joins(), ACTIVE_SYNC_CAP + 3);
+    assert_eq!(lock(&relay.joins_by_chat)[&starting.chat_id], 1);
+    sessions.clear_doc_host();
+    host.shutdown_workers().await;
 }
 
 const ROOM_HOST: &str = "host-device";
