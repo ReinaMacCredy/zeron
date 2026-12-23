@@ -45,6 +45,7 @@ export type Id = string | () -> string? | State<string?> | nil
 local Dock = require("@app/screens/chat/dock")
 local BotChat = require("@app/screens/bots/chat")
 local Card = require("@app/screens/chat/card")
+local CodeStrip = require("@ds/code_strip")
 
 local function resolve(id: Id): () -> string?
 	if type(id) == "string" then
@@ -72,6 +73,8 @@ local function resolve(id: Id): () -> string?
 end
 
 local SKELETON_AFTER = 400
+-- What the conversation leaves free at each side.
+local SIDE = 20
 local made = 0
 
 local function loading(): Node
@@ -215,9 +218,21 @@ local function Session(id: Id?): Node
 		return which()
 	end)
 	local zone = shared.drop_zone("session")
+	-- (A little wider than the composer each side, so it's seen fading as it
+	-- passes behind.)
+	local function measure(): number
+		return prefs.conversation_width:get() + 24
+	end
+	-- A code block's held buttons go under the corner's toggles where the
+	-- conversation is wide enough to meet them.
+	local code_hold = ui.computed(function(): number
+		local w = Card.room:get() - Card.taken:get()
+		local right = (w + math.min(w - 2 * SIDE, measure())) / 2
+		return if BotChat.of(which()) == nil and Card.meets_toggles(right) then Card.TOGGLES_FOOT + 8 else CodeStrip.HOLD
+	end)
 	return ui.column {
 		id = "chat-session",
-		provide = { session = session },
+		provide = { session = session, code_hold = code_hold },
 		on_file_hover = zone.on_file_hover,
 		on_file_drop = zone.on_file_drop,
 		drop_when = zone.drop_when,
@@ -303,12 +318,8 @@ local function Session(id: Id?): Node
 					end, function(id: string): Node
 						return T.Transcript(RowProps.add({
 							-- Settings' "Conversation width", followed as it moves.
-							-- (A little wider than the composer each side, so it's
-							-- seen fading as it passes behind.)
-							measure = function(): number
-								return prefs.conversation_width:get() + 24
-							end,
-							side = 20,
+							measure = measure,
+							side = SIDE,
 							fade_lead = 12,
 							lead = if BotChat.of(id)
 								then function(): Node
