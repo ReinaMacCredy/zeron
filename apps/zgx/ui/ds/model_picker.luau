@@ -1697,25 +1697,19 @@ return ui.component(function(props: Props): Node
 							can_manage,
 							Button {
 								id = "model-picker-manage-accounts",
-								label = locale.t("ds.model_picker.manage_accounts"),
 								tone = "ghost",
 								size = "xs",
 								p = 0,
-								gap = 0,
 								weight = "$font.weight.regular",
 								bg = function(): string
 									return if account_hi:get() > #switchable_accounts() + (if can_add() then 1 else 0) then "$hover" else "#00000000"
 								end,
 								on_click = manage_accounts,
-								-- A fallback ellipsis must not replace the label's font.
 								ui.text {
-									function(): string
-										return (string.gsub(locale.s("ds.model_picker.manage_accounts"), "…$", ""))
-									end,
+									locale.t("ds.model_picker.manage_accounts"),
 									text_size = "$font.size.xs",
 									color = "$text.tertiary",
 								},
-								ui.text { "…", text_size = "$font.size.xs", color = "$text.tertiary" },
 							}
 						),
 					},
