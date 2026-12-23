@@ -400,6 +400,14 @@ struct PersistedDelta {
     pending: Vec<PendingBatch>,
 }
 
+/// One save taken from a [`RegistryDoc`] and not written yet ([`RegistryDoc::take_save`]).
+pub struct RegistrySave {
+    pub bytes: Vec<u8>,
+    pub whole: bool,
+    pub generation: u64,
+    unsaved: Option<HashSet<(String, String)>>,
+}
+
 pub struct RegistryDoc {
     device_id: String,
     authoritative: HashMap<String, HashMap<String, RegistryRow>>,
@@ -575,6 +583,35 @@ impl RegistryDoc {
 
     pub fn mark_saved(&mut self) {
         self.unsaved = Some(HashSet::new());
+    }
+
+    /// The bytes of the next save: the rows changed since the last one, or every row when `whole`
+    /// or when what changed isn't known. The doc counts as saved from here on, so a caller whose
+    /// write fails hands the save back to [`Self::put_back`].
+    pub fn take_save(&mut self, whole: bool) -> Result<RegistrySave, DocError> {
+        let delta = if whole { None } else { self.delta_bytes()? };
+        let (bytes, whole) = match delta {
+            Some(delta) => (delta, false),
+            None => (self.to_bytes()?, true),
+        };
+        let unsaved = self.unsaved.take();
+        self.mark_saved();
+        Ok(RegistrySave {
+            bytes,
+            whole,
+            generation: self.generation,
+            unsaved,
+        })
+    }
+
+    pub fn put_back(&mut self, save: RegistrySave) {
+        self.unsaved = match (self.unsaved.take(), save.unsaved) {
+            (Some(since), Some(mut unsaved)) => {
+                unsaved.extend(since);
+                Some(unsaved)
+            }
+            _ => None,
+        };
     }
 
     pub fn from_saved(

@@ -1252,11 +1252,9 @@ async fn immediate_exit_after_first_send_recovers_new_chat_on_each_host_platform
             panic!()
         };
         let store = zeron_sync::DocsStore::open(dir.path()).unwrap();
-        let bytes = store
-            .load_snapshot(zeron_doc::REGISTRY_DOC_ID)
+        let saved = zeron_sync::load_registry(&store, "ios-live")
             .unwrap()
             .unwrap();
-        let saved = RegistryDoc::from_bytes(&bytes, "ios-live").unwrap();
         assert!(
             saved.chat(&chat).unwrap().is_some(),
             "{platform}: first send returned before its registry row was saved"
