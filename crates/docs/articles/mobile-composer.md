@@ -42,7 +42,7 @@ The chips under the field change this chat's settings.
 
 ## While the agent works
 
-A message you send while the agent is working is queued for the next turn or steers the running turn, as set in **Settings** > **Composer**. Agents that cannot be steered say so and queue it instead.
+A message you send while the agent is working is queued for the next turn or steers the running turn, as set in **Settings** > **Chats** > **Follow-ups**. Agents that cannot be steered say so and queue it instead.
 
 Touch and hold the send button for **While the agent works**: **Queue for next turn**, **Steer now** (deliver into the running turn), or **Stop and send**. With nothing typed, the button stops the run (**Stop response**). When the turn only waits on background agents, the next message goes straight through.
 

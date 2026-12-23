@@ -40,7 +40,7 @@ If Zeron cannot tell where to run it, it says **Couldn't start the session**: ch
 
 The phone can notify you when a run finishes (**Run finished**), when a session waits on you (**Waiting on your input**), and when a run fails (**Run failed**). Tap a notification to open that session. They stay quiet while the app is open.
 
-Turn them on or off in the phone's **Settings**, in **More**, under **Notifications**, with a switch for each kind. If iOS has notifications turned off for Zeron, the row says "Turned off in iOS Settings"; turning the switch on then shows **Notifications are off**, where **Open Settings** takes you to iOS Settings.
+Turn them on or off in the phone's **Settings** > **Notifications**, with a switch for each kind. If iOS has notifications turned off for Zeron, the note under the switch says "Turned off in iOS Settings."; turning the switch on then shows **Notifications are off**, where **Open Settings** takes you to iOS Settings.
 
 ## Voice
 
