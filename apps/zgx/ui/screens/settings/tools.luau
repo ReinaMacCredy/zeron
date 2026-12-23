@@ -32,6 +32,7 @@ local ICONS: { [string]: string } = {
 	delegation = "bot",
 	pages = "global",
 	devices = "smartphone",
+	browser = "global",
 	computer = "computer-cursor",
 	plugins = "widget",
 }
@@ -164,6 +165,8 @@ local function save(change: (any) -> ())
 	end)
 end
 
+-- The browser is one tool, so its group's switch is the tool's: an older phone or Mac can't read a group it doesn't know.
+local BROWSER = "browser"
 -- A group as last counted (rows are built once, by group).
 local function current(g: any): any
 	for _, now in groups:get() or {} do
@@ -184,11 +187,19 @@ local function group_on(g: any): boolean
 		return on
 	end
 	local s = engine_settings()
-	return s ~= nil and not has(s.disabledGroups, g.group)
+	local key = if g.group == BROWSER then "disabledTools" else "disabledGroups"
+	return s ~= nil and not has(s[key], g.group)
 end
 local function tool_on(name: string): boolean
 	local s = engine_settings()
 	return s ~= nil and not has(s.disabledTools, name)
+end
+local function set_group(next: any, group: string, on: boolean)
+	local key = if group == BROWSER then "disabledTools" else "disabledGroups"
+	next[key] = without(next[key], group)
+	if not on then
+		table.insert(next[key], group)
+	end
 end
 local function live(name: string): boolean
 	local t = tools:get()
@@ -232,15 +243,15 @@ end
 
 local function turn_all(on: boolean)
 	save(function(next: any)
-		local disabled_groups = {}
-		for _, g in groups:peek() or {} do
-			if not OWN[g.group] and not on then
-				table.insert(disabled_groups, g.group)
-			end
-		end
-		next.disabledGroups = disabled_groups
+		next.disabledGroups = {}
 		if on then
 			next.disabledTools = {}
+			return
+		end
+		for _, g in groups:peek() or {} do
+			if not OWN[g.group] then
+				set_group(next, g.group, false)
+			end
 		end
 	end)
 end
@@ -348,15 +359,12 @@ local CHEVRON, TILE = 14, 28
 local WORDS = ui.raw(16 + CHEVRON + 12 + TILE + 12, "where a group's words start: its inset, chevron and tile and their gaps")
 local COUNT = 168
 
-local APART = { browser = true }
-
 local function tool_row(g: any, tool: any): Node
-	local apart = APART[tool.name] == true
 	local function editable(): boolean
-		return apart or (group_on(g) and not OWN[g.group] and (tool.needs == nil or live(tool.needs)))
+		return group_on(g) and not OWN[g.group] and (tool.needs == nil or live(tool.needs))
 	end
 	local function dim(): any
-		return if apart or (group_on(g) and (tool.needs == nil or live(tool.needs))) then nil else "$zeron.disabled"
+		return if group_on(g) and (tool.needs == nil or live(tool.needs)) then nil else "$zeron.disabled"
 	end
 	return ui.column {
 		w_full = true,
@@ -404,6 +412,7 @@ local function group_row(g: any): Node
 		open_groups:set_key(g.group, if is_open() then nil else true)
 	end
 	local own = OWN[g.group]
+	local page = if own then own.page elseif g.group == BROWSER then "computer" else nil
 	return ui.column {
 		id = `tools-group-{g.group}`,
 		w_full = true,
@@ -453,7 +462,7 @@ local function group_row(g: any): Node
 				gap = "$zeron.space.hair",
 				ui.text { g.title, text_size = "$font.size.md", line_height = "$font.line.md", weight = "$font.weight.medium", color = "$text.primary", wrap = true },
 				ui.text { g.summary, text_size = "$font.size.sm", line_height = "$font.line.sm", color = "$text.secondary", wrap = true },
-				if own
+				if page
 					then ui.row {
 						id = `tools-link-{g.group}`,
 						ds.Link {
@@ -461,7 +470,7 @@ local function group_row(g: any): Node
 							tone = "quiet",
 							size = "sm",
 							on_click = function()
-								route.settings(own.page)
+								route.settings(page)
 							end,
 						},
 					}
@@ -494,10 +503,7 @@ local function group_row(g: any): Node
 						return
 					end
 					save(function(next: any)
-						next.disabledGroups = without(next.disabledGroups, g.group)
-						if not v then
-							table.insert(next.disabledGroups, g.group)
-						end
+						set_group(next, g.group, v)
 					end)
 				end, function(): boolean
 					return if own then not own.editable() else saving:get() > 0

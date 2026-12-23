@@ -100,16 +100,32 @@ struct TurnApprovals {
     grants: HashMap<Option<String>, TaskApproval>,
 }
 
+/// One turn's answer on the macOS permissions: a chat's calls ask once and share it.
+#[derive(Default)]
+pub struct PermissionAsk {
+    pub refused: tokio::sync::Mutex<Option<ApprovalDecision>>,
+    pub stopped: CancellationToken,
+}
+
 #[derive(Default)]
 struct GateState {
     pending: HashMap<String, PendingApproval>,
     tasks: HashMap<String, TurnApprovals>,
+    /// Apps the person allowed for as long as the chat goes on.
+    chats: HashMap<String, HashSet<String>>,
+    permission_asks: HashMap<(String, Option<String>), Arc<PermissionAsk>>,
     next_task: u64,
     always: HashSet<String>,
     on_always: Option<AlwaysAllowHook>,
 }
 
 impl GateState {
+    fn chat_allows(&self, chat_id: &str, key: &str) -> bool {
+        self.chats
+            .get(chat_id)
+            .is_some_and(|apps| apps.contains(key))
+    }
+
     fn cancel_thread(&mut self, chat_id: &str, turn_id: Option<&str>) {
         if self
             .tasks
@@ -202,7 +218,32 @@ impl ComputerApprovalGate {
     }
 
     pub fn cancel_thread(&self, chat_id: &str, turn_id: Option<&str>) {
-        self.state().cancel_thread(chat_id, turn_id);
+        let mut state = self.state();
+        state.cancel_thread(chat_id, turn_id);
+        state.permission_asks.retain(|(chat, turn), ask| {
+            let kept = chat != chat_id || (turn_id.is_some() && turn.as_deref() != turn_id);
+            if !kept {
+                ask.stopped.cancel();
+            }
+            kept
+        });
+    }
+
+    /// The chat is gone: what it was allowed goes with it.
+    pub fn forget_chat(&self, chat_id: &str) {
+        self.state().chats.remove(chat_id);
+    }
+
+    pub fn permission_ask(&self, chat_id: &str, turn_id: Option<&str>) -> Arc<PermissionAsk> {
+        self.state()
+            .permission_asks
+            .entry((chat_id.to_owned(), turn_id.map(str::to_owned)))
+            .or_default()
+            .clone()
+    }
+
+    pub fn always_allowed(&self, id: &str) -> bool {
+        self.state().always.contains(id)
     }
 
     pub fn revoke_task_grants(&self) {
@@ -227,6 +268,7 @@ impl ComputerApprovalGate {
     ) -> bool {
         let state = self.state();
         bundle_id.is_some_and(|bundle_id| state.always.contains(bundle_id))
+            || state.chat_allows(chat_id, key)
             || state
                 .tasks
                 .get(chat_id)
@@ -299,11 +341,13 @@ impl ComputerApprovalGate {
                     },
                 );
             }
-            let always = request
-                .app
-                .as_ref()
-                .and_then(|app| app.always.as_ref())
-                .is_some_and(|app| state.always.contains(&app.bundle_id));
+            let lasting = request.app.as_ref().is_some_and(|app| {
+                state.chat_allows(&chat_id, &app.key)
+                    || app
+                        .always
+                        .as_ref()
+                        .is_some_and(|app| state.always.contains(&app.bundle_id))
+            });
             let id = state.next_task;
             state.next_task += 1;
             let turn = state.tasks.get_mut(&chat_id).expect("inserted above");
@@ -315,7 +359,7 @@ impl ComputerApprovalGate {
                 granted: None,
                 pending: None,
             });
-            if always {
+            if lasting {
                 task.granted = Some(true);
             }
             if let Some(granted) = task.granted {
@@ -353,6 +397,8 @@ impl ComputerApprovalGate {
         let gate = self.clone();
         let chat_id = request.chat_id.clone();
         let signal = request.signal.clone();
+        // An app Zeron could not confirm may be another one next turn.
+        let confirmed = request.app.clone().filter(|app| app.always.is_some());
         let handle = tokio::spawn(async move {
             let result = gate.request(request).await;
             let mut state = gate.state();
@@ -369,6 +415,15 @@ impl ComputerApprovalGate {
             };
             if let Some(task) = state.task(&chat_id, &key).filter(|task| task.id == task_id) {
                 task.pending = None;
+            }
+            if outcome == Ok(true)
+                && let Some(AppGrant {
+                    key,
+                    always: Some(app),
+                }) = confirmed
+                && !state.always.contains(&app.bundle_id)
+            {
+                state.chats.entry(chat_id).or_default().insert(key);
             }
             outcome
         });
@@ -1005,8 +1060,29 @@ mod tests {
             Some("com.apple.Safari"),
             accept,
         );
+        assert_eq!(gate.request_task(next.clone()).await, Ok(true));
+        gate.revoke_task_grants();
+        gate.cancel_thread("a", None);
+        assert_eq!(gate.request_task(next.clone()).await, Ok(true));
+        assert_eq!(opened(&log).len(), 2, "the yes lasts for the chat");
+        let other_chat = ApprovalRequest {
+            chat_id: "b".into(),
+            signal: CancellationToken::new(),
+            publish: recording(&log),
+            ..next.clone()
+        };
+        let pending = tokio::spawn({
+            let gate = gate.clone();
+            async move { gate.request_task(other_chat).await }
+        });
+        settle().await;
+        assert_eq!(opened(&log).len(), 3, "another chat asks for itself");
+        gate.cancel_thread("b", None);
+        assert_eq!(pending.await.unwrap(), Ok(false));
+        gate.forget_chat("a");
+        gate.cancel_thread("a", None);
         assert_eq!(gate.request_task(next).await, Ok(true));
-        assert_eq!(opened(&log).len(), 3, "a new turn asks again");
+        assert_eq!(opened(&log).len(), 4, "a chat that is gone kept nothing");
     }
 
     #[tokio::test]

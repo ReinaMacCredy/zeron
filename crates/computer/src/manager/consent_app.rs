@@ -1,7 +1,10 @@
-use zeron_proto::AccessMode;
-use zeron_proto::computer::{ComputerApp, ComputerConsentApp, ComputerWindow, CuaEffect};
+use zeron_proto::computer::{
+    ComputerApp, ComputerAvailability, ComputerConsentApp, ComputerPermission, ComputerWindow,
+    CuaEffect,
+};
 
 use super::{COMPUTER_DENYLIST_APP_CACHE_MS, ComputerConsentTarget, ComputerManager};
+use crate::approval_gate::computer_consent_card_required;
 use crate::backend::{ComputerBackendMethod, ComputerError, CuaActionError};
 use crate::cua_backend::parse_cua_window_id;
 use crate::task_context::current_computer_task;
@@ -206,7 +209,8 @@ impl ComputerManager {
         let owner = super::agent_thread_id(thread_id)?;
         let turn = current_computer_task().and_then(|task| task.turn_id)?;
         let mode = self.seams.caller(owner, Some(&turn)).await.ok().flatten();
-        (mode == Some(AccessMode::Supervised)).then(|| (owner.to_owned(), turn))
+        mode.is_some_and(computer_consent_card_required)
+            .then(|| (owner.to_owned(), turn))
     }
 
     pub(super) async fn assert_app_consent(
@@ -254,6 +258,16 @@ impl ComputerManager {
             .code(COMPUTER_APP_WINDOW_REQUIRED_CODE)
             .into()),
             None => Ok(()),
+        }
+    }
+
+    /// The macOS permissions still off, as the host says now; `None` while no host answers.
+    pub async fn permissions_missing(&self, refresh: bool) -> Option<Vec<ComputerPermission>> {
+        self.engage_backend();
+        match self.backend.availability(refresh).await {
+            Ok(ComputerAvailability::PermissionRequired { missing, .. }) => Some(missing),
+            Ok(ComputerAvailability::Available { .. }) => Some(Vec::new()),
+            _ => None,
         }
     }
 

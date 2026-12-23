@@ -3,7 +3,12 @@ use std::sync::Arc;
 use futures::FutureExt;
 use tokio_util::sync::CancellationToken;
 use zeron_proto::AccessMode;
-use zeron_proto::computer::{ComputerAllowedApp, ComputerConsentApp};
+use zeron_proto::computer::cards::{
+    COMPUTER_ALLOWED_SITE_PREFIX, COMPUTER_PERMISSIONS_TOOL, permission_params,
+};
+use zeron_proto::computer::{
+    ComputerAllowedApp, ComputerConsentApp, ComputerPermission, list_computer_permissions,
+};
 
 use super::{
     ComputerCaller, ComputerConsent, ComputerConsentCard, ComputerConsentScope,
@@ -104,6 +109,58 @@ impl ComputerManager {
         origin: &str,
         params_display: String,
     ) -> Result<ApprovalDecision, ComputerError> {
+        let asks_site = serde_json::from_str::<serde_json::Value>(&params_display)
+            .is_ok_and(|params| params["kind"] == "origin");
+        let site = asks_site.then(|| ComputerAllowedApp {
+            bundle_id: format!("{COMPUTER_ALLOWED_SITE_PREFIX}{origin}"),
+            name: Some(origin.to_owned()),
+        });
+        if site
+            .as_ref()
+            .is_some_and(|site| self.approval_gate.always_allowed(&site.bundle_id))
+        {
+            return Ok(ApprovalDecision::Accept);
+        }
+        self.ask_person(
+            caller,
+            signal,
+            COMPUTER_PANE_CONSENT_TOOL,
+            params_display,
+            origin.to_owned(),
+            site,
+        )
+        .await
+    }
+
+    /// Asks for what is missing: a yes opens System Settings, it grants nothing itself.
+    pub async fn authorize_permissions(
+        &self,
+        caller: &ComputerCaller,
+        signal: CancellationToken,
+        missing: &[ComputerPermission],
+        problem: Option<&str>,
+    ) -> Result<ApprovalDecision, ComputerError> {
+        self.ask_person(
+            caller,
+            signal,
+            COMPUTER_PERMISSIONS_TOOL,
+            permission_params(missing, problem),
+            list_computer_permissions(missing),
+            None,
+        )
+        .await
+    }
+
+    /// One card for this call, in every access mode.
+    async fn ask_person(
+        &self,
+        caller: &ComputerCaller,
+        signal: CancellationToken,
+        tool: &'static str,
+        params_display: String,
+        name: String,
+        always: Option<ComputerAllowedApp>,
+    ) -> Result<ApprovalDecision, ComputerError> {
         if self
             .seams
             .caller(&caller.chat_id, caller.turn_id.as_deref())
@@ -115,7 +172,7 @@ impl ComputerManager {
         let seams = self.seams.clone();
         let (chat_id, turn_id) = (caller.chat_id.clone(), caller.turn_id.clone());
         let app = ComputerConsentApp {
-            name: origin.to_owned(),
+            name: name.clone(),
             bundle_id: None,
             pid: None,
         };
@@ -125,7 +182,7 @@ impl ComputerManager {
                 request_id,
                 chat_id: chat_id.clone(),
                 turn_id: turn_id.clone(),
-                tool_name: COMPUTER_PANE_CONSENT_TOOL.to_owned(),
+                tool_name: tool.to_owned(),
                 params_display: params_display.clone(),
                 scope: ComputerConsentScope::Call,
                 app: Some(app.clone()),
@@ -140,7 +197,10 @@ impl ComputerManager {
                 mode: AccessMode::Supervised,
                 signal,
                 publish,
-                app: None,
+                app: always.map(|always| AppGrant {
+                    key: name,
+                    always: Some(always),
+                }),
             })
             .await?)
     }

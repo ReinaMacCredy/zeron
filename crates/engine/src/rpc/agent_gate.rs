@@ -211,7 +211,12 @@ impl EngineRpc {
             None if method == methods::COMPUTER_ACTION && params["tool"] == BROWSER_TOOL => {
                 disabled.contains(BROWSER_TOOL).then_some(BROWSER_TOOL)
             }
-            None if is_computer(method) => (!group_live(ToolGroup::Computer, &disabled)).then_some("computer"),
+            // The catalog and a cancel serve the browser too.
+            None if is_computer(method) => {
+                let live = group_live(ToolGroup::Computer, &disabled)
+                    || (method != methods::COMPUTER_ACTION && group_live(ToolGroup::Browser, &disabled));
+                (!live).then_some("computer")
+            }
             None if method == methods::CALL_PLUGIN_TOOL => (!group_live(ToolGroup::Plugins, &disabled)).then_some("plugins"),
             None => None,
         };

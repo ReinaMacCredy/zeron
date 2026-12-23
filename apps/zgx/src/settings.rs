@@ -514,8 +514,7 @@ fn tool_groups(disabled: &[String]) -> Json {
 }
 
 /// Settings → Computer use's status line, its attention row and Advanced's driver, as gpui's
-/// `availability_view`, `needs_setup` and `status_line` say them; this app checks no permission
-/// of its own yet, so none is missing here.
+/// `availability_view`, `needs_setup` and `status_line` say them.
 fn computer_status_value(answer: Result<&Json, &str>) -> Value {
     use zeron_proto::computer::{ComputerAvailability as A, ComputerHealthStatus as H, ComputerHostStatus, CUA_NATIVE_REVISION, list_computer_permissions};
     let host: Option<ComputerHostStatus> = answer.ok().and_then(|j| serde_json::from_value(j.clone()).ok());
@@ -557,7 +556,9 @@ fn computer_status_value(answer: Result<&Json, &str>) -> Value {
                 || !s.capabilities.capture)
     });
     let reconnecting = status.is_some_and(|s| s.health.status == H::Reconnecting);
-    let attention = kind == "blocked" || (kind == "checking" && (setup || reconnecting));
+    // (A missing permission has a row of its own, with its button.)
+    let asks = status.is_some_and(|s| matches!(s.availability, A::PermissionRequired { .. }));
+    let attention = !asks && (kind == "blocked" || (kind == "checking" && (setup || reconnecting)));
     let line = match (answer, host.as_ref()) {
         (Err(error), _) => format!("Status unavailable: {error}"),
         (Ok(_), None) => "Checking the desktop host…".into(),
@@ -1188,6 +1189,7 @@ mod tests {
             "connected", true, 0,
         )));
         assert_eq!((f(&asks, "title"), f(&asks, "description")), ("Computer control needs Accessibility and Input Monitoring".into(), "Allow it.".into()));
+        assert!(!on(&asks, "attention"));
         let away = computer_status_value(Err("offline"));
         assert_eq!((f(&away, "kind"), f(&away, "line")), ("checking".into(), "Status unavailable: offline".into()));
         assert!(f(&away, "driver").starts_with("Not started yet."));
