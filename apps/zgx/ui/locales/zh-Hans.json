@@ -2071,6 +2071,35 @@
       "from_agent": "来自 {name}",
       "stopped": "已停止",
       "none_done": "没有可保留的回答"
+    },
+    "sign_in_card": {
+      "title": "登录 {site}",
+      "password": "{site} 的密码",
+      "code": "{site} 的验证码",
+      "as": "Zeron 只会以 {account} 的身份将其填入该页面。智能体看不到它。",
+      "only": "Zeron 只会将其填入该页面。智能体看不到你的密码。",
+      "only_account": "Zeron 只会将其填入该页面。",
+      "only_code": "Zeron 只会将其填入该页面。智能体看不到它。",
+      "sends_to": "此表单会把你输入的内容发送到 {site}。",
+      "field": {
+        "account": "邮箱或用户名",
+        "password": "密码",
+        "code": "验证码",
+        "digits": "{n} 位验证码"
+      },
+      "fill": "填入",
+      "on_page": "在页面上登录",
+      "not_now": "暂不",
+      "filled": "已在 {site} 填入",
+      "not_filled": "未在 {site} 填入任何内容",
+      "why": {
+        "rejected": "页面没有接受。请重试，或在页面上登录。",
+        "elsewhere": "请在显示此标签页的窗口中填写。",
+        "moved": "页面已变化，因此没有填入任何内容。",
+        "unknown": "页面没有响应。重试前请先查看页面。",
+        "offline": "无法连接到 Zeron 的引擎。",
+        "failed": "没有填入任何内容。请重试，或在页面上登录。"
+      }
     }
   },
   "settings": {
@@ -5502,8 +5531,8 @@
       "placeholder": "想做什么都可以…",
       "comments": "{n, plural, other {# 条评论}}",
       "edit_conflict": "队列中的消息已更改：你的编辑未保存",
-      "edit_not_saved_why": "你的编辑未保存：{err}",
       "edit_not_saved": "你的编辑未保存",
+      "edit_not_saved_why": "你的编辑未保存：{err}",
       "didnt_send": "消息未发送",
       "file_too_large": "文件太大，无法上传（最大 24 MB）。",
       "didnt_remove": "无法移除这条消息",
@@ -5513,8 +5542,8 @@
       "didnt_start": "对话未能开始",
       "attach_files": "附加文件",
       "edit_locked": "该消息正在其他设备上编辑",
-      "edit_unavailable_why": "暂时无法编辑该消息：{err}",
       "edit_unavailable": "暂时无法编辑该消息",
+      "edit_unavailable_why": "暂时无法编辑该消息：{err}",
       "couldnt_stop_task": "无法停止该进程",
       "commands_or_skills": "命令或技能",
       "drop_to_mention": "松开以提及",

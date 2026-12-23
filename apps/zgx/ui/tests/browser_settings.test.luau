@@ -237,10 +237,15 @@ test("browser tab: pages reached are kept as the account's history, with their t
 		return h ~= nil and h[1].url == "https://zeron.sh/"
 	end)).to_be(true)
 	expect((history(app) :: any)[2].url).to_be("https://example.com/")
+	go(app, "shop.example/sign-in?pass=hunter2#x")
+	expect(eventually(app, function(): boolean
+		local h = history(app)
+		return h ~= nil and h[1].url == "https://shop.example/sign-in" and h[1].title ~= nil
+	end)).to_be(true)
 	app:set_state("browser_keep_history", false)
 	go(app, "react.dev", "https://react.dev/")
 	app:wait('"never shown, only waited past"', { timeout_ms = 300 })
-	expect((history(app) :: any)[1].url).to_be("https://zeron.sh/")
+	expect((history(app) :: any)[1].url).to_be("https://shop.example/sign-in")
 end)
 
 test("browser tab: a site's zoom goes on its page, its percentage in the field puts it back", function()

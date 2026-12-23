@@ -2071,6 +2071,35 @@
       "from_agent": "From {name}",
       "stopped": "Stopped",
       "none_done": "No answer to keep"
+    },
+    "sign_in_card": {
+      "title": "Sign in to {site}",
+      "password": "Password for {site}",
+      "code": "Code for {site}",
+      "as": "Zeron types it into that page only, as {account}. The agent never sees it.",
+      "only": "Zeron types it into that page only. The agent never sees your password.",
+      "only_account": "Zeron types it into that page only.",
+      "only_code": "Zeron types it into that page only. The agent never sees it.",
+      "sends_to": "This form sends what you type to {site}.",
+      "field": {
+        "account": "Email or username",
+        "password": "Password",
+        "code": "Code",
+        "digits": "{n}-digit code"
+      },
+      "fill": "Fill in",
+      "on_page": "Sign in on the page",
+      "not_now": "Not now",
+      "filled": "Filled in on {site}",
+      "not_filled": "Nothing was filled in on {site}",
+      "why": {
+        "rejected": "The page didn't take it. Try again, or sign in on the page.",
+        "elsewhere": "Fill it in from the window that shows this tab.",
+        "moved": "The page changed, so nothing was filled in.",
+        "unknown": "The page didn't answer. Look at it before you try again.",
+        "offline": "Zeron's engine can't be reached.",
+        "failed": "Nothing was filled in. Try again, or sign in on the page."
+      }
     }
   },
   "settings": {

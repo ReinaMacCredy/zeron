@@ -156,10 +156,16 @@ local function keepable(url: string?): boolean
 	return type(url) == "string" and (string.sub(url, 1, 7) == "http://" or string.sub(url, 1, 8) == "https://")
 end
 
+-- A form can put what was typed in its address, a password among it, so history keeps none of the query.
+local function bare(url: string): string
+	return (string.gsub(string.match(url, "^[^?#]*") or "", "^(%a+://)[^/]*@", "%1"))
+end
+
 function M.visit(profile: string, url: string, title: string?)
 	if not M.keep_history:peek() or not keepable(url) then
 		return
 	end
+	url = bare(url)
 	local now = os.time()
 	local list = kept(profile)
 	local head = list[1]
@@ -193,6 +199,7 @@ function M.retitle(profile: string, url: string, title: string)
 	if title == "" then
 		return
 	end
+	url = bare(url)
 	local list = kept(profile)
 	for i, v in list do
 		if v.url == url then
@@ -209,6 +216,7 @@ function M.retitle(profile: string, url: string, title: string)
 end
 
 function M.set_icon(profile: string, url: string, icon: string?)
+	url = bare(url)
 	local list = kept(profile)
 	for i, v in list do
 		if v.url == url then
