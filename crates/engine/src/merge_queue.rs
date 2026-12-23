@@ -888,14 +888,12 @@ impl MergeQueue {
     }
 
     /// Everything that still keeps the batch from landing, in the order to clear it.
-    async fn blockers(&self, project: &Project) -> Result<Vec<String>, String> {
+    /// It judges `head` and nothing else: the manager can commit in the worktree meanwhile.
+    async fn blockers(&self, project: &Project, head: &str) -> Result<Vec<String>, String> {
         let Some(batch) = &project.batch else {
             return Ok(vec!["there is no batch: call batch".into()]);
         };
         let dir = project.batch_dir();
-        if !dir.exists() {
-            return Ok(vec!["the batch's worktree is gone: call batch".into()]);
-        }
         if merging(&dir).await {
             return Ok(vec![format!(
                 "a merge is open in {}: resolve and commit it, then call batch again",
@@ -912,10 +910,9 @@ impl MergeQueue {
                 dir.display()
             ));
         }
-        let head = rev(&dir, "HEAD").await?;
         let target = rev(&dir, &format!("refs/heads/{}", project.target)).await?;
         let mut stale = false;
-        if !is_ancestor(&dir, &target, &head).await || batch.base != target {
+        if !is_ancestor(&dir, &target, head).await || batch.base != target {
             stale = true;
             out.push(format!(
                 "{} moved on: call batch to take it in; checks whose paths it left alone stay valid",
@@ -926,7 +923,7 @@ impl MergeQueue {
         for id in &batch.entries {
             match project.entry(id) {
                 Some(entry) if entry.state == EntryState::Waiting => {
-                    if !is_ancestor(&dir, &entry.commit, &head).await {
+                    if !is_ancestor(&dir, &entry.commit, head).await {
                         stale = true;
                         out.push(format!(
                             "{} was handed in again at {}: call batch",
@@ -951,7 +948,7 @@ impl MergeQueue {
             None => out
                 .push("the person has allowed no checks yet: propose them with ask_checks".into()),
             Some(allowed) => {
-                if file_checks(&dir, &head)
+                if file_checks(&dir, head)
                     .await?
                     .is_some_and(|checks| checks != *allowed)
                 {
@@ -959,7 +956,7 @@ impl MergeQueue {
                         "this batch's {PROJECT_FILE} has other checks than the person allowed: call ask_checks"
                     ));
                 }
-                for (check, standing) in self.needed(project, &head).await? {
+                for (check, standing) in self.needed(project, head).await? {
                     match standing {
                         Standing::Passed | Standing::Waived => {}
                         Standing::Missing => out.push(format!(
@@ -993,14 +990,18 @@ impl MergeQueue {
         });
         if let Some(batch) = &project.batch {
             let dir = project.batch_dir();
-            let blockers = self.blockers(&project).await?;
+            let head = rev(&dir, "HEAD").await;
+            let blockers = match &head {
+                Ok(head) => self.blockers(&project, head).await?,
+                Err(_) => vec!["the batch's worktree is gone: call batch".into()],
+            };
             let mut view = json!({
                 "entries": batch.entries,
                 "worktree": dir,
                 "ready": blockers.is_empty(),
                 "todo": blockers,
             });
-            if let Ok(head) = rev(&dir, "HEAD").await {
+            if let Ok(head) = head {
                 if project.checks.is_some() {
                     let needed = self.needed(&project, &head).await?;
                     view["checks"] = needed
@@ -1085,7 +1086,7 @@ impl MergeQueue {
             );
         }
         let run = Run {
-            tree: rev(&dir, "HEAD^{tree}").await?,
+            tree: rev(&dir, &format!("{head}^{{tree}}")).await?,
             commit: head,
             base: batch.base.clone(),
             checks,
@@ -1276,13 +1277,16 @@ impl MergeQueue {
     pub async fn land(&self, space: &str) -> Result<Landed, String> {
         let _gate = self.inner.gate.lock().await;
         let project = self.project(space)?;
-        let blockers = self.blockers(&project).await?;
+        let batch = project
+            .batch
+            .as_ref()
+            .ok_or("not merged: there is no batch, call batch")?;
+        let dir = project.batch_dir();
+        let head = rev(&dir, "HEAD").await?;
+        let blockers = self.blockers(&project, &head).await?;
         if !blockers.is_empty() {
             return Err(format!("not merged:\n- {}", blockers.join("\n- ")));
         }
-        let batch = project.batch.as_ref().ok_or("there is no batch")?;
-        let dir = project.batch_dir();
-        let head = rev(&dir, "HEAD").await?;
         let fixes = self.fixes(&project, &dir, &head).await;
         let branch = format!("refs/heads/{}", project.target);
         let listing = git(&project.root, &["worktree", "list", "--porcelain"]).await?;

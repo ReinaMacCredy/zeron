@@ -525,6 +525,19 @@ async fn four_branches_go_through_a_restart_and_land_only_as_the_person_allowed(
     })
     .await;
 
+    // A commit slipped into the batch after its checks passed is code nobody tested.
+    write(&worktree, "late.txt", "late\n");
+    commit(&worktree, "late");
+    let refused = lab
+        .call("manager", json!({"action": "merge"}))
+        .await
+        .unwrap_err();
+    assert!(
+        refused.contains("Tests has not passed on this code"),
+        "{refused}"
+    );
+    git(&worktree, &["reset", "-q", "--hard", "HEAD~1"]);
+
     // Unsaved work in the project's folder: refused when it is in the way, untouched when not.
     write(&lab.repo, "notes.txt", "not saved yet\n");
     write(&lab.repo, "page.txt", "mine\n");
