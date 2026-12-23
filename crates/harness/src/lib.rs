@@ -32,18 +32,15 @@ pub struct SteerMessage {
     pub config: Option<Box<RunRequest>>,
 }
 
-pub(crate) fn is_zeron_computer_tool(name: &str) -> bool {
-    let name = name.trim();
-    name.strip_prefix("mcp__zeron__")
-        .or_else(|| name.strip_prefix("zeron_"))
-        .is_some_and(is_computer_tool_name)
+/// Whether Zeron asks for a call of its tool `name` itself, so the harness's own prompt stays out:
+/// the browser by site, the computer (Full access only) by app.
+pub(crate) fn zeron_asks_itself(name: &str, computer_control: bool) -> bool {
+    zeron_proto::tools::renamed(name) == zeron_proto::tools::BROWSER_TOOL
+        || (computer_control && is_computer_tool_name(name))
 }
 
 pub(crate) fn is_zeron_report_tool(name: &str) -> bool {
-    let name = name.trim();
-    name.strip_prefix("mcp__zeron__")
-        .or_else(|| name.strip_prefix("zeron_"))
-        == Some("report_progress")
+    zeron_proto::tools::own_tool(name) == Some("report_progress")
 }
 
 pub(crate) fn question_options(
@@ -724,11 +721,6 @@ pub trait Harness: Send + Sync {
     /// `None` until the driver has learned it (ACP reads `loadSession` at initialize).
     fn resume_supported(&self) -> Option<bool> {
         Some(true)
-    }
-
-    /// Whether the agent can see the Zeron MCP server's computer tools.
-    fn computer_tools_reachable(&self) -> bool {
-        true
     }
 
     /// Whether this driver can start a new chat's runtime before its first
@@ -1604,19 +1596,30 @@ mod skill_mention_tests {
 #[cfg(test)]
 mod zeron_tool_tests {
     #[test]
-    fn only_zeron_served_computer_tools_count_as_computer_tools() {
-        use super::{is_computer_tool_name, is_zeron_computer_tool};
+    fn only_zerons_browser_and_computer_skip_the_harness_prompt() {
+        let skips = |name: &str, computer_control: bool| {
+            zeron_proto::tools::own_tool(name)
+                .is_some_and(|tool| super::zeron_asks_itself(tool, computer_control))
+        };
         for name in [
             "mcp__zeron__computer_click",
             "mcp__zeron__computer_browser_navigate",
             "mcp__zeron__computer_spaces",
             "mcp__zeron__computer",
             "zeron_computer_type_text",
+            "zeron__computer",
         ] {
-            assert!(is_zeron_computer_tool(name), "{name}");
+            assert!(skips(name, true), "{name}");
+            assert!(!skips(name, false), "{name}");
+        }
+        for name in ["mcp__zeron__browser", "zeron__browser", "zeron_browser", "zeron__computer_zeron_browser"] {
+            assert!(skips(name, false), "{name}");
         }
         for name in [
             "computer_click",
+            "browser",
+            "mcp__other__browser",
+            "mcp__zeron__browser_x",
             "mcp__zeron__list_threads",
             "mcp__other__computer_click",
             "mcp__zeron__computer_",
@@ -1624,10 +1627,8 @@ mod zeron_tool_tests {
             "mcp__zeron__computer_click; rm -rf /",
             "Bash",
         ] {
-            assert!(!is_zeron_computer_tool(name), "{name}");
+            assert!(!skips(name, true), "{name}");
         }
-        assert!(is_computer_tool_name("computer_click"));
-        assert!(!is_computer_tool_name("list_threads"));
     }
 }
 

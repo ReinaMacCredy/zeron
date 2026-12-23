@@ -2,16 +2,12 @@ use super::*;
 
 use std::path::{Path, PathBuf};
 
-use zeron_proto::computer::{ComputerApp, ComputerPoint, McpContent};
+use zeron_proto::computer::{ComputerApp, ComputerPoint, McpContent, ZERON_COMPUTER_TOOL_NAMES};
 
 use crate::computer::approval_gate::ApprovalDecision;
 use crate::computer::backend::{ComputerBackend, ComputerBackendError, ComputerBackendMethod};
 use crate::computer::manager::tests::rect;
 use crate::computer::tools::COMPUTER_APPROVAL_REQUIRED_TOOLS;
-use crate::computer::tools::tool_permission::{
-    ZERON_COMPUTER_TOOL_NAMES, canonical_zeron_computer_tool_name,
-    is_zeron_computer_tool_family_name,
-};
 use crate::computer::unavailable_backend::UnavailableComputerBackend;
 
 fn result_text(result: &McpToolResult) -> String {
@@ -626,7 +622,7 @@ async fn cursor_refuses_cleanly_on_a_backend_without_the_read_and_carries_the_un
 }
 
 #[tokio::test]
-async fn owns_every_served_tool_name_in_all_three_provider_spellings() {
+async fn owns_every_served_tool_name() {
     let h = harness();
     let served: Vec<String> = h
         .tools
@@ -649,16 +645,6 @@ async fn owns_every_served_tool_name_in_all_three_provider_spellings() {
     for name in &served {
         let name = name.as_str();
         assert!(ZERON_COMPUTER_TOOL_NAMES.contains(&name), "{name}");
-        assert_eq!(canonical_zeron_computer_tool_name(name), Some(name));
-        assert_eq!(
-            canonical_zeron_computer_tool_name(&format!("zeron_{name}")),
-            Some(name)
-        );
-        assert_eq!(
-            canonical_zeron_computer_tool_name(&format!("mcp__zeron__{name}")),
-            Some(name)
-        );
-        assert!(is_zeron_computer_tool_family_name(&json!(name)), "{name}");
     }
     h.dispose().await;
 }

@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use serde_json::{Value, json};
-use zeron_proto::computer::{ComputerWindow, McpContent, McpToolResult};
+use zeron_proto::computer::{ComputerWindow, McpContent, McpToolResult, ZERON_COMPUTER_TOOL_NAMES};
 
 use super::{HarnessOptions, THREAD, ToolSeams, args, harness, harness_with, result_json};
 use crate::computer::approval_gate::ApprovalDecision;
@@ -9,10 +9,6 @@ use crate::computer::backend::{ComputerAgentDialect, ComputerBackend, ComputerBa
 use crate::computer::fake_backend::FakeComputerBackendOptions;
 use crate::computer::manager::tests::Scripted;
 use crate::computer::manager::{ComputerManager, ComputerManagerEnv, ComputerManagerOptions};
-use crate::computer::tools::tool_permission::{
-    ZERON_COMPUTER_TOOL_NAMES, canonical_zeron_computer_tool_name,
-    is_zeron_computer_tool_family_name,
-};
 use crate::computer::tools::{
     COMPUTER_APPROVAL_REQUIRED_TOOLS, ComputerToolContext, ComputerTools,
 };
@@ -521,7 +517,7 @@ async fn refuses_a_malformed_visibility_step_before_anything_dispatches() {
 }
 
 #[tokio::test]
-async fn owns_the_visibility_lifecycle_names_in_all_three_provider_spellings() {
+async fn serves_the_visibility_lifecycle_names() {
     let h = harness();
     for name in [
         "computer_set_window_minimized",
@@ -529,15 +525,6 @@ async fn owns_the_visibility_lifecycle_names_in_all_three_provider_spellings() {
     ] {
         assert!(h.tools.entry(name).is_some(), "serves {name}");
         assert!(ZERON_COMPUTER_TOOL_NAMES.contains(&name));
-        assert_eq!(
-            canonical_zeron_computer_tool_name(&format!("zeron_{name}")),
-            Some(name)
-        );
-        assert_eq!(
-            canonical_zeron_computer_tool_name(&format!("mcp__zeron__{name}")),
-            Some(name)
-        );
-        assert!(is_zeron_computer_tool_family_name(&json!(name)));
     }
     h.dispose().await;
 }

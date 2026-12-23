@@ -1,4 +1,5 @@
 use crate::ToolCall;
+use crate::tools::BROWSER_TOOL;
 use serde_json::{Map, Value};
 
 pub const COMPUTER_TOOL_TITLES: &[(&str, &str)] = &[
@@ -48,7 +49,7 @@ pub const COMPUTER_TOOL_TITLES: &[(&str, &str)] = &[
     ("computer_browser_download", "Download a file"),
     ("computer_browser_pointer", "Use the pointer in the browser"),
     ("computer_browser_press", "Press Enter in the browser"),
-    ("computer_zeron_browser", "Use the Zeron browser"),
+    (BROWSER_TOOL, "Use the browser"),
     ("computer", "Use the computer"),
 ];
 
@@ -69,9 +70,14 @@ pub fn computer_tool_name(candidate: &str) -> Option<&'static str> {
             normalized.push('_');
         }
     }
+    // "browser" is a common word: another tool's name may end in it.
+    if normalized == BROWSER_TOOL || normalized.ends_with("zeron_browser") {
+        return Some(BROWSER_TOOL);
+    }
     COMPUTER_TOOL_TITLES
         .iter()
         .map(|(name, _)| *name)
+        .filter(|name| *name != BROWSER_TOOL)
         .find(|name| {
             normalized == *name
                 || normalized
@@ -751,7 +757,7 @@ pub fn computer_action_label(
             pick("Performing", "Performed")
         ),
         "computer_list_apps" => "List Mac apps".to_owned(),
-        "computer_zeron_browser" => zeron_browser_label(args, done),
+        BROWSER_TOOL => zeron_browser_label(args, done),
         _ => describe_computer_call(tool, Some(args)),
     }
 }
@@ -1236,15 +1242,35 @@ mod tests {
     }
 
     #[test]
-    fn the_zeron_browser_tool_has_a_title() {
-        let call = ToolCall::Unknown {
-            name: "mcp__zeron__computer_zeron_browser".into(),
+    fn the_browser_tool_is_known_by_every_spelling_and_its_old_name() {
+        let named = |name: &str| ToolCall::Unknown {
+            name: name.into(),
             input: Some(json!({ "action": "navigate" })),
         };
-        assert_eq!(computer_call(&call).unwrap().tool, "computer_zeron_browser");
-        assert_eq!(describe(&call), "Use the Zeron browser");
+        for name in [
+            "mcp__zeron__browser",
+            "zeron__browser",
+            "zeron_browser",
+            "zeron/browser",
+            "mcp__zeron__computer_zeron_browser",
+            "zeron__computer_zeron_browser",
+        ] {
+            assert_eq!(
+                computer_call(&named(name)).unwrap().tool,
+                "browser",
+                "{name}"
+            );
+        }
+        for name in ["browser", "mcp__other__browser", "zeron__open_browser"] {
+            assert!(computer_call(&named(name)).is_none(), "{name}");
+        }
+        assert_eq!(
+            computer_call(&named("zeron__computer")).unwrap().tool,
+            "computer"
+        );
+        assert_eq!(describe(&named("mcp__zeron__browser")), "Use the browser");
         let label = |args: Value, done: bool| {
-            computer_action_label("computer_zeron_browser", args.as_object(), None, done)
+            computer_action_label("browser", args.as_object(), None, done)
         };
         let typed =
             json!({ "action": "type", "ref": "e3", "label": "Username", "text": "tomsmith" });

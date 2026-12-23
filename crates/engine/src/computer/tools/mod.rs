@@ -15,7 +15,6 @@ pub mod results;
 mod schemas;
 pub mod spaces;
 pub mod tool_input;
-pub mod tool_permission;
 
 #[cfg(test)]
 mod tests;

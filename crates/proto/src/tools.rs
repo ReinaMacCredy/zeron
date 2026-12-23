@@ -533,12 +533,29 @@ impl ToolSettings {
 
 pub const ZERON_TOOL_PREFIX: &str = "mcp__zeron__";
 
-fn renamed(name: &str) -> &str {
+/// The tool that drives this chat's browser tabs.
+pub const BROWSER_TOOL: &str = "browser";
+
+/// A tool's name today: settings, transcripts and running sessions keep the one they were written with.
+pub fn renamed(name: &str) -> &str {
     match name {
         "delegate_task" => "create_chat",
         "task_cancel" => "cancel_task",
+        "computer_zeron_browser" => BROWSER_TOOL,
         other => other,
     }
+}
+
+/// The tool a harness means when it names one of Zeron's: each spells the MCP server its own way.
+pub fn own_tool(name: &str) -> Option<&str> {
+    let name = name.trim();
+    if matches!(name, "zeron_call" | "zeron_discover") {
+        return None;
+    }
+    [ZERON_TOOL_PREFIX, "zeron__", "zeron.", "zeron/", "zeron_"]
+        .iter()
+        .find_map(|prefix| name.strip_prefix(prefix))
+        .filter(|tool| !tool.is_empty())
 }
 
 pub(crate) fn current_names<'de, D: serde::Deserializer<'de>>(
@@ -611,7 +628,7 @@ impl ToolGroupInfo {
     pub fn received(&self, disabled: &BTreeSet<&str>) -> ReceivedCount {
         let tools = match self.group {
             ToolGroup::Computer if cfg!(target_os = "macos") => {
-                vec![tool("computer", ""), tool("computer_zeron_browser", "")]
+                vec![tool("computer", ""), tool(BROWSER_TOOL, "")]
             }
             _ => self.tools(),
         };

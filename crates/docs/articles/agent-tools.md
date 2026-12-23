@@ -47,7 +47,7 @@ Each tool has its own switch in Settings > Context & tools > Tools, under its gr
 | | `show_visual` | Show a native drawing, animation, 3D view, or form in the chat. Charts, tables, diagrams and quizzes need no tool: the agent writes them into its reply. See [Reading a conversation](zeron://docs/conversation). |
 | | `show_image` | Show an image file (a screenshot, a rendered chart, a photo) in the chat. The file is copied in, so it stays after the original changes. |
 | **Device hub** | `device` (switches `device_list`, `device_open`, `device_screenshot`, `device_close`) | List simulators and emulators, open one in the Device panel, capture its screen, and close it. See [Device hub](zeron://docs/device-hub). |
-| **Computer** | `computer`, `computer_zeron_browser`, and the `computer_*` tools | See and drive the apps on your Mac (click, type, scroll, screenshots, windows, menus, clipboard) and the Zeron browser tabs (navigate, click, type, uploads, downloads, dialogs). See [Computer use](zeron://docs/computer-use). |
+| **Computer** | `computer`, `browser`, and the `computer_*` tools | See and drive the apps on your Mac (click, type, scroll, screenshots, windows, menus, clipboard) and the Zeron browser tabs (navigate, click, type, uploads, downloads, dialogs). See [Computer use](zeron://docs/computer-use). |
 
 The threads tools are described from your side in [Agents and other threads](zeron://docs/threads).
 
@@ -74,7 +74,7 @@ The picture at the top of the page lights a wire for each group that is on, and 
 
 Some tools depend on another. When you turn one off, the tools that need it are off too and say so, for example **Off while create_chat is off**.
 
-The **Computer** group is the same switch as [Settings > This Mac > Computer use](zeron://settings/computer), and the **Device hub** group is the same switch as agent access in [Settings > Devices & updates > Device hub](zeron://settings/device-hub). Both start off. The `computer_zeron_browser` row is the exception: it has its own switch, on by default, and works while Computer is off (see [Browser](zeron://docs/browser)). While the Device hub itself is off, the Device hub switch is greyed out. Turning either switch here changes that other page's switch, and the reverse.
+The **Computer** group is the same switch as [Settings > This Mac > Computer use](zeron://settings/computer), and the **Device hub** group is the same switch as agent access in [Settings > Devices & updates > Device hub](zeron://settings/device-hub). Both start off. The `browser` row is the exception: it has its own switch, on by default, and works while Computer is off (see [Browser](zeron://docs/browser)). While the Device hub itself is off, the Device hub switch is greyed out. Turning either switch here changes that other page's switch, and the reverse.
 
 A chat that is already running keeps its tool list until its next turn, but a call to a tool you turned off is refused right away.
 

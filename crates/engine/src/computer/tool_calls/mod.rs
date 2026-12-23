@@ -12,6 +12,7 @@ use zeron_proto::computer::{
     ComputerPendingKind, ComputerPendingRequest, GetComputerCatalogParams, McpContent,
     McpRequestId, McpToolResult, list_computer_permissions,
 };
+use zeron_proto::{AccessMode, SandboxLevel};
 
 use super::approval_gate::COMPUTER_APPROVAL_TIMEOUT;
 use super::backend::{ComputerError, js_slice};
@@ -22,8 +23,9 @@ use super::manager::{COMPUTER_USER_REVOKED, ComputerConsentTarget, ComputerManag
 use super::runtime::ComputerRuntime;
 use super::setup_signal::ComputerSetupSignal;
 use super::space_designation::computer_space_designation_for_messages;
+use super::tools::native_browser::{self, Saving};
 use super::tools::results::{mcp_json_error, tool_result_payload};
-use super::tools::{ComputerToolContext, ComputerToolSeams, ToolArgs, native_browser};
+use super::tools::{ComputerToolContext, ComputerToolSeams, ToolArgs};
 use super::visible_use::{
     COMPUTER_FOREGROUND_NOT_AUTHORIZED, COMPUTER_FOREGROUND_NOT_REQUESTED_CODE,
     ComputerForegroundAuthorization, ComputerForegroundContext,
@@ -286,10 +288,26 @@ pub fn computer_catalog(
 ) -> Result<ComputerCatalog, String> {
     let run = live_run(sessions, &params.chat_id, &params.run_secret)?;
     let tools = match runtime.service() {
-        Some(service) => advertised_catalog(&service, run.run_computer_control),
+        Some(service) => advertised_catalog(
+            &service,
+            run.run_computer_control && run.access.is_full_access(),
+        ),
         None => Vec::new(),
     };
     Ok(ComputerCatalog { tools })
+}
+
+fn saving(access: AccessMode, sandbox: SandboxLevel) -> Saving {
+    use zeron_harness::approval::{Action, allowed_without_asking};
+    if access.is_full_access() {
+        Saving::Allowed
+    } else if sandbox == SandboxLevel::ReadOnly {
+        Saving::ReadOnly
+    } else if allowed_without_asking(access, Action::Edit) {
+        Saving::Allowed
+    } else {
+        Saving::Asks
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -471,6 +489,7 @@ pub async fn computer_action(
             let env = native_browser::PaneEnv {
                 grants: &pane_grants,
                 developer,
+                saving: saving(run.access, run.sandbox),
                 workspace,
                 evidence: Some(evidence),
                 hosts,

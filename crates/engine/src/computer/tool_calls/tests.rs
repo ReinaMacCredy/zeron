@@ -334,7 +334,7 @@ async fn every_computer_rpc_refuses_a_missing_wrong_or_revoked_secret() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_catalog_follows_the_turn_flag_and_lists_the_advertised_desktop_tools() {
     let pane: &[&str] = if cfg!(target_os = "macos") {
-        &["computer_zeron_browser"]
+        &["browser"]
     } else {
         &[]
     };
@@ -366,7 +366,7 @@ async fn the_catalog_follows_the_turn_flag_and_lists_the_advertised_desktop_tool
     let slash = rig.run("c2", "/computer-use open Calculator").await;
     let listed = rig.catalog(&slash).await.unwrap();
     if cfg!(target_os = "macos") {
-        assert_eq!(listed, ["computer", "computer_zeron_browser"], "{listed:?}");
+        assert_eq!(listed, ["computer", "browser"], "{listed:?}");
     } else {
         assert_eq!(listed.len(), 18, "{listed:?}");
         assert!(listed.contains(&"computer_run".to_owned()));
@@ -530,19 +530,14 @@ async fn an_unsupported_service_lists_only_the_pane_and_refuses_every_computer_c
     rig.settings(true);
     let secret = rig.run("c1", "hello").await;
     let pane: &[&str] = if cfg!(target_os = "macos") {
-        &["computer_zeron_browser"]
+        &["browser"]
     } else {
         &[]
     };
     assert_eq!(rig.catalog(&secret).await.unwrap(), pane);
     if cfg!(target_os = "macos") {
         let listed = rig
-            .action(
-                &secret,
-                "computer_zeron_browser",
-                json!({ "action": "list" }),
-                9,
-            )
+            .action(&secret, "browser", json!({ "action": "list" }), 9)
             .await
             .unwrap();
         assert!(listed.is_error);

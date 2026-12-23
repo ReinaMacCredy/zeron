@@ -66,6 +66,7 @@ use std::{
 
 use serde_json::{Value as Json, json};
 use zeron_proto::tool_words;
+use zeron_proto::tools::{BROWSER_TOOL, renamed};
 use zgx_desktop::WindowContext;
 use zgx_script::{List, ScriptHost, Shared, Str, Value};
 
@@ -10021,7 +10022,7 @@ impl Tally {
             Some("reasoning") => Tally::Thought,
             Some("tool") if tool_search(p) => Tally::None,
             Some("tool") => {
-                if crate::tool_details::computer_tool_of(p) == Some("computer_zeron_browser") {
+                if crate::tool_details::computer_tool_of(p) == Some(BROWSER_TOOL) {
                     return Tally::Browser;
                 }
                 if let Some(row) = crate::tool_details::computer_row(p) {
@@ -10757,7 +10758,7 @@ fn is_secret(question: &Json) -> bool {
 }
 
 fn is_pane_consent(question: &Json) -> bool {
-    question["kind"]["type"].as_str() == Some("consent") && question["kind"]["tool"].as_str() == Some("computer_zeron_browser")
+    question["kind"]["type"].as_str() == Some("consent") && question["kind"]["tool"].as_str().map(renamed) == Some(BROWSER_TOOL)
 }
 
 /// The composer's own question, as gpui's: a secret's is its transcript card's alone.

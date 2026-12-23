@@ -348,7 +348,7 @@ local CHEVRON, TILE = 14, 28
 local WORDS = ui.raw(16 + CHEVRON + 12 + TILE + 12, "where a group's words start: its inset, chevron and tile and their gaps")
 local COUNT = 168
 
-local APART = { computer_zeron_browser = true }
+local APART = { browser = true }
 
 local function tool_row(g: any, tool: any): Node
 	local apart = APART[tool.name] == true

@@ -336,7 +336,7 @@ async fn registers_synara_tools_when_the_backend_has_a_browser() {
     assert_eq!(hidden, HIDDEN);
     for name in SYNARA_REGISTERED {
         assert!(
-            super::super::tool_permission::canonical_zeron_computer_tool_name(name).is_some(),
+            zeron_proto::computer::ZERON_COMPUTER_TOOL_NAMES.contains(&name),
             "{name}"
         );
     }

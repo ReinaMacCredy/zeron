@@ -15,7 +15,7 @@ use crate::computer::approval_gate::{
 use crate::computer::backend::ComputerError;
 
 pub const COMPUTER_BROWSER_PROFILE_CONSENT_TOOL: &str = "computer_browser_prepare";
-pub const COMPUTER_PANE_CONSENT_TOOL: &str = "computer_zeron_browser";
+pub const COMPUTER_PANE_CONSENT_TOOL: &str = zeron_proto::tools::BROWSER_TOOL;
 pub const COMPUTER_BROWSER_PROFILE_CONSENT_PARAMS: &str = r#"{"strategy":"existing_profile"}"#;
 const PROFILE_GRANT_PREFIX: &str = "browser-profile:";
 

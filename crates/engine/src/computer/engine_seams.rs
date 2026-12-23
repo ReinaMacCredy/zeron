@@ -184,6 +184,16 @@ fn pane_question(card: &ComputerConsentCard) -> String {
                 files.join("\", \"")
             )
         }
+        Some("download") => {
+            let name: String = params["name"]
+                .as_str()
+                .unwrap_or("a file")
+                .chars()
+                .filter(|c| !c.is_control() && *c != '"')
+                .take(80)
+                .collect();
+            format!("Save \"{name}\" from {origin} into this chat's folder?")
+        }
         _ => format!("Allow the agent to use {origin} in the Zeron browser for this chat?"),
     }
 }

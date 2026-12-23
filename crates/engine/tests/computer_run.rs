@@ -59,7 +59,6 @@ struct Probe {
     runs: Mutex<Vec<Arc<RunCtl>>>,
     resume: Option<bool>,
     swallow_steers: std::sync::atomic::AtomicBool,
-    tools_unreachable: std::sync::atomic::AtomicBool,
 }
 
 struct ComputerHarness(Arc<Probe>);
@@ -89,12 +88,6 @@ impl Harness for ComputerHarness {
     }
     fn resume_supported(&self) -> Option<bool> {
         self.0.resume.or(Some(true))
-    }
-    fn computer_tools_reachable(&self) -> bool {
-        !self
-            .0
-            .tools_unreachable
-            .load(std::sync::atomic::Ordering::SeqCst)
     }
     fn reasoning_levels(&self) -> &[ReasoningLevel] {
         &[]
@@ -311,6 +304,15 @@ fn request(prompt: &str, mode: AccessMode) -> RunRequest {
 }
 
 impl Rig {
+    fn supervise(&self) {
+        let config = serde_json::from_value(json!({
+            "harness": "mock", "model": null, "reasoning": null,
+            "sandbox": "workspace-write", "access": "supervised",
+        }))
+        .unwrap();
+        self.core.workspace.set_chat_config(CHAT, &config).unwrap();
+    }
+
     fn seen(&self) -> Vec<Seen> {
         self.probe.seen.lock().unwrap().clone()
     }
@@ -740,34 +742,32 @@ async fn an_agent_that_cannot_reload_its_session_refuses_the_flip_visibly() {
 }
 
 #[tokio::test]
-async fn an_agent_that_cannot_see_the_computer_tools_refuses_computer_visibly() {
+async fn a_chat_below_full_access_gets_no_computer_and_says_why_when_asked() {
     let rig = rig();
-    rig.probe
-        .tools_unreachable
-        .store(true, std::sync::atomic::Ordering::SeqCst);
+    rig.supervise();
     rig.run(
         "c1",
         "/computer-use open Calculator",
-        AccessMode::FullAccess,
+        AccessMode::Supervised,
         None,
     );
     let seen = rig.saw(1).await;
-    assert!(!seen.computer, "no catalog for an agent that cannot see it");
+    assert!(!seen.computer);
     assert_eq!(seen.prompt, "/computer-use open Calculator");
     assert!(
         no_computer_guidance(&seen),
-        "no guidance for tools it cannot see"
+        "no guidance for a tool its calls are refused"
     );
     assert!(
         rig.system_notes()
             .iter()
-            .any(|note| note.starts_with("Computer is unavailable for this turn"))
+            .any(|note| note.starts_with("Computer needs Full access"))
     );
     rig.core.shutdown().await;
 }
 
 #[tokio::test]
-async fn a_delegated_child_is_not_told_the_computer_is_unavailable() {
+async fn a_delegated_child_is_not_told_the_computer_needs_full_access() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("device-id"), "dev-a").unwrap();
     let delegation = serde_json::from_value(json!({
@@ -776,21 +776,19 @@ async fn a_delegated_child_is_not_told_the_computer_is_unavailable() {
     }))
     .unwrap();
     let rig = rig_in(dir, None, Some(delegation));
-    rig.probe
-        .tools_unreachable
-        .store(true, std::sync::atomic::Ordering::SeqCst);
+    rig.supervise();
     rig.run(
         "c1",
         "/computer-use open Calculator",
-        AccessMode::FullAccess,
+        AccessMode::Supervised,
         None,
     );
     let seen = rig.saw(1).await;
-    assert!(!seen.computer, "still no catalog it cannot see");
+    assert!(!seen.computer);
     assert!(
         !rig.system_notes()
             .iter()
-            .any(|note| note.starts_with("Computer is unavailable for this turn")),
+            .any(|note| note.starts_with("Computer needs Full access")),
         "{:?}",
         rig.system_notes()
     );
@@ -856,7 +854,7 @@ async fn the_engine_s_endpoint_serves_a_computer_run_its_tools_and_keeps_the_sec
         .await
         .unwrap();
     assert!(
-        listed.contains("\"name\":\"computer"),
+        listed.contains("\"name\":\"browser\""),
         "the catalog the run's secret opens is listed: {listed}"
     );
     assert!(listed.contains("\"name\":\"create_chat\""), "{listed}");

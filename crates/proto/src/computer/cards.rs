@@ -196,13 +196,13 @@ fn consent_action(question: &UserInputQuestion) -> Option<(&str, Option<&str>)> 
 }
 
 pub fn is_pane_consent(tool: &str, params: Option<&str>) -> bool {
-    tool == "computer_zeron_browser"
+    crate::tools::renamed(tool) == crate::tools::BROWSER_TOOL
         && params
             .and_then(|params| serde_json::from_str::<serde_json::Value>(params).ok())
             .is_some_and(|params| {
                 matches!(
                     params["kind"].as_str(),
-                    Some("origin" | "sign_in" | "upload")
+                    Some("origin" | "sign_in" | "upload" | "download")
                 )
             })
 }
@@ -435,6 +435,7 @@ pub fn consent_event_label(
         let what = match kind {
             "sign_in" => format!("sign-in on {origin}"),
             "upload" => format!("upload to {origin}"),
+            "download" => format!("download from {origin}"),
             _ => format!("site {origin}"),
         };
         return match outcome {
@@ -786,7 +787,7 @@ mod tests {
         let pane = consent(
             ComputerConsentScope::Call,
             Some(site.clone()),
-            Some("computer_zeron_browser"),
+            Some("browser"),
             Some(r#"{"kind":"sign_in","origin":"https://example.org"}"#),
             "Let the agent sign in on https://example.org?",
         );

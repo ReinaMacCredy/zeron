@@ -242,9 +242,7 @@ pub fn unwrap_compact_bridge(
             input,
         } if server == "zeron" && tool == "zeron_call" => input.as_ref()?,
         crate::ToolCall::Unknown { name, input }
-            if ["mcp__zeron__", "zeron__", "zeron.", "zeron/"]
-                .iter()
-                .any(|p| name.strip_prefix(p) == Some("zeron_call")) =>
+            if crate::tools::own_tool(name) == Some("zeron_call") =>
         {
             input.as_ref()?
         }
@@ -302,10 +300,9 @@ fn zeron_tool(
         crate::ToolCall::Mcp { server, tool, input } if server == "zeron" => {
             unwrap_mcp(tool, input.as_ref())
         }
-        crate::ToolCall::Unknown { name, input } => ["mcp__zeron__", "zeron__", "zeron.", "zeron/"]
-            .iter()
-            .find_map(|prefix| name.strip_prefix(prefix))
-            .and_then(|tool| unwrap_mcp(tool, input.as_ref())),
+        crate::ToolCall::Unknown { name, input } => {
+            unwrap_mcp(crate::tools::own_tool(name)?, input.as_ref())
+        }
         crate::ToolCall::Exec { command } => parse_zeron_cli_call(command),
         _ => None,
     }
@@ -1366,7 +1363,7 @@ pub fn is_delegation_tool_name(tool: &str) -> bool {
 pub fn is_withheld_cli_tool_name(tool: &str) -> bool {
     is_delegation_tool_name(tool)
         || tool.starts_with("computer_")
-        || matches!(tool, "computer" | "terminal" | "html_preview")
+        || matches!(tool, "computer" | crate::tools::BROWSER_TOOL | "terminal" | "html_preview")
 }
 
 pub fn is_display_tool_name(tool: &str) -> bool {

@@ -1397,6 +1397,7 @@ fn pane_env(
     crate::computer::tools::native_browser::PaneEnv {
         grants,
         developer: false,
+        saving: crate::computer::tools::native_browser::Saving::Allowed,
         workspace,
         evidence: None,
         hosts: Vec::new(),
@@ -1766,6 +1767,54 @@ async fn native_browser_turns_a_pane_request_for_consent_into_a_card() {
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
+#[tokio::test]
+async fn native_browser_saves_a_download_as_the_chats_access_lets_it_change_files() {
+    use crate::computer::tools::native_browser::{self, Saving};
+    let browser = built_in();
+    let h = &browser.h;
+    pane_cards(h, |params| params["name"] == "wanted.pdf");
+    let pane_folder = tempfile::tempdir().unwrap();
+    let chat_folder = tempfile::tempdir().unwrap();
+    let grants = native_browser::PaneGrants::default();
+    let context = h.context();
+    for (saving, name, saved) in [
+        (Saving::Allowed, "any.pdf", true),
+        (Saving::Asks, "wanted.pdf", true),
+        (Saving::Asks, "declined.pdf", false),
+        (Saving::ReadOnly, "any.pdf", false),
+    ] {
+        let from = pane_folder.path().join(name);
+        std::fs::write(&from, "%PDF").unwrap();
+        let shown = from.to_string_lossy().into_owned();
+        let pane = FakePane::replying(move |_, _| {
+            structured(
+                json!({"download": {"name": name, "origin": "https://site.test"}, "download_path": shown}),
+            )
+        });
+        let env = native_browser::PaneEnv {
+            saving,
+            ..pane_env(&grants, Some(chat_folder.path().to_path_buf()))
+        };
+        let reply = native_browser::call(
+            &h.tools,
+            &pane,
+            &env,
+            args(json!({"action":"download","tab_id":"t","control_token":"c","folder":name})),
+            &context,
+        )
+        .await;
+        assert_eq!(reply.is_error, !saved, "{name}: {}", text_of(&reply));
+        assert_eq!(
+            chat_folder.path().join(name).join(name).is_file(),
+            saved,
+            "{name}"
+        );
+        assert_eq!(from.exists(), saving == Saving::ReadOnly, "{name}");
+        std::fs::remove_dir_all(chat_folder.path().join(name)).ok();
+    }
+    assert_eq!(profile_cards(h).len(), 2);
+}
+
 #[tokio::test]
 async fn native_browser_refuses_evaluate_and_uploads_outside_the_workspace() {
     use crate::computer::tools::native_browser;

@@ -1239,12 +1239,12 @@ fn zeron_badge(call: &ToolCall) -> Option<serde_json::Value> {
             input,
         } if server == "zeron" => (tool.as_str(), input.as_ref()?),
         ToolCall::Unknown { name, input } => (
-            name.rsplit("zeron__").next().unwrap_or(name),
+            zeron_proto::tools::own_tool(name).unwrap_or(name),
             input.as_ref()?,
         ),
         _ => return None,
     };
-    if tool == "computer_zeron_browser" {
+    if zeron_proto::tools::renamed(tool) == zeron_proto::tools::BROWSER_TOOL {
         return browser_badge(input.as_object()?);
     }
     let keys: &[&str] = match tool {
@@ -3092,7 +3092,7 @@ mod tests {
         );
         let browser = sanitize_tool_call(&ToolCall::Mcp {
             server: "zeron".into(),
-            tool: "computer_zeron_browser".into(),
+            tool: "browser".into(),
             input: Some(serde_json::json!({
                 "action": "type", "label": "Password", "text": "hunter2",
                 "control_token": "tok", "url": "http://me:hunter2@x.test/a?pw=hunter2#f", "script": "x"
@@ -3120,7 +3120,7 @@ mod tests {
             Some(serde_json::json!({ "action": "type", "url": "me:" }))
         );
         for typed in [
-            r#"zeron tool call computer_zeron_browser '{"action":"type","label":"Password","text":"hunter2"}'"#,
+            r#"zeron tool call browser '{"action":"type","label":"Password","text":"hunter2"}'"#,
             r#"zeron tool call computer '{"code":"await app.typeText(\"hunter2\")"}'"#,
             r#"zeron tool call terminal '{"action":"send","text":"hunter2"}'"#,
             r#"zeron tool call html_preview '{"html":"<p>x</p>","steps":[{"action":"type","text":"hunter2"}]}'"#,

@@ -6105,6 +6105,7 @@ impl EngineRpc {
                         ["terminal", "run_on_device"]
                             .into_iter()
                             .chain(zeron_proto::computer::ZERON_COMPUTER_TOOL_NAMES.iter().copied())
+                            .filter(|name| *name != zeron_proto::tools::BROWSER_TOOL)
                             .map(str::to_owned),
                     );
                 }

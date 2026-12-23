@@ -12,6 +12,7 @@ use zeron_proto::computer::{
     CuaContent, CuaToolResult, ZeronBrowserGrant, ZeronBrowserHostKind, ZeronBrowserHostRequest,
     web_origin,
 };
+use zeron_proto::tools::BROWSER_TOOL;
 use zgx_script::{ScriptHost, Shared, Value};
 
 use crate::engine::{
@@ -26,7 +27,6 @@ const PROBE_WAIT: Duration = Duration::from_millis(1500);
 const EXEC_WAIT: Duration = Duration::from_secs(20);
 const MAX_TEXT: usize = 16384;
 const MAX_LABEL: usize = 200;
-const NAME: &str = "computer_zeron_browser";
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -722,7 +722,12 @@ impl Pane {
                 return Ok(false);
             };
             args.insert("label".into(), Json::from(name));
-            control.label = Some(computer_action_label(NAME, Some(&args), None, false));
+            control.label = Some(computer_action_label(
+                BROWSER_TOOL,
+                Some(&args),
+                None,
+                false,
+            ));
             Ok(true)
         });
         if renamed == Ok(true) {
@@ -1230,7 +1235,7 @@ impl Pane {
                 "Navigation is still loading; observe the new page before acting.",
             ));
         }
-        let label = computer_action_label(NAME, args.as_object(), None, false);
+        let label = computer_action_label(BROWSER_TOOL, args.as_object(), None, false);
         let presence = json!({
             "label": label,
             "action": request.action.name(),
@@ -1592,7 +1597,7 @@ impl Pane {
                     one["claimed"] = json!(true);
                 }
                 let mut saved = json!({
-                    "download": { "download_id": chosen["id"], "name": chosen["name"] },
+                    "download": { "download_id": chosen["id"], "name": chosen["name"], "origin": chosen["origin"] },
                     "downloads": listed,
                     "download_path": chosen["path"],
                 });

@@ -1625,9 +1625,10 @@ impl ThreadTools {
         }
         self.ensure_bound().await;
         if let Some(secret) = self.secret()
-            && ZERON_COMPUTER_TOOL_NAMES.contains(&name)
+            && let tool = zeron_proto::tools::renamed(name)
+            && ZERON_COMPUTER_TOOL_NAMES.contains(&tool)
         {
-            return Some(self.computer_action(&secret, name, args, request_id).await);
+            return Some(self.computer_action(&secret, tool, args, request_id).await);
         }
         let disabled = self.tool_settings().await;
         let switch = zeron_proto::tools::action_label(name, &args).unwrap_or(name);
@@ -7236,7 +7237,7 @@ pub(crate) fn unknown_tool(name: &str) -> String {
 
 fn turned_off(name: &str) -> Value {
     let text = if matches!(name, "terminal" | "run_on_device")
-        || ZERON_COMPUTER_TOOL_NAMES.contains(&name)
+        || (name != zeron_proto::tools::BROWSER_TOOL && ZERON_COMPUTER_TOOL_NAMES.contains(&name))
     {
         format!(
             "{name} is off for this chat: it needs full access, and its switch on in Zeron's Settings > Tools."
@@ -11118,6 +11119,8 @@ mod tests {
             .call(json!("call-7"), "computer_spaces", json!({}))
             .await;
         assert_eq!(reply["id"], "call-7");
+        pipe.call(json!(8), "computer_zeron_browser", json!({ "action": "list" }))
+            .await;
         assert_eq!(
             logged(&rig.calls, methods::COMPUTER_ACTION),
             [
@@ -11128,6 +11131,10 @@ mod tests {
                 json!({
                     "chatId": "a", "runSecret": "live", "tool": "computer_spaces",
                     "arguments": {}, "requestId": "call-7"
+                }),
+                json!({
+                    "chatId": "a", "runSecret": "live", "tool": "browser",
+                    "arguments": { "action": "list" }, "requestId": 8
                 }),
             ]
         );
