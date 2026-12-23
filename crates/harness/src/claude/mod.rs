@@ -42,6 +42,10 @@
 //!   them into the running turn at its own step boundary. A steer's changed
 //!   model/effort/options apply to the live
 //!   process first (`set_model`, `apply_flag_settings`) — never a restart.
+//!   A turn waiting on a subagent is not stopped for one: the subagent moves
+//!   to the background (`background_tasks`) and reports back when it finishes.
+//!   One a Code Mode script waits on stays, and the steer is read after the
+//!   script (in `auto` mode the CLI reads it while the script runs).
 //! - Turn stop ([`crate::TurnControl::stop_turn`]): the `interrupt` control
 //!   request with `cancel_queued` ends the turn and the CLI keeps reading
 //!   stdin. The run opens with an `initialize` declaring
@@ -73,6 +77,7 @@ use serde_json::Value;
 use tokio::io::AsyncWriteExt;
 use tokio::sync::mpsc;
 
+use zeron_proto::agent_messages::agent_message_sender;
 use zeron_proto::{
     AccessMode, AgentEvent, Compaction, DoneStatus, HarnessId, Model, ReasoningLevel, RunRequest,
     SlashCommand, SlashCommandKind, SteeringMode, UserInputAnswer, UserInputQuestion,
@@ -1009,7 +1014,9 @@ impl Harness for ClaudeHarness {
     }
     /// A steer during an open tool call: the `interrupt` control request
     /// stops the foreground call (a running Bash is killed) and the CLI keeps
-    /// its background shells and agents (`perTaskStopAffordance`).
+    /// its background shells and agents (`perTaskStopAffordance`). A foreground
+    /// subagent would die with it, so the driver reports one
+    /// ([`crate::TurnControl::awaits_subagent`]) and nothing is stopped.
     fn steer_stops_tool(&self) -> bool {
         true
     }
@@ -2131,6 +2138,7 @@ async fn run_session(session: Session) {
                         }
                     }
                     observe_tool_execution(&frame, &turn);
+                    turn.set_awaits_subagent(!shells.open_spawns().is_empty());
                     if let Frame::ControlRequest(req) = frame {
                         handle_control_request(req, title_only, &config, &request_input, &stdin.tx);
                         continue;
@@ -2397,6 +2405,18 @@ async fn run_session(session: Session) {
                     commands.written(id);
                     turn_open = true;
                     if !stdin.line(line) { break 'main; }
+                    // After the steer, so the step that ends here reads it. A
+                    // script's call stays in front, and the steer waits for the
+                    // script: it would go on with "launched" as the agent's answer.
+                    if agent_message_sender(&msg.prompt).is_none() {
+                        for spawn in shells.open_spawns() {
+                            if normalize::is_script_call(spawn) { continue; }
+                            let id = format!("zeron_background_{spawn}");
+                            if !stdin.line(wire::background_call_request_line(&id, spawn)) {
+                                break 'main;
+                            }
+                        }
+                    }
                 }
                 None => {
                     steering_open = false;
