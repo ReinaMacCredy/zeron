@@ -39,6 +39,16 @@ impl Doubt {
     pub(super) fn shows(&self, room: Option<&Room>, now: i64) -> bool {
         now - self.since_ms >= self.patience_ms && room.is_some_and(|room| self.open(room))
     }
+
+    /// What arrives now was said before this look at the chat.
+    pub(super) fn catches_up(&self, room: Option<&Room>, now: i64) -> bool {
+        let opening = self.patience_ms == OPENING_PATIENCE_MS
+            && room.is_some_and(|room| match self.ticket {
+                Some(_) => self.open(room),
+                None => !room.answered(),
+            });
+        opening || self.shows(room, now)
+    }
 }
 
 impl SessionCore {
@@ -71,7 +81,7 @@ impl SessionCore {
         let room = self.room();
         let shown = self.snapshot();
         let now = now_ms();
-        let (open, shows) = {
+        let (open, shows, catches_up) = {
             let mut st = lock(&self.state);
             let quiet_since = st.heard_ms;
             let (Some(doubt), Some(room)) = (&mut st.doubt, &room) else {
@@ -85,9 +95,13 @@ impl SessionCore {
                 doubt.ticket = room.ask_host();
                 doubt.asked_ms = now;
             }
-            (doubt.open(room), doubt.shows(Some(room), now))
+            (
+                doubt.open(room),
+                doubt.shows(Some(room), now),
+                doubt.catches_up(Some(room), now),
+            )
         };
-        if shown.behind != (shown.working && shows) {
+        if shown.behind != (shown.working && shows) || shown.catching_up != catches_up {
             self.refresh();
         }
         Duration::from_millis(if open { 100 } else { 1_000 })

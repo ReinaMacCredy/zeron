@@ -615,6 +615,7 @@ impl SessionCore {
             let live = LiveFlags {
                 working,
                 behind: working && st.doubt.as_ref().is_some_and(|doubt| doubt.shows(room.as_deref(), now)),
+                catching_up: st.doubt.as_ref().is_some_and(|doubt| doubt.catches_up(room.as_deref(), now)),
                 working_since_ms,
                 cloud_booting,
                 token_rate: st.token_rate.filter(|_| working),
@@ -625,6 +626,7 @@ impl SessionCore {
             let placeholder_changed = refresh_setup_placeholder(&mut st, machine);
             let live_changed = previous.working != live.working
                 || previous.behind != live.behind
+                || previous.catching_up != live.catching_up
                 || previous.compaction != live.compaction
                 || previous.working_since_ms != live.working_since_ms
                 || previous.token_rate != live.token_rate
@@ -1450,6 +1452,7 @@ enum MachineWait {
 struct LiveFlags {
     working: bool,
     behind: bool,
+    catching_up: bool,
     working_since_ms: Option<i64>,
     #[allow(dead_code)]
     cloud_booting: bool,
@@ -1602,6 +1605,7 @@ fn build_snapshot(
         streaming,
         working: live.working,
         behind: live.behind,
+        catching_up: live.catching_up,
         working_since_ms: live.working_since_ms,
         token_rate: live.token_rate,
         limits_rev: live.limits_rev,

@@ -49,6 +49,7 @@ pub struct TranscriptInput {
     pub pending: Vec<PendingUser>,
     pub working: bool,
     pub behind: bool,
+    pub catching_up: bool,
     pub working_since_ms: Option<i64>,
     pub token_rate: Option<u32>,
     pub compaction: Option<(zeron_proto::transcript::CompactionWait, i64)>,

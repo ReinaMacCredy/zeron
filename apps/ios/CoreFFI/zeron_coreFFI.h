@@ -2112,6 +2112,11 @@ RustBuffer uniffi_zeron_mobile_fn_method_layoutframe_branch(uint64_t ptr, uint32
 uint64_t uniffi_zeron_mobile_fn_method_layoutframe_build_micros(uint64_t ptr, RustCallStatus *_Nonnull out_status
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_LAYOUTFRAME_CATCHING_UP
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_LAYOUTFRAME_CATCHING_UP
+int8_t uniffi_zeron_mobile_fn_method_layoutframe_catching_up(uint64_t ptr, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_LAYOUTFRAME_DISPLAY
 #define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_LAYOUTFRAME_DISPLAY
 RustBuffer uniffi_zeron_mobile_fn_method_layoutframe_display(uint64_t ptr, uint32_t index, RustCallStatus *_Nonnull out_status
@@ -5621,6 +5626,12 @@ uint16_t uniffi_zeron_mobile_checksum_method_layoutframe_branch(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_LAYOUTFRAME_BUILD_MICROS
 #define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_LAYOUTFRAME_BUILD_MICROS
 uint16_t uniffi_zeron_mobile_checksum_method_layoutframe_build_micros(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_LAYOUTFRAME_CATCHING_UP
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_LAYOUTFRAME_CATCHING_UP
+uint16_t uniffi_zeron_mobile_checksum_method_layoutframe_catching_up(void
     
 );
 #endif

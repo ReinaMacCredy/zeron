@@ -968,6 +968,7 @@ async fn a_running_chat_is_behind_until_its_host_says_this_is_all() {
     session.set_view_attached(true);
     assert!(shows(&session, "its first minute"));
     eventually("it to say the text is old", 10, || session.snapshot().behind).await;
+    assert!(session.snapshot().catching_up, "text that arrives now is played as if just said");
     let host = Host::join(&edge, chat, doc).await;
     eventually("the newer text", 10, || shows(&session, "half an hour later")).await;
     let arrived = Instant::now();
@@ -985,8 +986,10 @@ async fn a_running_chat_is_behind_until_its_host_says_this_is_all() {
     session.set_view_attached(false);
     session.set_view_attached(true);
     quiet_for(Duration::from_secs(2)).await;
+    assert!(!session.snapshot().catching_up, "the host said this is all");
     host.push(&streaming("m2", "said while they look"));
     quiet_for(Duration::from_secs(12)).await;
+    assert!(!session.snapshot().catching_up, "words said while they look are played");
     assert!(shows(&session, "said while they look"));
 
     host.leave().await;

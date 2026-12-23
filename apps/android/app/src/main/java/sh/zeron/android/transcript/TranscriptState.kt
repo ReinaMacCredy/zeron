@@ -123,9 +123,14 @@ class TranscriptState {
             }
         }
         ownTurn?.let { turn -> if (turn.key == null) newUserRow(new, turn.before)?.let { ownTurn = OwnTurn(it, turn.before) } }
-        motion = motionFor(old, new)
+        val pressed = pendingFold
+        val step = motionFor(old, new)
+        val folds = pressed != null && pendingFold == null
         frame = new
-        if (first && new.rowCount() > 0u) {
+        val catchesUp = following && !dragging && !folds && !runwayActive &&
+            (new.catchingUp() || old?.catchingUp() == true || new.totalHeight() - (old?.totalHeight() ?: 0f) > viewport)
+        motion = if (catchesUp) null else step
+        if ((first || catchesUp) && new.rowCount() > 0u) {
             for (i in 0u until new.rowCount()) new.placement(i)?.let { knownKeys.add(it.key) }
             offset = if (startsAtTop) 0f else maxOffset
             settled = true

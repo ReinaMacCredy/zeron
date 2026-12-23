@@ -4356,6 +4356,11 @@ public protocol LayoutFrameProtocol: AnyObject, Sendable {
     
     func buildMicros()  -> UInt64
     
+    /**
+     * Rows that come with this frame were said before the person looked: shown at once, not played in.
+     */
+    func catchingUp()  -> Bool
+    
     func display(index: UInt32)  -> RowDisplay?
     
     func indexAt(y: Float)  -> UInt32?
@@ -4476,6 +4481,18 @@ open func buildMicros() -> UInt64  {
     return try!  FfiConverterUInt64.lift(try! rustCall() {
         uniffiCallStatus in
     uniffi_zeron_mobile_fn_method_layoutframe_build_micros(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Rows that come with this frame were said before the person looked: shown at once, not played in.
+     */
+open func catchingUp() -> Bool  {
+    return try!  FfiConverterBool.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_zeron_mobile_fn_method_layoutframe_catching_up(
             self.uniffiCloneHandle(),uniffiCallStatus
     )
 })
@@ -41783,6 +41800,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_zeron_mobile_checksum_method_layoutframe_build_micros() != 17231) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_zeron_mobile_checksum_method_layoutframe_catching_up() != 35643) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_zeron_mobile_checksum_method_layoutframe_display() != 61509) {

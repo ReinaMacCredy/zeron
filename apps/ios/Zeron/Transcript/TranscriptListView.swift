@@ -396,8 +396,11 @@ final class TranscriptListView: UIScrollView, RowViewDelegate, UIScrollViewDeleg
         if old == nil || old?.rowCount() == 0 {
             ToolRailView.quietUntil = CACurrentMediaTime() + 0.8
         }
-        let animation = rowAnimation(old: old, new: frame)
+        let pressed = pendingFold
+        var animation = rowAnimation(old: old, new: frame)
+        let folds = pressed != nil && pendingFold == nil
         let height = contentHeight(for: frame)
+        let grown = height - contentSize.height
         if contentSize.height != height || contentSize.width != layoutWidth {
             contentSize = CGSize(width: layoutWidth, height: height)
         }
@@ -405,8 +408,12 @@ final class TranscriptListView: UIScrollView, RowViewDelegate, UIScrollViewDeleg
             refollows = false
             if distanceFromBottom < 70 { setFollowing(true) }
         }
-        if first {
+        let catchesUp = following && !isTracking && !folds && runwayHeight == nil
+            && (frame.catchingUp() || old?.catchingUp() == true || grown > bounds.height)
+        if first || catchesUp {
             for i in 0..<frame.rowCount() { if let p = frame.placement(index: i) { knownKeys.insert(p.key) } }
+            stopSpring()
+            animation = nil
             contentOffset.y = startsAtTop ? -adjustedContentInset.top : maxOffsetY
         } else if following {
             if let old, old.width() != frame.width() {

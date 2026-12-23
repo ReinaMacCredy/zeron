@@ -278,12 +278,17 @@ pub struct LayoutFrame {
     index: OnceLock<HashMap<u64, u32>>,
     build_micros: u64,
     entries: Vec<Arc<SessionMessageEntry>>,
+    catching_up: bool,
 }
 
 #[uniffi::export]
 impl LayoutFrame {
     pub fn revision(&self) -> u64 {
         self.revision
+    }
+    /// Rows that come with this frame were said before the person looked: shown at once, not played in.
+    pub fn catching_up(&self) -> bool {
+        self.catching_up
     }
     pub fn width(&self) -> f32 {
         self.width
@@ -474,6 +479,7 @@ impl LayoutFrame {
             index: OnceLock::new(),
             build_micros: 0,
             entries: Vec::new(),
+            catching_up: false,
         }
     }
 }
@@ -609,6 +615,7 @@ fn session_input(
             .collect(),
         working: snap.working,
         behind: snap.behind,
+        catching_up: snap.catching_up,
         working_since_ms: snap.working_since_ms,
         token_rate: snap.token_rate,
         compaction: snap.compaction.clone(),
@@ -859,6 +866,7 @@ pub(crate) fn debug_input(entries: Vec<DebugEntry>, working: bool) -> Transcript
         pending: Vec::new(),
         working,
         behind: false,
+        catching_up: false,
         working_since_ms: None,
         token_rate: None,
         compaction: None,
@@ -1125,6 +1133,7 @@ impl Worker {
             index: OnceLock::new(),
             build_micros: started.elapsed().as_micros() as u64,
             entries: self.input.entries.clone(),
+            catching_up: self.input.catching_up,
         });
         *self.shared.frame.lock().unwrap() = frame.clone();
         if let Some(l) = &self.listener {
