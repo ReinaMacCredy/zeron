@@ -1,6 +1,6 @@
 //! RPC over a plain byte stream, such as the direct connection two devices hold: each frame after its length.
 
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError};
 
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::sync::mpsc;
@@ -14,9 +14,14 @@ pub const DIRECT_UPLOADS: &str = "uploads/1";
 /// Above the biggest answer there is, a workspace file of 8 MiB in base64. Before 2026-12-23 it was 1 MiB,
 /// but no device asked for more than a small answer this way then.
 const MAX_FRAME_BYTES: usize = 16 << 20;
+const READ_BYTES: usize = 64 << 10;
 
-async fn pump<S>(io: S, mut out: mpsc::Receiver<String>, inbound: mpsc::Sender<String>)
-where
+async fn pump<S>(
+    io: S,
+    mut out: mpsc::Receiver<String>,
+    inbound: mpsc::Sender<String>,
+    arrived: impl Fn(),
+) where
     S: AsyncRead + AsyncWrite,
 {
     let (mut reader, mut writer) = tokio::io::split(io);
@@ -36,8 +41,11 @@ where
                 return;
             }
             let mut frame = vec![0; len as usize];
-            if reader.read_exact(&mut frame).await.is_err() {
-                return;
+            for part in frame.chunks_mut(READ_BYTES) {
+                if reader.read_exact(part).await.is_err() {
+                    return;
+                }
+                arrived();
             }
             let Ok(text) = String::from_utf8(frame) else {
                 return;
@@ -59,8 +67,13 @@ where
 {
     let (out_tx, out_rx) = mpsc::channel(64);
     let (in_tx, in_rx) = mpsc::channel(64);
-    tokio::spawn(pump(io, out_rx, in_tx));
-    RpcClient::new(out_tx, in_rx)
+    let client = RpcClient::new(out_tx, in_rx);
+    let piece_at = client.piece_at();
+    tokio::spawn(pump(io, out_rx, in_tx, move || {
+        let mut piece_at = piece_at.lock().unwrap_or_else(PoisonError::into_inner);
+        *piece_at = Some(tokio::time::Instant::now());
+    }));
+    client
 }
 
 pub async fn serve_stream<S>(service: Arc<dyn RpcService>, io: S)
@@ -70,7 +83,7 @@ where
     let (out_tx, out_rx) = mpsc::channel(64);
     let (in_tx, in_rx) = mpsc::channel(64);
     tokio::select! {
-        _ = pump(io, out_rx, in_tx) => {}
+        _ = pump(io, out_rx, in_tx, || {}) => {}
         _ = serve_connection(service, out_tx, in_rx) => {}
     }
 }

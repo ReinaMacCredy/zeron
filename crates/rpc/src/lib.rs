@@ -939,6 +939,14 @@ pub enum RpcError {
     Closed,
 }
 
+/// Nobody waits for that request's answer any more. Its handler goes on, unlike after a `cancel`: it may be
+/// half way through a commit.
+#[derive(Serialize, Deserialize)]
+pub(crate) struct Unwanted {
+    pub id: u64,
+    pub unwanted: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ClientFrame {
     pub id: u64,

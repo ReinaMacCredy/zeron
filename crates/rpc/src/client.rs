@@ -1,10 +1,12 @@
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
 use tokio::sync::{mpsc, oneshot};
+use tokio::time::Instant;
 
-use crate::{ClientFrame, RpcError, ServerFrame};
+use crate::{ClientFrame, RpcError, ServerFrame, Unwanted};
 
 const STREAM_QUEUE_CAP: usize = 256;
 
@@ -34,6 +36,44 @@ pub struct RpcClient {
     reader: tokio::task::JoinHandle<()>,
     closed: tokio::sync::watch::Receiver<bool>,
     close_reason: Arc<std::sync::OnceLock<String>>,
+    /// When a piece of an answer last came, for a transport that delivers them in pieces.
+    piece_at: Arc<Mutex<Option<Instant>>>,
+    /// The other side drops an answer once told that nobody waits for it.
+    drops_unwanted: bool,
+}
+
+/// One call's place among those waiting, given up when its caller stops waiting.
+struct Asked<'a> {
+    client: &'a RpcClient,
+    id: u64,
+    sent: bool,
+}
+
+impl Drop for Asked<'_> {
+    fn drop(&mut self) {
+        let waiting = self.client.shared.lock().remove(&self.id).is_some();
+        if waiting
+            && self.sent
+            && self.client.drops_unwanted
+            && let Ok(frame) = serde_json::to_string(&Unwanted {
+                id: self.id,
+                unwanted: true,
+            })
+        {
+            send_soon(&self.client.out, frame);
+        }
+    }
+}
+
+fn send_soon(out: &mpsc::Sender<String>, frame: String) {
+    if let Err(mpsc::error::TrySendError::Full(frame)) = out.try_send(frame)
+        && let Ok(runtime) = tokio::runtime::Handle::try_current()
+    {
+        let out = out.clone();
+        runtime.spawn(async move {
+            let _ = out.send(frame).await;
+        });
+    }
 }
 
 pub struct RpcSubscription {
@@ -62,17 +102,7 @@ impl Drop for RpcSubscription {
         }) else {
             return;
         };
-        match self.out.try_send(frame) {
-            Ok(()) | Err(mpsc::error::TrySendError::Closed(_)) => {}
-            Err(mpsc::error::TrySendError::Full(frame)) => {
-                let out = self.out.clone();
-                if let Ok(runtime) = tokio::runtime::Handle::try_current() {
-                    runtime.spawn(async move {
-                        let _ = out.send(frame).await;
-                    });
-                }
-            }
-        }
+        send_soon(&self.out, frame);
     }
 }
 
@@ -127,7 +157,19 @@ impl RpcClient {
             reader,
             closed,
             close_reason: Arc::default(),
+            piece_at: Arc::default(),
+            drops_unwanted: false,
         }
+    }
+
+    /// Its transport sets this as pieces of an answer come in.
+    pub(crate) fn piece_at(&self) -> Arc<Mutex<Option<Instant>>> {
+        self.piece_at.clone()
+    }
+
+    pub(crate) fn telling_unwanted(mut self) -> Self {
+        self.drops_unwanted = true;
+        self
     }
 
     /// True as soon as its transport is gone, before the calls it carried hear of it.
@@ -156,17 +198,45 @@ impl RpcClient {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let (tx, rx) = oneshot::channel();
         self.shared.lock().insert(id, Pending::Call(tx));
+        let mut asked = Asked {
+            client: self,
+            id,
+            sent: false,
+        };
         self.send(ClientFrame {
             id,
             method: Some(method.into()),
             params,
             cancel: false,
         })
-        .await
-        .inspect_err(|_| {
-            self.shared.lock().remove(&id);
-        })?;
+        .await?;
+        asked.sent = true;
         rx.await.map_err(|_| RpcError::Closed)?
+    }
+
+    /// A call whose answer may be big: `None` once nothing has come over the link for `quiet`, or after
+    /// `most` in all. Pieces of any answer count, since this one may be waiting behind another.
+    pub async fn call_while_arriving(
+        &self,
+        method: &str,
+        params: serde_json::Value,
+        quiet: Duration,
+        most: Duration,
+    ) -> Option<Result<serde_json::Value, RpcError>> {
+        let began = Instant::now();
+        let call = self.call(method, params);
+        tokio::pin!(call);
+        loop {
+            let piece_at = *self.piece_at.lock().unwrap_or_else(PoisonError::into_inner);
+            let by = (piece_at.unwrap_or(began).max(began) + quiet).min(began + most);
+            if by <= Instant::now() {
+                return None;
+            }
+            tokio::select! {
+                reply = &mut call => return Some(reply),
+                _ = tokio::time::sleep_until(by) => {}
+            }
+        }
     }
 
     pub async fn call_as<T: serde::de::DeserializeOwned>(

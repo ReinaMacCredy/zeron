@@ -3469,20 +3469,29 @@ impl EngineRpc {
             });
             return Ok(RpcReply::Stream(stream.boxed()));
         }
-        match tokio::time::timeout_at(by, client.call(method, params)).await {
-            Ok(Ok(value)) => Ok(RpcReply::Value(value)),
-            Ok(Err(err)) => {
+        let answer = if answers_big(method) {
+            client
+                .call_while_arriving(method, params, deadline, BIG_ANSWER_MOST)
+                .await
+        } else {
+            tokio::time::timeout_at(by, client.call(method, params))
+                .await
+                .ok()
+        };
+        match answer {
+            Some(Ok(value)) => Ok(RpcReply::Value(value)),
+            Some(Err(err)) => {
                 if should_invalidate_link(&err) {
                     links.invalidate(target);
                 }
                 Err(err)
             }
-            Err(_) if method == methods::APPLY_HARNESS_UPDATE => {
+            None if method == methods::APPLY_HARNESS_UPDATE => {
                 Err(RpcError::Failed(
                     "The update is still running on that device. Its row shows how it ends.".into(),
                 ))
             }
-            Err(_) => {
+            None => {
                 tracing::info!(
                     device = %target,
                     method,
@@ -4643,6 +4652,28 @@ fn refresh_harnesses(params: &serde_json::Value) -> bool {
         .or_else(|| params.get("force"))
         .and_then(serde_json::Value::as_bool)
         .unwrap_or(false)
+}
+
+const BIG_ANSWER_MOST: Duration = Duration::from_secs(10 * 60);
+
+/// Answers that can run to megabytes. On a slow link their deadline counts from the last piece that arrived.
+fn answers_big(method: &str) -> bool {
+    matches!(
+        method,
+        methods::READ_WORKSPACE_FILE
+            | methods::READ_WORKSPACE_IMAGE
+            | methods::READ_ATTACHMENT_CHUNK
+            | methods::READ_CHAT_IMAGE_CHUNK
+            | methods::READ_TOOL_OUTPUT
+            | methods::FETCH_TOOL_BLOB
+            | methods::READ_SUBAGENT_TRANSCRIPT
+            | methods::GET_CHECKOUT_DIFF
+            | methods::GET_CHECKOUT_FILE_DIFF_TEXT
+            | methods::GET_WORKING_TREE
+            | methods::GET_WORKING_TREE_FILE_DIFF
+            | methods::GET_CHANGE_REQUEST
+            | methods::GET_CHANGE_REQUEST_DIFF
+    )
 }
 
 fn forward_deadline(method: &str) -> std::time::Duration {

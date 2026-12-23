@@ -28,15 +28,32 @@ pub(super) enum Urgent {
     Nudge(String),
 }
 
+/// The request an answer is for.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Answers {
+    pub(super) id: u64,
+    /// One of a stream's.
+    pub(super) item: bool,
+}
+
 struct Waiting {
     frames: VecDeque<Vec<u8>>,
-    item_of: Option<u64>,
+    answers: Option<Answers>,
+    begun: bool,
+}
+
+impl Waiting {
+    fn is_for(&self, id: u64) -> bool {
+        self.answers.is_some_and(|answers| answers.id == id)
+    }
 }
 
 #[derive(Default)]
 struct Lane {
     small: VecDeque<Waiting>,
     big: VecDeque<Waiting>,
+    /// Requests whose answers nobody waits for and that are not here yet.
+    unwanted: HashSet<u64>,
 }
 
 #[derive(Default)]
@@ -81,8 +98,8 @@ impl State {
         if !lane.small.is_empty() {
             self.small_turn.push_back(conn.clone());
         }
-        if let Some(id) = waiting.item_of {
-            self.owed.remove(&(conn, id));
+        if let Some(answers) = waiting.answers {
+            self.owed.remove(&(conn, answers.id));
         }
         waiting.frames.pop_front()
     }
@@ -93,15 +110,16 @@ impl State {
         let lane = self.lanes.get_mut(&conn)?;
         let waiting = lane.big.front_mut()?;
         let frame = waiting.frames.pop_front();
-        let sent = waiting.frames.is_empty().then_some(waiting.item_of);
+        waiting.begun = true;
+        let sent = waiting.frames.is_empty().then_some(waiting.answers);
         if sent.is_some() {
             lane.big.pop_front();
         }
         if !lane.big.is_empty() {
             self.big_turn.push_back(conn.clone());
         }
-        if let Some(Some(id)) = sent {
-            self.owed.remove(&(conn, id));
+        if let Some(Some(answers)) = sent {
+            self.owed.remove(&(conn, answers.id));
         }
         frame
     }
@@ -175,17 +193,21 @@ impl Outbox {
         &self,
         conn: &str,
         frames: Vec<Vec<u8>>,
-        item_of: Option<u64>,
+        answers: Option<Answers>,
     ) -> bool {
         let mut waiting = Some(Waiting {
             frames: frames.into(),
-            item_of,
+            answers,
+            begun: false,
         });
         let queued = self
             .until(|state| {
                 let Some(lane) = state.lanes.get_mut(conn) else {
                     return Some(false);
                 };
+                if answers.is_some_and(|answers| lane.unwanted.remove(&answers.id)) {
+                    return Some(true);
+                }
                 if lane.small.len() + lane.big.len() >= WAITING_MAX {
                     return None;
                 }
@@ -209,6 +231,36 @@ impl Outbox {
             .await;
         self.moved.send_replace(());
         queued
+    }
+
+    /// Whoever asked has stopped waiting. `end` closes an answer that is partly out: the device joins pieces
+    /// until the last one, and would add the next answer's to it.
+    pub(super) fn unwanted(&self, conn: &str, id: u64, end: impl FnOnce() -> Option<Vec<u8>>) {
+        {
+            let mut state = lock(&self.state);
+            let state = &mut *state;
+            let Some(lane) = state.lanes.get_mut(conn) else {
+                return;
+            };
+            if let Some(at) = lane.small.iter().position(|waiting| waiting.is_for(id)) {
+                lane.small.remove(at);
+                if lane.small.is_empty() {
+                    state.small_turn.retain(|c| c != conn);
+                }
+            } else if let Some(at) = lane.big.iter().position(|waiting| waiting.is_for(id)) {
+                if !lane.big[at].begun {
+                    lane.big.remove(at);
+                } else if let Some(end) = end() {
+                    lane.big[at].frames = [end].into();
+                }
+                if lane.big.is_empty() {
+                    state.big_turn.retain(|c| c != conn);
+                }
+            } else {
+                lane.unwanted.insert(id);
+            }
+        }
+        self.moved.send_replace(());
     }
 
     pub(super) fn settle(&self, conn: &str, id: u64) {
@@ -256,14 +308,14 @@ impl Drop for Session {
     }
 }
 
-/// The request a stream item answers, read off the frame as [`crate::ServerFrame`] writes it.
-pub(super) fn item_of(text: &str) -> Option<u64> {
+/// Read off the frame as [`crate::ServerFrame`] writes it.
+pub(super) fn answers(text: &str) -> Option<Answers> {
     let rest = text.strip_prefix("{\"id\":")?;
     let end = rest.find(|c: char| !c.is_ascii_digit())?;
-    rest[end..]
-        .starts_with(",\"item\":")
-        .then(|| rest[..end].parse().ok())
-        .flatten()
+    Some(Answers {
+        id: rest[..end].parse().ok()?,
+        item: rest[end..].starts_with(",\"item\":"),
+    })
 }
 
 #[cfg(test)]

@@ -10,7 +10,9 @@ use zeron_rpc::{DIRECT_UPLOADS, RpcClient, RpcError};
 use crate::remote::Direct;
 
 const OPEN_BUDGET: Duration = Duration::from_secs(3);
-const CALL_BUDGET: Duration = Duration::from_secs(10);
+/// Without a byte of the answer. A big one on a slow line takes as long as it takes, within [`CALL_MOST`].
+const CALL_QUIET: Duration = Duration::from_secs(10);
+const CALL_MOST: Duration = Duration::from_secs(600);
 const TRY_AGAIN: Duration = Duration::from_secs(60);
 
 /// Calls that carry files, straight to the other device once the two reach each other, which on one Wi-Fi is
@@ -77,11 +79,13 @@ impl DirectCalls {
     /// `None`: ask the relay.
     pub async fn call(&self, method: &str, params: &Value) -> Option<Result<Value, RpcError>> {
         let link = self.link().await?;
-        let answer = tokio::time::timeout(CALL_BUDGET, link.call(method, params.clone())).await;
+        let answer = link
+            .call_while_arriving(method, params.clone(), CALL_QUIET, CALL_MOST)
+            .await;
         match answer {
-            Ok(Ok(reply)) => Some(Ok(reply)),
-            Ok(Err(why @ (RpcError::Failed(_) | RpcError::BadParams(_)))) => Some(Err(why)),
-            Ok(Err(_)) | Err(_) => {
+            Some(Ok(reply)) => Some(Ok(reply)),
+            Some(Err(why @ (RpcError::Failed(_) | RpcError::BadParams(_)))) => Some(Err(why)),
+            Some(Err(_)) | None => {
                 tracing::info!(device = %self.device, "the direct connection failed; the relay takes over");
                 self.gone.store(true, Ordering::Release);
                 None

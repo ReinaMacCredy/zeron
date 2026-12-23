@@ -26,6 +26,8 @@ const CHUNK_LAST: &str = "last";
 const RPC_CHUNK_BYTES: usize = outbox::PIECE_BYTES;
 const MAX_UNCHUNKED_REPLY_BYTES: usize = (16 << 20) - 4096;
 const MAX_REASSEMBLED_BYTES: usize = 512 << 20;
+/// No [`crate::Unwanted`] is longer, so a request of any size is not parsed for one.
+const UNWANTED_BYTES: usize = 64;
 
 pub const HOST_OFFLINE: &str = "host_offline";
 pub const HOST_CLOSED: &str = "host_closed";
@@ -452,17 +454,17 @@ fn make_virtual_conn(
     tokio::spawn(serve_connection(service, srv_out_tx, in_rx));
     tokio::spawn(async move {
         while let Some(text) = srv_out_rx.recv().await {
-            let item_of = outbox::item_of(&text);
+            let answers = outbox::answers(&text);
             match reply_frames(&conn_id, chunks, text) {
                 Ok(frames) => {
-                    if !outbox.push(&conn_id, frames, item_of).await {
+                    if !outbox.push(&conn_id, frames, answers).await {
                         return;
                     }
                 }
                 Err(err) => {
                     tracing::error!(error = %err, "device-room: frame encode failed");
-                    if let Some(id) = item_of {
-                        outbox.settle(&conn_id, id);
+                    if let Some(answers) = answers {
+                        outbox.settle(&conn_id, answers.id);
                     }
                 }
             }
@@ -586,6 +588,16 @@ async fn handle_host_frame(
     let Some(from) = header.from else {
         return;
     };
+    if payload.len() <= UNWANTED_BYTES
+        && let Ok(answer) = serde_json::from_slice::<crate::Unwanted>(&payload)
+        && answer.unwanted
+    {
+        outbox.unwanted(&from, answer.id, || {
+            let end = DeviceFrameHeader::new(CHUNK_LAST, RPC_CHUNK_KIND).with_to(from.clone());
+            encode_device_frame(&end, &[]).ok()
+        });
+        return;
+    }
     let device = header.from_device;
     let chunks = header.s == RPC_CHUNKS_STREAM;
     let conn = conns.entry(from.clone()).or_insert_with(|| {
@@ -644,7 +656,8 @@ impl DeviceLink {
         let used = last_used.clone();
         let check = Arc::new(tokio::sync::Notify::new());
         let checked = check.clone();
-        let client = Arc::new(RpcClient::new(out_tx, in_rx));
+        let client = Arc::new(RpcClient::new(out_tx, in_rx).telling_unwanted());
+        let piece_at = client.piece_at();
         let calls = Arc::downgrade(&client);
 
         let pump = tokio::spawn(async move {
@@ -720,6 +733,7 @@ impl DeviceLink {
                                     }
                                     Ok((header, payload)) if header.k == RPC_CHUNK_KIND => {
                                         last_echo = tokio::time::Instant::now();
+                                        *lock(&piece_at) = Some(last_echo);
                                         if reassembling.len() + payload.len() > MAX_REASSEMBLED_BYTES {
                                             break "reply too large".to_string();
                                         }
@@ -1270,9 +1284,9 @@ mod tests {
     fn a_stream_item_is_told_from_an_answer_as_the_server_writes_them() {
         let text = |frame: &crate::ServerFrame| serde_json::to_string(frame).unwrap();
         let item = crate::ServerFrame { id: 42, item: Some(serde_json::json!([1])), ..Default::default() };
-        assert_eq!(super::outbox::item_of(&text(&item)), Some(42));
+        assert_eq!(super::outbox::answers(&text(&item)), Some(super::outbox::Answers { id: 42, item: true }));
         let answer = crate::ServerFrame { id: 42, ok: Some(serde_json::json!({ "item": 1 })), ..Default::default() };
-        assert_eq!(super::outbox::item_of(&text(&answer)), None);
+        assert_eq!(super::outbox::answers(&text(&answer)), Some(super::outbox::Answers { id: 42, item: false }));
     }
 
     #[test]
@@ -1436,6 +1450,124 @@ mod tests {
         let mut closed = link.closed();
         closed.wait_for(Option::is_some).await.unwrap();
         assert_eq!(lock(&link.last_used).elapsed(), Duration::ZERO);
+    }
+
+    /// Answers "Text" with that many bytes that hardly compress, after `wait` seconds.
+    struct Library;
+
+    fn text_of(bytes: usize) -> String {
+        let mut state = 1u32;
+        std::iter::repeat_with(|| {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            char::from(b'0' + (state >> 26) as u8)
+        })
+        .map(|c| if c == '\\' { '~' } else { c })
+        .take(bytes)
+        .collect()
+    }
+
+    #[async_trait]
+    impl RpcService for Library {
+        async fn handle(&self, method: &str, params: serde_json::Value) -> Result<crate::RpcReply, RpcError> {
+            if method != "Text" {
+                std::future::pending::<()>().await;
+            }
+            tokio::time::sleep(Duration::from_secs(params["wait"].as_u64().unwrap_or(0))).await;
+            Ok(crate::RpcReply::Value(text_of(params["bytes"].as_u64().unwrap() as usize).into()))
+        }
+    }
+
+    const UPLINK: f64 = 45_000.0;
+
+    /// A link to a host whose uplink carries [`UPLINK`] bytes a second.
+    async fn slow_link() -> DeviceLink {
+        use futures::{SinkExt, StreamExt};
+        use tokio_tungstenite::{WebSocketStream, tungstenite::protocol::Role};
+        let (client, room) = tokio::io::duplex(4096);
+        let (client, progress) = zeron_sync::socket::ProgressIo::new(client);
+        let link = DeviceLink::from_socket(zeron_sync::socket::Connection {
+            socket: WebSocketStream::from_raw_socket(client, Role::Client, None).await,
+            progress,
+        });
+        tokio::spawn(async move {
+            let (mut to_client, mut from_client) =
+                WebSocketStream::from_raw_socket(room, Role::Server, None).await.split();
+            let outbox = Outbox::new();
+            let service: Arc<dyn RpcService> = Arc::new(Library);
+            let on_nudge: NudgeHandler = Arc::new(|_| true);
+            let mut conns = HashMap::new();
+            let hears = async {
+                while let Some(Ok(frame)) = from_client.next().await {
+                    let WsMessage::Binary(bytes) = frame else { continue };
+                    let (mut header, payload) = decode_device_frame(&bytes).unwrap();
+                    header.from = Some("c1".into());
+                    let bytes = encode_device_frame(&header, &payload).unwrap();
+                    handle_host_frame(&bytes, &mut conns, &service, &outbox, &on_nudge).await;
+                }
+            };
+            let answers = async {
+                loop {
+                    let frame = outbox.next().await;
+                    tokio::time::sleep(Duration::from_secs_f64(frame.len() as f64 / UPLINK)).await;
+                    if to_client.send(WsMessage::Binary(frame)).await.is_err() {
+                        return;
+                    }
+                }
+            };
+            tokio::select! {
+                _ = hears => {}
+                _ = answers => {}
+            }
+        });
+        link
+    }
+
+    const QUIET: Duration = Duration::from_secs(30);
+    const MOST: Duration = Duration::from_secs(600);
+
+    #[tokio::test(start_paused = true)]
+    async fn a_big_answer_ends_only_when_nothing_arrives() {
+        let link = slow_link().await;
+        let client = link.client();
+        let asked = tokio::time::Instant::now();
+        let big = serde_json::json!({ "bytes": 5_000_000 });
+        let answer = client.call_while_arriving("Text", big, QUIET, MOST).await;
+        assert_eq!(answer.unwrap().unwrap().as_str().unwrap().len(), 5_000_000);
+        println!("5 MB at 45 KB/s arrived after {:?}", asked.elapsed());
+        assert!(asked.elapsed() > QUIET);
+
+        let asked = tokio::time::Instant::now();
+        let hung = client.call_while_arriving("Hangs", serde_json::json!({}), QUIET, MOST).await;
+        assert!(hung.is_none());
+        assert_eq!(asked.elapsed().as_secs(), QUIET.as_secs());
+        assert_eq!(client.outstanding(), 0, "a call given up holds no link open");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_answer_nobody_waits_for_gives_the_link_back() {
+        let link = slow_link().await;
+        let client = link.client();
+        let give_up = |params, after| {
+            let client = client.clone();
+            async move {
+                let call = client.call("Text", params);
+                assert!(tokio::time::timeout(Duration::from_secs(after), call).await.is_err());
+            }
+        };
+        let megabyte = || serde_json::json!({ "bytes": 1_000_000 });
+        // One partly out, one waiting behind it, one whose handler is still at work.
+        tokio::join!(
+            give_up(megabyte(), 5),
+            give_up(megabyte(), 5),
+            give_up(serde_json::json!({ "bytes": 1_000_000, "wait": 6 }), 5),
+        );
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        let asked = tokio::time::Instant::now();
+        let next = client.call("Text", serde_json::json!({ "bytes": 31_000 })).await.unwrap();
+        println!("31 KB after three abandoned answers of 1 MB took {:?}", asked.elapsed());
+        assert_eq!(next.as_str().unwrap(), text_of(31_000), "nothing of theirs is in it");
+        assert!(asked.elapsed() < Duration::from_secs(2));
+        assert_eq!(client.outstanding(), 0);
     }
 
     #[tokio::test(start_paused = true)]
