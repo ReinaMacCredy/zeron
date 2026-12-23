@@ -2405,6 +2405,7 @@ impl Client {
                         && let Some(room) = core.room()
                     {
                         room.redial();
+                        core.doubt_the_text();
                     }
                 }
                 live.relay.redial();

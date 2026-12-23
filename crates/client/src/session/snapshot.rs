@@ -62,6 +62,8 @@ pub struct SessionSnapshot {
     pub transcript_len: usize,
     pub streaming: bool,
     pub working: bool,
+    /// The turn runs, and its host has not yet said that this is all of its text.
+    pub behind: bool,
     pub working_since_ms: Option<i64>,
     pub token_rate: Option<u32>,
     pub limits_rev: u64,

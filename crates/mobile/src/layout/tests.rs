@@ -1273,28 +1273,30 @@ fn a_stats_only_change_offers_its_full_diff_and_shows_it_once_fetched() {
 #[test]
 fn an_advisor_call_names_the_wait_until_it_answers() {
     use zeron_doc::schema::MessageRole::Assistant;
-    let frame = |resolved: bool| {
+    let frame = |resolved: bool, behind: bool| {
         let mut entry = (*message("a", Assistant, vec![computer_part("t1", "x", None, false, None)])).clone();
         entry.status = Some(MessageStatus::Streaming);
         let MessagePart::Tool { call, resolved: done, .. } = &mut entry.parts[0] else { unreachable!() };
         *call = zeron_proto::ToolCall::Unknown { name: zeron_proto::ADVISOR_TOOL_NAME.into(), input: None };
         *done = resolved;
         let mut w = worker(390.0);
-        w.input = TranscriptInput { entries: vec![Arc::new(entry)], working: true, streaming: true, ..Default::default() };
+        w.input = TranscriptInput { entries: vec![Arc::new(entry)], working: true, streaming: true, behind, working_since_ms: Some(1_000), ..Default::default() };
         w.pass()
     };
-    let word = |f: &LayoutFrame| {
+    let row = |f: &LayoutFrame| {
         (0..f.row_count())
             .find_map(|i| f.display(i).unwrap().widgets.iter().find_map(|w| match &w.kind {
-                display::WidgetKind::Working { word, .. } => Some(word.clone()),
+                display::WidgetKind::Working { word, since_ms, .. } => Some((word.clone(), *since_ms)),
                 _ => None,
             }))
             .unwrap()
     };
-    let out = frame(false);
+    let word = |f: &LayoutFrame| row(f).0;
+    let out = frame(false, false);
     assert_eq!(word(&out), "Consulting advisor");
     assert!(out.display(0).unwrap().text.contains("onsulting advisor"), "{}", out.display(0).unwrap().text);
-    let answered = frame(true);
+    assert_eq!(row(&frame(false, true)), ("Syncing".into(), None), "old text names no wait and runs no clock");
+    let answered = frame(true, false);
     assert_eq!(word(&answered), "Writing");
     assert!(answered.display(0).unwrap().text.contains("onsulted advisor"), "{}", answered.display(0).unwrap().text);
 }

@@ -608,6 +608,7 @@ fn session_input(
             })
             .collect(),
         working: snap.working,
+        behind: snap.behind,
         working_since_ms: snap.working_since_ms,
         token_rate: snap.token_rate,
         compaction: snap.compaction.clone(),
@@ -857,6 +858,7 @@ pub(crate) fn debug_input(entries: Vec<DebugEntry>, working: bool) -> Transcript
             .collect(),
         pending: Vec::new(),
         working,
+        behind: false,
         working_since_ms: None,
         token_rate: None,
         compaction: None,

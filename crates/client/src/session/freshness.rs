@@ -1,0 +1,95 @@
+//! Whether the text on screen is all the chat's host has said so far.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use super::SessionCore;
+use crate::live::room::Room;
+use crate::{lock, now_ms};
+
+/// An answer this quick never shows that it was waited for.
+const OPENING_PATIENCE_MS: i64 = 300;
+/// A re-ask on screen follows text that was current, and a socket is replaced within this.
+const LOOKING_PATIENCE_MS: i64 = 3_000;
+/// The relay never tells a viewer that the host has left, so a running turn silent this long is asked about.
+const QUIET_MS: i64 = 10_000;
+
+pub(super) struct Doubt {
+    since_ms: i64,
+    asked_ms: i64,
+    patience_ms: i64,
+    ticket: Option<u64>,
+}
+
+impl Doubt {
+    fn new(now: i64, patience_ms: i64) -> Self {
+        Self {
+            since_ms: now,
+            asked_ms: now,
+            patience_ms,
+            ticket: None,
+        }
+    }
+
+    fn open(&self, room: &Room) -> bool {
+        self.ticket
+            .is_some_and(|ticket| !room.host_answered(ticket))
+    }
+
+    pub(super) fn shows(&self, room: Option<&Room>, now: i64) -> bool {
+        now - self.since_ms >= self.patience_ms && room.is_some_and(|room| self.open(room))
+    }
+}
+
+impl SessionCore {
+    /// Asks the host as if the chat had just been opened.
+    pub(crate) fn doubt_the_text(self: &Arc<Self>) {
+        let stop = self.tasks.child_token();
+        if let Some(earlier) = lock(&self.freshness_watch).replace(stop.clone()) {
+            earlier.cancel();
+        }
+        lock(&self.state).doubt = Some(Doubt::new(now_ms(), OPENING_PATIENCE_MS));
+        if self.snapshot().behind {
+            self.refresh();
+        }
+        let weak = Arc::downgrade(self);
+        crate::runtime::shared().spawn(async move {
+            loop {
+                let wait = {
+                    let Some(core) = weak.upgrade() else { return };
+                    core.ask_when_in_doubt()
+                };
+                tokio::select! {
+                    _ = stop.cancelled() => return,
+                    _ = tokio::time::sleep(wait) => {}
+                }
+            }
+        });
+    }
+
+    fn ask_when_in_doubt(&self) -> Duration {
+        let room = self.room();
+        let shown = self.snapshot();
+        let now = now_ms();
+        let (open, shows) = {
+            let mut st = lock(&self.state);
+            let quiet_since = st.heard_ms;
+            let (Some(doubt), Some(room)) = (&mut st.doubt, &room) else {
+                return Duration::from_secs(1);
+            };
+            let quiet = shown.working && now - quiet_since.max(doubt.asked_ms) >= QUIET_MS;
+            if quiet && !doubt.open(room) {
+                *doubt = Doubt::new(now, LOOKING_PATIENCE_MS);
+            }
+            if quiet || doubt.ticket.is_none() {
+                doubt.ticket = room.ask_host();
+                doubt.asked_ms = now;
+            }
+            (doubt.open(room), doubt.shows(Some(room), now))
+        };
+        if shown.behind != (shown.working && shows) {
+            self.refresh();
+        }
+        Duration::from_millis(if open { 100 } else { 1_000 })
+    }
+}

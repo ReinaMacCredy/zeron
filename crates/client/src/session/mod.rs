@@ -11,6 +11,7 @@
 
 mod background;
 mod compaction;
+mod freshness;
 mod prediction;
 mod review;
 mod snapshot;
@@ -193,6 +194,8 @@ struct CoreState {
     review: review::ReviewState,
     walks: HashMap<String, background::AgentWalk>,
     widen: Option<bool>,
+    doubt: Option<freshness::Doubt>,
+    heard_ms: i64,
 }
 
 pub(crate) struct SessionCore {
@@ -216,6 +219,7 @@ pub(crate) struct SessionCore {
     rate_watch: Mutex<Option<tokio_util::sync::CancellationToken>>,
     prediction_watch: Mutex<Option<tokio_util::sync::CancellationToken>>,
     output_watch: Mutex<Option<tokio_util::sync::CancellationToken>>,
+    freshness_watch: Mutex<Option<tokio_util::sync::CancellationToken>>,
     /// Last open/attach/detach (warm-set eviction order).
     touched_ms: std::sync::atomic::AtomicI64,
 }
@@ -296,6 +300,8 @@ impl SessionCore {
                 review: review::ReviewState::default(),
                 walks: HashMap::new(),
                 widen: None,
+                doubt: None,
+                heard_ms: 0,
             }),
             transcript_tx,
             composer: RwLock::new(composer),
@@ -304,6 +310,7 @@ impl SessionCore {
             rate_watch: Mutex::new(None),
             prediction_watch: Mutex::new(None),
             output_watch: Mutex::new(None),
+            freshness_watch: Mutex::new(None),
             touched_ms: std::sync::atomic::AtomicI64::new(now_ms()),
         });
         let weak = Arc::downgrade(&core);
@@ -548,6 +555,7 @@ impl SessionCore {
             .filter(|row| zeron_proto::is_cloud_device(&row.device_id, ""))
             .and_then(|row| client.cloud_store_restored(&row.device_id, now));
         drop(workspace);
+        let room = self.room();
         let mut transcript_event = None;
         let ask_before = self.ask();
         let send_before;
@@ -557,6 +565,9 @@ impl SessionCore {
             let mut st = lock(&self.state);
             send_before = oldest_state(&st.pending);
             let change = st.tracker.refresh(self.doc.doc(), &dirty);
+            if change.is_some() {
+                st.heard_ms = now;
+            }
             if dirty.queue {
                 st.queue = self.doc.read_queue().unwrap_or_default();
                 follow_wishes(&mut st);
@@ -603,6 +614,7 @@ impl SessionCore {
             };
             let live = LiveFlags {
                 working,
+                behind: working && st.doubt.as_ref().is_some_and(|doubt| doubt.shows(room.as_deref(), now)),
                 working_since_ms,
                 cloud_booting,
                 token_rate: st.token_rate.filter(|_| working),
@@ -612,6 +624,7 @@ impl SessionCore {
             };
             let placeholder_changed = refresh_setup_placeholder(&mut st, machine);
             let live_changed = previous.working != live.working
+                || previous.behind != live.behind
                 || previous.compaction != live.compaction
                 || previous.working_since_ms != live.working_since_ms
                 || previous.token_rate != live.token_rate
@@ -1436,6 +1449,7 @@ enum MachineWait {
 #[derive(Clone)]
 struct LiveFlags {
     working: bool,
+    behind: bool,
     working_since_ms: Option<i64>,
     #[allow(dead_code)]
     cloud_booting: bool,
@@ -1587,6 +1601,7 @@ fn build_snapshot(
         transcript_len,
         streaming,
         working: live.working,
+        behind: live.behind,
         working_since_ms: live.working_since_ms,
         token_rate: live.token_rate,
         limits_rev: live.limits_rev,
@@ -1740,6 +1755,7 @@ impl SessionHandle {
                 self.core.sync_review(&client);
             }
             *lock(&self.core.prediction_watch) = prediction::start(&self.core);
+            self.core.doubt_the_text();
             if let Ok(client) = self.core.client() {
                 self.core.hear_host_session(&client);
             }
@@ -1748,6 +1764,7 @@ impl SessionHandle {
             for watch in [
                 &self.core.prediction_watch,
                 &self.core.output_watch,
+                &self.core.freshness_watch,
             ] {
                 if let Some(watch) = lock(watch).take() {
                     watch.cancel();
@@ -1757,6 +1774,7 @@ impl SessionHandle {
                 st.prediction = None;
                 st.session = None;
                 st.shell_output = None;
+                st.doubt = None;
             });
         }
         if attached != was {
@@ -2791,6 +2809,8 @@ mod setup_placeholder_tests {
             review: review::ReviewState::default(),
             walks: HashMap::new(),
             widen: None,
+            doubt: None,
+            heard_ms: 0,
         };
         let pending = PendingSend {
             message_id: "m1".into(),

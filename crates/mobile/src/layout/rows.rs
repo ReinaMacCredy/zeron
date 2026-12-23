@@ -48,6 +48,7 @@ pub struct TranscriptInput {
     pub entries: Vec<Arc<SessionMessageEntry>>,
     pub pending: Vec<PendingUser>,
     pub working: bool,
+    pub behind: bool,
     pub working_since_ms: Option<i64>,
     pub token_rate: Option<u32>,
     pub compaction: Option<(zeron_proto::transcript::CompactionWait, i64)>,
@@ -400,6 +401,7 @@ impl RowBuilder {
                     let word = [Some(lead), tail.map(str::to_owned)].into_iter().flatten().collect::<Vec<_>>().join(" ");
                     (word, wait.timed().then_some(*since), None)
                 }
+                None if input.behind => ("Syncing".to_owned(), None, None),
                 None if input.entries.last().is_some_and(|e| zeron_doc::schema::consulting_advisor(e)) => {
                     ("Consulting advisor".to_owned(), input.working_since_ms, input.token_rate)
                 }
