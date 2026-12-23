@@ -1,8 +1,11 @@
 use std::collections::{HashMap, HashSet};
+use std::io::Read;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::time::Duration;
 
+use flate2::Compression;
+use flate2::read::{ZlibDecoder, ZlibEncoder};
 use serde_json::{Value, json};
 use tokio::sync::{broadcast, mpsc};
 use tokio::time::Instant;
@@ -12,6 +15,9 @@ use crate::chat_frames::{self as wire, WireFrame, frame_type};
 
 const SYNC_FRAGMENT: usize = 64 * 1024;
 const SYNC_WINDOW: usize = 512 * 1024;
+const DEFLATE: &str = "deflate";
+const DEFLATE_OVER: usize = 4 * 1024;
+const MAX_ANSWER: usize = 64 * 1024 * 1024;
 const SYNC_STALL: Duration = Duration::from_secs(60);
 const OPENING_PATIENCE: Duration = Duration::from_secs(3);
 const EXPORT_TTL: Duration = Duration::from_secs(60);
@@ -50,7 +56,7 @@ enum Input {
     Local { bytes: Vec<u8>, to_room: bool },
     RoomUp(mpsc::Sender<Vec<u8>>),
     RoomFrame(WireFrame),
-    Exported { to: String, bytes: Option<Vec<u8>> },
+    Exported { to: String, export: Option<Export> },
     Policy(RelayPolicy),
     Host(Option<String>),
     ReadQueue,
@@ -117,6 +123,7 @@ impl RelayHandle {
             announce_soon: None,
             announce_settle: None,
             exports: HashMap::new(),
+            offer_deflate: true,
             unconfirmed: Vec::new(),
             parked_queue: false,
             queue_req_owed: false,
@@ -236,6 +243,38 @@ impl RelayHandle {
     }
 }
 
+struct Export {
+    bytes: Vec<u8>,
+    deflated: bool,
+}
+
+impl Export {
+    fn new(bytes: Vec<u8>, deflate: bool) -> Self {
+        let mut packed = Vec::new();
+        if deflate
+            && bytes.len() > DEFLATE_OVER
+            && ZlibEncoder::new(&bytes[..], Compression::default()).read_to_end(&mut packed).is_ok()
+        {
+            return Self { bytes: packed, deflated: true };
+        }
+        Self { bytes, deflated: false }
+    }
+
+    fn header(&self, xfer: &str, offset: usize) -> Value {
+        let mut header = json!({ "xfer": xfer, "offset": offset, "total": self.bytes.len() });
+        if self.deflated {
+            header["enc"] = json!(DEFLATE);
+        }
+        header
+    }
+}
+
+fn inflate(bytes: &[u8]) -> Option<Vec<u8>> {
+    let mut out = Vec::new();
+    ZlibDecoder::new(bytes).take(MAX_ANSWER as u64 + 1).read_to_end(&mut out).ok()?;
+    (out.len() <= MAX_ANSWER).then_some(out)
+}
+
 struct Round {
     peer: String,
     last_progress: Instant,
@@ -263,7 +302,8 @@ struct Driver {
     exporting: HashSet<String>,
     announce_soon: Option<Instant>,
     announce_settle: Option<Instant>,
-    exports: HashMap<String, (Vec<u8>, Instant)>,
+    exports: HashMap<String, (Export, Instant)>,
+    offer_deflate: bool,
     unconfirmed: Vec<String>,
     parked_queue: bool,
     queue_req_owed: bool,
@@ -347,9 +387,9 @@ impl Driver {
                     self.frame(from, frame, now);
                 }
             }
-            Input::Exported { to, bytes } => {
+            Input::Exported { to, export } => {
                 self.exporting.remove(&to);
-                self.exported(to, bytes);
+                self.exported(to, export);
             }
             Input::Policy(policy) => {
                 let became_host = policy.confirm_queue && !self.policy.confirm_queue;
@@ -552,7 +592,8 @@ impl Driver {
             host_ask,
             opening: false,
         });
-        self.direct(&peer, frame_type::SYNC_REQ, json!({}), &version);
+        let header = if self.offer_deflate { json!({ "enc": [DEFLATE] }) } else { json!({}) };
+        self.direct(&peer, frame_type::SYNC_REQ, header, &version);
     }
 
     fn sync_requested(&mut self, from: String, frame: WireFrame) {
@@ -574,22 +615,22 @@ impl Driver {
         }
         let sink = self.sink.clone();
         let input = self.input.clone();
+        let deflate = frame.header["enc"].as_array().is_some_and(|offered| offered.iter().any(|enc| enc == DEFLATE));
         tokio::task::spawn_blocking(move || {
-            let bytes = sink.relay_export(&frame.payload);
+            let export = sink.relay_export(&frame.payload).map(|bytes| Export::new(bytes, deflate));
             if let Some(input) = input.upgrade() {
-                let _ = input.send(Input::Exported { to: from, bytes });
+                let _ = input.send(Input::Exported { to: from, export });
             }
         });
     }
 
-    fn exported(&mut self, to: String, bytes: Option<Vec<u8>>) {
-        let Some(bytes) = bytes else {
+    fn exported(&mut self, to: String, export: Option<Export>) {
+        let Some(export) = export else {
             self.direct(&to, frame_type::SYNC_DATA, json!({ "xfer": "", "offset": 0, "total": 0, "gone": true, "noDoc": true }), &[]);
             return;
         };
-        if bytes.len() <= SYNC_FRAGMENT {
-            let total = bytes.len();
-            self.direct(&to, frame_type::SYNC_DATA, json!({ "xfer": "", "offset": 0, "total": total }), &bytes);
+        if export.bytes.len() <= SYNC_FRAGMENT {
+            self.direct(&to, frame_type::SYNC_DATA, export.header("", 0), &export.bytes);
             return;
         }
         let xfer = uuid::Uuid::new_v4().to_string();
@@ -598,23 +639,22 @@ impl Driver {
         {
             self.exports.remove(&oldest);
         }
-        self.exports.insert(xfer.clone(), (bytes, Instant::now()));
+        self.exports.insert(xfer.clone(), (export, Instant::now()));
         self.send_window(&to, &xfer, 0);
     }
 
     fn send_window(&mut self, to: &str, xfer: &str, offset: usize) {
-        let Some((bytes, kept)) = self.exports.get_mut(xfer) else {
+        let Some((export, kept)) = self.exports.get_mut(xfer) else {
             return;
         };
         *kept = Instant::now();
-        let total = bytes.len();
-        let end = (offset + SYNC_WINDOW).min(total);
-        let chunks: Vec<(usize, Vec<u8>)> = (offset..end)
+        let end = (offset + SYNC_WINDOW).min(export.bytes.len());
+        let chunks: Vec<(Value, Vec<u8>)> = (offset..end)
             .step_by(SYNC_FRAGMENT)
-            .map(|at| (at, bytes[at..(at + SYNC_FRAGMENT).min(end)].to_vec()))
+            .map(|at| (export.header(xfer, at), export.bytes[at..(at + SYNC_FRAGMENT).min(end)].to_vec()))
             .collect();
-        for (at, chunk) in chunks {
-            self.direct(to, frame_type::SYNC_DATA, json!({ "xfer": xfer, "offset": at, "total": total }), &chunk);
+        for (header, chunk) in chunks {
+            self.direct(to, frame_type::SYNC_DATA, header, &chunk);
         }
     }
 
@@ -623,6 +663,7 @@ impl Driver {
         let offset = frame.header["offset"].as_u64().unwrap_or(0) as usize;
         let total = frame.header["total"].as_u64().unwrap_or(0) as usize;
         let gone = frame.header["gone"].as_bool() == Some(true);
+        let deflated = frame.header["enc"] == DEFLATE;
         let in_round = self.round.as_ref().is_some_and(|r| r.peer == from);
         if gone {
             let no_doc = frame.header["noDoc"].as_bool() == Some(true);
@@ -638,12 +679,9 @@ impl Driver {
             return;
         }
         if xfer.is_empty() {
-            if total > 0 {
-                self.sink.relay_import(&frame.payload, true);
-                let _ = self.events.send(RelayEvent::Applied);
-            }
+            let taken = total == 0 || self.import_answer(frame.payload, deflated);
             if in_round {
-                self.round_finished(now);
+                self.answered(taken, now);
             }
             return;
         }
@@ -653,7 +691,7 @@ impl Driver {
         let round = self.round.as_mut().expect("just checked");
         if offset == 0 && round.xfer.is_empty() {
             round.xfer = xfer.clone();
-            round.buf.reserve_exact(total.min(64 * 1024 * 1024));
+            round.buf.reserve_exact(total.min(MAX_ANSWER));
         }
         if round.xfer != xfer {
             // Still on its way from a request made before this one.
@@ -670,13 +708,32 @@ impl Driver {
         let received = round.buf.len();
         if received >= total {
             let blob = std::mem::take(&mut round.buf);
-            self.sink.relay_import(&blob, true);
-            let _ = self.events.send(RelayEvent::Applied);
-            self.round_finished(now);
+            let taken = self.import_answer(blob, deflated);
+            self.answered(taken, now);
         } else if round.requested < total && received + SYNC_WINDOW / 2 >= round.requested {
             let next = round.requested;
             round.requested += SYNC_WINDOW;
             self.direct(&from, frame_type::SYNC_REQ, json!({ "xfer": xfer, "offset": next }), &[]);
+        }
+    }
+
+    fn import_answer(&mut self, bytes: Vec<u8>, deflated: bool) -> bool {
+        let bytes = if deflated { inflate(&bytes) } else { Some(bytes) };
+        let Some(bytes) = bytes else {
+            tracing::warn!("chat relay: couldn't unpack an answer; asking for it as it is");
+            self.offer_deflate = false;
+            return false;
+        };
+        self.sink.relay_import(&bytes, true);
+        let _ = self.events.send(RelayEvent::Applied);
+        true
+    }
+
+    fn answered(&mut self, taken: bool, now: Instant) {
+        if taken {
+            self.round_finished(now);
+        } else if let Some(round) = self.round.take() {
+            self.want = Some((round.peer, now + GAP_GRACE));
         }
     }
 

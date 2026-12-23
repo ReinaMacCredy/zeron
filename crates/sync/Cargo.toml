@@ -16,6 +16,7 @@ tokio.workspace = true
 tokio-tungstenite.workspace = true
 tokio-util.workspace = true
 futures.workspace = true
+flate2 = "1"
 rusqlite.workspace = true
 thiserror.workspace = true
 tracing.workspace = true

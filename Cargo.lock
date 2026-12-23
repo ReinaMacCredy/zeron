@@ -8943,6 +8943,7 @@ dependencies = [
  "base64 0.22.1",
  "block2",
  "chrono",
+ "flate2",
  "futures",
  "loro",
  "reqwest",

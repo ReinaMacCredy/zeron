@@ -85,6 +85,9 @@ struct RoomState {
     pace: Duration,
     /// Whom each SYNC_REQ without a transfer was sent to.
     asked: Vec<String>,
+    /// Neither side has heard of compressed answers.
+    before_deflate: bool,
+    sync_bytes: usize,
 }
 
 #[derive(Clone, Default)]
@@ -188,6 +191,12 @@ impl Room {
                 }
                 let mut header = frame.header.clone();
                 header.as_object_mut().unwrap().remove("to");
+                if room.before_deflate {
+                    header.as_object_mut().unwrap().remove("enc");
+                }
+                if frame.kind == frame_type::SYNC_DATA {
+                    room.sync_bytes += frame.payload.len();
+                }
                 header["device"] = json!(from);
                 if let Some(peer) = room.sockets.get(&to) {
                     let forwarded = wire::WireFrame {
@@ -402,6 +411,87 @@ async fn a_chat_larger_than_several_windows_transfers_whole() {
     let _late_socket = room.join("late", &late.relay);
     converged(&[&host, &late]).await;
     assert_eq!(late.body().len(), text.len());
+    let packed = std::mem::take(&mut room.0.lock().unwrap().sync_bytes);
+
+    room.0.lock().unwrap().before_deflate = true;
+    let old = Device::viewer("old");
+    let _old_socket = room.join("old", &old.relay);
+    converged(&[&host, &old]).await;
+    let plain = room.0.lock().unwrap().sync_bytes;
+    eprintln!("a first copy: {plain} bytes to a peer from before, {packed} packed");
+    assert!(plain > text.len());
+    assert!(packed < plain * 2 / 3);
+}
+
+/// What a build from before early asking and packed answers does, spelled out.
+#[tokio::test(start_paused = true)]
+async fn a_viewer_from_before_gets_the_windows_it_asks_for_as_they_are() {
+    let host = Device::host("host");
+    let text = noise(200_000);
+    host.commit(&text);
+    let (tx, mut rx) = mpsc::channel::<Vec<u8>>(super::PATH_QUEUE);
+    host.relay.room_up(tx);
+    let ask = |header: serde_json::Value, payload: Vec<u8>| {
+        host.relay.room_frame(wire::WireFrame { kind: frame_type::SYNC_REQ, header, payload });
+    };
+    ask(json!({ "device": "old" }), VersionVector::default().encode());
+    let mut got = Vec::new();
+    loop {
+        let frame = wire::decode(&rx.recv().await.unwrap()).unwrap();
+        if frame.kind != frame_type::SYNC_DATA {
+            continue;
+        }
+        assert!(frame.header["enc"].is_null());
+        assert_eq!(frame.header["offset"], got.len());
+        got.extend_from_slice(&frame.payload);
+        if got.len() as u64 == frame.header["total"].as_u64().unwrap() {
+            break;
+        }
+        if got.len() % super::SYNC_WINDOW == 0 {
+            ask(json!({ "device": "old", "xfer": frame.header["xfer"], "offset": got.len() }), Vec::new());
+        }
+    }
+    let old = LoroDoc::new();
+    old.import(&got).unwrap();
+    assert!(old.get_text("body").to_string() == text);
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_answer_that_cant_be_unpacked_is_asked_for_as_it_is() {
+    let bomb = {
+        let zeros = std::io::Read::take(std::io::repeat(0), super::MAX_ANSWER as u64 + 1);
+        let mut packed = Vec::new();
+        std::io::Read::read_to_end(&mut flate2::read::ZlibEncoder::new(zeros, flate2::Compression::default()), &mut packed).unwrap();
+        packed
+    };
+    for broken in [b"not deflate".to_vec(), bomb] {
+        let host = Device::host("host");
+        host.commit("readable");
+        let viewer = opened_by("viewer");
+        let (tx, mut rx) = mpsc::channel::<Vec<u8>>(super::PATH_QUEUE);
+        viewer.relay.room_up(tx);
+        let mut asked = Vec::new();
+        while viewer.body() != "readable" {
+            let frame = wire::decode(&rx.recv().await.unwrap()).unwrap();
+            if frame.kind != frame_type::SYNC_REQ {
+                continue;
+            }
+            let plain = host.doc.export(ExportMode::all_updates()).unwrap();
+            let (mut header, payload) = if frame.header["enc"].is_null() {
+                (json!({}), plain)
+            } else {
+                (json!({ "enc": "deflate" }), broken.clone())
+            };
+            header["device"] = json!("host");
+            header["xfer"] = json!("");
+            header["offset"] = json!(0);
+            header["total"] = json!(payload.len());
+            viewer.relay.room_frame(wire::WireFrame { kind: frame_type::SYNC_DATA, header, payload });
+            asked.push(frame.header["enc"].clone());
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(asked, [json!(["deflate"]), json!(null)]);
+    }
 }
 
 #[tokio::test(start_paused = true)]
@@ -1035,14 +1125,15 @@ async fn the_next_window_is_on_its_way_before_this_one_ends() {
     let host = Device::host("host");
     let _host_socket = room.join("host", &host.relay);
     let text = noise(400_000);
-    let windows = text.len() / super::SYNC_WINDOW;
     host.commit(&text);
     tokio::time::sleep(Duration::from_secs(60)).await;
     let viewer = opened_by("viewer");
     let _socket = room.join("viewer", &viewer.relay);
     let took = text_after(&viewer, &text).await;
-    let line = Duration::from_millis(26) * (text.len() / super::SYNC_FRAGMENT) as u32;
-    eprintln!("{} bytes, over {windows} windows: {took:?}, of which the line {line:?}", text.len());
+    let sent = room.0.lock().unwrap().sync_bytes;
+    let windows = sent / super::SYNC_WINDOW;
+    let line = Duration::from_millis(26) * (sent / super::SYNC_FRAGMENT) as u32;
+    eprintln!("{sent} bytes, over {windows} windows: {took:?}, of which the line {line:?}");
     assert_eq!(host.sink.exports.load(Ordering::SeqCst), 1, "one transfer, start to finish");
     let waited = took - line;
     assert!(waited < TRIP * 2 + (TRIP * 2 - Duration::from_millis(80)) * windows as u32, "waited {waited:?}");
