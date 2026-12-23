@@ -23,7 +23,7 @@ local function seeded(): any
 	local app = open()
 	app:command("threads_seed")
 	app:frames(10)
-	app:click('#session-lanes >> role:button "Open side chat Looking at the tests"')
+	app:click('#session-lanes >> role:button "Open thread Looking at the tests"')
 	app:frames(20)
 	app:command("threads_open")
 	app:frames(30)

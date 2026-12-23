@@ -1066,6 +1066,8 @@ local BatchLines = ui.component(function(props: { ctx: Ctx, now: () -> Item }): 
 	}
 end)
 
+local CHANGE_ICONS = { takeOver = "user-rounded", keep = "split-columns", putBack = "split-columns", handOver = "lucide-list-tree" }
+
 local function entries(ctx: Ctx, it: Item): { any }
 	local out: { any } = {}
 	local marks: { any } = {}
@@ -1077,6 +1079,15 @@ local function entries(ctx: Ctx, it: Item): { any }
 		add(out, locale.s("chat.threads.menu.open"), "chat-round-line", function()
 			open_row(ctx, row)
 		end)
+		for _, change in row.changes or {} do
+			add(out, locale.s(`chat.threads.menu.{change}`), CHANGE_ICONS[change], function()
+				if change == "keep" then
+					local req: any = require
+					req("@app/screens/shell/sidebar").unfold(ctx.session)
+				end
+				call("threads.change", { chat = row.chat, change = change })
+			end)
+		end
 		if not row.read_only and (row.state == "working" or row.state == "waitingOnYou") then
 			add(out, locale.s("chat.threads.menu.stop"), "stop", function()
 				settled(sessions.stop(row.chat))
@@ -1118,7 +1129,13 @@ local ItemView = ui.component(function(props: { ctx: Ctx, now: () -> Item }): No
 	local key, batch = first.key, first.batch
 	local dk = dom_id(key)
 	local hovered = ui.use_state(false)
+	local menu_open = ui.use_state(false)
+	local menu_at: ((x: number, y: number) -> boolean)? = nil
+	local more_ref = ui.ref()
 	local reduced = motion.reduced_now()
+	local function cornered(): boolean
+		return (hovered:get() or menu_open:get()) and not selecting(chat) and (not batch or leaves(now()))
+	end
 	local open = ui.computed(function(): boolean
 		return folds:get()[`{chat}:{key}`] == true
 	end)
@@ -1183,7 +1200,7 @@ local ItemView = ui.component(function(props: { ctx: Ctx, now: () -> Item }): No
 				text_size = ui.raw(12, "the mockup's row"),
 				color = "$text.tertiary",
 				opacity = function(): number
-					return if hovered:get() and leaves(now()) and not selecting(chat) then 0 else 1
+					return if cornered() then 0 else 1
 				end,
 			},
 		},
@@ -1336,9 +1353,25 @@ local ItemView = ui.component(function(props: { ctx: Ctx, now: () -> Item }): No
 			absolute = true,
 			right = ui.raw(4, "the mockup's row"),
 			top = ui.raw(5, "the mockup's row"),
-			ui.show(function(): boolean
-				return hovered:get() and leaves(now()) and not selecting(chat)
-			end, function(): Node
+			ui.show(cornered, function(): Node
+				if not batch then
+					return IconButton {
+						id = `threads-more-{dk}`,
+						ref = more_ref,
+						icon = "more-horizontal",
+						label = locale.s("tasks.card.more"),
+						size = "sm",
+						tone = "quiet",
+						lit = menu_open,
+						on_click = function()
+							local el = more_ref:peek()
+							if el and menu_at then
+								local menu_w = (ui.theme.get("zeron.menu.width") :: number?) or 232
+								menu_at((el.x or 0) + (el.width or 0) - menu_w, (el.y or 0) + (el.height or 0) + 4)
+							end
+						end,
+					}
+				end
 				return IconButton {
 					id = `threads-archive-{dk}`,
 					icon = "lucide-archive",
@@ -1355,6 +1388,10 @@ local ItemView = ui.component(function(props: { ctx: Ctx, now: () -> Item }): No
 	local menu = ContextMenu {
 		ring = "$radius.lg",
 		w_full = true,
+		open = menu_open,
+		hook = function(at: (x: number, y: number) -> boolean)
+			menu_at = at
+		end,
 		items = function(): { any }?
 			local list = entries(ctx, now())
 			return if #list > 0 then list else nil

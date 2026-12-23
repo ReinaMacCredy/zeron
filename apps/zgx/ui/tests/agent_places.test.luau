@@ -64,7 +64,7 @@ test("Agent places: a side chat's lane carries its agent's mark", function()
 	settle(app)
 	app:command("side_on_registry")
 	settle(app)
-	expect(app:has('#session-lanes >> role:button "Open side chat Looking at the tests" >> .registry-mark')).to_be(true)
+	expect(app:has('#session-lanes >> role:button "Open thread Looking at the tests" >> .registry-mark')).to_be(true)
 end)
 
 test("Agent places: the composer's model chip carries its agent's mark", function()

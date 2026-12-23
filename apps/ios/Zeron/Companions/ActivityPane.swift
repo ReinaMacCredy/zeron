@@ -55,6 +55,7 @@ extension CompanionsViewController {
             guard let self, case let .row(face) = self.pane.faces[item] else { return }
             cell.configure(face)
             cell.row.onStop = { [weak self] in self?.stop(item) }
+            cell.row.menu = { [weak self] in self?.threadMenu(item) ?? [] }
         }
         let ask = UICollectionView.CellRegistration<ActivityAskCell, Item> { [weak self] cell, _, item in
             guard let self, case let .ask(face) = self.pane.faces[item], case let .ask(id) = item else { return }
@@ -384,6 +385,8 @@ extension CompanionsViewController {
                 out.trail = .unfolds(open: pane.groups.contains(key))
             } else if line.canStop {
                 out.trail = .stop(id: "thread-stop")
+            } else if !line.changes.isEmpty || line.canArchive {
+                out.trail = .more(id: "thread-more")
             }
             return out
         case let .agent(id):

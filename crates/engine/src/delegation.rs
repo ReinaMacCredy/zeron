@@ -22,9 +22,11 @@ pub use commands::{CommandEnd, CommandOutcome, CommandWait};
 const RESULT_LIMIT: usize = 12_000;
 const KEEP_SETTLED: chrono::Duration = chrono::Duration::days(3);
 const KEEP_PER_PARENT: usize = 100;
+const KEEP_HANDED: usize = 500;
 const HOLDS_MACHINE: chrono::Duration = chrono::Duration::minutes(30);
 const QUESTION_RETRY: Duration = Duration::from_millis(500);
 const MAX_WAKE_TRIES: u32 = 8;
+const TAKEN_OVER: &str = "The person took this thread over: it works for them now, goes on without you, and reports to you no more. Don't wait for it or do its work again. If it ran a step of your plan, that step has no thread now: ask the person whether to hand it out again, or mark it done or skipped.";
 /// What the id of a wake's row starts with.
 pub(crate) const WAKE_ROW: &str = "delegated-";
 
@@ -70,6 +72,8 @@ struct State {
     tasks: Vec<DelegatedTask>,
     stopped: Vec<(String, String)>,
     commands: Vec<CommandWait>,
+    /// First messages of the threads the person handed over that were taken in, so none is twice.
+    handed: Vec<String>,
 }
 
 #[derive(Clone)]
@@ -222,6 +226,22 @@ impl Delegations {
             state.tasks.push(task.clone());
             Ok(task)
         })
+    }
+
+    /// Records a thread the person handed to `new.parent_chat_id`, once.
+    fn take_in(&self, new: NewTask) {
+        let anchor = new.message_id.clone();
+        if lock(&self.inner.state).handed.contains(&anchor) {
+            return;
+        }
+        if let Err(error) = self.register(new) {
+            tracing::warn!(%error, "a thread handed over was not taken in");
+        }
+        self.update(|state| {
+            state.handed.push(anchor);
+            let old = state.handed.len().saturating_sub(KEEP_HANDED);
+            state.handed.drain(..old);
+        });
     }
 
     pub fn of_parent(&self, parent: &str) -> Vec<DelegatedTask> {
@@ -565,6 +585,12 @@ impl Supervisor {
     async fn look(&self, sessions: &[Session], chats: &[Chat]) -> Option<Duration> {
         let now = Utc::now();
         let mut next: Option<Duration> = None;
+        self.doc_host.adopt_handed(chats).await;
+        for child in chats.iter().filter(|c| c.delegation.as_ref().is_some_and(|d| d.handed)) {
+            if let Some(task) = self.doc_host.handed_task(child, chats) {
+                self.tasks.take_in(task);
+            }
+        }
         let owners = chats.iter().filter_map(|chat| {
             chat.delegation
                 .as_ref()
@@ -582,6 +608,7 @@ impl Supervisor {
             let child = chats.iter().find(|c| c.id == task.child_chat_id);
             let gone = match child {
                 Some(child) if child.archived => Some("The person archived this chat."),
+                Some(child) if child.left_its_step() => Some(TAKEN_OVER),
                 None if self.workspace.chat_deleted(&task.child_chat_id) => Some("This chat was deleted."),
                 _ => None,
             };

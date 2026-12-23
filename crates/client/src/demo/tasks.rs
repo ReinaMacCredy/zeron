@@ -231,6 +231,7 @@ fn lead_chat(
         space_id,
         last_seen_at: None,
         room_gen: Some(2),
+        thread: None,
         sidechat_source_chat_id: None,
         created_by_chat_id: None,
         child_kind: None,

@@ -282,7 +282,7 @@ async fn the_first_turn_carries_the_source_copy_and_later_turns_do_not() {
 
     rig.core
         .workspace
-        .create_sidechat(SOURCE, SIDE)
+        .open_thread(SOURCE, SIDE)
         .expect("create sidechat");
     *rig.harness.reply.lock().unwrap() = "side answer".into();
     rig.turn(SIDE, "explain that in one line", "side-1").await;
@@ -318,7 +318,7 @@ async fn the_copy_drops_tool_parts_and_respects_the_budget() {
 
     rig.core
         .workspace
-        .create_sidechat(SOURCE, SIDE)
+        .open_thread(SOURCE, SIDE)
         .expect("create sidechat");
     *rig.harness.reply.lock().unwrap() = "side answer".into();
     rig.turn(SIDE, "summarize", "side-1").await;
@@ -351,7 +351,7 @@ async fn an_empty_source_yields_no_context_block() {
     let rig = rig(tmp.path(), false).await;
     rig.core
         .workspace
-        .create_sidechat(SOURCE, SIDE)
+        .open_thread(SOURCE, SIDE)
         .expect("create sidechat");
     rig.turn(SIDE, "anything?", "side-1").await;
 
@@ -386,7 +386,10 @@ async fn creation_inherits_the_source_and_refuses_nesting() {
     .expect("a Chat row");
 
     assert_eq!(created.sidechat_source_chat_id.as_deref(), Some(SOURCE));
-    assert_eq!(created.title.as_deref(), Some("Sidechat: Auth work"));
+    assert_eq!(
+        created.title, None,
+        "named by its first question, as any thread"
+    );
     assert_eq!(created.config, source.config);
     assert_eq!(created.cwd, source.cwd);
     assert_eq!(created.space_id, source.space_id);
@@ -410,13 +413,15 @@ async fn creation_inherits_the_source_and_refuses_nesting() {
         }
     );
 
-    let err = rig
+    let nested = rig
         .core
         .workspace
-        .create_sidechat(SIDE, "chat-side-side")
-        .expect_err("no nesting");
-    assert_eq!(err.to_string(), "nested sidechats are not supported");
-    assert_eq!(rig.core.workspace.chat("chat-side-side").unwrap(), None);
+        .open_thread(SIDE, "chat-side-side")
+        .expect("a thread opens from a thread");
+    assert_eq!(
+        nested.relation().map(|r| (r.from, r.goes_with)),
+        Some((SIDE, true))
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -438,7 +443,7 @@ async fn a_sidechat_turn_leaves_the_source_untouched() {
 
     rig.core
         .workspace
-        .create_sidechat(SOURCE, SIDE)
+        .open_thread(SOURCE, SIDE)
         .expect("create sidechat");
     rig.turn(SIDE, "explain that in one line", "side-1").await;
 
@@ -471,7 +476,7 @@ async fn a_steered_prompt_is_wrapped_too() {
     rig.turn(SOURCE, "why does login fail?", "src-1").await;
     rig.core
         .workspace
-        .create_sidechat(SOURCE, SIDE)
+        .open_thread(SOURCE, SIDE)
         .expect("create sidechat");
     rig.turn(SIDE, "explain that in one line", "side-1").await;
 
@@ -504,7 +509,7 @@ async fn cached_context_tracks_source_edits_and_removed_answers() {
     let tmp = tempfile::tempdir().unwrap();
     let rig = rig(tmp.path(), false).await;
     rig.turn(SOURCE, "original context", "src-1").await;
-    rig.core.workspace.create_sidechat(SOURCE, SIDE).unwrap();
+    rig.core.workspace.open_thread(SOURCE, SIDE).unwrap();
     rig.turn(SIDE, "first question", "side-1").await;
     let side = rig.core.doc_host.open(SIDE).unwrap();
     let answer = entries(&rig.core, SIDE).last().unwrap().id.clone();
@@ -546,34 +551,18 @@ async fn cached_context_tracks_source_edits_and_removed_answers() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn expired_sidechat_rejects_dispatch_and_steering_without_removing_history() {
+async fn an_aside_from_before_threads_is_written_to_after_its_day() {
     let tmp = tempfile::tempdir().unwrap();
-    let rig = rig(tmp.path(), true).await;
-    let mut side = rig.core.workspace.create_sidechat(SOURCE, SIDE).unwrap();
-    rig.turn(SIDE, "before expiry", "side-1").await;
-    let before = entries(&rig.core, SIDE);
-    side.created_at = chrono::Utc::now() - chrono::Duration::hours(24);
+    let rig = rig(tmp.path(), false).await;
+    let mut side = rig.core.workspace.open_thread(SOURCE, SIDE).unwrap();
+    side.thread = None;
+    side.id = "chat-old-side".into();
+    side.created_at = chrono::Utc::now() - chrono::Duration::hours(30);
     rig.core.workspace.import_chat_row(&side).unwrap();
-    let SessionCommandPayload::Run { request, .. } =
-        run_payload("after expiry", "side-2", &rig.cwd)
-    else {
-        unreachable!()
-    };
-    let err = rig
-        .core
-        .sessions
-        .dispatch(SIDE, HarnessId::Mock, request, Some("side-2".into()))
-        .await
-        .unwrap_err();
-    assert!(err.to_string().contains("Sidechat expired"), "{err}");
-    let err = rig
-        .core
-        .sessions
-        .steer(SIDE, "after expiry", &[], Some("side-3".into()))
-        .await
-        .unwrap_err();
-    assert!(err.to_string().contains("Sidechat expired"), "{err}");
-    assert_eq!(entries(&rig.core, SIDE), before);
-    assert!(rig.harness.steer_prompts.lock().unwrap().is_empty());
-    assert_eq!(rig.harness.run_prompts.lock().unwrap().len(), 1);
+    rig.turn("chat-old-side", "still there?", "side-1").await;
+    let prompts = rig.harness.run_prompts.lock().unwrap().clone();
+    assert!(
+        prompts.last().unwrap().contains("still there?"),
+        "{prompts:?}"
+    );
 }

@@ -43,7 +43,7 @@ local NOW = os.time()
 local parent_place: { branch: string?, cwd: string } = { branch = "main", cwd = "/proj" }
 local children = {
 	{ id = "side-a", parent = "chat-1", title = "Looking at the tests", device = "d", status = "working", updated = NOW - 60, created = NOW - 120, agent = "openai" },
-	{ id = "side-b", parent = "chat-1", title = "New side chat", device = "d", updated = NOW - 600, created = NOW - 700 },
+	{ id = "side-b", parent = "chat-1", title = "New thread", device = "d", updated = NOW - 600, created = NOW - 700 },
 }
 local function publish()
 	sessions.now:set({
@@ -108,7 +108,7 @@ stub_sessions.create = function(req: any): any
 	if req.project or req.device or req.no_project then
 		note(`place:{req.id}:{req.project or ""}:{req.device or ""}:{req.branch or ""}:{req.cwd or ""}:{if req.no_project then "none" else ""}`)
 	end
-	table.insert(children, 1, { id = req.id, parent = req.parent, title = "New side chat", device = "d", updated = os.time(), created = os.time() })
+	table.insert(children, 1, { id = req.id, parent = req.parent, title = "New thread", device = "d", updated = os.time(), created = os.time() })
 	publish()
 	return settled(true, req.id)
 end
@@ -136,7 +136,7 @@ end
 stub_sessions.fork = function(source: string, _parent: string?, id: string?): any
 	note(`fork:{source}:{id}`)
 	if fork_fails:peek() then
-		return settled(false, { message = "Wait for a completed response before starting a side chat" })
+		return settled(false, { message = "Wait for a completed response before forking this chat" })
 	end
 	if fork_hold:peek() then
 		return {
@@ -151,10 +151,6 @@ stub_sessions.fork = function(source: string, _parent: string?, id: string?): an
 end
 -- A side chat on an agent from the ACP registry (named by its harness
 -- alone, its icon among `agent_icons`).
-ui.command { id = "side_a_expires", title = "The first side chat's day is over", run = function()
-	children[1].expires = NOW - 1
-	publish()
-end }
 ui.command { id = "side_on_registry", title = "A side chat on Factory Droid", run = function()
 	ui.shared("agent_icons", {} :: { [string]: string }):set({
 		["acp.factory-droid"] = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path fill="currentColor" d="M8 1l2 5 5 2-5 2-2 5-2-5-5-2 5-2z"/></svg>',

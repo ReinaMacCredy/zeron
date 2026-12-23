@@ -18,7 +18,7 @@ class CompanionsTest {
         branch = null, cwd = null, indicator = ChatIndicator.IDLE, hostIndicator = ChatIndicator.IDLE,
         workingSinceMs = null, heldBySubagents = false, backgroundRing = null, backgroundLabel = null, lastActivityMs = 0, timeLabel = "", createdAtMs = 0,
         unseen = false, archived = archived, pinned = false, sectionId = null, pullRequest = null,
-        sendState = null, parentChatId = "parent", settled = false, sidechatOf = null, sidechatExpired = false, sidechats = emptyList(), delegated = delegated, waitingOn = waitingOn,
+        sendState = null, parentChatId = "parent", settled = false, delegated = delegated, waitingOn = waitingOn,
         waitingSinceMs = null, childAsks = false, roomGen = 2u, sleepUntilMs = null, wokeAtMs = null, waitsOnProcess = false,
     )
 
@@ -57,7 +57,7 @@ class CompanionsTest {
     @Test
     fun a_child_heads_itself_by_how_it_was_made() {
         assertEquals("Subagent", childHeading(child("audit", delegated = true)))
-        assertEquals("Side chat", childHeading(child("side")))
-        assertEquals("Side chat", childHeading(null))
+        assertEquals("Thread", childHeading(child("side")))
+        assertEquals("Thread", childHeading(null))
     }
 }

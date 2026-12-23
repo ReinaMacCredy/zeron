@@ -101,10 +101,7 @@ final class InboxFlowTests: XCTestCase {
         snapshot(app, "nested-lead-folded")
         app.buttons["session-children-chat-lead-shelf"].tap()
         XCTAssertTrue(step.waitForExistence(timeout: 5))
-        let btw = app.cells["session-chat-btw"]
-        scrollTo(btw, in: list)
-        XCTAssertTrue(btw.label.contains("Expired"))
-        snapshot(app, "side-chat-expired")
+        XCTAssertFalse(app.cells["session-chat-btw"].exists, "asked on the side, it stands under its chat")
     }
 
     func testLongPressShowsThePreview() {

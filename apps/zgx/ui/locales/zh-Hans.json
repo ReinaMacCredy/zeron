@@ -123,11 +123,11 @@
       "actions": "文件操作"
     },
     "session_lanes": {
-      "open_side": "打开侧边对话 {title}",
+      "open_side": "打开线程 {title}",
       "open_subagent": "打开子智能体 {title}",
       "show_more": "再显示 {n} 项",
-      "side_chats": "侧边对话",
-      "new_side": "新建侧边对话",
+      "side_chats": "线程",
+      "new_side": "新建线程",
       "fork": "分叉对话",
       "subagents": "子智能体",
       "collapse_finished": "收起 {n} 个已完成的子智能体",
@@ -809,8 +809,8 @@
       },
       "terminal": "终端",
       "resume": "继续",
-      "side_chat": "侧边对话",
-      "side_chat_tip": "侧边对话 (/btw)：在旁边提问，在右侧窗格打开",
+      "side_chat": "新建线程",
+      "side_chat_tip": "从此聊天新建线程 (/btw)：在旁边提问，在右侧窗格打开",
       "footer_removed": "· 已移除",
       "notice_error": "错误",
       "notice_warning": "警告",
@@ -1655,7 +1655,7 @@
       "close": "关闭",
       "kind": {
         "fork": "分支",
-        "side_chat": "侧边聊天",
+        "side_chat": "线程",
         "thread": "线程",
         "delegated": "已委派"
       },
@@ -1885,7 +1885,7 @@
     },
     "annotation": {
       "add_to_chat": "添加到聊天",
-      "ask_side": "在侧聊中提问",
+      "ask_side": "在线程中提问",
       "comment": "评论",
       "placeholder": "添加可选评论…",
       "add": "添加标注",
@@ -2813,8 +2813,8 @@
       },
       "native_subagents": {
         "label": "原生子智能体",
-        "terms": "子智能体 委派 侧边对话 任务 创建 subagent delegate side chats tasks spawn",
-        "description": "关闭时，通过侧边对话委派任务。"
+        "terms": "子智能体 委派 线程 任务 创建 subagent delegate threads tasks spawn",
+        "description": "关闭时，通过 Zeron 的线程委派任务。"
       },
       "code_mode": {
         "label": "代码模式",
@@ -4667,9 +4667,9 @@
         "will_delete": "“{title}”将被永久删除。此操作无法撤销。",
         "will_delete_some": "{n, plural, other {# 个会话}}将被永久删除。此操作无法撤销。",
         "will_delete_with": "{will}{also}",
-        "also_deletes_side": "{n, plural, other {{of, plural, =1 {它的} other {它们的}} # 个侧边对话也会一并删除。}}",
+        "also_deletes_side": "{n, plural, other {{of, plural, =1 {它的} other {它们的}} # 个线程也会一并删除。}}",
         "also_deletes_subagents": "{n, plural, other {{of, plural, =1 {它的} other {它们的}} # 个子智能体也会一并删除。}}",
-        "also_deletes_both": "{of, plural, =1 {它的} other {它们的}} {subagents, plural, other {# 个子智能体}}和 {sides, plural, other {# 个侧边对话}}也会一并删除。",
+        "also_deletes_both": "{of, plural, =1 {它的} other {它们的}} {subagents, plural, other {# 个子智能体}}和 {sides, plural, other {# 个线程}}也会一并删除。",
         "delete_title": "删除会话？",
         "delete_title_some": "{n, plural, other {删除 # 个会话？}}",
         "couldnt_delete": "无法删除“{title}”",
@@ -4769,7 +4769,7 @@
         "shell_reload_interface": "重新加载界面",
         "shell_dictate": "按住听写",
         "shell_random_wallpaper": "随机壁纸",
-        "chat_side_chat": "侧边对话",
+        "chat_side_chat": "从此聊天新建线程",
         "shell_about": "关于 Zeron",
         "shell_check_updates": "检查更新…",
         "shell_whats_new": "新功能…",
@@ -5218,7 +5218,7 @@
       "threads": "线程",
       "opened_by": "打开者",
       "previous": "之前的代理",
-      "side_chats": "侧边聊天",
+      "side_chats": "线程",
       "show_more": "再显示 {n} 个",
       "no_threads": "还没有线程",
       "running": "{n} 个运行中"
@@ -5351,8 +5351,8 @@
     },
     "lane_tab": {
       "subagent": "子智能体",
-      "side_chat": "侧边对话",
-      "placeholder": "询问侧边对话…",
+      "side_chat": "线程",
+      "placeholder": "在此线程中提问…",
       "didnt_send": "消息未发送",
       "file_too_large": "文件太大，无法上传（最大 24 MB）。",
       "couldnt_fork": "无法分叉此对话",
@@ -5361,7 +5361,7 @@
       "subagent_of": "{title} 的子智能体",
       "open_parent": "打开父线程",
       "this_chat": "此对话",
-      "sidechat_of": "{title} 的侧边对话 · 源对话已复制为仅供参考的上下文",
+      "sidechat_of": "读取 {title} · 除非你要求，否则不改动文件",
       "opened_by": "由 {title} 打开",
       "agent_message": {
         "placeholder": "给这个智能体发消息",
@@ -5387,10 +5387,10 @@
     },
     "lanes": {
       "subagent": "子智能体",
-      "need_conversation": "开始对话后才能创建侧边对话。",
-      "new_side_chat": "新建侧边对话",
-      "side_chat": "侧边对话",
-      "couldnt_create": "无法创建侧边对话。"
+      "need_conversation": "开始对话后才能从中新建线程。",
+      "new_side_chat": "新建线程",
+      "side_chat": "线程",
+      "couldnt_create": "无法新建线程。"
     },
     "zeron_commands": {
       "model": "Zeron：选择智能体、模型和推理强度",
@@ -5539,7 +5539,7 @@
       "compact_in_progress": "正在压缩",
       "compact_wait_turn": "请等待当前回合结束",
       "compact_needs_chat": "请先开始对话，再压缩其上下文。",
-      "sidechat_needs_chat": "请先开始对话，再打开侧边对话。",
+      "sidechat_needs_chat": "请先开始对话，再从中新建线程。",
       "too_large_remote": "附件太大，无法发送到另一台设备（最大 24 MB）。",
       "linked_elsewhere": "{name} 太大，无法发送到另一台设备（最大 24 MB）。",
       "too_large": "附件太大（最大 24 MB）。",
@@ -5567,7 +5567,6 @@
         "at": "于 {time} ",
         "waiting_compacts": "正在等待 {name} 重置：先压缩，再{at}继续。"
       },
-      "expired": "已于 24 小时后过期。请新建侧边对话继续。",
       "steer_queues": "此智能体无法在回合中途引导。你的消息会加入队列，并在当前回合结束时发送。",
       "queue_gone": "该消息已离开队列",
       "queue_remove_failed": "无法移除该消息：{err}",
@@ -5795,6 +5794,10 @@
       "menu": {
         "open": "打开线程",
         "stop": "停止",
+        "takeOver": "由我接手",
+        "keep": "保留在侧边栏",
+        "putBack": "移出侧边栏",
+        "handOver": "交给此聊天",
         "done": "标记为完成",
         "skip": "跳过",
         "retry": "重新运行"
@@ -5854,7 +5857,8 @@
         "reads": "读取此聊天",
         "fork": "此聊天的分叉",
         "opened": "由智能体打开",
-        "started": "在此开始"
+        "started": "在此开始",
+        "taken": "从主线程接手"
       }
     },
     "config_panel": {
@@ -5978,7 +5982,6 @@
     "running": "{n} 个运行中",
     "open": "已打开",
     "stopped": "已停止",
-    "expired": "已过期",
     "ago": "{time}前",
     "previous": "之前（{n}）",
     "failed": "{n} 个失败",
@@ -5993,7 +5996,7 @@
     "kind": {
       "agent": "智能体",
       "fork": "分叉",
-      "side_chat": "侧边对话"
+      "side_chat": "线程"
     },
     "elapsed": {
       "s": "{n}秒",
@@ -6034,7 +6037,7 @@
       "files": "文件查看器",
       "terminal": "终端",
       "title": "打开标签页",
-      "side_chat": "侧边对话",
+      "side_chat": "新建线程",
       "fork": "分叉对话",
       "device": "设备"
     },
@@ -6193,12 +6196,12 @@
       "import_named": "导入 {name}",
       "side_chats": "你的线程",
       "subagents": "子代理",
-      "open_side": "打开侧边对话 {title}",
+      "open_side": "打开线程 {title}",
       "open_subagent": "打开子代理 {title}",
       "working_first": "进行中的优先",
       "mark_all_read": "将已完成的全部标为已读",
-      "new_side_in": "在 {name} 中新建侧边对话",
-      "new_side_on": "在 {name} 上新建侧边对话",
+      "new_side_in": "在 {name} 中新建线程",
+      "new_side_on": "在 {name} 上新建线程",
       "editor": {
         "add_title": "添加操作",
         "edit_title": "编辑操作",

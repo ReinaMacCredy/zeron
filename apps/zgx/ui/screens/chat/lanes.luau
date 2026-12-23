@@ -472,8 +472,21 @@ function M.new_side_chat(session: string?, at: { project: string?, device: strin
 	M.open(session, { kind = "side_chat", id = id, title = locale.s("chat.lanes.new_side_chat") })
 end
 
--- A side chat of `session`: a bare ask toggles one that's showing, else opens
--- the newest still live, else a new one; with words, always a new one, sent them.
+-- The thread last asked on the side of `session`, if that was within the day (core: `is_fresh_aside`).
+local function fresh_side(session: string): any
+	local since = os.time() - 86400
+	local newest: any = nil
+	for _, c in M.side(session) do
+		local at = c.updated or c.created or 0
+		if (c.kind == nil or c.kind == "side_chat") and at > since and (not newest or at > (newest.updated or newest.created or 0)) then
+			newest = c
+		end
+	end
+	return newest
+end
+
+-- A thread from `session`: a bare ask toggles one that's showing, else goes back
+-- to the one asked in today, else a new one; with words, always a new one, sent them.
 -- `shown_in`: the session whose panel it opens in, when that isn't `session`'s
 -- (one asked for from a side chat's own composer).
 function M.open_side(session: string, prompt: string?, shown_in: string?)
@@ -487,15 +500,7 @@ function M.open_side(session: string, prompt: string?, shown_in: string?)
 	if M.hide_side and M.hide_side(shown_in or session) then
 		return
 	end
-	local now = os.time()
-	local newest: any = nil
-	for _, c in M.side(session) do
-		if (c.kind == nil or c.kind == "side_chat") and (c.expires == nil or c.expires > now) then
-			if not newest or (c.created or 0) > (newest.created or 0) then
-				newest = c
-			end
-		end
-	end
+	local newest = fresh_side(session)
 	if newest then
 		M.open(shown_in or session, { kind = "side_chat", id = newest.id, title = newest.title })
 	elseif shown_in then
@@ -507,20 +512,12 @@ function M.open_side(session: string, prompt: string?, shown_in: string?)
 	end
 end
 
--- Ask in side chat (the annotation pill's): the newest live side chat of
+-- Ask in a thread (the annotation pill's): the thread last asked in today, of
 -- `session`, else a new one, opened with the text staged on its draft as an
 -- annotation (no anchor there: no badge, no pencil), as Zeron's
 -- `take_annotation_requests` seeds one.
 function M.ask_side(session: string, text: string, source: string?)
-	local now = os.time()
-	local newest: any = nil
-	for _, c in M.side(session) do
-		if (c.kind == nil or c.kind == "side_chat") and (c.expires == nil or c.expires > now) then
-			if not newest or (c.created or 0) > (newest.created or 0) then
-				newest = c
-			end
-		end
-	end
+	local newest = fresh_side(session)
 	local id = if newest then newest.id else M.new_id()
 	if not newest then
 		set_in(M.unsent, id, session)

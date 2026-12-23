@@ -64,11 +64,18 @@ end
 
 local M = {}
 
+-- An archived child has no row any more: its open tab keeps the name it had.
+local names: { [string]: string } = {}
+
 function M.title(tab: any): string
 	-- (Its chat's name as it's named or renamed; before that, as it was opened.)
 	local row = if tab.kind == "side_chat" then lanes.child_row(tab.chat) else nil
 	if row and row.title and row.title ~= "" then
+		names[tab.chat] = row.title
 		return row.title
+	end
+	if tab.chat and names[tab.chat] then
+		return names[tab.chat]
 	end
 	if tab.title and tab.title ~= "" then
 		return tab.title
@@ -956,26 +963,6 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 		end
 		return { id = s.id, device = s.device, cwd = s.cwd, here = sessions.now:get().here }
 	end)
-	-- A side chat past its day: nothing more goes to it (Zeron's composer.rs).
-	local function expired(): boolean
-		if split then
-			return false
-		end
-		for _, list in sessions.now:get().children or {} do
-			for _, c in list do
-				if c.id == chat then
-					return c.expires ~= nil and c.expires <= os.time()
-				end
-			end
-		end
-		return false
-	end
-	local expired_line = ui.row {
-		id = "expired-sidechat",
-		w_full = true,
-		p = "$space.3",
-		ui.text { ui.t("chat.composer.expired"), grow = 1, wrap = true, text_size = "$font.size.sm", color = "$text.tertiary" },
-	}
 	local cargo_props = Shared.cargo_props(chat)
 	local function send_text(text: string, opts: { resume: boolean? }?)
 		local say = function(n: any)
@@ -1086,7 +1073,7 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 		end
 		sent:after(function() end, failed)
 	end
-	return ui.column { w_full = true, switch_dialog, profile_dialog, ui.show(expired, expired_line, ds.Composer {
+	return ui.column { w_full = true, switch_dialog, profile_dialog, ds.Composer {
 		field = field,
 		dictation = dictation,
 		value = draft,
@@ -1313,7 +1300,7 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 			end
 		end,
 		tray = tray,
-	}) }
+	} }
 end
 
 local function forking(chat: string): Node

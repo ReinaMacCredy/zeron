@@ -4,6 +4,7 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use zeron_proto::threads::ThreadChange;
 use zeron_proto::{Chat, ChatConfig, Device, MAX_SIDEBAR_PINS, Session, SidebarPreferences, Space};
 
 use crate::schema::DocError;
@@ -1430,7 +1431,7 @@ impl RegistryDoc {
             Some(config) => serde_json::to_value(config)?,
             None => Value::Null,
         };
-        let set = fields([
+        let mut set = fields([
             ("id", json!(chat.id)),
             ("deviceId", json!(chat.device_id)),
             ("title", opt_str(chat.title.as_deref())),
@@ -1525,6 +1526,10 @@ impl RegistryDoc {
                     .unwrap_or(Value::Null),
             ),
         ]);
+        // (Left alone when there is none: a build that cannot read a newer record must not clear it.)
+        if let Some(thread) = &chat.thread {
+            set.insert("thread".into(), serde_json::to_value(thread)?);
+        }
         self.write(KIND_CHATS, &chat.id.clone(), OpKind::Upsert, set);
         Ok(())
     }
@@ -1652,6 +1657,33 @@ impl RegistryDoc {
             OpKind::Update,
             fields([("delegation", value)]),
         );
+        Ok(true)
+    }
+
+    /// Takes a thread over, hands it over, keeps it in the sidebar or puts it back. False where the
+    /// change does not apply. What it worked on is dropped: its host and its lead's act on the row.
+    pub fn change_thread(&mut self, chat_id: &str, change: ThreadChange) -> Result<bool, DocError> {
+        let steps = self.read_task_steps()?;
+        let Some(chat) = self.chat(chat_id)? else {
+            return Ok(false);
+        };
+        let Some(relation) = chat.relation_in(&steps) else {
+            return Ok(false);
+        };
+        let from = self.chat(relation.from)?;
+        let Some(record) = chat.changed(relation, from.as_ref(), change) else {
+            return Ok(false);
+        };
+        let links = record.links();
+        let set = fields([
+            ("thread", serde_json::to_value(&record)?),
+            ("createdByChatId", opt_str(links.created_by)),
+            ("childKind", opt_str(links.child_kind.map(zeron_proto::ChildKind::as_str))),
+            ("sidechatSourceChatId", opt_str(links.sidechat_source)),
+            ("forkedFromChatId", opt_str(links.forked_from)),
+            ("delegation", Value::Null),
+        ]);
+        self.write(KIND_CHATS, chat_id, OpKind::Update, set);
         Ok(true)
     }
 

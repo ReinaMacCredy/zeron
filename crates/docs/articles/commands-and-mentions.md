@@ -6,7 +6,7 @@ Type `/` to list the agent's built-in commands. They come from the agent itself,
 
 | Command | What it does |
 | --- | --- |
-| `/btw` | Side chat: ask about this chat without touching it. It opens in the right pane. `/sidechat` does the same when typed, but is not listed. |
+| `/btw` | New thread: ask about this chat without touching it. It opens in the right pane. `/sidechat` does the same when typed, but is not listed. |
 | `/compact` | Free up context by summarizing the conversation. |
 | `/computer-use` | Use Zeron Computer for this request only. Offered for Claude Code, Codex, Devin, Grok, and Hermes. |
 | `/model` | Choose agent, model, and reasoning. |
@@ -41,7 +41,7 @@ Commands that only run in Claude Code's terminal, such as `/status` or `/theme`,
 
 ### Claude Code settings
 
-Type `/config` in a Claude Code chat, or pick it from the `/` menu, to open Claude Code's settings over the chat. It opens on **Config**, with **Status**, **Stats**, **Zeron** and **settings.json** beside it. In other chats `/config` opens the **Zeron** tab alone. In a side chat's composer it opens the settings of the chat the side chat belongs to. Plan usage lives on the rail ring and the Usage page. On the New chat page the panel opens above the composer and pushes it down.
+Type `/config` in a Claude Code chat, or pick it from the `/` menu, to open Claude Code's settings over the chat. It opens on **Config**, with **Status**, **Stats**, **Zeron** and **settings.json** beside it. In other chats `/config` opens the **Zeron** tab alone. In the composer of a thread beside a chat it opens the settings of the chat the thread came from. Plan usage lives on the rail ring and the Usage page. On the New chat page the panel opens above the composer and pushes it down.
 
 ![Claude Code's settings over a chat](claude-config-panel.jpg)
 
@@ -94,4 +94,4 @@ Type `@task ` (with the space) to search only tasks.
 
 You can also drag a file from the file tree, or a session from the sidebar (**Drop to mention**), onto the conversation to insert the same mention.
 
-> `/btw` runs a side question without disturbing the thread. Cmd+; (**Side chat**) and the **Side chat** tab on the composer reopen this chat's latest side chat, or start a new one. See [Side questions with /btw](zeron://docs/side-chat).
+> `/btw` runs a side question without disturbing the thread. Cmd+; reopens the thread you last asked in within the day, or starts a new one. See [Side questions with /btw](zeron://docs/side-chat).

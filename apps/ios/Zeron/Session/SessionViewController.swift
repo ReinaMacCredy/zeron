@@ -216,7 +216,11 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
             }
             if let command = sidechatCommand(text: text) {
                 DispatchQueue.main.async { self.composer.resignFirstResponder() }
-                self.presentSidechats()?.openSidechat(prompt: command.prompt)
+                guard let id = self.app.openThread(from: self.chatId, prompt: command.prompt) else {
+                    Toast.show("Couldn't start a thread", in: self.view.window)
+                    return .kept
+                }
+                self.openSideChat(id)
                 return .sent
             }
             let queued = self.shown.running && mode == .queue
@@ -1515,21 +1519,6 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
         present(sheet, animated: true)
     }
 
-    private func sidechatAction() -> UIAction? {
-        guard app.row(chatId)?.sidechatOf == nil else { return nil }
-        return UIAction(title: newSidechatLabel(), image: UIImage(systemName: "bubble.left.and.bubble.right")) { [weak self] _ in
-            self?.presentSidechats()
-        }
-    }
-
-    @discardableResult
-    private func presentSidechats() -> SidechatSheetViewController? {
-        guard let client = app.client else { return nil }
-        let sheet = SidechatSheetViewController(app: app, client: client, sourceId: chatId, sourceTitle: app.row(chatId)?.title ?? "")
-        present(sheet.wrapped, animated: true)
-        return sheet
-    }
-
     /// Whether the bar is the vertical strip at the screen's edge (iPhone Duo).
     private var onVerticalBar: Bool {
         #if compiler(>=6.4)
@@ -1572,10 +1561,9 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
     private func sessionMenuItems(header: String?) -> [UIMenuElement] {
         let vm = self.app.session(self.chatId)
         let pinned = vm?.pinned ?? false
-        let isSide = self.parentId != nil
         let companions = UIMenu(options: .displayInline, children: [
             UIAction(title: "New Thread From This Chat", image: UIImage(systemName: "bubble.left.and.text.bubble.right")) { _ in
-                guard let root = isSide ? self.parentId : self.chatId, let id = self.app.createSideChat(parentId: root) else { return }
+                guard let id = self.app.newThread(from: self.chatId) else { return }
                 self.openSideChat(id)
             },
             UIAction(title: "Fork This Chat", image: UIImage(systemName: "arrow.triangle.branch")) { _ in self.fork() },
@@ -1595,7 +1583,6 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
             },
             self.activityAction(),
             self.source.reviewAction(),
-            self.sidechatAction(),
             self.source.handoffMenu { [weak self] id in self?.router?.openSession(id) },
             self.compactAction(),
             UIAction(title: "Archive", image: UIImage(systemName: "archivebox")) { _ in

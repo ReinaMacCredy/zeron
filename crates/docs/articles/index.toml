@@ -178,7 +178,7 @@ id = "side-chat"
 section = "agents"
 title = "Side questions with /btw"
 icon = "astra-chat-bubble"
-blurb = "Ask about a chat on the side while its agent keeps working."
+blurb = "Ask about a chat in a thread beside it; keep the thread, hand it over, or take one over."
 actions = ["settings/shortcuts"]
 
 [[article]]
@@ -249,7 +249,7 @@ id = "right-pane"
 section = "work"
 title = "Right pane and files"
 icon = "lucide-panel-right"
-blurb = "Changes, Files and a browser as tabs next to the chat, beside its agents, forks and side chats."
+blurb = "Changes, Files and a browser as tabs next to the chat, beside its agents, forks and threads."
 actions = ["settings/files"]
 
 [[article]]
@@ -257,7 +257,7 @@ id = "live-state"
 section = "work"
 title = "The Live state column"
 icon = "lucide-layers"
-blurb = "What a chat has around it: its workspace, agents, side chats, shells, and actions."
+blurb = "What a chat has around it: its workspace, agents, threads, shells, and actions."
 
 [[article]]
 id = "terminal"
@@ -423,7 +423,7 @@ id = "mobile-composer"
 section = "iphone"
 title = "The composer on iPhone"
 icon = "lucide-square-pen"
-blurb = "Model, effort and permission chips, context and stats, queued messages, side chats and hand-offs from the phone."
+blurb = "Model, effort and permission chips, context and stats, queued messages, threads and hand-offs from the phone."
 actions = ["docs/composer"]
 
 [[article]]

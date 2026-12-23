@@ -34,7 +34,6 @@ struct SessionRowVM: Hashable {
     var pinned: Bool
     var sendFailed: Bool
     var settled = false
-    var expired = false
     /// 1 for a step thread or opened chat drawn under its lead.
     var depth = 0
     /// A row of a sidebar group, on the group's rail.
@@ -149,7 +148,7 @@ final class SessionCell: UICollectionViewListCell {
     /// The drawer's words and tones for a row's state.
     static func treeCorner(_ vm: SessionRowVM) -> Corner? {
         guard let c = corner(vm) else { return nil }
-        if vm.expired || vm.sendFailed || vm.backgroundRing != nil && vm.status != .working && !vm.unseen { return c }
+        if vm.sendFailed || vm.backgroundRing != nil && vm.status != .working && !vm.unseen { return c }
         switch vm.status {
         case .working: return (c.word, Palette.accent, c.glyph)
         case .awaiting: return ("Needs you", Palette.ask, .dot(Palette.ask))
@@ -193,7 +192,6 @@ final class SessionCell: UICollectionViewListCell {
     }
 
     static func corner(_ vm: SessionRowVM) -> (word: String, color: UIColor, glyph: StatusGlyph.Kind)? {
-        if vm.expired { return ("Expired", StatusTone.time, .dot(StatusTone.idle)) }
         if vm.sendFailed { return ("Failed", Palette.danger, .dot(Palette.danger)) }
         if let ring = vm.backgroundRing {
             switch vm.status {

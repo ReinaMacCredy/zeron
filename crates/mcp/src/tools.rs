@@ -1803,7 +1803,7 @@ impl Tools {
         {
             let origin = self.zeron.resolve_chat(origin).await?;
             anyhow::ensure!(
-                origin.created_by_chat_id.is_none(),
+                is_the_persons(&origin),
                 "A delegated chat can't create chats of its own. Do the work in this chat, or ask the chat that started you."
             );
             if let Some(config) = &origin.config {
@@ -1815,8 +1815,8 @@ impl Tools {
         if let Some(parent) = parent_chat_id.as_deref() {
             let parent = self.zeron.resolve_chat(parent).await?;
             anyhow::ensure!(
-                parent.created_by_chat_id.is_none(),
-                "{} is itself a delegated chat: only top-level chats have side chats.",
+                is_the_persons(&parent),
+                "{} is itself a delegated chat: only the person's own chats have chats under them.",
                 parent.title.as_deref().unwrap_or(&parent.id)
             );
         }
@@ -2078,6 +2078,7 @@ impl Tools {
                 room_gen: None,
                 sleep: None,
                 last_reply_preview: None,
+                thread: None,
                 sidechat_source_chat_id: None,
                 forked_from_chat_id: None,
                 previous_harnesses: Vec::new(),
@@ -2686,6 +2687,10 @@ impl Tools {
         }
         Ok(turn)
     }
+}
+
+fn is_the_persons(chat: &Chat) -> bool {
+    chat.relation().is_none_or(|relation| relation.is_the_persons())
 }
 
 fn default_harness(harnesses: &[HarnessInfo]) -> anyhow::Result<HarnessId> {
@@ -3811,13 +3816,19 @@ mod tests {
         let world = Arc::new(World {
             beta_parent: Some("chat-alpha-1".into()),
             deep: true,
+            extra_chats: vec![json!({
+                "id": "chat-aside", "deviceId": "dev-local", "title": "Aside", "archived": false,
+                "spaceId": "space-1", "sidechatSourceChatId": "chat-alpha-1", "createdAt": "2026-09-04T00:00:00Z"
+            })],
             ..Default::default()
         });
-        let created = tools(world.clone(), origin("chat-alpha-1"))
-            .call("create_chat", json!({}))
-            .await
-            .unwrap();
-        assert_eq!(created["parentChatId"], "chat-alpha-1");
+        for from in ["chat-alpha-1", "chat-aside"] {
+            let created = tools(world.clone(), origin(from))
+                .call("create_chat", json!({}))
+                .await
+                .unwrap();
+            assert_eq!(created["parentChatId"], from);
+        }
         for (from, args) in [
             ("chat-beta-2", json!({})),
             ("chat-beta-2", json!({"kind":"chat"})),

@@ -113,7 +113,7 @@ pub fn sidechat_prompt(text: &str) -> Option<Option<String>> {
 }
 
 pub const COMPACT_NEEDS_CHAT: &str = "Start a chat before compacting its context.";
-pub const SIDECHAT_NEEDS_CHAT: &str = "Start a chat before opening a sidechat.";
+pub const SIDECHAT_NEEDS_CHAT: &str = "Start a chat before opening a thread from it.";
 
 pub const CONFIG_NEEDS_CHAT: &str = "Start a chat before opening Claude Code settings.";
 

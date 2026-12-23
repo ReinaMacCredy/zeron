@@ -2977,6 +2977,15 @@ return ui.component(function(props: Props): Node
 				end
 			end
 		end)
+		ui.effect(function()
+			local e = expanded:get()
+			for key, one in folds_by do
+				local kids = string.match(key, "^more:(kids:.*)$")
+				if kids and (one.h.to == 1) ~= (e[kids] == true) then
+					fold_set(one, e[kids] == true)
+				end
+			end
+		end)
 		fold = {
 			clock = clock,
 			shape = shape,

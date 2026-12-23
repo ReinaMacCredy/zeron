@@ -100,6 +100,7 @@ fn host_rows(now: chrono::DateTime<Utc>) -> (Device, Space, Chat) {
         space_id: Some(SPACE.into()),
         last_seen_at: Some(now),
         room_gen: Some(2),
+        thread: None,
         sidechat_source_chat_id: None,
         created_by_chat_id: None,
         child_kind: None,

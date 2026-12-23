@@ -382,7 +382,7 @@ pub(crate) fn chats() -> Vec<DemoChat> {
                 "chat-side",
                 Some("space-zeron"),
                 MAC,
-                "Side chat: veil timing",
+                "Veil timing",
                 "α = 0.2 over inter-append gaps",
             )
         },
@@ -1136,6 +1136,7 @@ pub(crate) fn seed(
             space_id: demo.space.map(str::to_owned),
             last_seen_at: Some(ms(if demo.seen { last } else { last - MIN })),
             room_gen: Some(2),
+            thread: None,
             sidechat_source_chat_id: demo.side_of.map(str::to_owned),
             created_by_chat_id: demo.parent.map(str::to_owned),
             child_kind: demo.subagent.then_some(ChildKind::Subagent),
@@ -1168,6 +1169,7 @@ pub(crate) fn seed(
                     tandem: false,
                     auto_archive: false,
                     kept: None,
+                    handed: false,
                 }),
             settle: demo.settle.map(|(settled, ago)| SidebarSettle {
                 settled,

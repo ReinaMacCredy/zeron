@@ -1048,6 +1048,7 @@ mod tests {
             room_gen: None,
             sleep: None,
             last_reply_preview: None,
+            thread: None,
             sidechat_source_chat_id: None,
             forked_from_chat_id: None,
             previous_harnesses: Vec::new(),

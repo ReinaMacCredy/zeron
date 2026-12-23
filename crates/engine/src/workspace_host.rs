@@ -693,8 +693,9 @@ impl WorkspaceHost {
 
     pub fn group_opened(&self, opener: &Chat, opened: &str) -> Result<(), EngineError> {
         if opener.is_system()
-            || opener.child_kind == Some(zeron_proto::ChildKind::Side)
-            || opener.sidechat_source_chat_id.is_some()
+            || opener
+                .relation()
+                .is_some_and(|r| r.goes_with && r.works_for == zeron_proto::threads::WorksFor::Person)
         {
             return Ok(());
         }
@@ -1194,6 +1195,7 @@ impl WorkspaceHost {
                 harness_session_harness: None,
                 space_id: space.as_ref().map(|s| s.id.clone()),
                 last_seen_at: None,
+                thread: None,
                 sidechat_source_chat_id: None,
                 created_by_chat_id: created_by_chat_id.map(str::to_string),
                 child_kind,
@@ -1212,69 +1214,40 @@ impl WorkspaceHost {
         Ok(())
     }
 
-    /// Create a guarded side conversation of `source_chat_id`: a new chat in
-    /// the source's space, cwd, checkout and run configuration, pointing back
-    /// at the source. Its harness session is its own — copying the source's
-    /// would make the sidechat resume (and append to) the source's harness
-    /// conversation, which is exactly what a sidechat must not do.
-    pub fn create_sidechat(
-        &self,
-        source_chat_id: &str,
-        new_chat_id: &str,
-    ) -> Result<Chat, EngineError> {
+    /// A thread the person opens from `source_chat_id`, which it reads as background: its space,
+    /// folder and run configuration under a new id. Its harness session is its own, or it would
+    /// resume (and append to) the source's.
+    pub fn open_thread(&self, source_chat_id: &str, new_chat_id: &str) -> Result<Chat, EngineError> {
         if let Some(existing) = self.read(|doc| doc.chat(new_chat_id))? {
             return Ok(existing); // idempotent: optimistic client retries never duplicate
         }
         let source = self
             .read(|doc| doc.chat(source_chat_id))?
             .ok_or_else(|| EngineError::Other(format!("no such chat: {source_chat_id}")))?;
-        if source.sidechat_source_chat_id.is_some() {
-            return Err(EngineError::Other(
-                "nested sidechats are not supported".into(),
-            ));
-        }
-        let seed = source
-            .title
-            .as_deref()
-            .map(str::trim)
-            .filter(|title| !title.is_empty())
-            .unwrap_or("chat");
-        let chat = Chat {
-            id: new_chat_id.to_string(),
-            device_id: source.device_id.clone(),
-            title: Some(format!("Sidechat: {seed}")),
-            archived: false,
-            cwd: source.cwd.clone(),
-            branch: source.branch.clone(),
-            checkout_id: source.checkout_id.clone(),
-            source_context: None,
-            config: without_mission(source.config.clone()),
-            last_message_preview: None,
-            last_reply_preview: None,
-            last_message_at: None,
-            created_at: Utc::now(),
-            harness_session_id: None,
-            harness_session_cwd: None,
-            room_gen: Some(2),
-            space_id: source.space_id.clone(),
-            last_seen_at: None,
-            sidechat_source_chat_id: Some(source_chat_id.to_string()),
-            created_by_chat_id: None,
-            child_kind: None,
-            forked_from_chat_id: None,
-            previous_harnesses: Vec::new(),
-            delegation: None,
-            settle: None,
-            work_tree: None,
-            unsettled_at: None,
-            harness_session_harness: Default::default(),
-            sleep: None,
-            plan: None,
-            plan_pending: false,
-            moved: None,
-        };
+        let chat = source.thread_from(new_chat_id.to_string(), Utc::now());
         self.mutate(|doc| doc.upsert_chat(&chat))?;
         Ok(chat)
+    }
+
+    /// False where the change does not apply to the thread as it is now.
+    pub fn change_thread(
+        &self,
+        chat_id: &str,
+        change: zeron_proto::threads::ThreadChange,
+    ) -> Result<bool, EngineError> {
+        if !self.mutate(|doc| doc.change_thread(chat_id, change))? {
+            return Ok(false);
+        }
+        if change == zeron_proto::threads::ThreadChange::Keep
+            && let Some(from) = self
+                .chat(chat_id)?
+                .and_then(|chat| chat.relation().map(|relation| relation.from.to_owned()))
+            && let Some(from) = self.chat(&from)?
+            && let Err(err) = self.group_opened(&from, chat_id)
+        {
+            tracing::warn!("keep: grouping {chat_id} with {}: {err}", from.id);
+        }
+        Ok(true)
     }
 
     /// A fork's chat row: the source's space, cwd, checkout and run
@@ -1324,6 +1297,7 @@ impl WorkspaceHost {
             room_gen: Some(2),
             space_id: source.space_id.clone(),
             last_seen_at: None,
+            thread: None,
             sidechat_source_chat_id: None,
             created_by_chat_id: None,
             child_kind: None,
@@ -1440,6 +1414,7 @@ impl WorkspaceHost {
             room_gen: Some(2),
             space_id,
             last_seen_at: None,
+            thread: None,
             sidechat_source_chat_id: None,
             created_by_chat_id: None,
             child_kind: None,
@@ -1886,6 +1861,14 @@ impl WorkspaceHost {
                 doc.set_chat_delegation(chat_id, &delegation)?;
             }
             Ok(Some(delegation))
+        })?)
+    }
+
+    /// Gives a thread handed to its lead its delegation; false when it changed hands meanwhile.
+    pub(crate) fn adopt_chat(&self, chat_id: &str, delegation: &zeron_proto::Delegation) -> Result<bool, EngineError> {
+        Ok(self.mutate(|doc| -> Result<_, zeron_doc::DocError> {
+            let waits = doc.chat(chat_id)?.is_some_and(|chat| chat.awaits_its_lead());
+            Ok(waits && doc.set_chat_delegation(chat_id, delegation)?)
         })?)
     }
 

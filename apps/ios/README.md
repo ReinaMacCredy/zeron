@@ -69,7 +69,7 @@ A session's subagents, threads and terminals (`Companions/`):
 - **Threads** come sorted, sectioned and worded from the core
   (`CoreClient.threadsOf`), the list every other device draws; Swift adds
   no grouping of its own. A new one from the chat shares its host, folder
-  and agent (`createSideChat`; closed unused, it's deleted), a fork copies
+  and agent (`newThread`; closed unused, it's deleted), a fork copies
   the conversation through its latest reply (`forkSideChat`, answered by
   the chat's host).
 - **Terminals** are PTYs on the chat's host. `crates/mobile/src/terminal`

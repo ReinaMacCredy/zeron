@@ -35,7 +35,7 @@ local NEVER = { after = function() end }
 local reply = ui.state("reply", "rows")
 local rows = ui.state("rows", {
 	{ kind = "command", name = "compact", label = "/compact", detail = "Free up context · <focus>", link = "[/compact](zeron-invoke:7b7d)", plain = true },
-	{ kind = "command", name = "btw", label = "/btw", detail = "Side chat", link = "/btw", plain = true, blocked = "Mock does not support compaction" },
+	{ kind = "command", name = "btw", label = "/btw", detail = "New thread", link = "/btw", plain = true, blocked = "Mock does not support compaction" },
 	{ kind = "command", name = "review", label = "/review", detail = "Review the diff · <branch>", link = "[/review](zeron-invoke:7b7d)" },
 	{ kind = "command", name = "doctor", label = "/doctor", detail = "Runs only in Claude Code's terminal", link = "/doctor", plain = true, terminal_only = true },
 	{ kind = "skill", name = "code-review", label = "Code Review", detail = "Careful review", link = "[$code-review](zeron-invoke:7b7d)" },

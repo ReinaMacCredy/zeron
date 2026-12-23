@@ -273,6 +273,7 @@ fn chat(id: &str, device_id: &str) -> Chat {
         space_id: None,
         last_seen_at: None,
         room_gen: None,
+        thread: None,
         sidechat_source_chat_id: None,
         created_by_chat_id: None,
         child_kind: None,
@@ -514,6 +515,39 @@ fn a_provider_switch_records_the_harness_left_once_and_survives_a_full_upsert() 
         row.previous_harnesses,
         vec![HarnessId::Mock, HarnessId::Codex]
     );
+}
+
+#[test]
+fn a_taken_over_thread_stays_taken_when_its_old_host_writes_late_and_a_newer_record_is_kept() {
+    use zeron_proto::threads::{ThreadChange, WorksFor};
+    let mut doc = RegistryDoc::new("dev-a");
+    doc.upsert_chat(&chat("lead", "dev-a")).unwrap();
+    let delegation: zeron_proto::Delegation = serde_json::from_value(serde_json::json!({
+        "delegatedByChatId": "lead", "depth": 1, "anchor": "m", "wake": "always", "status": "running", "startedAt": "2026-12-22T10:00:00Z",
+    }))
+    .unwrap();
+    let mut child = chat("child", "dev-a");
+    child.created_by_chat_id = Some("lead".into());
+    child.child_kind = Some(zeron_proto::ChildKind::Subagent);
+    child.delegation = Some(delegation.clone());
+    child.last_message_at = Some(child.created_at);
+    doc.upsert_chat(&child).unwrap();
+    assert!(!doc.change_thread("child", ThreadChange::Keep).unwrap());
+    assert!(doc.change_thread("child", ThreadChange::TakeOver).unwrap());
+    doc.set_chat_delegation("child", &delegation).unwrap();
+    let taken = doc.chat("child").unwrap().unwrap();
+    assert_eq!((taken.delegation.as_ref(), taken.child_kind), (None, Some(zeron_proto::ChildKind::Side)));
+    assert_eq!(taken.relation().map(|r| (r.works_for, r.goes_with, r.taken)), Some((WorksFor::Person, true, true)));
+    assert!(doc.change_thread("child", ThreadChange::HandOver).unwrap());
+    let handed = doc.chat("child").unwrap().unwrap();
+    assert!(handed.awaits_its_lead());
+
+    let newer = serde_json::json!({ "from": "lead", "worksFor": "team" });
+    doc.write(KIND_CHATS, "child", OpKind::Update, fields([("thread", newer.clone())]));
+    let read = doc.chat("child").unwrap().unwrap();
+    assert_eq!(read.thread, None);
+    doc.upsert_chat(&read).unwrap();
+    assert_eq!(doc.overlay_row(KIND_CHATS, "child").unwrap().fields["thread"], newer);
 }
 
 #[test]

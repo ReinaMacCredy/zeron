@@ -49,7 +49,7 @@ test("mentions: a side chat's reply in the panel names its own subagent, not the
 	local app = mount("lanes_fixture.luau")
 	app:resize(1200, 900)
 	app:frames(30)
-	app:click('#session-lanes >> role:button "Open side chat Looking at the tests"')
+	app:click('#session-lanes >> role:button "Open thread Looking at the tests"')
 	app:frames(30)
 	app:command("lane_mentions_subagent")
 	app:frames(40)

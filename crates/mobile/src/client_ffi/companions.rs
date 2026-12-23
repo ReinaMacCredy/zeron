@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
 use zeron_client as zc;
+use zeron_proto::threads;
 
 use super::CoreClient;
 use super::session::SessionHandle;
@@ -69,8 +70,18 @@ impl SessionHandle {
 
 #[uniffi::export]
 impl CoreClient {
-    pub fn create_side_chat(&self, parent_id: String) -> CoreResult<String> {
-        Ok(self.client.create_side_chat(&parent_id)?)
+    /// A new thread of the person's from a chat, which it reads.
+    pub fn new_thread(&self, from: String) -> CoreResult<String> {
+        Ok(self.client.new_thread(&from)?)
+    }
+
+    /// `/btw`: a new thread asked `prompt`, or without one the last thread asked in today.
+    pub fn open_thread(&self, from: String, prompt: Option<String>) -> CoreResult<String> {
+        Ok(self.client.open_thread(&from, prompt)?)
+    }
+
+    pub fn change_thread(&self, chat_id: String, change: ThreadChange) -> CoreResult<()> {
+        Ok(self.client.change_thread(&chat_id, change.into())?)
     }
 
     pub async fn fork_side_chat(&self, source_id: String) -> CoreResult<String> {
@@ -92,6 +103,42 @@ pub enum ThreadMark {
     Quiet,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum ThreadChange {
+    TakeOver,
+    HandOver,
+    Keep,
+    PutBack,
+}
+
+impl From<ThreadChange> for threads::ThreadChange {
+    fn from(change: ThreadChange) -> Self {
+        match change {
+            ThreadChange::TakeOver => Self::TakeOver,
+            ThreadChange::HandOver => Self::HandOver,
+            ThreadChange::Keep => Self::Keep,
+            ThreadChange::PutBack => Self::PutBack,
+        }
+    }
+}
+
+impl From<threads::ThreadChange> for ThreadChange {
+    fn from(change: threads::ThreadChange) -> Self {
+        match change {
+            threads::ThreadChange::TakeOver => Self::TakeOver,
+            threads::ThreadChange::HandOver => Self::HandOver,
+            threads::ThreadChange::Keep => Self::Keep,
+            threads::ThreadChange::PutBack => Self::PutBack,
+        }
+    }
+}
+
+/// What a thread's menu says for a change.
+#[uniffi::export]
+pub fn thread_change_words(change: ThreadChange) -> String {
+    threads::ThreadChange::from(change).words().to_owned()
+}
+
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct ThreadLine {
     pub key: String,
@@ -104,6 +151,8 @@ pub struct ThreadLine {
     pub yours: bool,
     pub can_stop: bool,
     pub can_archive: bool,
+    /// What its menu changes about it, in order.
+    pub changes: Vec<ThreadChange>,
     /// A batch's own threads; empty for a thread.
     pub batch: Vec<ThreadLine>,
 }
@@ -142,6 +191,7 @@ impl From<zc::ThreadLine> for ThreadLine {
             yours: l.yours,
             can_stop: l.can_stop,
             can_archive: l.can_archive,
+            changes: l.changes.into_iter().map(Into::into).collect(),
             batch: l.batch.into_iter().map(Into::into).collect(),
         }
     }
@@ -158,7 +208,7 @@ impl CoreClient {
                 .into_iter()
                 .map(|g| ThreadGroup {
                     title: g.title.to_owned(),
-                    yours: g.section == zeron_proto::threads::ThreadSection::Yours,
+                    yours: g.section == threads::ThreadSection::Yours,
                     lines: g.lines.into_iter().map(Into::into).collect(),
                 })
                 .collect(),

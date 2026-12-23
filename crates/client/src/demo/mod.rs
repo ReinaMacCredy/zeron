@@ -1007,9 +1007,6 @@ impl DemoHost {
         if method == m::CONTINUE_IN_NEW_THREAD {
             return composer::continue_in_new_thread(&client, &params);
         }
-        if method == m::CREATE_SIDECHAT {
-            return composer::create_sidechat(&client, &params);
-        }
         if let Some(reply) = composer::instance_models(method, &params) {
             return reply;
         }
@@ -1366,6 +1363,11 @@ impl DemoHost {
                 lock(&self.forks).insert(chat_id.clone(), source_id.to_owned());
                 chat.title = chat.title.map(|t| format!("Fork of {t}"));
                 chat.id = chat_id;
+                chat.thread = None;
+                chat.sidechat_source_chat_id = None;
+                chat.child_kind = None;
+                chat.delegation = None;
+                chat.forked_from_chat_id = Some(source_id.to_owned());
                 chat.created_by_chat_id = Some(parent);
                 chat.created_at = Utc::now();
                 chat.last_message_at = Some(Utc::now());

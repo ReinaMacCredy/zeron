@@ -473,9 +473,6 @@ impl EngineRpc {
         if send && from_chat_id == Some(chat_id) {
             return Err(refused("A thread cannot send a task to itself"));
         }
-        if lead.is_some() && chat.sidechat_source_chat_id.is_some() {
-            return Err(refused("A side chat cannot lead a mission"));
-        }
         if lead.is_some() && chat.has_plan() {
             return Err(refused(
                 "This chat already has a plan; a chat holds one plan for its life",

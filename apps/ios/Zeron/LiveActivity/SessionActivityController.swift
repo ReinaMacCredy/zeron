@@ -82,7 +82,7 @@ final class SessionActivityController {
         }
         let now = Date()
         var live: [String: SessionActivityRow] = [:]
-        for r in app.sessionRows where !r.archived && r.parentChatId == nil && r.sidechatOf == nil {
+        for r in app.sessionRows where !r.archived && r.parentChatId == nil {
             let state: SessionActivityState
             switch r.indicator {
             case .working, .waiting: state = .working

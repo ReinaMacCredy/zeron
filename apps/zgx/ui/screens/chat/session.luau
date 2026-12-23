@@ -360,7 +360,7 @@ local function Session(id: Id?): Node
 								return Nudge.Nudge { chat = which }
 							end,
 							-- Text selected in it, annotated on this chat's draft;
-							-- Ask in side chat seeds a side chat of it.
+							-- Ask in a thread seeds a thread of it.
 							annotate = shared.notes(function(): string?
 								return id
 							end, nil, {

@@ -86,6 +86,7 @@ async fn deleting_a_cloud_chat_deletes_its_cloud_children() {
                 tandem: false,
                 auto_archive: false,
                 kept: None,
+                handed: false,
                 route: None,
             },
         )

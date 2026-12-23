@@ -26,11 +26,18 @@ description = "When a chat hands work to other chats, each one is archived once 
 details = "Nothing is deleted: Archived in Threads lists them by day, and Bring back returns one. The agent keeps a thread by asking for it, for example when you have to choose between two layouts. Threads that finished before this version, ones you opened yourself and ones on another device stay until you archive them."
 visual = "threads-tidy"
 
+[[entry.features]]
+id = "thread-change"
+title = "Take over a thread, keep it, or hand one to the agent"
+description = "The … menu of a row in Threads says whom that thread works for. Take it over makes one the agent delegated yours, without stopping it, and tells the agent once. Hand to this chat gives the agent a thread you started, and it gets the answer when the thread is done. Keep in the sidebar gives your thread a row of its own."
+details = "It is the same on iPhone and Android: tap … or touch and hold the row. /btw and New thread are one thing now: a thread that reads the chat, changes no files unless you ask, and no longer ends after 24 hours. It can plan, delegate and run a mission like any chat. Your older /btw questions leave the lists after a quiet day; write to one and it is back."
+visual = "thread-change"
+
 [[entry.improvements]]
 text = "The sidebar is simpler. Each group is a block of its own, a chat is one line, and the chats it handed work to fold under it. Hover a finished chat, or a group, for Mark done and Archive."
 
 [[entry.improvements]]
-text = "Threads is one list in order of what matters: waiting on you, ready for review, stopped, working, and last your own threads: side chats, forks and the ones an agent opened for you. A batch of threads with numbered names folds into one row, and Select all turns into Unselect all."
+text = "Threads is one list in order of what matters: waiting on you, ready for review, stopped, working, and last your own threads: the ones you started from the chat, forks and the ones an agent opened for you. A batch of threads with numbered names folds into one row, and Select all turns into Unselect all."
 
 [[entry.improvements]]
 text = "A thread an agent opened for you now tells you when it finishes, asks something or fails, like one you opened yourself."

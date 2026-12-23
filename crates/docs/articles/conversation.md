@@ -47,8 +47,8 @@ Prompts that have not been sent yet and subagent transcripts have no fork or rew
 
 Two other ways to branch a chat:
 
-- **Fork this chat**, on the **Chats** header of the right pane's **Files** tab, copies the conversation through the latest finished reply into a new chat in a **Fork** tab. The **+** next to it (**New side chat**) starts a side chat.
-- A side chat answers a quick question on the side without changing this chat. Open one with `/btw`, Cmd+;, or the **Side chat** tab on the composer; it opens as a tab in the right pane. See [Side questions with /btw](zeron://docs/side-chat). A side chat's transcript starts with a **Sidechat of** marker.
+- **Fork this chat**, on the **Chats** header of the right pane's **Files** tab, copies the conversation through the latest finished reply into a new chat in a **Fork** tab. The **+** next to it (**New thread**) starts a thread that reads this chat.
+- A thread from this chat answers a question on the side without changing it. Open one with `/btw` or Cmd+;, it opens as a tab in the right pane. See [Side questions with /btw](zeron://docs/side-chat). Its transcript starts with a **Reads** line that names this chat.
 
 ## Links
 
@@ -108,16 +108,16 @@ A picture an agent names by a whole path shows in the reply, also from outside t
 
 Drag across the transcript to select text; selections can span messages. Double-click selects a word and triple-click a block. Cmd+C copies the selection (Ctrl+C on Windows and Linux). With **Copy on select** on in [Settings > General > Chat](zeron://settings/chat), text you select with the pointer goes to the clipboard as you let go. It is off by default.
 
-When you let go, a pill appears at the selection with **Add to chat** and **Ask in side chat**.
+When you let go, a pill appears at the selection with **Add to chat** and **Ask in a thread**.
 
 - **Add to chat** opens a field, **Add an optional comment...**. Press Enter or the arrow to save it. The text stays highlighted with a numbered badge, which shows your comment when you point at it, and stays on the text as you scroll.
-- **Ask in side chat** opens a [side chat](zeron://docs/side-chat) on that text.
+- **Ask in a thread** opens a [thread from this chat](zeron://docs/side-chat) on that text.
 
 The composer shows a **1 annotation** chip (or **N annotations**). Hover it to see each one, with buttons to edit or remove it, and click the × on the chip to drop them all. When you send, the agent gets each quote with its number, your comment and the file it came from. Sending annotations with no text of your own asks the agent to refer to them.
 
 Text selected in a Markdown file's rendered view, in the [right pane](zeron://docs/right-pane), annotates the same way and names the file.
 
-**Add to chat** works in sidechats and split panes, but not in a read-only subagent transcript. To quote from the terminal, see [Terminal](zeron://docs/terminal).
+**Add to chat** works in threads beside a chat and in split panes, but not in a read-only subagent transcript. To quote from the terminal, see [Terminal](zeron://docs/terminal).
 
 ## The agent's work
 

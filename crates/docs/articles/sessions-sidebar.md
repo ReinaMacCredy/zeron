@@ -22,7 +22,7 @@ Hover a finished chat for **Mark done** and **Archive**. Mark done says you are 
 
 Hover longer and a card shows the chat's project, device, branch, agent and model, which chat opened it, how many subagents are running, and any pull request.
 
-Right-click a row for the full menu: **Rename**, **Pin** or **Unpin**, **Archive**, **Mark done** or **Not done**, **Copy**, **Move to** (a group), **Continue on another device…** (with more than one device in the workspace; see [Hand off a thread](zeron://docs/handoff)), and **Delete…**, which removes the session for good after you confirm. A side chat has no **Pin**, **Mark done** or **Move to**.
+Right-click a row for the full menu: **Rename**, **Pin** or **Unpin**, **Archive**, **Mark done** or **Not done**, **Copy**, **Move to** (a group), **Continue on another device…** (with more than one device in the workspace; see [Hand off a thread](zeron://docs/handoff)), and **Delete…**, which removes the session for good after you confirm. A thread that goes with another chat has no **Pin**, **Mark done** or **Move to**; keep it in the sidebar first.
 
 **Copy** has:
 
@@ -86,7 +86,7 @@ Pinning a session in a group pins its group: the group moves into **Pinned** wit
 
 In the **Activity** view, a group sits where its newest session would be. While one of its sessions works, the group waits in **Working** with it, until a session in it needs you. Sleeping sessions stay in **Asleep** on their own.
 
-A chat an agent starts or delegates to, on this device or another, joins the group of the chat that started it, and when that chat has no group, both go into a new group named after it. When the chat that started it already sits in another chat's group (a lead that chat opened, say), it goes into a group of its own beside that one, named after the chat that started it and folded at first. A fork does the same with the chat it came from. Such a chat then has a row of its own in the group, and a delegated one shares its lead's tab (see [Getting around](zeron://docs/getting-around)). Take it out and it stays out; delete such a group and what that chat starts next stays out too. Side chats never join groups.
+A chat an agent starts or delegates to, on this device or another, joins the group of the chat that started it, and when that chat has no group, both go into a new group named after it. When the chat that started it already sits in another chat's group (a lead that chat opened, say), it goes into a group of its own beside that one, named after the chat that started it and folded at first. A fork does the same with the chat it came from. Such a chat then has a row of its own in the group, and a delegated one shares its lead's tab (see [Getting around](zeron://docs/getting-around)). Take it out and it stays out; delete such a group and what that chat starts next stays out too. A thread you started from a chat joins its group only when you keep it in the sidebar.
 
 Agents can organize groups too: an agent's `set_thread` tool puts chats in a group by name, making it if needed, or takes them out (see [Agents and other threads](zeron://docs/threads)).
 

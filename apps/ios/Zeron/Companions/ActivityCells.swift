@@ -14,6 +14,7 @@ struct ActivityRow: Equatable {
         case none, chevron
         case unfolds(open: Bool)
         case stop(id: String)
+        case more(id: String)
     }
 
     var id: String
@@ -179,11 +180,14 @@ final class ActivityRowView: UIView {
     static let indent: CGFloat = 22
 
     var onStop: (() -> Void)?
+    /// What the row's "..." lists, read as it opens.
+    var menu: (() -> [UIMenuElement])?
     private let tile = ActivityTile()
     private let title = FadingLabel()
     private let detail = FadingLabel()
     private let time = UILabel()
     private let stop = ActivityPillButton(type: .custom)
+    private let more = UIButton(type: .system)
     private let chevron = UIImageView(image: Metrics.symbol("chevron.right", 12))
     private let inset: UIEdgeInsets
     private var depth = 0
@@ -203,7 +207,11 @@ final class ActivityRowView: UIView {
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
             self?.onStop?()
         }, for: .touchUpInside)
-        for v in [tile, title, detail, time, stop, chevron] as [UIView] { addSubview(v) }
+        more.setImage(Metrics.symbol("ellipsis", 15), for: .normal)
+        more.tintColor = Palette.secondary
+        more.showsMenuAsPrimaryAction = true
+        more.menu = UIMenu(children: [UIDeferredMenuElement.uncached { [weak self] done in done(self?.menu?() ?? []) }])
+        for v in [tile, title, detail, time, stop, more, chevron] as [UIView] { addSubview(v) }
     }
 
     required init?(coder: NSCoder) { fatalError() }
@@ -233,6 +241,13 @@ final class ActivityRowView: UIView {
             stop.accessibilityLabel = "Stop \(row.title)"
         } else {
             stop.isHidden = true
+        }
+        if case let .more(id) = row.trail {
+            more.isHidden = false
+            more.accessibilityIdentifier = id
+            more.accessibilityLabel = "More for \(row.title)"
+        } else {
+            more.isHidden = true
         }
         turnChevron(row.trail)
         title.accessibilityIdentifier = "\(row.id)-title"
@@ -264,6 +279,11 @@ final class ActivityRowView: UIView {
             stop.center = CGPoint(x: right - size.width / 2, y: h / 2)
             stop.layer.cornerRadius = size.height / 2
             right -= size.width + 13
+        }
+        if !more.isHidden {
+            more.bounds = CGRect(x: 0, y: 0, width: 44, height: h)
+            more.center = CGPoint(x: right - 9, y: h / 2)
+            right -= 18 + 13
         }
         if !chevron.isHidden {
             chevron.bounds = CGRect(x: 0, y: 0, width: 15, height: 15)

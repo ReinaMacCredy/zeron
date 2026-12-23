@@ -2160,6 +2160,11 @@ function M.edit_project(id: string, start: { [string]: any }?, also: { string }?
 	project_editor_used:set(true)
 end
 
+-- Opens the list of the chats under `lead`.
+function M.unfold(lead: string)
+	shared.expanded:set_key(`kids:{lead}`, true)
+end
+
 function M.rename(id: string)
 	local just = only_project()
 	local listed = false

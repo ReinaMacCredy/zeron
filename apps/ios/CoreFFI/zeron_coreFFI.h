@@ -976,14 +976,24 @@ uint64_t uniffi_zeron_mobile_fn_method_coreclient_vault_status(uint64_t ptr
 uint64_t uniffi_zeron_mobile_fn_method_coreclient_vault_usage(uint64_t ptr, RustBuffer provider, RustBuffer slot
 );
 #endif
-#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_CREATE_SIDE_CHAT
-#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_CREATE_SIDE_CHAT
-RustBuffer uniffi_zeron_mobile_fn_method_coreclient_create_side_chat(uint64_t ptr, RustBuffer parent_id, RustCallStatus *_Nonnull out_status
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_CHANGE_THREAD
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_CHANGE_THREAD
+void uniffi_zeron_mobile_fn_method_coreclient_change_thread(uint64_t ptr, RustBuffer chat_id, RustBuffer change, RustCallStatus *_Nonnull out_status
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_FORK_SIDE_CHAT
 #define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_FORK_SIDE_CHAT
 uint64_t uniffi_zeron_mobile_fn_method_coreclient_fork_side_chat(uint64_t ptr, RustBuffer source_id
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_NEW_THREAD
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_NEW_THREAD
+RustBuffer uniffi_zeron_mobile_fn_method_coreclient_new_thread(uint64_t ptr, RustBuffer from, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_OPEN_THREAD
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_OPEN_THREAD
+RustBuffer uniffi_zeron_mobile_fn_method_coreclient_open_thread(uint64_t ptr, RustBuffer from, RustBuffer prompt, RustCallStatus *_Nonnull out_status
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_THREADS_OF
@@ -1014,11 +1024,6 @@ RustBuffer uniffi_zeron_mobile_fn_method_coreclient_composer_chips(uint64_t ptr,
 #ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_CONTINUE_IN_NEW_THREAD
 #define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_CONTINUE_IN_NEW_THREAD
 uint64_t uniffi_zeron_mobile_fn_method_coreclient_continue_in_new_thread(uint64_t ptr, RustBuffer source_chat_id, RustBuffer harness, RustBuffer model, RustBuffer target_space_id
-);
-#endif
-#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_CREATE_SIDECHAT
-#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_CREATE_SIDECHAT
-uint64_t uniffi_zeron_mobile_fn_method_coreclient_create_sidechat(uint64_t ptr, RustBuffer source_chat_id
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_DETACH_AGENT_PROFILE
@@ -1066,11 +1071,6 @@ uint64_t uniffi_zeron_mobile_fn_method_coreclient_move_chat(uint64_t ptr, RustBu
 uint64_t uniffi_zeron_mobile_fn_method_coreclient_move_targets(uint64_t ptr, RustBuffer chat_id
 );
 #endif
-#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_OPEN_SIDECHAT
-#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_OPEN_SIDECHAT
-uint64_t uniffi_zeron_mobile_fn_method_coreclient_open_sidechat(uint64_t ptr, RustBuffer source_chat_id, RustBuffer prompt
-);
-#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_PROFILE_ROWS
 #define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_PROFILE_ROWS
 uint64_t uniffi_zeron_mobile_fn_method_coreclient_profile_rows(uint64_t ptr, RustBuffer chat_id
@@ -1099,11 +1099,6 @@ uint64_t uniffi_zeron_mobile_fn_method_coreclient_save_draft_into_profile(uint64
 #ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_SET_SESSION_CONFIG_NOTED
 #define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_SET_SESSION_CONFIG_NOTED
 uint64_t uniffi_zeron_mobile_fn_method_coreclient_set_session_config_noted(uint64_t ptr, RustBuffer chat_id, RustBuffer config, RustBuffer note, RustBuffer hint
-);
-#endif
-#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_SIDECHAT_SHEET
-#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_SIDECHAT_SHEET
-RustBuffer uniffi_zeron_mobile_fn_method_coreclient_sidechat_sheet(uint64_t ptr, RustBuffer source_chat_id, RustBuffer source_title, RustCallStatus *_Nonnull out_status
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_THREAD_MENTIONS
@@ -2693,6 +2688,11 @@ int8_t uniffi_zeron_mobile_fn_func_opens_config_panel(RustBuffer text, RustCallS
 int8_t uniffi_zeron_mobile_fn_func_opens_usage_page(RustBuffer text, RustBuffer skills, RustCallStatus *_Nonnull out_status
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_FUNC_THREAD_CHANGE_WORDS
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_FUNC_THREAD_CHANGE_WORDS
+RustBuffer uniffi_zeron_mobile_fn_func_thread_change_words(RustBuffer change, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_FUNC_ACCESS_MODES
 #define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_FUNC_ACCESS_MODES
 RustBuffer uniffi_zeron_mobile_fn_func_access_modes(RustBuffer offered, RustCallStatus *_Nonnull out_status
@@ -2747,12 +2747,6 @@ RustBuffer uniffi_zeron_mobile_fn_func_handoff_labels(RustCallStatus *_Nonnull o
 #ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_FUNC_MOVE_FAILED_MESSAGE
 #define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_FUNC_MOVE_FAILED_MESSAGE
 RustBuffer uniffi_zeron_mobile_fn_func_move_failed_message(RustBuffer device, RustBuffer err, RustCallStatus *_Nonnull out_status
-);
-#endif
-#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_FUNC_NEW_SIDECHAT_LABEL
-#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_FUNC_NEW_SIDECHAT_LABEL
-RustBuffer uniffi_zeron_mobile_fn_func_new_sidechat_label(RustCallStatus *_Nonnull out_status
-    
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_FUNC_NEXT_PASTED_TEXT_NAME
@@ -3415,6 +3409,12 @@ uint16_t uniffi_zeron_mobile_checksum_func_opens_usage_page(void
     
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_FUNC_THREAD_CHANGE_WORDS
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_FUNC_THREAD_CHANGE_WORDS
+uint16_t uniffi_zeron_mobile_checksum_func_thread_change_words(void
+    
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_FUNC_ACCESS_MODES
 #define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_FUNC_ACCESS_MODES
 uint16_t uniffi_zeron_mobile_checksum_func_access_modes(void
@@ -3478,12 +3478,6 @@ uint16_t uniffi_zeron_mobile_checksum_func_handoff_labels(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_FUNC_MOVE_FAILED_MESSAGE
 #define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_FUNC_MOVE_FAILED_MESSAGE
 uint16_t uniffi_zeron_mobile_checksum_func_move_failed_message(void
-    
-);
-#endif
-#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_FUNC_NEW_SIDECHAT_LABEL
-#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_FUNC_NEW_SIDECHAT_LABEL
-uint16_t uniffi_zeron_mobile_checksum_func_new_sidechat_label(void
     
 );
 #endif
@@ -4405,15 +4399,27 @@ uint16_t uniffi_zeron_mobile_checksum_method_coreclient_vault_usage(void
     
 );
 #endif
-#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_CORECLIENT_CREATE_SIDE_CHAT
-#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_CORECLIENT_CREATE_SIDE_CHAT
-uint16_t uniffi_zeron_mobile_checksum_method_coreclient_create_side_chat(void
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_CORECLIENT_CHANGE_THREAD
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_CORECLIENT_CHANGE_THREAD
+uint16_t uniffi_zeron_mobile_checksum_method_coreclient_change_thread(void
     
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_CORECLIENT_FORK_SIDE_CHAT
 #define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_CORECLIENT_FORK_SIDE_CHAT
 uint16_t uniffi_zeron_mobile_checksum_method_coreclient_fork_side_chat(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_CORECLIENT_NEW_THREAD
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_CORECLIENT_NEW_THREAD
+uint16_t uniffi_zeron_mobile_checksum_method_coreclient_new_thread(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_CORECLIENT_OPEN_THREAD
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_CORECLIENT_OPEN_THREAD
+uint16_t uniffi_zeron_mobile_checksum_method_coreclient_open_thread(void
     
 );
 #endif
@@ -4450,12 +4456,6 @@ uint16_t uniffi_zeron_mobile_checksum_method_coreclient_composer_chips(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_CORECLIENT_CONTINUE_IN_NEW_THREAD
 #define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_CORECLIENT_CONTINUE_IN_NEW_THREAD
 uint16_t uniffi_zeron_mobile_checksum_method_coreclient_continue_in_new_thread(void
-    
-);
-#endif
-#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_CORECLIENT_CREATE_SIDECHAT
-#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_CORECLIENT_CREATE_SIDECHAT
-uint16_t uniffi_zeron_mobile_checksum_method_coreclient_create_sidechat(void
     
 );
 #endif
@@ -4513,12 +4513,6 @@ uint16_t uniffi_zeron_mobile_checksum_method_coreclient_move_targets(void
     
 );
 #endif
-#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_CORECLIENT_OPEN_SIDECHAT
-#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_CORECLIENT_OPEN_SIDECHAT
-uint16_t uniffi_zeron_mobile_checksum_method_coreclient_open_sidechat(void
-    
-);
-#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_CORECLIENT_PROFILE_ROWS
 #define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_CORECLIENT_PROFILE_ROWS
 uint16_t uniffi_zeron_mobile_checksum_method_coreclient_profile_rows(void
@@ -4552,12 +4546,6 @@ uint16_t uniffi_zeron_mobile_checksum_method_coreclient_save_draft_into_profile(
 #ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_CORECLIENT_SET_SESSION_CONFIG_NOTED
 #define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_CORECLIENT_SET_SESSION_CONFIG_NOTED
 uint16_t uniffi_zeron_mobile_checksum_method_coreclient_set_session_config_noted(void
-    
-);
-#endif
-#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_CORECLIENT_SIDECHAT_SHEET
-#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_CORECLIENT_SIDECHAT_SHEET
-uint16_t uniffi_zeron_mobile_checksum_method_coreclient_sidechat_sheet(void
     
 );
 #endif

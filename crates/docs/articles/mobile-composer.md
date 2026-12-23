@@ -52,11 +52,11 @@ Queued messages wait in a list above the composer. Tap the arrow on one to send 
 
 The session's **…** menu has:
 
-- **Activity**: the same list of threads as [on the desktop](zeron://docs/mission), in the same order: **Waiting on you**, **Ready for review**, **Stopped**, **Working**, then your terminals and **Your threads**. Chats this one only watches show on the computer only. Answer a question in its row, tap **Stop** to end a thread, or swipe a finished one to archive it. The turn's own subagents and background shells stand under **Agents in this turn**; a shell shows its live output. **+** on **Your threads** starts a new thread from this chat or forks it. Session rows also name background work, for example "1 shell" in place of **Working**.
-- **New sidechat**: a [side chat](zeron://docs/side-chat) that reads this chat without changing it. Sidechats expire after 24 hours. `/btw` and `/sidechat` start one too.
+- **Activity**: the same list of threads as [on the desktop](zeron://docs/mission), in the same order: **Waiting on you**, **Ready for review**, **Stopped**, **Working**, then your terminals and **Your threads**. Chats this one only watches show on the computer only. Answer a question in its row, tap **Stop** to end a thread, or swipe a finished one to archive it. The turn's own subagents and background shells stand under **Agents in this turn**; a shell shows its live output. **+** on **Your threads** starts a new thread from this chat or forks it. **…** on a row, or touch and hold, takes a delegated thread over, keeps one of yours in the sidebar, or hands it to this chat; see [Side questions with /btw](zeron://docs/side-chat). Session rows also name background work, for example "1 shell" in place of **Working**.
+- **New thread from this chat**: a [thread](zeron://docs/side-chat) that reads this chat and changes no files unless you ask. `/btw` and `/sidechat` start one too.
 - **Hand off thread**: continue in this thread with another agent and model, in a new thread, hand it to a project, or continue on another device with the chat's code. See [Hand off a thread](zeron://docs/handoff).
 
-While a chat runs subagents or background shells, a pill on the row above the composer, beside the side chat and terminal chips, counts them, such as "2 of 3 working · 1 shell". Tap it for a card with each run, its state and how long it has run. **Stop** ends one; tap a row to open its output, its review findings or its chat.
+While a chat runs subagents or background shells, a pill on the row above the composer, beside the thread and terminal chips, counts them, such as "2 of 3 working · 1 shell". Tap it for a card with each run, its state and how long it has run. **Stop** ends one; tap a row to open its output, its review findings or its chat.
 
 ![The subagents pill, and its roster card](ios-agents-pill.jpg)
 

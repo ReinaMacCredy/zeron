@@ -1499,9 +1499,19 @@ public protocol CoreClientProtocol: AnyObject, Sendable {
     
     func vaultUsage(provider: String, slot: String) async throws  -> CloudUsageInfo
     
-    func createSideChat(parentId: String) throws  -> String
+    func changeThread(chatId: String, change: ThreadChange) throws 
     
     func forkSideChat(sourceId: String) async throws  -> String
+    
+    /**
+     * A new thread of the person's from a chat, which it reads.
+     */
+    func newThread(from: String) throws  -> String
+    
+    /**
+     * `/btw`: a new thread asked `prompt`, or without one the last thread asked in today.
+     */
+    func openThread(from: String, prompt: String?) throws  -> String
     
     /**
      * The threads of a chat: sections, order and words, as every app shows them.
@@ -1517,8 +1527,6 @@ public protocol CoreClientProtocol: AnyObject, Sendable {
     func composerChips(text: String)  -> [ComposerChip]
     
     func continueInNewThread(sourceChatId: String, harness: String?, model: String?, targetSpaceId: String?) async throws  -> String
-    
-    func createSidechat(sourceChatId: String) async throws  -> String
     
     func detachAgentProfile(chatId: String) throws 
     
@@ -1538,8 +1546,6 @@ public protocol CoreClientProtocol: AnyObject, Sendable {
     
     func moveTargets(chatId: String) async  -> [MoveTarget]
     
-    func openSidechat(sourceChatId: String, prompt: String?) async throws  -> String
-    
     func profileRows(chatId: String) async  -> [ProfileRow]
     
     func profileSwitchPrompt(chatId: String, profileId: String) async throws  -> ModelSwitchPrompt?
@@ -1551,8 +1557,6 @@ public protocol CoreClientProtocol: AnyObject, Sendable {
     func saveDraftIntoProfile(deviceId: String, config: ChatConfig, profileId: String) async throws 
     
     func setSessionConfigNoted(chatId: String, config: ChatConfig, note: String, hint: String) async throws 
-    
-    func sidechatSheet(sourceChatId: String, sourceTitle: String)  -> SidechatSheet
     
     func threadMentions(deviceId: String, spaceId: String?, exclude: String?, query: String)  -> [ThreadMention]
     
@@ -2985,14 +2989,14 @@ open func vaultUsage(provider: String, slot: String)async throws  -> CloudUsageI
         )
 }
     
-open func createSideChat(parentId: String)throws  -> String  {
-    return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeCoreError_lift) {
+open func changeThread(chatId: String, change: ThreadChange)throws   {try rustCallWithError(FfiConverterTypeCoreError_lift) {
         uniffiCallStatus in
-    uniffi_zeron_mobile_fn_method_coreclient_create_side_chat(
+    uniffi_zeron_mobile_fn_method_coreclient_change_thread(
             self.uniffiCloneHandle(),
-        FfiConverterString.lower(parentId),uniffiCallStatus
+        FfiConverterString.lower(chatId),
+        FfiConverterTypeThreadChange_lower(change),uniffiCallStatus
     )
-})
+}
 }
     
 open func forkSideChat(sourceId: String)async throws  -> String  {
@@ -3009,6 +3013,33 @@ open func forkSideChat(sourceId: String)async throws  -> String  {
             liftFunc: FfiConverterString.lift,
             errorHandler: FfiConverterTypeCoreError_lift
         )
+}
+    
+    /**
+     * A new thread of the person's from a chat, which it reads.
+     */
+open func newThread(from: String)throws  -> String  {
+    return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeCoreError_lift) {
+        uniffiCallStatus in
+    uniffi_zeron_mobile_fn_method_coreclient_new_thread(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(from),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * `/btw`: a new thread asked `prompt`, or without one the last thread asked in today.
+     */
+open func openThread(from: String, prompt: String?)throws  -> String  {
+    return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeCoreError_lift) {
+        uniffiCallStatus in
+    uniffi_zeron_mobile_fn_method_coreclient_open_thread(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(from),
+        FfiConverterOptionString.lower(prompt),uniffiCallStatus
+    )
+})
 }
     
     /**
@@ -3088,22 +3119,6 @@ open func continueInNewThread(sourceChatId: String, harness: String?, model: Str
             rustFutureFunc: {
                 uniffi_zeron_mobile_fn_method_coreclient_continue_in_new_thread(
                         self.uniffiCloneHandle(),FfiConverterString.lower(sourceChatId),FfiConverterOptionString.lower(harness),FfiConverterOptionString.lower(model),FfiConverterOptionString.lower(targetSpaceId)
-                )
-            },
-            pollFunc: ffi_zeron_mobile_rust_future_poll_rust_buffer,
-            completeFunc: ffi_zeron_mobile_rust_future_complete_rust_buffer,
-            freeFunc: ffi_zeron_mobile_rust_future_free_rust_buffer,
-            liftFunc: FfiConverterString.lift,
-            errorHandler: FfiConverterTypeCoreError_lift
-        )
-}
-    
-open func createSidechat(sourceChatId: String)async throws  -> String  {
-    return
-        try  await uniffiRustCallAsync(
-            rustFutureFunc: {
-                uniffi_zeron_mobile_fn_method_coreclient_create_sidechat(
-                        self.uniffiCloneHandle(),FfiConverterString.lower(sourceChatId)
                 )
             },
             pollFunc: ffi_zeron_mobile_rust_future_poll_rust_buffer,
@@ -3254,22 +3269,6 @@ open func moveTargets(chatId: String)async  -> [MoveTarget]  {
         )
 }
     
-open func openSidechat(sourceChatId: String, prompt: String?)async throws  -> String  {
-    return
-        try  await uniffiRustCallAsync(
-            rustFutureFunc: {
-                uniffi_zeron_mobile_fn_method_coreclient_open_sidechat(
-                        self.uniffiCloneHandle(),FfiConverterString.lower(sourceChatId),FfiConverterOptionString.lower(prompt)
-                )
-            },
-            pollFunc: ffi_zeron_mobile_rust_future_poll_rust_buffer,
-            completeFunc: ffi_zeron_mobile_rust_future_complete_rust_buffer,
-            freeFunc: ffi_zeron_mobile_rust_future_free_rust_buffer,
-            liftFunc: FfiConverterString.lift,
-            errorHandler: FfiConverterTypeCoreError_lift
-        )
-}
-    
 open func profileRows(chatId: String)async  -> [ProfileRow]  {
     return
         try!  await uniffiRustCallAsync(
@@ -3363,17 +3362,6 @@ open func setSessionConfigNoted(chatId: String, config: ChatConfig, note: String
             liftFunc: { $0 },
             errorHandler: FfiConverterTypeCoreError_lift
         )
-}
-    
-open func sidechatSheet(sourceChatId: String, sourceTitle: String) -> SidechatSheet  {
-    return try!  FfiConverterTypeSidechatSheet_lift(try! rustCall() {
-        uniffiCallStatus in
-    uniffi_zeron_mobile_fn_method_coreclient_sidechat_sheet(
-            self.uniffiCloneHandle(),
-        FfiConverterString.lower(sourceChatId),
-        FfiConverterString.lower(sourceTitle),uniffiCallStatus
-    )
-})
 }
     
 open func threadMentions(deviceId: String, spaceId: String?, exclude: String?, query: String) -> [ThreadMention]  {
@@ -21774,12 +21762,9 @@ public struct SessionRow: Equatable, Hashable {
      * On the Settled shelf (its host's `settle_after_days`, or a Settle).
      */
     public var settled: Bool
-    public var sidechatOf: String?
-    public var sidechatExpired: Bool
-    public var sidechats: [String]
     /**
      * A child its parent's agent delegated to (listed among the parent's
-     * subagents, not its side chats).
+     * subagents, not the threads opened from it).
      */
     public var delegated: Bool
     public var waitingOn: [String]
@@ -21798,10 +21783,10 @@ public struct SessionRow: Equatable, Hashable {
     public init(id: String, revision: UInt64, title: String, hasTitle: Bool, preview: String?, project: ProjectRef?, deviceId: String, deviceName: String?, deviceOnline: Bool, isCloud: Bool, harness: String?, harnessLabel: String?, harnessMarks: [String], instanceId: String?, model: String?, modelLabel: String?, reasoning: String?, branch: String?, cwd: String?, indicator: ChatIndicator, hostIndicator: ChatIndicator, workingSinceMs: Int64?, heldBySubagents: Bool, backgroundRing: UInt32?, backgroundLabel: String?, lastActivityMs: Int64, timeLabel: String, createdAtMs: Int64, unseen: Bool, archived: Bool, pinned: Bool, sectionId: String?, pullRequest: PullRequest?, sendState: SendState?, parentChatId: String?, 
         /**
          * On the Settled shelf (its host's `settle_after_days`, or a Settle).
-         */settled: Bool, sidechatOf: String?, sidechatExpired: Bool, sidechats: [String], 
+         */settled: Bool, 
         /**
          * A child its parent's agent delegated to (listed among the parent's
-         * subagents, not its side chats).
+         * subagents, not the threads opened from it).
          */delegated: Bool, waitingOn: [String], waitingSinceMs: Int64?, childAsks: Bool, roomGen: UInt32, sleepUntilMs: Int64?, wokeAtMs: Int64?, waitsOnProcess: Bool, moveBanner: MoveBanner? = nil, moveChatId: String? = nil, moveComposerNote: String? = nil) {
         self.id = id
         self.revision = revision
@@ -21839,9 +21824,6 @@ public struct SessionRow: Equatable, Hashable {
         self.sendState = sendState
         self.parentChatId = parentChatId
         self.settled = settled
-        self.sidechatOf = sidechatOf
-        self.sidechatExpired = sidechatExpired
-        self.sidechats = sidechats
         self.delegated = delegated
         self.waitingOn = waitingOn
         self.waitingSinceMs = waitingSinceMs
@@ -21907,9 +21889,6 @@ public struct FfiConverterTypeSessionRow: FfiConverterRustBuffer {
                 sendState: FfiConverterOptionTypeSendState.read(from: &buf), 
                 parentChatId: FfiConverterOptionString.read(from: &buf), 
                 settled: FfiConverterBool.read(from: &buf), 
-                sidechatOf: FfiConverterOptionString.read(from: &buf), 
-                sidechatExpired: FfiConverterBool.read(from: &buf), 
-                sidechats: FfiConverterSequenceString.read(from: &buf), 
                 delegated: FfiConverterBool.read(from: &buf), 
                 waitingOn: FfiConverterSequenceString.read(from: &buf), 
                 waitingSinceMs: FfiConverterOptionInt64.read(from: &buf), 
@@ -21961,9 +21940,6 @@ public struct FfiConverterTypeSessionRow: FfiConverterRustBuffer {
         FfiConverterOptionTypeSendState.write(value.sendState, into: &buf)
         FfiConverterOptionString.write(value.parentChatId, into: &buf)
         FfiConverterBool.write(value.settled, into: &buf)
-        FfiConverterOptionString.write(value.sidechatOf, into: &buf)
-        FfiConverterBool.write(value.sidechatExpired, into: &buf)
-        FfiConverterSequenceString.write(value.sidechats, into: &buf)
         FfiConverterBool.write(value.delegated, into: &buf)
         FfiConverterSequenceString.write(value.waitingOn, into: &buf)
         FfiConverterOptionInt64.write(value.waitingSinceMs, into: &buf)
@@ -22173,126 +22149,6 @@ public func FfiConverterTypeSidechatCommand_lift(_ buf: RustBuffer) throws -> Si
 #endif
 public func FfiConverterTypeSidechatCommand_lower(_ value: SidechatCommand) -> RustBuffer {
     return FfiConverterTypeSidechatCommand.lower(value)
-}
-
-
-public struct SidechatRow: Equatable, Hashable {
-    public var chatId: String
-    public var title: String
-    public var timeLeft: String
-
-    // Default memberwise initializers are never public by default, so we
-    // declare one manually.
-    public init(chatId: String, title: String, timeLeft: String) {
-        self.chatId = chatId
-        self.title = title
-        self.timeLeft = timeLeft
-    }
-
-    
-
-    
-}
-
-#if compiler(>=6)
-extension SidechatRow: Sendable {}
-#endif
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-public struct FfiConverterTypeSidechatRow: FfiConverterRustBuffer {
-    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SidechatRow {
-        return
-            try SidechatRow(
-                chatId: FfiConverterString.read(from: &buf), 
-                title: FfiConverterString.read(from: &buf), 
-                timeLeft: FfiConverterString.read(from: &buf)
-        )
-    }
-
-    public static func write(_ value: SidechatRow, into buf: inout [UInt8]) {
-        FfiConverterString.write(value.chatId, into: &buf)
-        FfiConverterString.write(value.title, into: &buf)
-        FfiConverterString.write(value.timeLeft, into: &buf)
-    }
-}
-
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-public func FfiConverterTypeSidechatRow_lift(_ buf: RustBuffer) throws -> SidechatRow {
-    return try FfiConverterTypeSidechatRow.lift(buf)
-}
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-public func FfiConverterTypeSidechatRow_lower(_ value: SidechatRow) -> RustBuffer {
-    return FfiConverterTypeSidechatRow.lower(value)
-}
-
-
-public struct SidechatSheet: Equatable, Hashable {
-    public var title: String
-    public var context: String
-    public var section: String?
-    public var rows: [SidechatRow]
-
-    // Default memberwise initializers are never public by default, so we
-    // declare one manually.
-    public init(title: String, context: String, section: String?, rows: [SidechatRow]) {
-        self.title = title
-        self.context = context
-        self.section = section
-        self.rows = rows
-    }
-
-    
-
-    
-}
-
-#if compiler(>=6)
-extension SidechatSheet: Sendable {}
-#endif
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-public struct FfiConverterTypeSidechatSheet: FfiConverterRustBuffer {
-    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SidechatSheet {
-        return
-            try SidechatSheet(
-                title: FfiConverterString.read(from: &buf), 
-                context: FfiConverterString.read(from: &buf), 
-                section: FfiConverterOptionString.read(from: &buf), 
-                rows: FfiConverterSequenceTypeSidechatRow.read(from: &buf)
-        )
-    }
-
-    public static func write(_ value: SidechatSheet, into buf: inout [UInt8]) {
-        FfiConverterString.write(value.title, into: &buf)
-        FfiConverterString.write(value.context, into: &buf)
-        FfiConverterOptionString.write(value.section, into: &buf)
-        FfiConverterSequenceTypeSidechatRow.write(value.rows, into: &buf)
-    }
-}
-
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-public func FfiConverterTypeSidechatSheet_lift(_ buf: RustBuffer) throws -> SidechatSheet {
-    return try FfiConverterTypeSidechatSheet.lift(buf)
-}
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-public func FfiConverterTypeSidechatSheet_lower(_ value: SidechatSheet) -> RustBuffer {
-    return FfiConverterTypeSidechatSheet.lower(value)
 }
 
 
@@ -23906,6 +23762,10 @@ public struct ThreadLine: Equatable, Hashable {
     public var canStop: Bool
     public var canArchive: Bool
     /**
+     * What its menu changes about it, in order.
+     */
+    public var changes: [ThreadChange]
+    /**
      * A batch's own threads; empty for a thread.
      */
     public var batch: [ThreadLine]
@@ -23916,6 +23776,9 @@ public struct ThreadLine: Equatable, Hashable {
         /**
          * The person leads it; the rest work for this chat.
          */yours: Bool, canStop: Bool, canArchive: Bool, 
+        /**
+         * What its menu changes about it, in order.
+         */changes: [ThreadChange], 
         /**
          * A batch's own threads; empty for a thread.
          */batch: [ThreadLine]) {
@@ -23928,6 +23791,7 @@ public struct ThreadLine: Equatable, Hashable {
         self.yours = yours
         self.canStop = canStop
         self.canArchive = canArchive
+        self.changes = changes
         self.batch = batch
     }
 
@@ -23956,6 +23820,7 @@ public struct FfiConverterTypeThreadLine: FfiConverterRustBuffer {
                 yours: FfiConverterBool.read(from: &buf), 
                 canStop: FfiConverterBool.read(from: &buf), 
                 canArchive: FfiConverterBool.read(from: &buf), 
+                changes: FfiConverterSequenceTypeThreadChange.read(from: &buf), 
                 batch: FfiConverterSequenceTypeThreadLine.read(from: &buf)
         )
     }
@@ -23970,6 +23835,7 @@ public struct FfiConverterTypeThreadLine: FfiConverterRustBuffer {
         FfiConverterBool.write(value.yours, into: &buf)
         FfiConverterBool.write(value.canStop, into: &buf)
         FfiConverterBool.write(value.canArchive, into: &buf)
+        FfiConverterSequenceTypeThreadChange.write(value.changes, into: &buf)
         FfiConverterSequenceTypeThreadLine.write(value.batch, into: &buf)
     }
 }
@@ -32395,6 +32261,86 @@ public func FfiConverterTypeTerminalPhase_lower(_ value: TerminalPhase) -> RustB
 
 
 
+public enum ThreadChange: Equatable, Hashable {
+    
+    case takeOver
+    case handOver
+    case keep
+    case putBack
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension ThreadChange: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeThreadChange: FfiConverterRustBuffer {
+    typealias SwiftType = ThreadChange
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> ThreadChange {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .takeOver
+        
+        case 2: return .handOver
+        
+        case 3: return .keep
+        
+        case 4: return .putBack
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: ThreadChange, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .takeOver:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .handOver:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .keep:
+            writeInt(&buf, Int32(3))
+        
+        
+        case .putBack:
+            writeInt(&buf, Int32(4))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeThreadChange_lift(_ buf: RustBuffer) throws -> ThreadChange {
+    return try FfiConverterTypeThreadChange.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeThreadChange_lower(_ value: ThreadChange) -> RustBuffer {
+    return FfiConverterTypeThreadChange.lower(value)
+}
+
+
+
+
 public enum ThreadMark: Equatable, Hashable {
     
     case asks
@@ -38431,31 +38377,6 @@ fileprivate struct FfiConverterSequenceTypeShellRow: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-fileprivate struct FfiConverterSequenceTypeSidechatRow: FfiConverterRustBuffer {
-    typealias SwiftType = [SidechatRow]
-
-    public static func write(_ value: [SidechatRow], into buf: inout [UInt8]) {
-        let len = Int32(value.count)
-        writeInt(&buf, len)
-        for item in value {
-            FfiConverterTypeSidechatRow.write(item, into: &buf)
-        }
-    }
-
-    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [SidechatRow] {
-        let len: Int32 = try readInt(&buf)
-        var seq = [SidechatRow]()
-        seq.reserveCapacity(Int(len))
-        for _ in 0 ..< len {
-            seq.append(try FfiConverterTypeSidechatRow.read(from: &buf))
-        }
-        return seq
-    }
-}
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
 fileprivate struct FfiConverterSequenceTypeStagedCommentChip: FfiConverterRustBuffer {
     typealias SwiftType = [StagedCommentChip]
 
@@ -39231,6 +39152,31 @@ fileprivate struct FfiConverterSequenceTypeAccessMode: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterSequenceTypeThreadChange: FfiConverterRustBuffer {
+    typealias SwiftType = [ThreadChange]
+
+    public static func write(_ value: [ThreadChange], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeThreadChange.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [ThreadChange] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [ThreadChange]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeThreadChange.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterSequenceTypeTodayPart: FfiConverterRustBuffer {
     typealias SwiftType = [TodayPart]
 
@@ -39663,6 +39609,17 @@ public func opensUsagePage(text: String, skills: [String]) -> Bool  {
 })
 }
 /**
+ * What a thread's menu says for a change.
+ */
+public func threadChangeWords(change: ThreadChange) -> String  {
+    return try!  FfiConverterString.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_zeron_mobile_fn_func_thread_change_words(
+        FfiConverterTypeThreadChange_lower(change),uniffiCallStatus
+    )
+})
+}
+/**
  * The modes a picker lists: those the harness `offered` (`None`, unknown
  * until a live catalog: every mode).
  */
@@ -39761,13 +39718,6 @@ public func moveFailedMessage(device: String, err: String) -> String  {
     uniffi_zeron_mobile_fn_func_move_failed_message(
         FfiConverterString.lower(device),
         FfiConverterString.lower(err),uniffiCallStatus
-    )
-})
-}
-public func newSidechatLabel() -> String  {
-    return try!  FfiConverterString.lift(try! rustCall() {
-        uniffiCallStatus in
-    uniffi_zeron_mobile_fn_func_new_sidechat_label(uniffiCallStatus
     )
 })
 }
@@ -40312,6 +40262,9 @@ private let initializationResult: InitializationResult = {
     if (uniffi_zeron_mobile_checksum_func_opens_usage_page() != 37662) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_zeron_mobile_checksum_func_thread_change_words() != 11104) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_zeron_mobile_checksum_func_access_modes() != 16601) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -40343,9 +40296,6 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_zeron_mobile_checksum_func_move_failed_message() != 59105) {
-        return InitializationResult.apiChecksumMismatch
-    }
-    if (uniffi_zeron_mobile_checksum_func_new_sidechat_label() != 39414) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_zeron_mobile_checksum_func_next_pasted_text_name() != 13940) {
@@ -40807,10 +40757,16 @@ private let initializationResult: InitializationResult = {
     if (uniffi_zeron_mobile_checksum_method_coreclient_vault_usage() != 12632) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_zeron_mobile_checksum_method_coreclient_create_side_chat() != 51685) {
+    if (uniffi_zeron_mobile_checksum_method_coreclient_change_thread() != 237) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_zeron_mobile_checksum_method_coreclient_fork_side_chat() != 15979) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_zeron_mobile_checksum_method_coreclient_new_thread() != 20790) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_zeron_mobile_checksum_method_coreclient_open_thread() != 13138) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_zeron_mobile_checksum_method_coreclient_threads_of() != 47368) {
@@ -40829,9 +40785,6 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_zeron_mobile_checksum_method_coreclient_continue_in_new_thread() != 58949) {
-        return InitializationResult.apiChecksumMismatch
-    }
-    if (uniffi_zeron_mobile_checksum_method_coreclient_create_sidechat() != 65484) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_zeron_mobile_checksum_method_coreclient_detach_agent_profile() != 40793) {
@@ -40861,9 +40814,6 @@ private let initializationResult: InitializationResult = {
     if (uniffi_zeron_mobile_checksum_method_coreclient_move_targets() != 10164) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_zeron_mobile_checksum_method_coreclient_open_sidechat() != 37619) {
-        return InitializationResult.apiChecksumMismatch
-    }
     if (uniffi_zeron_mobile_checksum_method_coreclient_profile_rows() != 62493) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -40880,9 +40830,6 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_zeron_mobile_checksum_method_coreclient_set_session_config_noted() != 45535) {
-        return InitializationResult.apiChecksumMismatch
-    }
-    if (uniffi_zeron_mobile_checksum_method_coreclient_sidechat_sheet() != 17177) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_zeron_mobile_checksum_method_coreclient_thread_mentions() != 27556) {

@@ -453,18 +453,13 @@ async fn an_orchestrated_start_briefs_its_lead_and_a_failed_send_keeps_the_link(
         "a plan write keeps the approval flag and the start's flags"
     );
     assert_eq!(core.workspace.steps_of("talk").len(), 1);
-    core.workspace.create_sidechat("talk", "talk-side").unwrap();
-    mutate(json!({ "op": "createTask", "taskId": "t8", "title": "Shop side" }))
-        .await
-        .unwrap();
-    let err = refusal(
-        mutate(json!({
-            "op": "assignTask", "taskId": "t8", "chatId": "talk-side", "orchestrate": true,
-        }))
-        .await,
-    );
-    assert!(err.contains("side chat cannot lead"), "{err}");
-    assert_eq!(core.workspace.task("t8").unwrap().chat_id, None);
+    core.workspace.open_thread("talk", "talk-side").unwrap();
+    mutate(json!({
+        "op": "planSteps", "chatId": "talk-side", "fromChatId": "talk-side",
+        "steps": [{ "title": "Build the shop side" }],
+    }))
+    .await
+    .expect("a thread the person opened from a chat plans as any other");
 
     let unapproved = lead("lead-2");
     let plan = unapproved.plan.unwrap();

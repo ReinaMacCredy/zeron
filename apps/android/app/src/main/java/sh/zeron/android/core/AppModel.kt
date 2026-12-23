@@ -625,14 +625,32 @@ class AppModel(private val app: Application) {
         }
     }
 
-    fun createSideChat(parentId: String): String? = try {
-        _client.value?.createSideChat(parentId)?.also {
+    fun newThread(from: String): String? = try {
+        _client.value?.newThread(from)?.also {
             freshSideChats = freshSideChats + it
             refreshWorkspace()
         }
     } catch (e: Exception) {
-        Log.w("Zeron", "side chat failed", e)
+        Log.w("Zeron", "new thread failed", e)
         null
+    }
+
+    fun openThread(from: String, prompt: String?): String? = try {
+        _client.value?.openThread(from, prompt)?.also {
+            if (prompt == null && row(it)?.preview == null) freshSideChats = freshSideChats + it
+            refreshWorkspace()
+        }
+    } catch (e: Exception) {
+        Log.w("Zeron", "open thread failed", e)
+        null
+    }
+
+    fun changeThread(chatId: String, change: uniffi.zeron_core.ThreadChange) = try {
+        _client.value?.changeThread(chatId, change)
+        refreshWorkspace()
+    } catch (e: Exception) {
+        Log.w("Zeron", "change thread failed", e)
+        toast("Couldn't change this thread")
     }
 
     suspend fun forkSideChat(sourceId: String): String {

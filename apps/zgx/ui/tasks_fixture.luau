@@ -230,7 +230,7 @@ invocations_stub.read = function(harness: string, target: any): any
 	return done({
 		rows = {
 			{ kind = "command", name = "review", label = "/review", detail = "Review the diff", link = "[/review](zeron-invoke:7b7d)", task = true },
-			{ kind = "command", name = "btw", label = "/btw", detail = "Side chat", link = "/btw", plain = true },
+			{ kind = "command", name = "btw", label = "/btw", detail = "New thread", link = "/btw", plain = true },
 			{ kind = "command", name = "clear", label = "/clear", detail = "Clear the conversation", link = "[/clear](zeron-invoke:7b7d)" },
 			{ kind = "skill", name = "code-review", label = "Code Review", detail = "Careful review", link = "[$code-review](zeron-invoke:7b7d)", path = "/s/code-review/SKILL.md", task = true },
 		},

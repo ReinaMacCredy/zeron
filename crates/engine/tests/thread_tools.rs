@@ -5842,7 +5842,7 @@ async fn an_orchestrated_task_runs_its_approved_steps_on_bound_threads() {
     let side = rig
         .core
         .workspace
-        .create_sidechat("lead", "lead-side")
+        .open_thread("lead", "lead-side")
         .unwrap()
         .id;
     let peer = match call(

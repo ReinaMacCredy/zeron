@@ -8242,7 +8242,7 @@ impl DocHost {
         let opened_by_a_chat = self
             .workspace()
             .and_then(|workspace| workspace.chat(chat_id).ok().flatten())
-            .is_some_and(|chat| chat.created_by_chat_id.is_some());
+            .is_some_and(|chat| chat.created_by_chat_id.is_some() && !chat.is_person_opened());
         opened_by_a_chat
             && self
                 .inner

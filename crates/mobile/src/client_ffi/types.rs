@@ -455,11 +455,8 @@ pub struct SessionRow {
     pub parent_chat_id: Option<String>,
     /// On the Settled shelf (its host's `settle_after_days`, or a Settle).
     pub settled: bool,
-    pub sidechat_of: Option<String>,
-    pub sidechat_expired: bool,
-    pub sidechats: Vec<String>,
     /// A child its parent's agent delegated to (listed among the parent's
-    /// subagents, not its side chats).
+    /// subagents, not the threads opened from it).
     pub delegated: bool,
     pub waiting_on: Vec<String>,
     pub waiting_since_ms: Option<i64>,
@@ -528,9 +525,6 @@ impl From<&zc::SessionRow> for SessionRow {
             send_state: r.send_state.map(Into::into),
             parent_chat_id: r.parent_chat_id.clone(),
             settled: r.settled,
-            sidechat_of: r.sidechat_of.clone(),
-            sidechat_expired: r.sidechat_expired,
-            sidechats: r.sidechats.clone(),
             delegated: r.delegated,
             waiting_on: r.waiting_on.clone(),
             waiting_since_ms: r.waiting_since_ms,
