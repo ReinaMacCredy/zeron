@@ -84,6 +84,10 @@ struct CheckoutEntry {
     kick_tx: mpsc::UnboundedSender<()>,
     watchers: Mutex<Vec<FsWatch>>,
     watched_whole: AtomicBool,
+    ignored: Arc<IgnoredFolders>,
+    captured: Mutex<Option<String>>,
+    #[cfg(test)]
+    captures: std::sync::atomic::AtomicUsize,
 }
 
 impl CheckoutEntry {
@@ -93,6 +97,72 @@ impl CheckoutEntry {
             !watchers.is_empty() && watchers.iter().all(FsWatch::is_live)
         }
     }
+}
+
+/// The folders of a watched checkout Git ignores whole: what happens below them
+/// is in no diff, and a build writes there all the time.
+#[derive(Default)]
+struct IgnoredFolders {
+    folders: Mutex<HashSet<PathBuf>>,
+    learned: Mutex<Option<(String, Instant)>>,
+}
+
+impl IgnoredFolders {
+    fn below(folders: &HashSet<PathBuf>, path: &Path) -> bool {
+        path.ancestors().skip(1).any(|dir| folders.contains(dir))
+    }
+
+    fn hide(&self, event: &notify::Event) -> bool {
+        let folders = lock(&self.folders);
+        !event.need_rescan()
+            && !event.paths.is_empty()
+            && event.paths.iter().all(|path| Self::below(&folders, path))
+    }
+
+    /// Asks Git again when the answer may have changed. Returns whether a
+    /// folder is no longer ignored, so events in it were missed until now.
+    async fn refresh(&self, root: &Path, state: &CheckoutState) -> bool {
+        let known = lock(&self.folders).clone();
+        let watched = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+        let fresh = lock(&self.learned)
+            .as_ref()
+            .is_some_and(|(head, at)| *head == state.head && at.elapsed() < REPAIR_INTERVAL);
+        let listed = |path: PathBuf| Self::below(&known, &watched.join(path));
+        if fresh && !state.paths().any(listed) {
+            return false;
+        }
+        *lock(&self.learned) = Some((state.head.clone(), Instant::now()));
+        let folders = ignored_folders(root, &watched).await.unwrap_or_default();
+        let missed = !known.is_subset(&folders);
+        *lock(&self.folders) = folders;
+        missed
+    }
+}
+
+async fn ignored_folders(root: &Path, watched: &Path) -> Result<HashSet<PathBuf>, EngineError> {
+    // `ls-files --ignored --directory` also names a folder whose files merely
+    // all happen to be ignored; this mode names those a pattern matches.
+    let listed = capture_git(
+        root,
+        &[
+            "--no-optional-locks",
+            "status",
+            "--porcelain=v1",
+            "-z",
+            "--ignored=matching",
+            "--untracked-files=normal",
+        ],
+        2 * 1024 * 1024,
+    )
+    .await?;
+    Ok(listed
+        .stdout
+        .split_inclusive(|byte| *byte == 0)
+        .filter_map(|record| {
+            let folder = record.strip_prefix(b"!! ")?.strip_suffix(b"/\0")?;
+            Some(watched.join(path_argument(folder)))
+        })
+        .collect())
 }
 
 #[derive(Debug, Clone)]
@@ -656,6 +726,10 @@ fn add_entry(inner: &Arc<DiffSyncInner>, identity: CheckoutIdentity, chats: Vec<
         kick_tx: kick_tx.clone(),
         watchers: Mutex::new(Vec::new()),
         watched_whole: AtomicBool::new(false),
+        ignored: Arc::default(),
+        captured: Mutex::new(None),
+        #[cfg(test)]
+        captures: Default::default(),
     });
     lock(&inner.entries).insert(entry.identity.id.clone(), entry.clone());
     tokio::spawn(entry_task(
@@ -671,7 +745,12 @@ fn add_entry(inner: &Arc<DiffSyncInner>, identity: CheckoutIdentity, chats: Vec<
         let Some(entry) = weak.upgrade() else {
             return;
         };
-        let (watchers, whole) = build_watchers(&FsWatchHub::global(), &entry.identity, &kick_tx);
+        let (watchers, whole) = build_watchers(
+            &FsWatchHub::global(),
+            &entry.identity,
+            &entry.ignored,
+            &kick_tx,
+        );
         *lock(&entry.watchers) = watchers;
         entry.watched_whole.store(whole, Ordering::Release);
     });
@@ -680,6 +759,7 @@ fn add_entry(inner: &Arc<DiffSyncInner>, identity: CheckoutIdentity, chats: Vec<
 fn build_watchers(
     hub: &Arc<FsWatchHub>,
     identity: &CheckoutIdentity,
+    ignored: &Arc<IgnoredFolders>,
     kick_tx: &mpsc::UnboundedSender<()>,
 ) -> (Vec<FsWatch>, bool) {
     let mut watchers = Vec::new();
@@ -688,11 +768,20 @@ fn build_watchers(
     let whole = covers(&identity.root) && covers(&identity.git_dir);
     for target in targets {
         let tx = kick_tx.clone();
+        let ignored = ignored.clone();
         watchers.push(
             hub.watch(&target, notify::RecursiveMode::Recursive, move |event| {
-                if is_checkout_change(event) {
-                    let _ = tx.send(());
+                if !is_checkout_change(event) || ignored.hide(event) {
+                    return;
                 }
+                if event
+                    .paths
+                    .iter()
+                    .any(|path| path.ends_with(".gitignore") || path.ends_with("info/exclude"))
+                {
+                    *lock(&ignored.learned) = None;
+                }
+                let _ = tx.send(());
             }),
         );
     }
@@ -756,20 +845,38 @@ async fn gated<T>(
 }
 
 async fn sync_entry(inner: &Arc<DiffSyncInner>, entry: &Arc<CheckoutEntry>) {
-    if let Some(listener) = inner.sync_listener.get() {
-        listener(&entry.identity.root);
-    }
-    let snapshot = gated(
-        &inner.capture_gate,
-        CAPTURE_GATE_HOLD,
-        capture_diff(&inner.repos, &entry.identity.root),
-    )
+    let root = &entry.identity.root;
+    let captured = gated(&inner.capture_gate, CAPTURE_GATE_HOLD, async {
+        let root = root.as_path();
+        let state = CheckoutState::read(&inner.repos, root).await?;
+        if entry.watched_whole.load(Ordering::Acquire) && entry.ignored.refresh(root, &state).await
+        {
+            let _ = entry.kick_tx.send(());
+        }
+        let key = state.key(root).await;
+        if key.is_some() && *lock(&entry.captured) == key {
+            return Ok(None);
+        }
+        #[cfg(test)]
+        entry.captures.fetch_add(1, Ordering::Relaxed);
+        Ok::<_, EngineError>(Some((capture_state(root, state, None).await?, key)))
+    })
     .await;
-    let snapshot = match snapshot {
-        Ok(snapshot) => snapshot,
+    let Some(captured) = captured.transpose() else {
+        return;
+    };
+    if let Some(listener) = inner.sync_listener.get() {
+        listener(root);
+    }
+    let snapshot = match captured {
+        Ok((snapshot, key)) => {
+            *lock(&entry.captured) = key;
+            snapshot
+        }
         Err(err) => {
-            tracing::debug!(checkout = %entry.identity.root.display(), error = %err,
+            tracing::debug!(checkout = %root.display(), error = %err,
                 "diff-sync: capture failed");
+            *lock(&entry.captured) = None;
             git_status::publish(inner, entry, Vec::new(), false);
             return;
         }
@@ -1320,19 +1427,120 @@ pub async fn capture_diff_against(
     root: &Path,
     base_override: Option<&str>,
 ) -> Result<DiffSnapshot, EngineError> {
-    let head = capture_git(root, &["rev-parse", "--verify", "HEAD"], 256)
+    let state = CheckoutState::read(repos, root).await?;
+    capture_state(root, state, base_override).await
+}
+
+struct CheckoutState {
+    head: String,
+    branch: String,
+    status: Capture,
+}
+
+impl CheckoutState {
+    async fn read(repos: &Repos, root: &Path) -> Result<Self, EngineError> {
+        let head = capture_git(root, &["rev-parse", "--verify", "HEAD"], 256)
+            .await
+            .map(|c| String::from_utf8_lossy(&c.stdout).trim().to_string())
+            .unwrap_or_default();
+        let branch = repos
+            .current_branch(root)
+            .await
+            .unwrap_or_else(|_| "HEAD".into());
+        let status = capture_git(
+            root,
+            &[
+                "--no-optional-locks",
+                "status",
+                "--porcelain=v1",
+                "-z",
+                "--untracked-files=all",
+            ],
+            2 * 1024 * 1024,
+        )
+        .await?;
+        Ok(Self {
+            head,
+            branch,
+            status,
+        })
+    }
+
+    fn paths(&self) -> impl Iterator<Item = PathBuf> + use<> {
+        let (tracked, untracked) = status_paths(&self.status.stdout);
+        tracked
+            .into_iter()
+            .chain(untracked)
+            .map(|path| PathBuf::from(path_argument(&path)))
+    }
+
+    /// What the working diff is made from, or `None` where a change could
+    /// leave no trace in it. Two reads with one key have one diff.
+    async fn key(&self, root: &Path) -> Option<String> {
+        if self.status.truncated || has_non_utf8_status_path(&self.status.stdout) {
+            return None;
+        }
+        let mut hasher = Sha256::new();
+        for part in [
+            self.head.as_bytes(),
+            self.branch.as_bytes(),
+            &self.status.stdout,
+        ] {
+            hasher.update(part);
+            hasher.update([0u8]);
+        }
+        let paths: Vec<PathBuf> = self.paths().map(|path| root.join(path)).collect();
+        tokio::task::spawn_blocking(move || {
+            for path in paths {
+                match std::fs::symlink_metadata(path) {
+                    Ok(meta) => hash_file_state(&mut hasher, &meta)?,
+                    Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                        hasher.update([0u8]);
+                    }
+                    Err(_) => return None,
+                }
+            }
+            Some(crate::repos::hex(&hasher.finalize()))
+        })
         .await
-        .map(|c| String::from_utf8_lossy(&c.stdout).trim().to_string())
-        .unwrap_or_default();
+        .ok()?
+    }
+}
+
+fn hash_file_state(hasher: &mut Sha256, meta: &std::fs::Metadata) -> Option<()> {
+    let modified = meta.modified().ok()?;
+    // A second write right after this one can carry the same time.
+    if meta.is_dir() || modified.elapsed().ok()? < WATCH_DEBOUNCE {
+        return None;
+    }
+    let modified = modified.duration_since(std::time::UNIX_EPOCH).ok()?;
+    hasher.update(modified.as_nanos().to_le_bytes());
+    hasher.update(meta.len().to_le_bytes());
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt as _;
+        for part in [meta.ctime(), meta.ctime_nsec(), meta.ino() as i64] {
+            hasher.update(part.to_le_bytes());
+        }
+    }
+    Some(())
+}
+
+async fn capture_state(
+    root: &Path,
+    state: CheckoutState,
+    base_override: Option<&str>,
+) -> Result<DiffSnapshot, EngineError> {
+    let CheckoutState {
+        head,
+        branch,
+        status,
+    } = state;
     let base: &str = match base_override {
         Some(base) => base,
         None if head.is_empty() => EMPTY_TREE_SHA,
         None => &head,
     };
-    let branch = repos
-        .current_branch(root)
-        .await
-        .unwrap_or_else(|_| "HEAD".into());
 
     let names = capture_git(
         root,
@@ -1358,18 +1566,6 @@ pub async fn capture_diff_against(
             "--",
         ],
         MAX_PATCH_BYTES,
-    )
-    .await?;
-    let status = capture_git(
-        root,
-        &[
-            "--no-optional-locks",
-            "status",
-            "--porcelain=v1",
-            "-z",
-            "--untracked-files=all",
-        ],
-        2 * 1024 * 1024,
     )
     .await?;
 
@@ -1974,8 +2170,12 @@ mod watch_budget_tests {
         std::fs::write(root.join("a.txt"), "one\n").unwrap();
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         let hub = crate::fs_watch::FsWatchHub::new();
-        let (watchers, whole) =
-            super::build_watchers(&hub, &identity(&root, &root.join(".git")), &tx);
+        let (watchers, whole) = super::build_watchers(
+            &hub,
+            &identity(&root, &root.join(".git")),
+            &Default::default(),
+            &tx,
+        );
         assert!(whole);
         hub.apply();
         assert!(watchers.iter().all(super::FsWatch::is_live));
@@ -1992,6 +2192,130 @@ mod watch_budget_tests {
             .await
             .expect("a write kicks a sync")
             .expect("kick channel open");
+    }
+
+    fn git(root: &std::path::Path, args: &[&str]) {
+        let output = std::process::Command::new("git")
+            .current_dir(root)
+            .args(["-c", "user.name=test", "-c", "user.email=test@test"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "git {args:?}: {output:?}");
+    }
+
+    #[tokio::test]
+    async fn a_build_in_an_ignored_folder_kicks_no_sync() {
+        use std::time::Duration;
+        let tmp = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(tmp.path()).unwrap().join("repo");
+        std::fs::create_dir_all(root.join("target/debug")).unwrap();
+        std::fs::create_dir_all(root.join("objects")).unwrap();
+        std::fs::write(root.join(".gitignore"), "target/\n*.o\n").unwrap();
+        std::fs::write(root.join("target/debug/out"), "one\n").unwrap();
+        std::fs::write(root.join("objects/a.o"), "one\n").unwrap();
+        git(&root, &["init", "-q", "-b", "main"]);
+        git(&root, &["add", "."]);
+        git(&root, &["commit", "-q", "-m", "initial"]);
+
+        let repos = crate::Repos::new(tmp.path(), "device-1");
+        let ignored = std::sync::Arc::new(super::IgnoredFolders::default());
+        let refresh = async || {
+            let state = super::CheckoutState::read(&repos, &root).await.unwrap();
+            ignored.refresh(&root, &state).await
+        };
+        assert!(!refresh().await);
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let hub = crate::fs_watch::FsWatchHub::new();
+        let (_watchers, _) =
+            super::build_watchers(&hub, &identity(&root, &root.join(".git")), &ignored, &tx);
+        hub.apply();
+        let mut kicked = async |write: &dyn Fn()| {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            while rx.try_recv().is_ok() {}
+            write();
+            tokio::time::timeout(Duration::from_secs(2), rx.recv())
+                .await
+                .is_ok()
+        };
+        let build = || std::fs::write(root.join("target/debug/out"), "two\n").unwrap();
+
+        assert!(!kicked(&build).await, "Git ignores the whole folder");
+        assert!(
+            kicked(&|| std::fs::write(root.join("objects/new.c"), "").unwrap()).await,
+            "only the files in this folder were ignored"
+        );
+
+        git(&root, &["add", "-f", "target/debug/out"]);
+        assert!(refresh().await, "a file of the folder is tracked now");
+        assert!(kicked(&build).await);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_unchanged_checkout_is_not_diffed_again() {
+        use std::sync::atomic::Ordering;
+        use std::time::Duration;
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("repo");
+        std::fs::create_dir(&root).unwrap();
+        std::fs::write(root.join("a.txt"), "one\n").unwrap();
+        git(&root, &["init", "-q", "-b", "main"]);
+        git(&root, &["add", "."]);
+        git(&root, &["commit", "-q", "-m", "initial"]);
+        std::fs::write(root.join("a.txt"), "two\n").unwrap();
+        let core = crate::EngineCore::assemble(
+            &tmp.path().join("engine"),
+            std::sync::Arc::new(crate::HarnessRegistry::new()),
+            zeron_proto::HarnessId::Mock,
+            None,
+        )
+        .unwrap();
+        let path = root.to_string_lossy();
+        core.workspace
+            .create_space("space-1", &core.device_id, &path, None, true)
+            .unwrap();
+        core.workspace
+            .create_chat("chat-1", Some("space-1"), None, None, None)
+            .unwrap();
+        let sync = &core.diff_sync;
+        let _interest = sync.retain_chat("chat-1");
+        let shows = async |line: &str| {
+            tokio::time::timeout(Duration::from_secs(60), async {
+                loop {
+                    sync.reconcile_now().await;
+                    if sync
+                        .watch_diffs()
+                        .borrow()
+                        .iter()
+                        .any(|d| d.patch.contains(line))
+                    {
+                        return;
+                    }
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+            })
+            .await
+            .expect(line)
+        };
+        shows("+two").await;
+        let entry = super::lock(&sync.inner.entries)
+            .values()
+            .next()
+            .cloned()
+            .unwrap();
+        // A file written a moment ago is always read again.
+        tokio::time::sleep(super::WATCH_DEBOUNCE).await;
+        super::sync_entry(&sync.inner, &entry).await;
+
+        let captured = entry.captures.load(Ordering::Relaxed);
+        for _ in 0..5 {
+            super::sync_entry(&sync.inner, &entry).await;
+        }
+        assert_eq!(entry.captures.load(Ordering::Relaxed), captured);
+
+        std::fs::write(root.join("a.txt"), "six\n").unwrap();
+        shows("+six").await;
+        core.shutdown().await;
     }
 
     #[test]
