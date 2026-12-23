@@ -3422,7 +3422,16 @@ impl EngineRpc {
                 "cannot reach device {target}: remote routing unavailable (offline)"
             )));
         };
-        let client = links.client(target).await?;
+        let deadline = forward_deadline(method);
+        let by = tokio::time::Instant::now() + deadline;
+        let client = tokio::time::timeout_at(by, links.client(target))
+            .await
+            .map_err(|_| {
+                RpcError::Transport(format!(
+                    "peer {target}: no link within {}s",
+                    deadline.as_secs()
+                ))
+            })??;
         if is_stream_method(method) {
             if matches!(
                 method,
@@ -3460,8 +3469,7 @@ impl EngineRpc {
             });
             return Ok(RpcReply::Stream(stream.boxed()));
         }
-        let deadline = forward_deadline(method);
-        match tokio::time::timeout(deadline, client.call(method, params)).await {
+        match tokio::time::timeout_at(by, client.call(method, params)).await {
             Ok(Ok(value)) => Ok(RpcReply::Value(value)),
             Ok(Err(err)) => {
                 if should_invalidate_link(&err) {

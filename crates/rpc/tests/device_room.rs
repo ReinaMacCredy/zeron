@@ -37,6 +37,11 @@ struct RelayState {
     largest_host_message: usize,
     /// Bytes a second the relay takes from the host: its uplink. 0 is no limit.
     host_uplink: u64,
+    dials: usize,
+    /// This many of the next clients join a room that never hears them.
+    deaf_dials: usize,
+    /// Each client loses its socket with its first call after the dial's own check.
+    cuts_with_a_call: bool,
 }
 
 struct FakeRelay {
@@ -82,6 +87,12 @@ impl FakeRelay {
 
     fn set_blackhole_host_bound(&self, on: bool) {
         self.state.lock().expect("lock").blackhole_host_bound = on;
+    }
+
+    fn cut_clients(&self) {
+        for client in self.state.lock().expect("lock").clients.values() {
+            let _ = client.send(Out::Close);
+        }
     }
 
     fn nudge(&self, chat_id: &str) {
@@ -144,6 +155,8 @@ async fn handle_socket(stream: tokio::net::TcpStream, state: Arc<Mutex<RelayStat
 
     let (mut sink, mut ws_stream) = ws.split();
     let (tx, mut rx) = mpsc::unbounded_channel::<Out>();
+    let mut deaf = false;
+    let mut asked = 0;
     {
         let mut st = state.lock().expect("lock");
         if is_host {
@@ -152,6 +165,9 @@ async fn handle_socket(stream: tokio::net::TcpStream, state: Arc<Mutex<RelayStat
             }
             st.host = Some(tx.clone());
         } else {
+            st.dials += 1;
+            deaf = st.deaf_dials > 0;
+            st.deaf_dials = st.deaf_dials.saturating_sub(1);
             st.clients.insert(conn_id.clone(), tx.clone());
         }
     }
@@ -190,7 +206,12 @@ async fn handle_socket(stream: tokio::net::TcpStream, state: Arc<Mutex<RelayStat
             st.largest_host_message = st.largest_host_message.max(bytes.len());
         }
         if !is_host {
-            if st.blackhole_host_bound {
+            if st.blackhole_host_bound || deaf {
+                continue;
+            }
+            asked += usize::from(header.k == "rpc");
+            if st.cuts_with_a_call && asked > 1 {
+                let _ = tx.send(Out::Close);
                 continue;
             }
             match &st.host {
@@ -640,6 +661,14 @@ async fn host_offline_fails_fast_and_cools_down() {
     };
     assert!(err.to_string().contains("backing off"), "got: {err}");
 
+    // Whoever gives up early takes neither the dial nor its cooldown from the others.
+    let others = cache(&relay.edge_url());
+    assert!(tokio::time::timeout(Duration::from_millis(200), others.client("dev-a")).await.is_err());
+    let Err(err) = others.client("dev-a").await else {
+        panic!("there is no host")
+    };
+    assert!(err.to_string().contains("backing off after 1"), "got: {err}");
+
     let service = TestService::new("host-a");
     let _host = HostRelay::spawn(relay_config(&relay.edge_url(), 100), service, noop_nudge());
     relay.wait_host_connected().await;
@@ -652,6 +681,66 @@ async fn host_offline_fails_fast_and_cools_down() {
             .expect("echo")["host"],
         "host-a"
     );
+}
+
+async fn back_after_a_drop(relay: &FakeRelay, lost_dials: usize) -> Duration {
+    // The limits of the shipping app.
+    let token = Arc::new(StaticToken("test-user".into()));
+    let links = LinkCache::new(LinkCacheConfig::new(relay.edge_url(), token));
+    let client = links.client("dev-a").await.expect("dials");
+    let _watch = client.subscribe("Never", serde_json::json!({})).await.expect("a watch");
+    let mut ups = links.link_ups();
+    ups.borrow_and_update();
+    relay.state.lock().unwrap().deaf_dials = lost_dials;
+    relay.cut_clients();
+    let dropped = std::time::Instant::now();
+    tokio::time::timeout(Duration::from_secs(20), ups.changed())
+        .await
+        .expect("nobody dialed again")
+        .unwrap();
+    let back = dropped.elapsed();
+    println!("back {back:?} after a drop, with {lost_dials} dials lost");
+    let client = links.client("dev-a").await.expect("the link");
+    assert!(client.call("Echo", serde_json::json!(1)).await.is_ok());
+    back
+}
+
+#[tokio::test]
+async fn a_dropped_link_in_use_is_dialed_again_at_once_and_a_lost_dial_costs_seconds() {
+    let relay = FakeRelay::start().await;
+    let service = TestService::new("host-a");
+    let _host = HostRelay::spawn(relay_config(&relay.edge_url(), 100), service, noop_nudge());
+    relay.wait_host_connected().await;
+
+    let back = back_after_a_drop(&relay, 0).await;
+    assert!(back < Duration::from_secs(1), "back after {back:?}");
+    let back = back_after_a_drop(&relay, 1).await;
+    assert!(back < Duration::from_secs(5), "back after {back:?} with the first dial lost");
+}
+
+#[tokio::test]
+async fn a_room_that_drops_every_link_is_not_dialed_without_end() {
+    let relay = FakeRelay::start().await;
+    let service = TestService::new("host-a");
+    let _host = HostRelay::spawn(relay_config(&relay.edge_url(), 100), service, noop_nudge());
+    relay.wait_host_connected().await;
+    relay.state.lock().unwrap().cuts_with_a_call = true;
+
+    let links = cache(&relay.edge_url());
+    let mut ups = links.link_ups();
+    // As the app's watches do, which start again with each link that comes up.
+    let uses = async {
+        loop {
+            let client = links.client("dev-a").await.expect("dials");
+            ups.borrow_and_update();
+            let _ = client.call("Echo", serde_json::json!(1)).await;
+            ups.changed().await.unwrap();
+        }
+    };
+    let used: Result<(), _> = tokio::time::timeout(Duration::from_secs(2), uses).await;
+    assert!(used.is_err());
+    let dials = relay.state.lock().unwrap().dials;
+    assert_eq!(dials, 2, "the first, and one by itself");
 }
 
 #[tokio::test]

@@ -250,12 +250,16 @@ impl Updates {
             d.watches.clear();
             d.retries += 1;
             eprintln!("zeron-zgx: updates: {} stopped answering: {why}", d.name);
-            (1u64 << d.retries.min(5)).min(RETRY_MOST_SECS)
+            // The first asks again while the engine is still dialing, and gets the link as soon as it is up.
+            match d.retries {
+                1 => Duration::from_millis(250),
+                n => Duration::from_secs((1u64 << (n - 1).min(5)).min(RETRY_MOST_SECS)),
+            }
         };
         self.publish();
         let (me, id) = (self.clone(), id.to_owned());
         engine::get().spawn(async move {
-            zgx::timer::sleep(Duration::from_secs(wait)).await;
+            zgx::timer::sleep(wait).await;
             let again = me.connection.get() == connection
                 && me.devices.borrow().get(&id).is_some_and(|d| d.online && d.watches.is_empty());
             if again {

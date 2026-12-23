@@ -4,6 +4,8 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
+use futures::StreamExt;
+use futures::stream::FuturesUnordered;
 use serde::{Deserialize, Serialize};
 use tokio::sync::{mpsc, watch};
 use tokio_tungstenite::tungstenite::Message as WsMessage;
@@ -378,6 +380,8 @@ impl Drop for HostRelay {
 const HOST_REJOIN_MIN: Duration = Duration::from_millis(250);
 const DIAL_ATTEMPTS: u32 = 3;
 const DIAL_RETRY_SPACING: Duration = Duration::from_millis(1500);
+/// A good dial answers in under a second.
+const DIAL_PATIENCE: Duration = Duration::from_secs(3);
 const HOST_HEALTHY_SESSION: Duration = Duration::from_secs(30);
 
 fn jitter(max: Duration) -> Duration {
@@ -646,6 +650,8 @@ impl DeviceLink {
         let used = last_used.clone();
         let check = Arc::new(tokio::sync::Notify::new());
         let checked = check.clone();
+        let client = Arc::new(RpcClient::new(out_tx, in_rx));
+        let calls = Arc::downgrade(&client);
 
         let pump = tokio::spawn(async move {
             let transport = zeron_sync::socket::pump_with_timing(
@@ -770,11 +776,16 @@ impl DeviceLink {
                 _ = transport => "connection lost".to_string(),
                 reason = protocol => reason,
             };
+            // A silent watch is use up to its end. Read while `in_tx` lives: without it the client lets go
+            // of its calls.
+            if calls.upgrade().is_some_and(|client| client.outstanding() > 0) {
+                *lock(&used) = tokio::time::Instant::now();
+            }
             let _ = closed_tx.send(Some(reason));
         });
 
         Self {
-            client: Arc::new(RpcClient::new(out_tx, in_rx)),
+            client,
             closed_rx,
             pump,
             last_used,
@@ -864,6 +875,11 @@ impl LinkCacheConfig {
 
 const LINK_IDLE_CLOSE: Duration = Duration::from_secs(300);
 const LINK_IDLE_SWEEP: Duration = Duration::from_secs(60);
+/// A link that carried something this lately is dialed again by itself when it drops.
+const LINK_IN_USE: Duration = Duration::from_secs(60);
+/// A room that keeps dropping its links would otherwise be dialed without end: each dial succeeds, so no
+/// cooldown ever starts.
+const REDIAL_SPACING: Duration = Duration::from_secs(10);
 
 const FAILURE_DECAY: Duration = Duration::from_secs(600);
 
@@ -888,6 +904,7 @@ pub struct LinkCache {
     dialed: watch::Sender<u64>,
     dial_state: Mutex<HashMap<String, DialState>>,
     dial_locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    redialed: Mutex<HashMap<String, tokio::time::Instant>>,
 }
 
 impl Drop for LinkCache {
@@ -906,6 +923,7 @@ impl LinkCache {
             dialed: watch::channel(0).0,
             dial_state: Mutex::new(HashMap::new()),
             dial_locks: Mutex::new(HashMap::new()),
+            redialed: Mutex::new(HashMap::new()),
         });
         if tokio::runtime::Handle::try_current().is_ok() {
             tokio::spawn(Self::close_idle_links(
@@ -976,6 +994,14 @@ impl LinkCache {
                 "peer {device_id}: device is offline (no recent presence)"
             )));
         }
+        // Its own task: a caller that stops waiting leaves the dial to the others who wait for it.
+        let (cache, device) = (self.clone(), device_id.to_owned());
+        tokio::spawn(async move { cache.dial_up(&device).await })
+            .await
+            .map_err(|e| RpcError::Transport(format!("peer {device_id}: the dial broke off: {e}")))?
+    }
+
+    async fn dial_up(self: Arc<Self>, device_id: &str) -> Result<Arc<RpcClient>, RpcError> {
         let dial_lock = {
             let mut locks = lock(&self.dial_locks);
             if locks.len() > 64 {
@@ -990,34 +1016,49 @@ impl LinkCache {
         if let Some(message) = self.cooling(device_id) {
             return Err(RpcError::Transport(message));
         }
-        let mut last_err = None;
-        for attempt in 0..DIAL_ATTEMPTS {
-            if attempt > 0 {
-                tokio::time::sleep(DIAL_RETRY_SPACING * attempt).await;
-            }
-            match self.dial(device_id).await {
-                Ok(link) => {
-                    lock(&self.dial_state).remove(device_id);
-                    let mut links = lock(&self.links);
-                    if self.revoked.load(Ordering::Acquire) {
-                        return Err(RpcError::Transport("not signed in".into()));
+        let link = self
+            .first_to_answer(device_id)
+            .await
+            .inspect_err(|_| self.note_failure(device_id))?;
+        lock(&self.dial_state).remove(device_id);
+        let mut links = lock(&self.links);
+        if self.revoked.load(Ordering::Acquire) {
+            return Err(RpcError::Transport("not signed in".into()));
+        }
+        links.insert(device_id.to_string(), link.clone());
+        drop(links);
+        self.linked.notify_one();
+        self.dialed.send_modify(|links| *links = links.wrapping_add(1));
+        self.spawn_evictor(device_id.to_string(), &link);
+        tracing::info!(device = %device_id, "peer: connected via device room");
+        Ok(link.client())
+    }
+
+    /// A lost dial is silent until its limit, so the next one starts beside it, and the first to prove
+    /// itself is kept.
+    async fn first_to_answer(&self, device_id: &str) -> Result<Arc<DeviceLink>, RpcError> {
+        let mut dials = FuturesUnordered::new();
+        let mut started = 0;
+        let mut next = tokio::time::Instant::now();
+        loop {
+            tokio::select! {
+                _ = tokio::time::sleep_until(next), if started < DIAL_ATTEMPTS => {
+                    dials.push(self.dial(device_id));
+                    started += 1;
+                    next = tokio::time::Instant::now() + DIAL_PATIENCE;
+                }
+                Some(dialed) = dials.next() => match dialed {
+                    Ok(link) => return Ok(link),
+                    Err(err) => {
+                        tracing::info!(device = %device_id, started, error = %err, "peer: dial attempt failed");
+                        if started == DIAL_ATTEMPTS && dials.is_empty() {
+                            return Err(err);
+                        }
+                        next = next.min(tokio::time::Instant::now() + DIAL_RETRY_SPACING * started);
                     }
-                    links.insert(device_id.to_string(), link.clone());
-                    drop(links);
-                    self.linked.notify_one();
-                    self.dialed.send_modify(|links| *links = links.wrapping_add(1));
-                    self.spawn_evictor(device_id.to_string(), &link);
-                    tracing::info!(device = %device_id, "peer: connected via device room");
-                    return Ok(link.client());
-                }
-                Err(err) => {
-                    tracing::info!(device = %device_id, attempt, error = %err, "peer: dial attempt failed");
-                    last_err = Some(err);
-                }
+                },
             }
         }
-        self.note_failure(device_id);
-        Err(last_err.unwrap_or(RpcError::Closed))
     }
 
     async fn close_idle_links(weak: std::sync::Weak<Self>, linked: Arc<tokio::sync::Notify>) {
@@ -1080,15 +1121,11 @@ impl LinkCache {
     }
 
     fn cached(&self, device_id: &str) -> Option<Arc<DeviceLink>> {
-        let mut links = lock(&self.links);
-        match links.get(device_id) {
-            Some(link) if !link.is_closed() && !link.client.is_closed() => Some(link.clone()),
-            Some(_) => {
-                links.remove(device_id);
-                None
-            }
-            None => None,
-        }
+        // A dead one is left to its evictor, which dials again when it was in use.
+        lock(&self.links)
+            .get(device_id)
+            .filter(|link| !link.is_closed() && !link.client.is_closed())
+            .cloned()
     }
 
     fn cooling(&self, device_id: &str) -> Option<String> {
@@ -1181,6 +1218,8 @@ impl LinkCache {
 
     fn spawn_evictor(self: &Arc<Self>, device_id: String, link: &Arc<DeviceLink>) {
         let mut closed = link.closed();
+        // The dial and its check are not use.
+        let (used, proven) = (link.last_used.clone(), tokio::time::Instant::now());
         let cache = Arc::downgrade(self);
         let link_ptr = Arc::as_ptr(link) as usize;
         tokio::spawn(async move {
@@ -1193,16 +1232,37 @@ impl LinkCache {
                 }
             }
             let Some(cache) = cache.upgrade() else { return };
-            let mut links = lock(&cache.links);
-            if links
-                .get(&device_id)
-                .is_some_and(|l| Arc::as_ptr(l) as usize == link_ptr)
             {
-                let reason = closed.borrow().clone().unwrap_or_default();
-                tracing::info!(device = %device_id, %reason, "peer: link dropped — evicting");
+                let mut links = lock(&cache.links);
+                if !links
+                    .get(&device_id)
+                    .is_some_and(|l| Arc::as_ptr(l) as usize == link_ptr)
+                {
+                    return;
+                }
                 links.remove(&device_id);
             }
+            let used = *lock(&used);
+            let redial = used > proven && used.elapsed() < LINK_IN_USE && cache.may_redial(&device_id);
+            let reason = closed.borrow().clone().unwrap_or_default();
+            tracing::info!(device = %device_id, %reason, redial, "peer: link dropped — evicting");
+            if redial {
+                let _ = cache.client(&device_id).await;
+            }
         });
+    }
+
+    fn may_redial(&self, device_id: &str) -> bool {
+        if zeron_sync::wake::is_resting() || zeron_sync::wake::path_is_offline() {
+            return false;
+        }
+        let mut redialed = lock(&self.redialed);
+        redialed.retain(|_, at| at.elapsed() < REDIAL_SPACING);
+        if redialed.contains_key(device_id) {
+            return false;
+        }
+        redialed.insert(device_id.to_owned(), tokio::time::Instant::now());
+        true
     }
 }
 
@@ -1353,6 +1413,35 @@ mod tests {
             .expect("blocked upload stranded the RPC");
         assert!(matches!(result, Err(RpcError::Closed)));
         assert!(link.is_closed());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_link_with_a_silent_watch_on_it_was_in_use_until_it_dropped() {
+        use futures::{SinkExt, StreamExt};
+        use tokio_tungstenite::{WebSocketStream, tungstenite::protocol::Role};
+        let (client, host) = tokio::io::duplex(4096);
+        let (client, progress) = zeron_sync::socket::ProgressIo::new(client);
+        let link = DeviceLink::from_socket(zeron_sync::socket::Connection {
+            socket: WebSocketStream::from_raw_socket(client, Role::Client, None).await,
+            progress,
+        });
+        let host = tokio::spawn(async move {
+            let mut host = WebSocketStream::from_raw_socket(host, Role::Server, None).await;
+            while let Some(Ok(frame)) = host.next().await {
+                if let WsMessage::Binary(bytes) = frame
+                    && decode_device_frame(&bytes).unwrap().0.k == ECHO_KIND
+                {
+                    host.send(WsMessage::Binary(bytes)).await.unwrap();
+                }
+            }
+        });
+        let _watch = link.client().subscribe_scoped("Watch", serde_json::json!({})).await.unwrap();
+        tokio::time::sleep(LINK_IN_USE * 2).await;
+        assert!(lock(&link.last_used).elapsed() > LINK_IN_USE, "nothing crossed it since");
+        host.abort();
+        let mut closed = link.closed();
+        closed.wait_for(Option::is_some).await.unwrap();
+        assert_eq!(lock(&link.last_used).elapsed(), Duration::ZERO);
     }
 
     #[tokio::test(start_paused = true)]
