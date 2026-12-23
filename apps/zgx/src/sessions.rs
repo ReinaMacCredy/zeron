@@ -164,6 +164,8 @@ struct Sessions {
     wakes: RefCell<Times>,
     layout: RefCell<Option<Layout>>,
     dirty_rows: RefCell<HashSet<String>>,
+    /// Something `threads::join` reads moved since it last ran.
+    threads_due: Cell<bool>,
     due: Cell<Option<i64>>,
     rows: RefCell<HashMap<String, Row>>,
     settle_after_days: Cell<u32>,
@@ -418,6 +420,8 @@ struct LiveRows {
     changed: HashSet<String>,
     all_changed: bool,
     let_go_at: Option<i64>,
+    /// A row said more than a heartbeat: `Live` leaves out some of what a thread's row shows (its background tasks by name).
+    said_more: bool,
 }
 
 impl LiveRows {
@@ -449,6 +453,8 @@ impl LiveRows {
             .collect();
         self.turns.put(chat, sessions.iter().map(|s| turn(s.updated_at)).collect());
         self.stale.put(chat, rows.iter().filter_map(|row| stale_at(row)).collect());
+        let beat = |was: &Session, now: &Session| Session { updated_at: now.updated_at, ..was.clone() } == *now;
+        self.said_more |= !self.by_chat.get(chat).is_some_and(|was| was.len() == sessions.len() && was.iter().zip(&sessions).all(|(was, now)| beat(was, now)));
         if sessions.is_empty() {
             self.by_chat.remove(chat);
         } else {
@@ -499,7 +505,7 @@ fn turn(updated: chrono::DateTime<chrono::Utc>) -> i64 {
 }
 
 fn stale_at(row: &Json) -> Option<i64> {
-    let shows = row["status"].as_str().is_some_and(|s| s != "idle") || !row["waiting"].is_null();
+    let shows = row["status"].as_str().is_some_and(|s| s != "idle") || !row["waiting"].is_null() || row["backgroundTasks"].as_array().is_some_and(|tasks| !tasks.is_empty());
     shows.then(|| row["updatedAt"].as_str().and_then(unix_seconds)).flatten().map(|updated| updated + STALE_SECS + 1)
 }
 
@@ -1087,6 +1093,7 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
             engine::get().spawn(async move {
                 if let Some(here) = engine::local_device(&rpc).await {
                     *me.here.borrow_mut() = Some(here);
+                    me.threads_due.set(true);
                     me.publish();
                 }
                 if let Ok(answer) = rpc.call("GetSidebarSettings", json!({})).await
@@ -1528,6 +1535,7 @@ impl Sessions {
                     self.layout.borrow_mut().take();
                 }
                 self.chats_moved(&touched);
+                self.threads_due.set(true);
             }
             Slot::Devices | Slot::Live => {
                 if matches!(slot, Slot::Devices) {
@@ -1540,6 +1548,7 @@ impl Sessions {
                 let first = matches!(slot, Slot::Live) && !self.live_heard.replace(true);
                 if !first && self.shows_the_same() {
                     self.look_again();
+                    self.follow_threads();
                     return;
                 }
             }
@@ -1561,6 +1570,7 @@ impl Sessions {
                 *chats = item;
                 drop(chats);
                 self.chats_replaced();
+                self.threads_due.set(true);
             }
             Slot::Spaces => {
                 if !replace_changed(&self.spaces, item) {
@@ -1586,6 +1596,7 @@ impl Sessions {
                 // or a device quiet is looked at again from what's now known.)
                 if !first && self.shows_the_same() {
                     self.look_again();
+                    self.follow_threads();
                     return;
                 }
             }
@@ -1617,7 +1628,14 @@ impl Sessions {
             shared.set(value.clone());
         }
         self.look_again();
-        crate::threads::changed();
+        self.follow_threads();
+    }
+
+    fn follow_threads(&self) {
+        let said_more = std::mem::take(&mut self.live_rows.borrow_mut().said_more);
+        if self.threads_due.take() || said_more {
+            crate::threads::changed();
+        }
     }
 
     fn look_again(&self) {
@@ -1670,16 +1688,26 @@ impl Sessions {
         let mut rows = self.live_rows.borrow_mut();
         let mut shown = self.shown_live.borrow_mut();
         let trusted = !rows.all_changed && rows.let_go_at.is_none_or(|t| t <= now);
+        let mut moved = false;
         match self.shown_at.get().filter(|&since| since <= now && trusted) {
-            None => *shown = rows.states(at),
+            None => {
+                let states = rows.states(at);
+                moved = *shown != states;
+                *shown = states;
+            }
             Some(since) => {
                 for chat in rows.moved_since(since, now) {
-                    match rows.judge(&chat, at) {
+                    let live = rows.judge(&chat, at);
+                    moved |= live.as_ref() != shown.get(&chat);
+                    match live {
                         Some(live) => shown.insert(chat, live),
                         None => shown.remove(&chat),
                     };
                 }
             }
+        }
+        if moved {
+            self.threads_due.set(true);
         }
         rows.changed.clear();
         rows.all_changed = false;
@@ -3766,6 +3794,91 @@ mod bench {
         };
         let (small, large) = (cost(100), cost(1000));
         assert_eq!(small, large, "the work for a change grew with the list: {small} for 100 chats, {large} for 1,000");
+    }
+
+    /// `all` chats: the first `leads` of them share the next `delegated` out, half of those at work.
+    fn led(all: usize, delegated: usize, leads: usize, now: i64) -> Json {
+        let iso = super::rfc3339;
+        Json::Array(
+            (0..all)
+                .map(|i| {
+                    let mut c = json!({ "id": format!("chat-{i}"), "title": format!("Chat {i}"), "deviceId": "dev-0", "archived": false,
+                        "createdAt": iso(now - 100_000 + i as i64), "lastMessageAt": iso(now - 50_000 + i as i64), "lastMessagePreview": format!("said {i}"),
+                        "config": { "harness": "claude-code", "model": "opus", "sandbox": "workspace-write" }, "cwd": "/w", "branch": "main" });
+                    if (leads..leads + delegated).contains(&i) {
+                        c["delegation"] = json!({ "delegatedByChatId": format!("chat-{}", i % leads), "depth": 1, "anchor": "m1", "wake": "always",
+                            "status": if (i / leads) % 2 == 1 { "running" } else { "completed" }, "startedAt": iso(now - 1000) });
+                    }
+                    c
+                })
+                .collect(),
+        )
+    }
+
+    #[test]
+    fn a_frame_costs_a_join_of_every_chat_only_as_it_moves_a_thread_s_row() {
+        use crate::threads::tests as threads;
+        let now = now_seconds();
+        let chats = led(1700, 1000, 80, now);
+        let s = SESSIONS.with(Rc::clone);
+        s.heard_list(Slot::Chats, &Frame::for_tests(&chats, None, "id"));
+        s.heard_list(Slot::Live, &Frame::for_tests(&json!([]), None, "chatId"));
+        threads::follow_plan(threads::plan("chat-1", &[Some("chat-81")]));
+        threads::watch_peers("chat-1", &["chat-80"]);
+        let word = |row: &Value, key: &str| row.field(key).filter(|v| **v != Value::Nil).map(text);
+
+        let (before, t) = (threads::joins(), std::time::Instant::now());
+        for i in 0..100 {
+            s.heard(Slot::Connectivity, json!({ "state": "connected", "chats": [{ "chatId": "chat-80", "syncState": "synced", "connected": true, "docs": i }] }));
+        }
+        println!("100 connectivity frames: {} joins, {:.0} µs a frame", threads::joins() - before, t.elapsed().as_secs_f64() * 1e4);
+        assert_eq!(threads::joins() - before, 0);
+    }
+
+    #[test]
+    fn a_thread_s_row_follows_its_session_and_the_clock_past_what_the_lists_show() {
+        use crate::threads::tests as threads;
+        let mut now = 1_900_000_000;
+        CLOCK.with(|c| c.set(Some(now)));
+        let iso = super::rfc3339;
+        let mut chats = led(3, 2, 1, now);
+        chats[1]["delegation"]["status"] = json!("running");
+        chats[2]["delegation"] = json!({ "delegatedByChatId": "chat-0", "depth": 1, "anchor": "m1", "wake": "always", "status": "completed",
+            "startedAt": iso(now - 1000), "completedAt": iso(now - 5), "autoArchive": true });
+        let lead = json!({ "chatId": "chat-0", "deviceId": "dev-0", "status": "idle", "updatedAt": iso(now), "lastTurnOutcome": { "status": "completed", "finishedAt": iso(now - 10) } });
+        let held = |label: &str, at: i64| json!({ "chatId": "chat-1", "deviceId": "dev-0", "status": "idle", "updatedAt": iso(at), "backgroundTasks": [{ "id": "b", "command": "x", "description": label, "startedAt": iso(1_900_000_000) }] });
+        let mut live = json!([lead, held("Run the tests", now)]);
+        let s = SESSIONS.with(Rc::clone);
+        s.heard_list(Slot::Chats, &Frame::for_tests(&chats, None, "id"));
+        s.heard_list(Slot::Live, &Frame::for_tests(&live, None, "chatId"));
+        threads::follow_plan(threads::plan("chat-0", &[Some("chat-1")]));
+        let on = |row: Value| row.field("background").map(Value::list).unwrap_or_default().iter().map(text).collect::<Vec<_>>();
+        assert_eq!(on(threads::row("chat-0", "chat-1")), ["Run the tests"]);
+
+        let mut hear = |row: Json| {
+            live[1] = row.clone();
+            let changes = Changes { changed: vec![row], removed: vec![], reordered: false };
+            let before = threads::joins();
+            s.heard_list(Slot::Live, &Frame::for_tests(&live, Some(&changes), "chatId"));
+            threads::joins() - before
+        };
+        assert_eq!(hear(held("Run the tests", now + 1)), 0, "a heartbeat");
+        assert_eq!(hear(held("Build the app", now + 1)), 1);
+        assert_eq!(on(threads::row("chat-0", "chat-1")), ["Build the app"]);
+
+        let reading = || threads::row("chat-0", "chat-2").field("reading").cloned();
+        assert_eq!(reading(), Some(Value::Bool(true)));
+        assert_eq!(threads::looks_again_at(), Some(now - 5 + 30 + 1));
+        assert_eq!(s.due.get(), Some(now + STALE_SECS + 1), "a held thread's session goes stale though it is idle");
+        now += 26;
+        CLOCK.with(|c| c.set(Some(now)));
+        threads::look();
+        assert_eq!(reading(), Some(Value::Bool(false)));
+        now += 21;
+        CLOCK.with(|c| c.set(Some(now)));
+        s.publish();
+        assert_eq!(on(threads::row("chat-0", "chat-1")), [""; 0]);
+        CLOCK.with(|c| c.set(None));
     }
 
     struct Rng(u64);

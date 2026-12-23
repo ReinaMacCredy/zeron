@@ -30,6 +30,7 @@ struct Threads {
     previews: RefCell<HashMap<String, (String, Option<Preview>)>>,
     followed: RefCell<HashMap<String, Option<String>>>,
     peers: RefCell<HashMap<String, Vec<String>>>,
+    due: Cell<Option<i64>>,
 }
 
 thread_local! {
@@ -140,6 +141,7 @@ impl Row {
 }
 
 const ARCHIVED_SHOWN: usize = 300;
+const DAY: chrono::Duration = chrono::Duration::hours(24);
 
 #[derive(Clone, Debug, Default, PartialEq)]
 struct Activity {
@@ -169,6 +171,23 @@ struct Inputs<'a> {
     followed: &'a HashSet<String>,
     previews: &'a HashMap<String, (String, Option<Preview>)>,
     activity: &'a HashMap<String, Activity>,
+    /// When the rows next change by the clock alone, where no session going stale tells (Unix seconds).
+    turns_at: Cell<Option<i64>>,
+}
+
+impl Inputs<'_> {
+    fn turns(&self, at: chrono::DateTime<chrono::Utc>) {
+        let at = at.timestamp() + 1;
+        if at > self.now.timestamp() && self.turns_at.get().is_none_or(|was| at < was) {
+            self.turns_at.set(Some(at));
+        }
+    }
+}
+
+/// crates/proto threads.rs `lead_reads`: how long after its lead's turn a finished thread still reads as being read.
+fn read_until(chat: &Chat, lead: Option<&Session>) -> Option<chrono::DateTime<chrono::Utc>> {
+    let done = chat.delegation.as_ref()?.completed_at?;
+    Some(lead?.last_turn_outcome?.finished_at.max(done) + chrono::Duration::seconds(30))
 }
 
 fn word(state: ThreadState) -> String {
@@ -228,7 +247,14 @@ fn background(chat: &Chat, session: Option<&Session>, now: chrono::DateTime<chro
     zeron_proto::view::background_tasks(session, now).iter().map(|t| zeron_proto::background::task_label(t).lines().next().unwrap_or_default().to_owned()).collect()
 }
 
+#[cfg(test)]
+thread_local! {
+    static JOINS: Cell<usize> = const { Cell::new(0) };
+}
+
 fn join(i: &Inputs) -> HashMap<String, Lead> {
+    #[cfg(test)]
+    JOINS.with(|n| n.set(n.get() + 1));
     let steps: Vec<&TaskStep> = i.steps.iter().filter(|s| !s.deleted).collect();
     let mut leads: HashSet<&str> = steps.iter().map(|s| s.owner_chat_id.as_str()).collect();
     let mut wanted: HashSet<&str> = steps.iter().flat_map(|s| s.chat_id.iter().chain(&s.earlier)).map(String::as_str).collect();
@@ -275,7 +301,12 @@ fn join(i: &Inputs) -> HashMap<String, Lead> {
             WorksFor::Lead if c.archived => &mut put_away,
             WorksFor::Lead => &mut children,
             WorksFor::Person if c.archived || c.is_old_aside(i.now) => continue,
-            WorksFor::Person => &mut yours,
+            WorksFor::Person => {
+                if c.is_old_aside(i.now + DAY) {
+                    i.turns(c.last_message_at.unwrap_or(c.created_at) + DAY);
+                }
+                &mut yours
+            }
         };
         to.entry(relation.from).or_default().push(c);
     }
@@ -395,6 +426,9 @@ fn join(i: &Inputs) -> HashMap<String, Lead> {
             let Some(c) = row.chat.as_deref().and_then(|id| chats.get(id)) else { continue };
             row.branch = c.live_work_tree().filter(|w| lead.live_work_tree().is_none_or(|own| own.path != w.path)).and_then(|w| w.branch.clone());
             (row.cut_off, row.reading) = threads::standing(c, row.state, indicator(c), lead_session.as_ref(), i.now);
+            if let Some(until) = read_until(c, lead_session.as_ref()).filter(|_| row.reading) {
+                i.turns(until);
+            }
         }
         let mut gone: Vec<Archived> = Vec::new();
         let away = put_away.get(lead_id).map(Vec::as_slice).unwrap_or_default();
@@ -643,7 +677,7 @@ pub(crate) fn waiting_plans() -> Vec<(String, Vec<(String, String)>)> {
 
 impl Threads {
     fn recompute(self: &Rc<Self>) {
-        let leads = {
+        let (leads, turns_at) = {
             let steps = self.steps.borrow();
             let peers = self.peers.borrow();
             let previews = self.previews.borrow();
@@ -651,9 +685,11 @@ impl Threads {
             let followed: HashSet<String> = self.followed.borrow().keys().cloned().collect();
             crate::sessions::with_chats(|chats, live, now| {
                 self.follow_peers(chats);
-                join(&Inputs { chats, live, now, steps: &steps, peers: &peers, followed: &followed, previews: &previews, activity: &activity })
+                let inputs = Inputs { chats, live, now, steps: &steps, peers: &peers, followed: &followed, previews: &previews, activity: &activity, turns_at: Cell::new(None) };
+                (join(&inputs), inputs.turns_at.get())
             })
         };
+        self.look_again(turns_at);
         self.fetch_previews(&leads);
         let value = leads_value(&leads);
         let moved = *self.leads.borrow() != leads;
@@ -665,6 +701,19 @@ impl Threads {
         if moved {
             crate::chat::publish_waiting();
         }
+    }
+
+    fn look_again(self: &Rc<Self>, at: Option<i64>) {
+        let Some(at) = at.filter(|at| self.due.get().is_none_or(|due| *at < due)) else { return };
+        self.due.set(Some(at));
+        let me = self.clone();
+        engine::get().spawn(async move {
+            zgx::timer::sleep(std::time::Duration::from_secs((at - crate::sessions::now_seconds()).max(1) as u64)).await;
+            if me.due.get() == Some(at) {
+                me.due.set(None);
+                me.recompute();
+            }
+        });
     }
 
     fn fetch_previews(self: &Rc<Self>, leads: &HashMap<String, Lead>) {
@@ -882,6 +931,7 @@ pub(crate) fn join_for_tests(chats: Json, steps: Vec<TaskStep>) {
             followed: &HashSet::new(),
             previews: &HashMap::new(),
             activity: &HashMap::new(),
+            turns_at: Cell::new(None),
         });
         *t.leads.borrow_mut() = leads;
     });
@@ -890,6 +940,36 @@ pub(crate) fn join_for_tests(chats: Json, steps: Vec<TaskStep>) {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    pub(crate) fn joins() -> usize {
+        JOINS.with(Cell::get)
+    }
+
+    pub(crate) fn looks_again_at() -> Option<i64> {
+        THREADS.with(|t| t.due.get())
+    }
+
+    pub(crate) fn look() {
+        THREADS.with(|t| t.recompute());
+    }
+
+    pub(crate) fn follow_plan(steps: Vec<TaskStep>) {
+        THREADS.with(|t| {
+            *t.steps.borrow_mut() = steps;
+            t.recompute();
+        });
+    }
+
+    pub(crate) fn watch_peers(lead: &str, peers: &[&str]) {
+        THREADS.with(|t| {
+            t.peers.borrow_mut().insert(lead.to_owned(), peers.iter().map(|p| (*p).to_owned()).collect());
+            t.recompute();
+        });
+    }
+
+    pub(crate) fn row(lead: &str, chat: &str) -> Value {
+        THREADS.with(|t| t.leads.borrow()[lead].rows.iter().find(|r| r.chat.as_deref() == Some(chat)).map(row_value).unwrap())
+    }
 
     pub(crate) fn chat(id: &str, extra: Json) -> Json {
         let mut c = json!({
@@ -929,7 +1009,7 @@ pub(crate) mod tests {
 
     fn inputs<'a>(chats: &'a Json, steps: &'a [TaskStep], peers: &'a HashMap<String, Vec<String>>, previews: &'a HashMap<String, (String, Option<Preview>)>, live: &'a dyn Fn(&str) -> Option<Session>, activity: &'a HashMap<String, Activity>) -> Inputs<'a> {
         static NONE: std::sync::LazyLock<HashSet<String>> = std::sync::LazyLock::new(HashSet::new);
-        Inputs { chats, live, now: chrono::Utc::now(), steps, peers, followed: &NONE, previews, activity }
+        Inputs { chats, live, now: chrono::Utc::now(), steps, peers, followed: &NONE, previews, activity, turns_at: Cell::new(None) }
     }
 
     fn joined(chats: Json, steps: &[TaskStep], peers: HashMap<String, Vec<String>>, live: &dyn Fn(&str) -> Option<Session>) -> HashMap<String, Lead> {
