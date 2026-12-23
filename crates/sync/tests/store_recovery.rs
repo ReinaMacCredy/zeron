@@ -84,6 +84,32 @@ fn a_damaged_page_is_found_and_the_rest_is_kept() {
 }
 
 #[test]
+fn a_store_cut_off_in_the_middle_of_a_write_is_found_and_rebuilt() {
+    let dir = tempfile::tempdir().unwrap();
+    store_with_data(dir.path());
+    let path = dir.path().join("docs.sqlite3");
+    let before = std::fs::read(&path).unwrap();
+    let sealed = std::fs::read(dir.path().join("docs.sqlite3.sealed")).unwrap();
+    {
+        let store = DocsStore::open(dir.path()).unwrap();
+        for i in 0..40 {
+            store.save_snapshot(&format!("later-{i}"), &[9u8; 6000]).unwrap();
+        }
+    }
+    let after = std::fs::read(&path).unwrap();
+    assert!(after.len() > before.len());
+    let cut = before.len() / 2 / PAGE as usize * PAGE as usize;
+    std::fs::write(&path, [&after[..cut], &before[cut..]].concat()).unwrap();
+    std::fs::write(dir.path().join("docs.sqlite3.sealed"), sealed).unwrap();
+
+    let store = DocsStore::open(dir.path()).unwrap();
+    assert!(store.recovery().is_some(), "the cut was found");
+    drop(store);
+    let again = DocsStore::open(dir.path()).unwrap();
+    assert!(again.recovery().is_none(), "the rebuilt store checks clean");
+}
+
+#[test]
 fn a_file_that_isnt_a_database_any_more_starts_fresh() {
     let dir = tempfile::tempdir().unwrap();
     store_with_data(dir.path());

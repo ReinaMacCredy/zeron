@@ -428,6 +428,7 @@ pub struct DocsStore {
     loaded: Mutex<std::collections::HashMap<String, LoadedBase>>,
     delta_merges: std::sync::atomic::AtomicU64,
     path: PathBuf,
+    seal: crate::store_recovery::Seal,
     recovery: Option<crate::store_recovery::Recovery>,
     sync_jobs_changed: tokio::sync::watch::Sender<u64>,
     outbox_changed: tokio::sync::watch::Sender<u64>,
@@ -439,25 +440,28 @@ impl DocsStore {
         let data_dir = data_dir.as_ref();
         std::fs::create_dir_all(data_dir)?;
         let path = data_dir.join("docs.sqlite3");
-        let damaged = path
-            .exists()
+        let seal = crate::store_recovery::Seal::intact(&path);
+        let found = (seal.is_none() && path.exists())
             .then(|| crate::store_recovery::damage(&path))
-            .flatten()
-            .map(|reason| -> Result<_, StoreError> {
+            .flatten();
+        let opened = match found {
+            Some(reason) => Err(reason),
+            None => match connect(&path) {
+                Err(err) if crate::store_recovery::is_corruption(&err) => Err(err.to_string()),
+                opened => Ok(opened?),
+            },
+        };
+        let (conn, damaged) = match opened {
+            Ok(conn) => (conn, None),
+            Err(reason) => {
                 tracing::error!(%reason, path = %path.display(), "docs store: damaged; rebuilding it");
-                Ok((reason, crate::store_recovery::quarantine(&path)?))
-            })
-            .transpose()?;
-        let mut conn = Connection::open(&path)?;
-        conn.busy_timeout(STORE_BUSY_TIMEOUT)?;
-        let page_count: i64 = conn.pragma_query_value(None, "page_count", |row| row.get(0))?;
-        if page_count == 0 {
-            conn.pragma_update(None, "auto_vacuum", "INCREMENTAL")?;
-        }
-        conn.pragma_update(None, "journal_mode", "WAL")?;
-        conn.pragma_update(None, "synchronous", "NORMAL")?;
-        conn.pragma_update(None, "journal_size_limit", JOURNAL_SIZE_LIMIT_BYTES)?;
-        migrate(&mut conn)?;
+                let kept_at = crate::store_recovery::quarantine(&path)?;
+                (connect(&path)?, Some((reason, kept_at)))
+            }
+        };
+        let seal = seal
+            .filter(|_| damaged.is_none())
+            .unwrap_or_else(|| crate::store_recovery::Seal::just_checked(&path));
         conn.busy_timeout(MAINTENANCE_BUSY_TIMEOUT)?;
         checkpoint_truncate(&conn, &path, "open");
         conn.busy_timeout(STORE_BUSY_TIMEOUT)?;
@@ -475,6 +479,7 @@ impl DocsStore {
         snap_conn.busy_timeout(STORE_BUSY_TIMEOUT)?;
         snap_conn.pragma_update(None, "synchronous", "NORMAL")?;
         snap_conn.pragma_update(None, "journal_size_limit", JOURNAL_SIZE_LIMIT_BYTES)?;
+        seal.follow();
         Ok(Self {
             conn: TimedMutex::new(conn),
             snap_conn: TimedMutex::new(snap_conn),
@@ -494,6 +499,7 @@ impl DocsStore {
             loaded: Mutex::new(std::collections::HashMap::new()),
             delta_merges: std::sync::atomic::AtomicU64::new(0),
             path,
+            seal,
             recovery,
             sync_jobs_changed: tokio::sync::watch::Sender::new(0),
             outbox_changed: tokio::sync::watch::Sender::new(0),
@@ -597,7 +603,9 @@ impl DocsStore {
             on_ready();
             let _snapshots = self.snap_conn();
             let conn = self.conn();
-            checkpoint_truncate(&conn, &self.path, "sleep")
+            let folded = checkpoint_truncate(&conn, &self.path, "sleep");
+            self.seal.settle(folded);
+            folded
         })
     }
 
@@ -656,7 +664,7 @@ impl DocsStore {
         deadline: Duration,
         op: &mut impl FnMut(&mut Connection) -> rusqlite::Result<T>,
     ) -> Result<T, StoreError> {
-        retry_locked_conn(
+        let written = retry_locked_conn(
             &self.conn,
             deadline,
             || {},
@@ -669,14 +677,16 @@ impl DocsStore {
                 let _ = self.interrupt_maintenance();
             },
             op,
-        )
+        );
+        self.seal.follow();
+        written
     }
 
     fn retry_snap_conn<T>(
         &self,
         mut op: impl FnMut(&mut Connection) -> rusqlite::Result<T>,
     ) -> Result<T, StoreError> {
-        retry_locked_conn(
+        let written = retry_locked_conn(
             &self.snap_conn,
             BUSY_RETRY_DEADLINE,
             || self.wait_for_outbox(),
@@ -689,7 +699,9 @@ impl DocsStore {
                 let _ = self.interrupt_maintenance();
             },
             &mut op,
-        )
+        );
+        self.seal.follow();
+        written
     }
 
     fn enqueue_chat_update_blocking(
@@ -1783,6 +1795,7 @@ impl DocsStore {
             maintain_with(&conn, &self.path, || self.maintenance_should_yield());
             drop(conn);
             drop(guard);
+            self.seal.follow();
         });
     }
 
@@ -1875,6 +1888,18 @@ impl DocsStore {
 
     pub(crate) fn conn(&self) -> TimedMutexGuard<'_, Connection> {
         self.conn.lock()
+    }
+}
+
+impl Drop for DocsStore {
+    /// Folded here, or the last connection to close folds the WAL after the file was sealed.
+    fn drop(&mut self) {
+        let folded = {
+            let conn = self.conn();
+            let _ = conn.busy_timeout(MAINTENANCE_BUSY_TIMEOUT);
+            checkpoint_truncate(&conn, &self.path, "close")
+        };
+        self.seal.settle(folded);
     }
 }
 
@@ -1990,7 +2015,21 @@ fn merge_deltas(doc_id: &str, base: &[u8], deltas: &[Delta]) -> Merge {
     }
 }
 
-fn migrate(conn: &mut Connection) -> Result<(), StoreError> {
+fn connect(path: &Path) -> rusqlite::Result<Connection> {
+    let mut conn = Connection::open(path)?;
+    conn.busy_timeout(STORE_BUSY_TIMEOUT)?;
+    let page_count: i64 = conn.pragma_query_value(None, "page_count", |row| row.get(0))?;
+    if page_count == 0 {
+        conn.pragma_update(None, "auto_vacuum", "INCREMENTAL")?;
+    }
+    conn.pragma_update(None, "journal_mode", "WAL")?;
+    conn.pragma_update(None, "synchronous", "NORMAL")?;
+    conn.pragma_update(None, "journal_size_limit", JOURNAL_SIZE_LIMIT_BYTES)?;
+    migrate(&mut conn)?;
+    Ok(conn)
+}
+
+fn migrate(conn: &mut Connection) -> rusqlite::Result<()> {
     conn.execute_batch(
         "CREATE TABLE IF NOT EXISTS schema_migrations (
             version    INTEGER PRIMARY KEY,
