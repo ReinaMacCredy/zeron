@@ -545,21 +545,26 @@ local Tray = ui.component(function(props: { close: () -> (), expanded: State<str
 	local now = ui.use_state(os.time())
 	local offset = ui.use_state(0)
 	local content_h = ui.use_state(0)
+	-- (A closed popover keeps what it showed until it opens again.)
 	ui.effect(function()
-		ui.every(1000, function()
-			now:set(os.time())
-		end)
+		if M.open:get() then
+			ui.every(1000, function()
+				now:set(os.time())
+			end)
+		end
 	end)
 	local store = chat_store()
 	if store and store.want_docs then
 		local say = store.want_docs()
 		ui.effect(function()
 			local docs: { [string]: string } = {}
-			local b = board:get()
-			for _, list in { b.working, b.needs } do
-				for _, r in list do
-					if r.kind == "working" or r.kind == "failed" then
-						docs[r.id] = r.id
+			if M.open:get() then
+				local b = board:get()
+				for _, list in { b.working, b.needs } do
+					for _, r in list do
+						if r.kind == "working" or r.kind == "failed" then
+							docs[r.id] = r.id
+						end
 					end
 				end
 			end

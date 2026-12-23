@@ -87,6 +87,29 @@ test("a chat's plan waiting for approval is approved from the tray", function()
 	expect(app:error()).to_be(nil)
 end)
 
+test("the tray asks for what its chats do only while it is open", function()
+	local function working(ids: { string })
+		local chats = {}
+		for _, id in ids do
+			table.insert(chats, chat(id, "working"))
+		end
+		return { state = "ready", devices = {}, projects = {}, chats = chats, archived = {}, places = { pinned = {}, sections = {} }, places_ready = true }
+	end
+	local app = open(working({ "w1", "w2", "w3" }).chats)
+	app:click("#live-pill")
+	app:frames(30)
+	expect(app:state("calls")).to_be("watch:3")
+	app:key("Escape")
+	app:frames(30)
+	expect(app:state("calls")).to_be("watch:3,watch:0")
+	app:set_state("sessions", working({ "w1", "w2", "w3", "w4" }))
+	app:frames(30)
+	expect(app:state("calls")).to_be("watch:3,watch:0")
+	app:click("#live-pill")
+	app:frames(30)
+	expect(app:state("calls")).to_be("watch:3,watch:0,watch:4")
+end)
+
 test("the last one to finish leaves All done for a moment", function()
 	local app = open({ chat("a", "working"), chat("b", "working") })
 	app:set_state("sessions", { state = "ready", devices = {}, projects = {}, chats = { chat("a", "working"), chat("b", "done") }, archived = {}, places = { pinned = {}, sections = {} }, places_ready = true })
