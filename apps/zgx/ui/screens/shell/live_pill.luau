@@ -24,6 +24,7 @@ local RESUME_PROMPT = "Resume without asking to continue."
 
 local waiting = ui.shared("chat.waiting", {} :: { any })
 local usage = ui.shared("chat.roster_usage", {} :: { [string]: any })
+local doing = ui.shared("chat.roster_doing", {} :: { [string]: string })
 
 M.open = ui.state("shell_live_open", false)
 M.jump = nil :: (() -> ())?
@@ -179,36 +180,35 @@ local function answerable(r: any): boolean
 	return q ~= nil and not q.multi and #(q.options or {}) > 0
 end
 
-local function line_of(r: any): (string, string)
+local function line_of(r: any, store: any): string
 	local c = r.chat
 	if r.kind == "ask" then
 		local a = r.item and r.item.ask
 		local words = if a and a.question then a.question.text elseif a and a.approval then a.approval.title else nil
-		return if words and words ~= "" then words else locale.s("shell.live.asking"), tone_of("ask")
+		return if words and words ~= "" then words else locale.s("shell.live.asking")
 	elseif r.kind == "plan" or r.kind == "plan_approval" then
-		return locale.s("shell.live.plan", { n = #(r.item.steps or {}) }), tone_of("plan")
+		return locale.s("shell.live.plan", { n = #(r.item.steps or {}) })
 	elseif r.kind == "failed" then
 		local u = usage:get()[c.id]
-		return (u and u.error) or locale.s("shell.live.failed"), tone_of("failed")
+		return (u and u.error) or locale.s("shell.live.failed")
 	elseif r.kind == "goal" then
-		return locale.s("shell.live.goal_paused"), tone_of("goal")
+		return locale.s("shell.live.goal_paused")
 	elseif r.kind == "done" then
-		return if c.preview and c.preview ~= "" then c.preview else locale.s("shell.live.done"), "$text.secondary"
+		return if c.preview and c.preview ~= "" then c.preview else locale.s("shell.live.done")
 	end
 	local parts: { string } = {}
-	local u = usage:get()[c.id]
-	if u and u.doing then
-		table.insert(parts, u.doing)
+	local now = doing:get()[c.id]
+	if now then
+		table.insert(parts, now)
 	end
 	if c.model then
-		local store = chat_store()
 		table.insert(parts, (store and store.model_label(c.harness, c.model)) or c.model)
 	end
 	local kids = (c.running_subagents or 0) + (c.working_side_chats or 0)
 	if kids > 0 then
 		table.insert(parts, locale.s("shell.live.agents", { n = kids }))
 	end
-	return table.concat(parts, " · "), "$text.secondary"
+	return table.concat(parts, " · ")
 end
 
 local function failed(what: string, err: any)
@@ -291,8 +291,8 @@ local function open_thread(r: any, close: () -> ())
 	end
 end
 
-local function right_of(r: any, clock: State<number>, expanded: any, close: () -> ()): Node
-	local c = r.chat
+local function right_of(at: State<any>, clock: State<number>, expanded: any, close: () -> ()): Node
+	local r = at:peek()
 	if r.kind == "working" then
 		return ui.row {
 			shrink = 0,
@@ -300,7 +300,7 @@ local function right_of(r: any, clock: State<number>, expanded: any, close: () -
 			items = "center",
 			ui.text {
 				function(): string
-					local now = clock:get()
+					local now, c = clock:get(), at:get().chat
 					return locale.elapsed(now - (c.started or c.updated or now))
 				end,
 				text_size = "$font.size.xs",
@@ -317,7 +317,7 @@ local function right_of(r: any, clock: State<number>, expanded: any, close: () -
 			items = "center",
 			ui.text {
 				function(): string
-					local now = clock:get()
+					local now, c = clock:get(), at:get().chat
 					return locale.ago(now - (c.updated or now))
 				end,
 				literal = true,
@@ -331,7 +331,7 @@ local function right_of(r: any, clock: State<number>, expanded: any, close: () -
 	local row: { any } = { shrink = 0, gap = "$space.1", items = "center" }
 	if r.kind == "ask" then
 		table.insert(row, action(`live-open-{r.id}`, locale.s("shell.live.open"), if answerable(r) then "quiet" else "primary", function()
-			open_thread(r, close)
+			open_thread(at:peek(), close)
 		end))
 		if answerable(r) then
 			table.insert(row, action(`live-answer-{r.id}`, locale.s("shell.live.answer"), "primary", function()
@@ -340,30 +340,31 @@ local function right_of(r: any, clock: State<number>, expanded: any, close: () -
 		end
 	elseif r.kind == "plan" or r.kind == "plan_approval" then
 		table.insert(row, action(`live-view-{r.id}`, locale.s("shell.live.view"), "quiet", function()
-			open_thread(r, close)
+			open_thread(at:peek(), close)
 		end))
 		table.insert(row, action(`live-approve-{r.id}`, locale.s("shell.live.approve"), "primary", function()
-			answer(r, { decision = "once" })
+			answer(at:peek(), { decision = "once" })
 		end))
 	elseif r.kind == "goal" then
 		table.insert(row, action(`live-dismiss-{r.id}`, locale.s("shell.live.dismiss"), "quiet", function()
 			sessions.seen(r.id)
 		end))
 		table.insert(row, action(`live-open-{r.id}`, locale.s("shell.live.open"), "primary", function()
-			open_thread(r, close)
+			open_thread(at:peek(), close)
 		end))
 	else
 		table.insert(row, action(`live-dismiss-{r.id}`, locale.s("shell.live.dismiss"), "quiet", function()
 			sessions.seen(r.id)
 		end))
 		table.insert(row, action(`live-retry-{r.id}`, locale.s("shell.live.retry"), "secondary", function()
-			retry(r)
+			retry(at:peek())
 		end))
 	end
 	return ui.row(row)
 end
 
-local function options_of(r: any, expanded: any): Node
+local function options_of(at: State<any>, expanded: any): Node
+	local r = at:peek()
 	local a = r.item.ask
 	local row: { any } = {
 		id = `live-options-{r.id}`,
@@ -378,7 +379,7 @@ local function options_of(r: any, expanded: any): Node
 	local function pick(words: string, args: any, primary: boolean, id: string)
 		table.insert(row, action(id, words, if primary then "primary" else "secondary", function()
 			expanded:set(nil)
-			answer(r, args)
+			answer(at:peek(), args)
 		end))
 	end
 	if a.kind == "approval" then
@@ -392,12 +393,16 @@ local function options_of(r: any, expanded: any): Node
 	return ui.row(row)
 end
 
-local function row(r: any, clock: State<number>, here: string?, expanded: any, close: () -> ()): Node
-	local words, ink = line_of(r)
+local function row(at: State<any>, clock: State<number>, expanded: any, close: () -> ()): Node
+	local r = at:peek()
+	local store = chat_store()
+	local function title(): string
+		return at:get().chat.title or ""
+	end
 	local main = ui.row {
 		id = `live-row-{r.id}`,
 		role = "button",
-		label = r.chat.title or "",
+		label = title,
 		w_full = true,
 		min_h = ui.raw(ROW_H, "a row of two lines and its room"),
 		px = "$space.3",
@@ -406,7 +411,7 @@ local function row(r: any, clock: State<number>, here: string?, expanded: any, c
 		items = "center",
 		cursor = "pointer",
 		on_click = function()
-			open_thread(r, close)
+			open_thread(at:peek(), close)
 		end,
 		tile(r),
 		ui.column {
@@ -418,14 +423,25 @@ local function row(r: any, clock: State<number>, here: string?, expanded: any, c
 				min_w = 0,
 				gap = "$space.1",
 				items = "baseline",
-				ds.FadeText { r.chat.title or "", literal = true, shrink = 1, min_w = 0, text_size = "$font.size.sm", weight = "$font.weight.medium", color = "$text.primary" },
-				if r.id == here
-					then ui.text { ui.t("shell.live.viewing"), shrink = 0, wrap = false, text_size = "$font.size.xs", color = "$text.tertiary" }
-					else nil,
+				ds.FadeText { title, literal = true, shrink = 1, min_w = 0, text_size = "$font.size.sm", weight = "$font.weight.medium", color = "$text.primary" },
+				ui.show(function(): boolean
+					return viewing() == r.id
+				end, ui.text { ui.t("shell.live.viewing"), shrink = 0, wrap = false, text_size = "$font.size.xs", color = "$text.tertiary" }),
 			},
-			ui.text { words, literal = true, w_full = true, min_w = 0, truncate = true, text_size = "$font.size.xs", color = ink, tabular = true },
+			ui.text {
+				function(): string
+					return line_of(at:get(), store)
+				end,
+				literal = true,
+				w_full = true,
+				min_w = 0,
+				truncate = true,
+				text_size = "$font.size.xs",
+				color = if r.kind == "working" or r.kind == "done" then "$text.secondary" else tone_of(r.kind),
+				tabular = true,
+			},
 		},
-		right_of(r, clock, expanded, close),
+		right_of(at, clock, expanded, close),
 	}
 	if not answerable(r) then
 		return ui.div { w_full = true, px = "$space.1", ui.div { w_full = true, rounded = "$radius.md", hover = { bg = "$hover" }, main } }
@@ -447,7 +463,7 @@ local function row(r: any, clock: State<number>, here: string?, expanded: any, c
 			ui.presence(function(): string?
 				return if expanded:get() == r.id then "open" else nil
 			end, function(_: string): Node
-				return options_of(r, expanded)
+				return options_of(at, expanded)
 			end, { w_full = true, enter = { opacity = { 0, 1 }, duration = 180 } }),
 		},
 	}
@@ -464,36 +480,33 @@ local function group(words: string): Node
 	}
 end
 
--- (A session's row republishes on every word it streams: the list is built again only as this changes.)
-local function signature(): string
-	local b = board:get()
-	local u = usage:get()
-	local parts: { string } = { tostring(viewing()) }
-	for name, list in b do
-		for _, r in list do
-			local c = r.chat
-			local a = r.item and r.item.ask
-			local page = a and a.question and a.question.page or 0
-			local look = u[c.id]
-			table.insert(parts, table.concat({
-				name,
-				r.id,
-				r.kind,
-				c.title or "",
-				c.model or "",
-				c.preview or "",
-				tostring(c.started or ""),
-				if r.kind == "done" then tostring(c.updated or "") else "",
-				tostring((c.running_subagents or 0) + (c.working_side_chats or 0)),
-				tostring(page),
-				r.item and r.item.key or "",
-				(look and look.doing) or "",
-				(look and look.error) or "",
-			}, "\0"))
+-- What a row is built from. The rest are words it reads: a session's row republishes on every word it streams.
+local function key_of(r: any): string
+	local c, a = r.chat, r.item and r.item.ask
+	return table.concat({
+		r.id,
+		r.kind,
+		r.item and r.item.key or "",
+		tostring(a and a.question and a.question.page or 0),
+		tostring(answerable(r)),
+		c.mark or c.agent or "",
+		c.agent_icon or "",
+		c.harness or "",
+	}, "\0")
+end
+
+local listed = ui.computed(function(): { any }
+	local b, out = board:get(), {}
+	for _, name in { "needs", "working", "done" } do
+		if #b[name] > 0 then
+			table.insert(out, { key = name, group = name })
+			for _, r in b[name] do
+				table.insert(out, { key = key_of(r), id = r.id, kind = r.kind, chat = r.chat, item = r.item })
+			end
 		end
 	end
-	return table.concat(parts, "\n")
-end
+	return out
+end)
 
 local function footer(): Node
 	local function stat(name: string, value: string): Node
@@ -650,23 +663,15 @@ local Tray = ui.component(function(props: { close: () -> (), expanded: State<str
 						content_h:set(size.h)
 					end
 				end,
-				ui.presence(function(): string
-					return signature()
-				end, function(_: string): Node
-					local b = board:peek()
-					local here = viewing()
-					local parts: { any } = { w_full = true }
-					for _, g in { { "needs", "shell.live.group.needs" }, { "working", "shell.live.group.working" }, { "done", "shell.live.group.done" } } do
-						local list = b[g[1]]
-						if #list > 0 then
-							table.insert(parts, group(locale.s(g[2])))
-							for _, r in list do
-								table.insert(parts, row(r, now, here, expanded, props.close))
-							end
-						end
-					end
-					return ui.column(parts)
-				end, { w_full = true }),
+				ui.each(listed, function(_item: any, _index: number, at: State<any>): Node
+					local name = at:peek().group
+					return if name then group(locale.s(`shell.live.group.{name}`)) else row(at, now, expanded, props.close)
+				end, {
+					w_full = true,
+					key = function(r: any): string
+						return r.key
+					end,
+				}),
 			},
 		},
 		footer(),

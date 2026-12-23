@@ -33,6 +33,7 @@ struct Files {
 
 struct Pills {
     roster_usage: Shared,
+    roster_doing: Shared,
     shell_output: Shared,
     rpc: RefCell<Option<Rpc>>,
     docs: RefCell<HashMap<String, DocLook>>,
@@ -93,6 +94,7 @@ pub(super) fn install(host: &ScriptHost) {
     chats.waiting_shared.borrow_mut().push(host.shared("chat.waiting", chats.waiting_value()));
     let pills = Rc::new(Pills {
         roster_usage: host.shared("chat.roster_usage", Value::record(Vec::<(&str, Value)>::new())),
+        roster_doing: host.shared("chat.roster_doing", Value::record(Vec::<(&str, Value)>::new())),
         shell_output: host.shared("chat.shell_output", Value::record(Vec::<(&str, Value)>::new())),
         rpc: RefCell::default(),
         docs: RefCell::default(),
@@ -203,9 +205,11 @@ impl Pills {
     }
 
     fn publish_usage(&self) {
-        // Built before the set: the set's flush can run chat.roster_watch, which borrows `docs` mutably.
+        // Each built right before its set: a set's flush can run chat.roster_watch, which borrows `docs` mutably.
         let usage = usage_value(self.docs.borrow().iter().map(|(doc, look)| (doc.as_str(), look)));
         self.roster_usage.set(usage);
+        let doing = Value::record(self.docs.borrow().iter().filter_map(|(doc, look)| Some((doc.as_str(), Value::from(look.doing.as_deref()?)))));
+        self.roster_doing.set(doing);
     }
 
     fn follow_shells(self: &Rc<Self>, wanted: Vec<(String, String)>) {
@@ -248,15 +252,13 @@ impl Pills {
 }
 
 fn usage_value<'a>(docs: impl Iterator<Item = (&'a str, &'a DocLook)>) -> Value {
-    let words = |w: &Option<String>| w.as_deref().map_or(Value::Nil, Value::from);
     Value::record(docs.map(|(doc, look)| {
         (
             doc,
             Value::record([
                 ("tokens", look.tokens.map_or(Value::Nil, Value::Num)),
                 ("spawns", Value::List(look.spawns.clone().into())),
-                ("doing", words(&look.doing)),
-                ("error", words(&look.error)),
+                ("error", look.error.as_deref().map_or(Value::Nil, Value::from)),
             ]),
         )
     }))
@@ -915,12 +917,13 @@ pub(super) mod tests {
         let mut made = None;
         let _app = zgx_script::testing::TestApp::new(|runtime| {
             let host = ScriptHost::new(runtime, entry);
-            made = Some((host.shared("t.usage", Value::Nil), host.shared("t.shells", Value::Nil)));
+            made = Some(["usage", "doing", "shells"].map(|key| host.shared(&format!("t.{key}"), Value::Nil)));
             host
         });
-        let (roster_usage, shell_output) = made.unwrap();
+        let [roster_usage, roster_doing, shell_output] = made.unwrap();
         let pills = Rc::new(Pills {
             roster_usage,
+            roster_doing,
             shell_output,
             rpc: RefCell::new(Some(rpc)),
             docs: RefCell::default(),
@@ -928,7 +931,7 @@ pub(super) mod tests {
             wanted_docs: RefCell::default(),
             wanted_shells: RefCell::default(),
         });
-        let doing = || pills.roster_usage.get().field("c").and_then(|look| look.field("doing")).map(text);
+        let doing = || pills.roster_doing.get().field("c").map(text);
         let command = |id: &str, command: &str| json!({ "kind": "tool", "id": id, "call": { "kind": "exec", "command": command } });
         let patch = |at: usize, part: Json| json!({ "parts": [{ "entry": "e1", "at": at, "part": part, "len": at + 1 }], "count": 1 });
 
