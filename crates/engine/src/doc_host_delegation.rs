@@ -2947,7 +2947,25 @@ impl DocHost {
                 "cannot watch {id}: it must be another live thread in this workspace"
             )));
         }
-        watches.change(watcher, add, remove, live)
+        let watched = watches.change(watcher, add, remove, live)?;
+        self.publish_watching();
+        Ok(watched)
+    }
+
+    /// Every device lists what a chat here watches, read from the chat's own row.
+    pub(super) fn publish_watching(&self) {
+        let (Some(watches), Some(workspace)) = (self.thread_watches(), self.workspace()) else {
+            return;
+        };
+        let chats = workspace.read_chats().unwrap_or_default();
+        for chat in chats.iter().filter(|chat| chat.device_id == self.inner.config.device_id) {
+            let watched = watches.watched_by(&chat.id);
+            if watched != chat.watching
+                && let Err(err) = workspace.set_chat_watching(&chat.id, &watched)
+            {
+                tracing::warn!(chat = %chat.id, error = %err, "saving what a chat watches on its row failed");
+            }
+        }
     }
 
     pub(super) fn spawn_delegation_watcher(

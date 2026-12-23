@@ -4947,6 +4947,8 @@ async fn a_watched_peer_that_asks_wakes_its_watcher_and_an_unwatched_one_does_no
         .set_thread_watches_for("lead", &["watched".into()], &[])
         .expect("watch");
     assert_eq!(watching, vec!["watched".to_string()]);
+    let on_the_row = || rig.core.workspace.chat("lead").unwrap().unwrap().watching;
+    assert_eq!(on_the_row(), ["watched"], "every device reads it from the row");
 
     rig.core
         .doc_host
@@ -5015,6 +5017,7 @@ async fn a_watched_peer_that_asks_wakes_its_watcher_and_an_unwatched_one_does_no
         .set_thread_watches_for("lead", &[], &["watched".into()])
         .expect("unwatch");
     assert!(watching.is_empty());
+    assert!(on_the_row().is_empty());
     rig.core.shutdown().await;
 }
 

@@ -1140,6 +1140,7 @@ pub(crate) fn seed(
             sidechat_source_chat_id: demo.side_of.map(str::to_owned),
             created_by_chat_id: demo.parent.map(str::to_owned),
             child_kind: demo.subagent.then_some(ChildKind::Subagent),
+            watching: Vec::new(),
             forked_from_chat_id: None,
             previous_harnesses: demo.previous.to_vec(),
             delegation: demo

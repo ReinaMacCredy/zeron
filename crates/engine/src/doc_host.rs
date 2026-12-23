@@ -2363,6 +2363,7 @@ impl DocHost {
 
     pub fn set_thread_watches(&self, watches: crate::thread_watches::ThreadWatches) {
         let _ = self.inner.thread_watches.set(watches);
+        self.publish_watching();
     }
 
     pub(crate) fn thread_watches(&self) -> Option<&crate::thread_watches::ThreadWatches> {
