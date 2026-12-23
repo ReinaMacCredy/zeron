@@ -677,8 +677,7 @@ final class MainTabController: UITabBarController, UIGestureRecognizerDelegate, 
         }
         let covered = presentedViewController != nil
         restHome()
-        nav.popToRootViewController(animated: false)
-        nav.pushViewController(session, animated: !covered)
+        nav.setViewControllers(Array(nav.viewControllers.prefix(1)) + [session], animated: !covered)
         guard covered else { return }
         syncAccessory()
         dismiss(animated: true)
