@@ -1046,6 +1046,7 @@ return {
 	["ds.model_picker.account"] = "Account",
 	["ds.model_picker.switch_account"] = "Switch account",
 	["ds.model_picker.window_resets"] = "{window} {words}",
+	["ds.model_picker.manage_accounts"] = "Manage…",
 	["ds.model_picker.week"] = "Week",
 	["ds.model_picker.account_of"] = "{name} account",
 	["ds.model_picker.no_account"] = "None",

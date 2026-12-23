@@ -48,6 +48,7 @@ test("Hide email addresses hides them in the row and the list, and a press still
 	app:click("#model-picker-account")
 	app:frames(30)
 	local all = app:tree()
+	expect(app:tree("#model-picker-account")).to_contain("Max")
 	expect(string.find(all, "wing@example.test", 1, true)).to_be(nil)
 	expect(string.find(all, "work@example.test", 1, true)).to_be(nil)
 	local folded = app:tree("#model-picker-accounts-fold")
@@ -238,5 +239,17 @@ test("an agent Zeron can't add an account to ends its list at its last account",
 	expect(last).never.to_be_nil()
 	local under = (list.y + list.h) - (last.y + last.h)
 	expect(under <= 8).to_be(true)
+	expect(app:has('role:button "Manage…"')).to_be(true)
+	app:key("End")
+	app:key("Enter")
+	app:frames(30)
+	expect(app:state("shell_route_path")).to_be("/settings/providers")
+	local showing = false
+	for line in app:tree():gmatch("[^\n]+") do
+		if line:find('listbox "Model"', 1, true) and not line:find(" hidden", 1, true) then
+			showing = true
+		end
+	end
+	expect(showing).to_be(false)
 	expect(app:error()).to_be(nil)
 end)

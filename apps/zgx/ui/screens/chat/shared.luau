@@ -2471,6 +2471,11 @@ function M.model_accounts(device: () -> string?): any
 		local on = agents.on_device:get()[account_key(device())]
 		return on and on[harness]
 	end
+	local function manage()
+		local key = account_key(device())
+		agents.target(if key == "" then nil else key)
+		route.settings("providers")
+	end
 	return {
 		accounts = function(harness: string, model: string, provider: string?): { any }?
 			local all = listed(harness)
@@ -2504,7 +2509,7 @@ function M.model_accounts(device: () -> string?): any
 		end,
 		account_group = function(harness: string, provider: string?): any
 			if not provider or not per_provider(harness, listed(harness)) then
-				return nil
+				return { on_manage = manage }
 			end
 			local offer = (agents.logins:get()[harness] or {})[provider]
 			local name = if offer then offer.name else nil
@@ -2514,12 +2519,13 @@ function M.model_accounts(device: () -> string?): any
 				end
 			end
 			if not name then
-				return nil
+				return { on_manage = manage }
 			end
 			local key = account_key(device())
 			if offer and offer.login then
 				return {
 					name = name,
+					on_manage = manage,
 					add = locale.s("ds.provider_card.add_named_account", { name = offer.login }),
 					on_add = function()
 						agents.target(if key == "" then nil else key)
@@ -2530,6 +2536,7 @@ function M.model_accounts(device: () -> string?): any
 			elseif offer and offer.key and key == "" then
 				return {
 					name = name,
+					on_manage = manage,
 					add = locale.s("ds.model_picker.add_key", { name = offer.key }),
 					on_add = function()
 						agents.target(nil)
@@ -2538,7 +2545,7 @@ function M.model_accounts(device: () -> string?): any
 					end,
 				}
 			end
-			return { name = name }
+			return { name = name, on_manage = manage }
 		end,
 		on_account = function(harness: string, id: string)
 			agents.switch_on(account_key(device()), harness, id):after(function() end, function()

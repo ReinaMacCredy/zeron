@@ -30,6 +30,7 @@ local FadeText = require("@self/fade_text")
 local RollText = require("@self/roll_text")
 local Tooltip = require("@self/tooltip")
 local PrivateText = require("@self/private_text")
+local Button = require("@self/button")
 local Avatar = require("@self/avatar")
 local ProviderCard = require("@self/provider_card")
 local motion = require("@self/motion")
@@ -78,7 +79,7 @@ export type Account = {
 	-- The selected model's plan windows.
 	windows: { { label: string, used: number, resets: number? } }?,
 }
-export type AccountGroup = { name: string, add: string?, on_add: (() -> ())? }
+export type AccountGroup = { name: string?, add: string?, on_add: (() -> ())?, on_manage: (() -> ())? }
 export type Props = {
 	accounts: ((harness: string, model: string, provider: string?) -> { Account }?)?,
 	account_group: ((harness: string, provider: string?) -> AccountGroup?)?,
@@ -1285,7 +1286,7 @@ return ui.component(function(props: Props): Node
 	end
 	local function account_label(): string
 		local g = group()
-		return if g then locale.s("ds.model_picker.account_of", { name = g.name }) else locale.s("ds.model_picker.account")
+		return if g and g.name then locale.s("ds.model_picker.account_of", { name = g.name }) else locale.s("ds.model_picker.account")
 	end
 	local function account_by_id(id: string?): Account?
 		for _, a in accounts() do
@@ -1306,6 +1307,14 @@ return ui.component(function(props: Props): Node
 	local account_open = ui.use_state(false)
 	local account_hi = ui.use_state(1)
 	local showing = props.showing or ui.use_state(false)
+	local close_with = ui.use_state(0)
+	if props.close_with then
+		local external = props.close_with
+		ui.effect(function()
+			local _n = external:get()
+			close_with:set(close_with:peek() + 1)
+		end)
+	end
 	ui.effect(function()
 		local _model = props.model:get()
 		local _open = showing:get()
@@ -1334,6 +1343,10 @@ return ui.component(function(props: Props): Node
 	local function can_add(): boolean
 		local g = group()
 		return g ~= nil and g.add ~= nil and g.on_add ~= nil
+	end
+	local function can_manage(): boolean
+		local g = group()
+		return g ~= nil and g.on_manage ~= nil
 	end
 	local function can_open_accounts(): boolean
 		return #accounts() > 1 or can_add()
@@ -1389,12 +1402,20 @@ return ui.component(function(props: Props): Node
 			g.on_add()
 		end
 	end
+	local function manage_accounts()
+		local g = group()
+		fold_accounts()
+		close_with:set(close_with:peek() + 1)
+		if g and g.on_manage then
+			g.on_manage()
+		end
+	end
 	local function account_keys(e: any): boolean
 		if not account_open:peek() then
 			return false
 		end
 		local list = switchable_accounts()
-		local count = #list + (if can_add() then 1 else 0)
+		local count = #list + (if can_add() then 1 else 0) + (if can_manage() then 1 else 0)
 		if e.key == "Escape" or e.key == "ArrowLeft" then
 			fold_accounts()
 		elseif e.key == "ArrowDown" or e.key == "ArrowUp" or e.key == "Tab" then
@@ -1406,8 +1427,10 @@ return ui.component(function(props: Props): Node
 			local a = list[account_hi:peek()]
 			if a then
 				choose_account(a)
-			elseif can_add() then
+			elseif can_add() and account_hi:peek() == #list + 1 then
 				add_account()
+			elseif can_manage() then
+				manage_accounts()
 			end
 		end
 		return true
@@ -1435,7 +1458,9 @@ return ui.component(function(props: Props): Node
 				justify = "center",
 				direction = "column",
 				rounded = "$radius.md",
-				bg = "#00000000",
+				bg = function(): string
+					return if main and account_open:get() then "$hover" else "#00000000"
+				end,
 				text_size = "$font.size.md",
 				color = "$text.primary",
 			}
@@ -1480,28 +1505,60 @@ return ui.component(function(props: Props): Node
 					end, function(id: string): Node
 						return Avatar { seed = id, size = 18, label = locale.t("ds.provider_card.account") }
 					end, { w = 18, h = 18, shrink = 0 }),
-					PrivateText {
-						function(): string
-							local a = get()
-							return if a then a.email else ""
-						end,
-						reveal = false,
-						truncate = true,
-						grow = 1,
-						shrink = 1,
-						min_w = 0,
-						text_size = "$font.size.md",
-						weight = "$font.weight.medium",
-					},
-					ui.text {
-						function(): string
-							local a = get()
-							return if a then a.plan or "" else locale.s("ds.model_picker.no_account")
-						end,
-						text_size = ui.raw(11.5, "Q1's secondary line"),
-						color = "$text.tertiary",
-						shrink = 0,
-					},
+					ui.presence(function(): string
+						local a = get()
+						if not a then
+							return "none"
+						end
+						return if PrivateText.hidden:get() and a.plan and a.plan ~= "" then "plan" else "email"
+					end, function(name: string): Node
+						if name ~= "email" then
+							return ui.text {
+								function(): string
+									local a = get()
+									return if a then a.plan or "" else locale.s("ds.model_picker.no_account")
+								end,
+								grow = 1,
+								min_w = 0,
+								truncate = true,
+								weight = "$font.weight.medium",
+								color = "$text.primary",
+							}
+						end
+						return ui.row {
+							grow = 1,
+							min_w = 0,
+							gap = "$space.1",
+							items = "center",
+							PrivateText {
+								function(): string
+									local a = get()
+									return if a then a.email else ""
+								end,
+								reveal = false,
+								truncate = true,
+								shrink = 1,
+								min_w = 0,
+								text_size = "$font.size.md",
+								weight = "$font.weight.medium",
+							},
+							ui.show(
+								function(): boolean
+									local a = get()
+									return not PrivateText.hidden:get() and a ~= nil and a.plan ~= nil and a.plan ~= ""
+								end,
+								ui.text {
+									function(): string
+										local a = get()
+										return if a then a.plan or "" else ""
+									end,
+									text_size = ui.raw(11.5, "Q1's secondary line"),
+									color = "$text.tertiary",
+									shrink = 0,
+								}
+							),
+						}
+					end, { grow = 1, min_w = 0 }),
 					ui.text {
 						function(): string
 							local a = get()
@@ -1593,7 +1650,12 @@ return ui.component(function(props: Props): Node
 											bg = context_usage.usage_ink(w.used),
 										},
 									},
-									ui.text { percent(w.used), color = context_usage.usage_ink(w.used), tabular = true, shrink = 0 },
+									ui.text {
+										percent(w.used),
+										color = if w.used >= 0.8 then context_usage.usage_ink(w.used) else "$text.primary",
+										tabular = true,
+										shrink = 0,
+									},
 								}
 							end,
 							{ gap = "$space.3" }
@@ -1611,7 +1673,7 @@ return ui.component(function(props: Props): Node
 				w_full = true,
 				scrollbar = false,
 				h = function(): number
-					local h = 33
+					local h = 33 + (if can_add() then 30 else 0)
 					for _, a in other_accounts() do
 						h += height(a)
 					end
@@ -1632,21 +1694,28 @@ return ui.component(function(props: Props): Node
 						items = "center",
 						ui.text { locale.t("ds.model_picker.switch_account"), grow = 1, color = "$text.tertiary", text_size = "$font.size.xs" },
 						ui.show(
-							can_add,
-							ui.button {
+							can_manage,
+							Button {
+								id = "model-picker-manage-accounts",
+								label = locale.t("ds.model_picker.manage_accounts"),
+								tone = "ghost",
+								size = "xs",
 								p = 0,
+								gap = 0,
+								weight = "$font.weight.regular",
 								bg = function(): string
-									return if account_hi:get() > #switchable_accounts() then "$hover" else "#00000000"
+									return if account_hi:get() > #switchable_accounts() + (if can_add() then 1 else 0) then "$hover" else "#00000000"
 								end,
-								on_click = add_account,
+								on_click = manage_accounts,
+								-- A fallback ellipsis must not replace the label's font.
 								ui.text {
 									function(): string
-										local g = group()
-										return if g then g.add or "" else ""
+										return (string.gsub(locale.s("ds.model_picker.manage_accounts"), "…$", ""))
 									end,
 									text_size = "$font.size.xs",
 									color = "$text.tertiary",
 								},
+								ui.text { "…", text_size = "$font.size.xs", color = "$text.tertiary" },
 							}
 						),
 					},
@@ -1667,6 +1736,30 @@ return ui.component(function(props: Props): Node
 							return a.id
 						end,
 					}),
+					ui.show(
+						can_add,
+						Button {
+							h = 30,
+							tone = "ghost",
+							size = "xs",
+							font = "$font.sans",
+							weight = "$font.weight.regular",
+							px = "$space.2",
+							py = 0,
+							bg = function(): string
+								return if account_hi:get() == #switchable_accounts() + 1 then "$hover" else "#00000000"
+							end,
+							on_click = add_account,
+							ui.text {
+								function(): string
+									local g = group()
+									return if g then g.add or "" else ""
+								end,
+								text_size = "$font.size.xs",
+								color = "$text.tertiary",
+							},
+						}
+					),
 					ui.div { h = 1, mx = "$space.2", my = ui.raw(3, "Q1's separator spacing"), bg = "$border" },
 				},
 			},
@@ -3354,7 +3447,7 @@ return ui.component(function(props: Props): Node
 			return if compact() then COMPACT_W else FULL_W
 		end,
 		open_with = props.open_with,
-		close_with = props.close_with,
+		close_with = close_with,
 		showing = showing,
 		outside = props.outside,
 		head = ui.column {

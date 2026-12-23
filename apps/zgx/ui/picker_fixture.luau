@@ -103,6 +103,7 @@ end
 local above = ui.state("test_picker_above", 0)
 
 local accounts = ui.state("test_picker_accounts", {} :: { ModelPicker.Account })
+local account_managed = ui.state("test_picker_account_managed", false)
 local account_added = ui.state("test_picker_account_added", false)
 local account_add = ui.state("test_picker_account_add", false)
 local account_chosen = ui.state("test_picker_account_chosen", "")
@@ -130,6 +131,9 @@ return ui.column {
 		account_group = function(): ModelPicker.AccountGroup
 			return {
 				name = "Claude",
+				on_manage = function()
+					account_managed:set(true)
+				end,
 				add = if account_add:get() then "Add account" else nil,
 				on_add = function()
 					account_added:set(true)
