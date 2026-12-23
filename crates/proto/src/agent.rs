@@ -1766,7 +1766,35 @@ pub enum UserInputKind {
     Secret {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         placeholder: Option<String>,
+        /// The person signs in to a site: the desktop app fills the page, and no answer holds what they typed.
+        #[serde(default, rename = "signIn", skip_serializing_if = "Option::is_none")]
+        sign_in: Option<SignIn>,
     },
+}
+
+/// What a page asks for, read from the page itself and never from the agent.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SignIn {
+    pub origin: String,
+    pub fields: Vec<SignInField>,
+    /// The account name the page already shows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account: Option<String>,
+    /// Where the form goes, when that is another site.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub posts_to: Option<String>,
+    /// How long the code is, when the page says.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub digits: Option<u8>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SignInField {
+    Account,
+    Password,
+    Code,
 }
 
 impl UserInputQuestion {
@@ -1783,6 +1811,13 @@ impl UserInputQuestion {
 
     pub fn is_secret(&self) -> bool {
         matches!(self.kind, Some(UserInputKind::Secret { .. }))
+    }
+
+    pub fn sign_in(&self) -> Option<&SignIn> {
+        match &self.kind {
+            Some(UserInputKind::Secret { sign_in, .. }) => sign_in.as_ref(),
+            _ => None,
+        }
     }
 }
 

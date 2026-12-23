@@ -146,6 +146,12 @@ pub(crate) struct SecretAnswer {
 }
 
 impl SecretAnswer {
+    pub(crate) fn signs_in(&self) -> bool {
+        self.input
+            .as_ref()
+            .is_some_and(|input| input.questions.iter().any(|q| q.sign_in().is_some()))
+    }
+
     pub(crate) fn finish(mut self, status: &str) -> bool {
         let input = self.input.take().expect("finished once");
         let delivered = input
