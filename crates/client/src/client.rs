@@ -2373,10 +2373,15 @@ impl Client {
         }
         self.inner.terminals_wake.notify_waiters();
         if let Some(live) = self.inner.live() {
-            live.kick();
+            let sockets_cut = away >= SUSPENSION_CUTS_SOCKETS;
+            if sockets_cut {
+                live.redial_registry();
+            } else {
+                live.kick();
+            }
             live.probe_health();
             self.kick_rooms();
-            if away >= SUSPENSION_CUTS_SOCKETS {
+            if sockets_cut {
                 for core in self.inner.cores() {
                     if core.view_attached()
                         && let Some(room) = core.room()

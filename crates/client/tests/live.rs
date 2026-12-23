@@ -148,6 +148,15 @@ impl HostRegistry {
         client.set_presence(zeron_client_now());
         Self { doc, client }
     }
+
+    fn runs(&self, on: bool) {
+        let session = serde_json::from_value(serde_json::json!({
+            "chatId": CHAT, "deviceId": HOST, "status": if on { "working" } else { "idle" },
+            "startedAt": on.then(Utc::now), "updatedAt": Utc::now(),
+        }));
+        self.doc.lock().unwrap().upsert_session(&session.unwrap()).unwrap();
+        self.client.nudge();
+    }
 }
 
 fn zeron_client_now() -> i64 {
@@ -1014,6 +1023,32 @@ async fn a_pr_watch_waits_for_its_hosts_presence_instead_of_dialing() {
         "kept dialing a host that went offline"
     );
     assert_eq!(pr(&client), Some(7), "the PR left the chat with its host");
+    client.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_running_chat_that_ended_while_the_phone_was_away_reads_so_on_its_return() {
+    let edge = MockEdge::start().await;
+    let host = HostRegistry::start(&edge).await;
+    host.runs(true);
+    let dir = tempfile::tempdir().unwrap();
+    let client = phone(&edge, dir.path());
+    let reads = |indicator| {
+        client.workspace().session(CHAT).is_some_and(|r| r.host_indicator == indicator)
+    };
+    until("the running chat", 10, || reads(ChatIndicator::Working)).await;
+
+    client.on_background();
+    edge.hush_registry();
+    host.runs(false);
+    tokio::time::sleep(Duration::from_millis(8_100)).await;
+    assert!(reads(ChatIndicator::Working), "the dead socket carried the change");
+    let back = Instant::now();
+    client.on_foreground();
+    until("the row to read ended", 20, || !reads(ChatIndicator::Working)).await;
+    let waited = back.elapsed();
+    eprintln!("the list was current {waited:?} after the return");
+    assert!(waited < Duration::from_secs(3), "waited {waited:?}");
     client.shutdown();
 }
 
