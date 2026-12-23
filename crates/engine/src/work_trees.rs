@@ -115,7 +115,7 @@ fn made_commits(reflog: &str) -> Option<bool> {
     }))
 }
 
-fn canonical(path: &Path) -> PathBuf {
+pub(crate) fn canonical(path: &Path) -> PathBuf {
     // Windows' `\\?\` verbatim form is refused by git and differs from the paths chats store.
     #[cfg(windows)]
     let found = dunce::canonicalize(path);

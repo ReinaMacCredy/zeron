@@ -32,6 +32,9 @@ use crate::{EngineError, Terminals, new_id, now_ms};
 mod compare_host;
 #[path = "doc_host_delegation.rs"]
 mod delegation;
+#[path = "doc_host_merge_queue.rs"]
+mod merge_queue_host;
+pub use merge_queue_host::MergeQueueParams;
 #[path = "doc_host_steps.rs"]
 mod steps;
 #[path = "doc_host_takeover.rs"]
@@ -312,6 +315,7 @@ struct DocHostInner {
     project_action_runtime: OnceLock<(ProjectActionsStore, Terminals)>,
     thread_watches: OnceLock<crate::thread_watches::ThreadWatches>,
     takeover: OnceLock<(crate::takeover::Takeover, SettleDays)>,
+    merge_queue: OnceLock<(crate::merge_queue::MergeQueue, crate::commands::Commands)>,
     /// Cancels every worker spawned through `spawn_worker` — the loops'
     /// own exit conditions (weak handle death, closed channels) don't cover
     /// runtime replacement, where Edge-capable tasks must stop doing
@@ -2052,6 +2056,7 @@ impl DocHost {
                 project_action_runtime: OnceLock::new(),
                 thread_watches: OnceLock::new(),
                 takeover: OnceLock::new(),
+                merge_queue: OnceLock::new(),
                 shutdown: CancellationToken::new(),
                 edge_disconnected: AtomicBool::new(false),
                 sync_kick: Arc::new(tokio::sync::Notify::new()),
@@ -8963,6 +8968,7 @@ impl DocHost {
                 request_id,
                 answers,
             } => {
+                self.note_merge_answer(chat_id, request_id, answers);
                 let change = sessions.change_request_to_send(chat_id, request_id, answers);
                 if sessions.respond_input(chat_id, request_id, answers.clone())? {
                     if let Some(change) = change {

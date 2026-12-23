@@ -86,6 +86,7 @@ mod model_prices;
 pub mod privacy;
 pub mod playbooks;
 pub mod predictions;
+pub mod merge_queue;
 pub mod model_publish;
 mod plugin_agents;
 pub mod plugins;
@@ -513,6 +514,10 @@ impl EngineCore {
             Arc::new(move || settle_registry.sidebar_settings().settle_after_days),
         );
         doc_host.spawn_takeover(workspace.watch_chats(), sessions.watch_sessions());
+        doc_host.set_merge_queue(
+            merge_queue::MergeQueue::open(profile.store_root())?,
+            commands.clone(),
+        );
         let agent_profiles = AgentProfilesStore::open(profile.store_root())?;
         let provider_instances = ProviderInstancesStore::open(data_dir)?;
         sessions.set_provider_instances(provider_instances.clone());
