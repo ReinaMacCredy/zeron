@@ -33,3 +33,6 @@ zeron-proto.workspace = true
 tempfile.workspace = true
 base64 = "0.22"
 tokio = { workspace = true, features = ["test-util"] }
+
+[target.'cfg(unix)'.dev-dependencies]
+libc.workspace = true

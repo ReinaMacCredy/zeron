@@ -8944,6 +8944,7 @@ dependencies = [
  "block2",
  "chrono",
  "futures",
+ "libc",
  "loro",
  "reqwest",
  "rusqlite",
