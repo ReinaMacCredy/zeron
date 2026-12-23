@@ -29,6 +29,7 @@ use zeron_proto::{
 const GIT_TIMEOUT: Duration = Duration::from_secs(10);
 const GITHUB_TIMEOUT: Duration = Duration::from_secs(20);
 const GIT_OUTPUT_LIMIT: usize = 64 * 1024;
+const REMOTE_REFS_LIMIT: usize = 4 * 1024 * 1024;
 const SSH_CONFIG_TIMEOUT: Duration = Duration::from_secs(3);
 const GITHUB_REPOSITORY_QUERY: &str =
     "query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { nameWithOwner } }";
@@ -105,6 +106,8 @@ pub struct BranchHeadContext {
     pub owner: Option<String>,
     pub head_branch: String,
     pub head_selectors: Vec<String>,
+    /// The checkout's `refs/remotes`, one a line, when they could be read.
+    pub remote_refs: Option<Arc<str>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1221,6 +1224,18 @@ impl ChangeRequestProvider for GitHubCli {
 }
 
 impl BranchHeadContext {
+    /// Whether some remote is known to hold the branch, or it can't be told.
+    pub fn published(&self) -> bool {
+        self.upstream_ref.is_some()
+            || self.remote_refs.as_deref().is_none_or(|refs| {
+                refs.lines().any(|reference| {
+                    reference
+                        .strip_suffix(self.local_branch.as_str())
+                        .is_some_and(|remote| remote.ends_with('/'))
+                })
+            })
+    }
+
     pub fn resolve(
         local_branch: impl Into<String>,
         upstream_ref: Option<&str>,
@@ -1259,6 +1274,7 @@ impl BranchHeadContext {
             owner: parsed_remote.map(|remote| remote.owner),
             head_branch,
             head_selectors,
+            remote_refs: None,
         }
     }
 }
@@ -1450,12 +1466,20 @@ impl GitCheckoutInspector {
             remote_url
         };
 
-        let branch = BranchHeadContext::resolve(
+        let mut branch = BranchHeadContext::resolve(
             local_branch,
             upstream_ref.as_deref(),
             remote_name.as_deref(),
             remote_url.as_deref(),
         );
+        branch.remote_refs = self
+            .git(
+                &checkout_root,
+                &["for-each-ref", "--format=%(refname)", "refs/remotes"],
+                REMOTE_REFS_LIMIT,
+            )
+            .await
+            .map(Arc::from);
         let default_branch = if let Some(remote) = branch.remote_name.as_deref() {
             let remote_head = format!("refs/remotes/{remote}/HEAD");
             self.git_optional(
@@ -1476,16 +1500,16 @@ impl GitCheckoutInspector {
     }
 
     async fn git_required(&self, cwd: &Path, args: &[&str]) -> Result<String, ChangeRequestError> {
-        self.git(cwd, args)
+        self.git(cwd, args, GIT_OUTPUT_LIMIT)
             .await
             .ok_or(ChangeRequestError::RepositoryUnavailable)
     }
 
     async fn git_optional(&self, cwd: &Path, args: &[&str]) -> Option<String> {
-        self.git(cwd, args).await
+        self.git(cwd, args, GIT_OUTPUT_LIMIT).await
     }
 
-    async fn git(&self, cwd: &Path, args: &[&str]) -> Option<String> {
+    async fn git(&self, cwd: &Path, args: &[&str], output_limit: usize) -> Option<String> {
         let output = self
             .runner
             .run(ProcessRequest {
@@ -1495,7 +1519,7 @@ impl GitCheckoutInspector {
                 cwd: Some(cwd.to_owned()),
                 env: Vec::new(),
                 timeout: GIT_TIMEOUT,
-                output_limit: GIT_OUTPUT_LIMIT,
+                output_limit,
             })
             .await
             .ok()?;
@@ -2132,6 +2156,10 @@ impl ProcessRunner for SystemProcessRunner {
         let mut command = tokio::process::Command::new(&request.program);
         if request.program == "gh" {
             zeron_harness::compose_login_shell_path(&mut command);
+            #[cfg(unix)]
+            {
+                command = by_full_path(command);
+            }
         }
         #[cfg(windows)]
         {
@@ -2191,6 +2219,38 @@ impl ProcessRunner for SystemProcessRunner {
             stdout_truncated,
         })
     }
+}
+
+/// A bare name under a changed `PATH` makes std fork the whole engine, which
+/// takes far longer than the `posix_spawn` it starts a full path with.
+#[cfg(unix)]
+fn by_full_path(command: tokio::process::Command) -> tokio::process::Command {
+    use std::os::unix::fs::PermissionsExt;
+    let bare = command.as_std();
+    let Some(path) = bare
+        .get_envs()
+        .find_map(|(key, value)| (key == "PATH").then_some(value?))
+    else {
+        return command;
+    };
+    let Some(program) = std::env::split_paths(path)
+        .filter(|dir| dir.is_absolute())
+        .map(|dir| dir.join(bare.get_program()))
+        .find(|file| {
+            std::fs::metadata(file)
+                .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
+        })
+    else {
+        return command;
+    };
+    let mut found = tokio::process::Command::new(program);
+    for (key, value) in bare.get_envs() {
+        match value {
+            Some(value) => found.env(key, value),
+            None => found.env_remove(key),
+        };
+    }
+    found
 }
 
 async fn read_capped(
@@ -4529,6 +4589,7 @@ printf '%s\n' '[{"number":90,"title":"Host-resolved pull request","url":"https:/
             command_success("fork/published-status\n"),
             command_success("fork\n"),
             command_success("git@github.com:contributor/zeron.git\n"),
+            command_success("refs/remotes/fork/main\nrefs/remotes/fork/published-status\n"),
             command_success("fork/main\n"),
         ]);
         let inspector = GitCheckoutInspector::new(runner.clone());

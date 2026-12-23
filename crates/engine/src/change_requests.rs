@@ -27,6 +27,7 @@ const FAILURE_MAX_BACKOFF: Duration = Duration::from_secs(15 * 60);
 const CONTEXT_POLL_INTERVAL: Duration = Duration::from_secs(15);
 const GIT_EVENT_SETTLE: Duration = Duration::from_millis(250);
 const DEFAULT_BRANCH_TTL: Duration = Duration::from_secs(10 * 60);
+const UNPUBLISHED_BRANCH_TTL: Duration = Duration::from_secs(10 * 60);
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct ChangeRequestCacheKey {
@@ -44,6 +45,7 @@ struct Timing {
     failure_max_backoff: Duration,
     context_poll_interval: Duration,
     default_branch_ttl: Duration,
+    unpublished_branch_ttl: Duration,
     git_event_settle: Duration,
 }
 
@@ -56,6 +58,7 @@ impl Default for Timing {
             failure_max_backoff: FAILURE_MAX_BACKOFF,
             context_poll_interval: CONTEXT_POLL_INTERVAL,
             default_branch_ttl: DEFAULT_BRANCH_TTL,
+            unpublished_branch_ttl: UNPUBLISHED_BRANCH_TTL,
             git_event_settle: GIT_EVENT_SETTLE,
         }
     }
@@ -75,6 +78,7 @@ impl CacheEntry {
 
 struct CacheState {
     last_success: Option<CheckoutChangeRequestStatus>,
+    published: bool,
     next_refresh: Instant,
     failures: u32,
     last_error: Option<ChangeRequestError>,
@@ -317,12 +321,15 @@ impl CheckoutChangeRequests {
                 if let Some(branch) = state.requested_branch.as_deref()
                     && source.branch.local_branch != branch
                 {
-                    source.branch = BranchHeadContext::resolve(
-                        branch,
-                        None,
-                        source.branch.remote_name.as_deref(),
-                        source.branch.remote_url.as_deref(),
-                    );
+                    source.branch = BranchHeadContext {
+                        remote_refs: source.branch.remote_refs.clone(),
+                        ..BranchHeadContext::resolve(
+                            branch,
+                            None,
+                            source.branch.remote_name.as_deref(),
+                            source.branch.remote_url.as_deref(),
+                        )
+                    };
                 }
                 let key = cache_key(&state.identity.id, &source);
                 if state.lease.as_ref().map(|lease| &lease.key) != Some(&key) {
@@ -453,6 +460,7 @@ impl CheckoutChangeRequests {
                     Arc::new(CacheEntry {
                         state: AsyncMutex::new(CacheState {
                             last_success: None,
+                            published: false,
                             next_refresh: Instant::now(),
                             failures: 0,
                             last_error: None,
@@ -487,6 +495,10 @@ impl CheckoutChangeRequests {
         };
         let mut state = entry.state.lock().await;
         let now = Instant::now();
+        if source.branch.published() && !state.published {
+            state.published = true;
+            state.next_refresh = now;
+        }
         if now < state.next_refresh {
             let unsupported = state.last_error == Some(ChangeRequestError::UnsupportedRepository);
             return (
@@ -503,6 +515,8 @@ impl CheckoutChangeRequests {
                     self.inner.timing.default_branch_ttl
                 } else if change_request.is_some() {
                     self.inner.timing.with_change_request_ttl
+                } else if !state.published {
+                    self.inner.timing.unpublished_branch_ttl
                 } else {
                     self.inner.timing.without_change_request_ttl
                 };
@@ -794,6 +808,7 @@ mod tests {
             failure_max_backoff: Duration::from_secs(2),
             context_poll_interval: Duration::from_millis(5),
             default_branch_ttl: Duration::from_secs(60),
+            unpublished_branch_ttl: Duration::from_secs(60),
             git_event_settle: Duration::from_millis(5),
         }
     }
@@ -970,6 +985,7 @@ mod tests {
             failure_max_backoff: Duration::from_millis(1),
             context_poll_interval: Duration::from_millis(1),
             default_branch_ttl: Duration::from_millis(1),
+            unpublished_branch_ttl: Duration::from_millis(1),
             git_event_settle: Duration::from_millis(1),
         };
         let service = service(lookup.clone(), timing);
@@ -1075,6 +1091,38 @@ mod tests {
                 .is_err()
         );
         assert_eq!(lookup.resolve_count(), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_unpublished_branch_is_asked_about_seldom_until_it_is_pushed() {
+        let on_remotes = |refs: &str| {
+            let mut source = source("feature/status");
+            source.branch.upstream_ref = None;
+            source.branch.remote_refs = Some(refs.into());
+            source
+        };
+        let lookup = FakeLookup::new(
+            on_remotes("refs/remotes/origin/main\nrefs/remotes/origin/other-feature/status"),
+            (0..40).map(|_| Ok(None)),
+        );
+        let service = service(lookup.clone(), Timing::default());
+        let mut stream = service.watch_checkout(PathBuf::from("/checkout"), identity());
+        assert_eq!(stream.next().await.unwrap().change_request, None);
+        let mut nine_minutes = async || {
+            let quiet = tokio::time::timeout(Duration::from_secs(9 * 60), stream.next()).await;
+            assert!(quiet.is_err());
+            lookup.resolve_count()
+        };
+
+        assert_eq!(nine_minutes().await, 1);
+
+        lookup.set_source(on_remotes(
+            "refs/remotes/origin/main\nrefs/remotes/origin/feature/status",
+        ));
+        assert!(
+            nine_minutes().await >= 12,
+            "asked at the push, then every 45 s"
+        );
     }
 
     #[tokio::test]
