@@ -943,9 +943,15 @@ impl WorkspaceHost {
         }
     }
 
-    pub fn touch_session(&self, session: &Session) {
-        if let Err(err) = self.mutate_lazy(|doc| doc.upsert_session(session)) {
-            tracing::warn!(chat = %session.chat_id, error = %err, "registry session touch failed");
+    #[cfg(test)]
+    pub(crate) fn snapshot_saves_for_tests(&self) -> usize {
+        self.inner.snapshot_saves.load(Ordering::Relaxed)
+    }
+
+    /// The chats whose session says nothing new but that it still runs.
+    pub fn touch_sessions(&self, sessions: &[Session]) {
+        if let Err(err) = self.mutate_lazy(|doc| doc.touch_sessions(sessions)) {
+            tracing::warn!(chats = sessions.len(), error = %err, "registry session touch failed");
         }
     }
 
@@ -2441,7 +2447,7 @@ async fn workspace_task(weak: Weak<WorkspaceHostInner>, mut changed_rx: watch::R
                 let Some(inner) = weak.upgrade() else { break };
                 inner.publish();
                 let local = inner.local_unsaved.load(Ordering::Acquire)
-                    || lock(&inner.reg).pending_len() > 0;
+                    || lock(&inner.reg).urgent_pending_len() > 0;
                 let delay = if local { SNAPSHOT_DEBOUNCE_MS } else { REMOTE_SNAPSHOT_DEBOUNCE_MS };
                 let wanted = tokio::time::Instant::now() + std::time::Duration::from_millis(delay);
                 save_deadline = Some(save_deadline.map_or(wanted, |due| due.min(wanted)));
@@ -3281,7 +3287,7 @@ mod tests {
         settle(1_500).await;
         assert_eq!(saved_at(), Some(start.timestamp_millis()));
 
-        host.touch_session(&running_session(touched));
+        host.touch_sessions(&[running_session(touched)]);
         settle(5_000).await;
         assert_eq!(saved_at(), Some(start.timestamp_millis()));
         settle(REMOTE_SNAPSHOT_DEBOUNCE_MS).await;

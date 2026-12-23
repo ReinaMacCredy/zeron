@@ -7709,46 +7709,64 @@ impl Inner {
         &self,
         chat_ids: impl IntoIterator<Item = &'a str>,
     ) -> Option<std::time::Duration> {
-        let now = Utc::now();
-        let (touched, next_in) = {
-            let mut statuses = lock(&self.statuses);
-            let mut touched: Vec<Session> = Vec::new();
-            let mut next_ms: Option<i64> = None;
-            for chat_id in chat_ids {
-                let Some(entry) = statuses.get_mut(chat_id) else {
-                    continue;
-                };
-                if !zeron_proto::view::session_expires(entry) {
-                    continue;
-                }
-                if touch_due(entry, now) {
-                    entry.updated_at = now;
-                    touched.push(entry.clone());
-                }
-                let elapsed_ms = now
-                    .signed_duration_since(entry.updated_at)
-                    .num_milliseconds()
-                    .max(0);
-                let remaining_ms =
-                    (zeron_proto::view::SESSION_HEARTBEAT_MS - elapsed_ms).max(1);
-                next_ms = Some(next_ms.map_or(remaining_ms, |m| m.min(remaining_ms)));
-            }
-            if !touched.is_empty() {
-                let mut list: Vec<Session> = statuses.values().cloned().collect();
-                list.sort_by(|a, b| a.chat_id.cmp(&b.chat_id));
-                self.sessions_tx.send_replace(list);
-            }
-            (touched, next_ms.map(|ms| std::time::Duration::from_millis(ms as u64)))
+        self.touch_sessions_at(chat_ids, Utc::now())
+    }
+
+    /// Notes in `statuses` that the callers' chats are alive at `now`, and
+    /// publishes once one was last shown a heartbeat ago. The projection then
+    /// takes along the chats noted since ([`activity`]).
+    fn touch_sessions_at<'a>(
+        &self,
+        chat_ids: impl IntoIterator<Item = &'a str>,
+        now: chrono::DateTime<Utc>,
+    ) -> Option<std::time::Duration> {
+        const BEAT: i64 = zeron_proto::view::SESSION_HEARTBEAT_MS;
+        let asked: Vec<(&str, bool, i64)> = {
+            let shown = self.activity_tx.get().unwrap_or(&self.sessions_tx).borrow();
+            chat_ids
+                .into_iter()
+                .map(|chat_id| {
+                    let row = shown
+                        .binary_search_by(|row| row.chat_id.as_str().cmp(chat_id))
+                        .ok()
+                        .map(|at| &shown[at])
+                        .filter(|row| zeron_proto::view::session_expires(row));
+                    let due = row.is_some_and(|row| touch_due(row, now));
+                    let next = row.filter(|_| !due).map_or(BEAT, |row| {
+                        let age = now.signed_duration_since(row.updated_at).num_milliseconds();
+                        BEAT - age.max(0)
+                    });
+                    (chat_id, due, next)
+                })
+                .collect()
         };
-        if !touched.is_empty()
-            && self.activity_tx.get().is_none()
-            && let Some(ws) = self.workspace()
-        {
-            for session in &touched {
-                ws.touch_session(session);
+        let mut beat = false;
+        let mut next_ms: Option<i64> = None;
+        let mut statuses = lock(&self.statuses);
+        for (chat_id, due, next) in asked {
+            let Some(entry) = statuses.get_mut(chat_id) else {
+                continue;
+            };
+            if !zeron_proto::view::session_expires(entry) {
+                continue;
+            }
+            entry.updated_at = now;
+            beat |= due;
+            next_ms = Some(next_ms.map_or(next, |ms| ms.min(next)));
+        }
+        if beat {
+            let mut list: Vec<Session> = statuses.values().cloned().collect();
+            list.sort_by(|a, b| a.chat_id.cmp(&b.chat_id));
+            self.sessions_tx.send_replace(list.clone());
+            drop(statuses);
+            if self.activity_tx.get().is_none()
+                && let Some(ws) = self.workspace()
+            {
+                list.retain(zeron_proto::view::session_expires);
+                ws.touch_sessions(&list);
             }
         }
-        next_in
+        next_ms.map(|ms| std::time::Duration::from_millis(ms as u64))
     }
 
     fn set_status(&self, chat_id: &str, status: SessionStatus, fresh_start: bool) {
