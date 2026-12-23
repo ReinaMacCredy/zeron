@@ -2038,6 +2038,7 @@ M.Sidebar = ui.component(function(props: Props): Node
 		card = card,
 		card_x = rail.W + 5,
 		options_x = if props.island then nil else top_bar.options_x,
+		options_open = if props.island then nil else top_bar.options_open,
 		card_bg = function(): string
 			local frame: any = boundary.load("@app/screens/shell/frame")
 			return if frame and frame.framed:get() then "#00000000" else "$zeron.inset.bg"

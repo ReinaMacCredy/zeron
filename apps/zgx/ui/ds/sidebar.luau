@@ -109,6 +109,7 @@ export type Places = { pinned: { string }, sections: { Section } }
 export type Live<T> = T | State<T> | () -> T
 export type Props = {
 	options_x: (() -> number)?,
+	options_open: State<boolean>?,
 	-- Its view options (the "…" at its top opens them); each its own by
 	-- default. Its rail and it share them when given the same.
 	organize: State<any>?,
@@ -5048,7 +5049,7 @@ fn layer(input:LayerInput)->vec4<f32> {
 				return math.max(0, list_total - (list_view.height or 0))
 			end),
 			drop_when = function(payload: any): boolean
-				return type(payload) == "table" and payload.split_pane == nil and payload.kid == nil and (payload.session ~= nil or payload.section ~= nil)
+				return type(payload) == "table" and payload.split_pane == nil and payload.kid == nil and payload.pin == nil and (payload.session ~= nil or payload.section ~= nil)
 			end,
 			on_drag_over = function(payload: any, e)
 				dnd.drag_y = e.y
@@ -5483,7 +5484,7 @@ fn layer(input:LayerInput)->vec4<f32> {
 
 	local view_menu: Node
 	do
-		local view_open = ui.use_state(false)
+		local view_open = props.options_open or ui.use_state(false)
 		Menu.hold_while(view_open)
 		local SHOW: { { key: string, label: string, icon: Icon.Name } } = {}
 		if details.pr then

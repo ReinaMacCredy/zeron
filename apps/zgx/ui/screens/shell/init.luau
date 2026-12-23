@@ -616,7 +616,7 @@ local function sidebar_limit(): number
 						end,
 						panel_on_home = true,
 						nav_left = top_bar.nav_left,
-						wordmark = top_bar.reveal,
+						wordmark = top_bar.wordmark,
 						new_tab = top_bar.new_tab,
 					}
 				end, { pass = true }),
