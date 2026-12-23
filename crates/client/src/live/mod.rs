@@ -518,6 +518,16 @@ impl LiveBackend {
             }
         });
     }
+
+    /// Replaces the registry's socket without asking it: one the system cut only shows it by its silence.
+    pub(crate) fn redial_registry(&self) {
+        if let Some(client) = lock(&self.registry).as_ref()
+            && client.stats().connected
+        {
+            client.redial();
+        }
+        zeron_sync::wake::notify_online();
+    }
 }
 
 pub(crate) mod b64 {
