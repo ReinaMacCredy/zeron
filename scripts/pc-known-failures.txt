@@ -2,6 +2,7 @@
 # Verify a change to what they cover on the Mac, or in Windows CI for the
 # `windows_tests`, which the Mac never compiles.
 #   engine: cargo test -p zeron-engine --lib
+#   harness, mcp: cargo test -p zeron-harness, -p zeron-mcp
 #   zgx: cargo test, in apps/zgx; the ones that fail with "no state named" are
 #     told apart by scripts/pc-cargo.ps1 and not listed
 zgx: diagonal_pointer_path_keeps_open_submenu_alive_and_keeps_gap
@@ -56,3 +57,8 @@ luau: instructions: Reload after a save conflict shows the file on disk and drop
 luau: instructions: a new file the agent made meanwhile is saved through the conflict question, and a first save that failed is completed by the next
 luau: instructions: a line removed just before Save is not written; an edit made while a save runs stays unsaved after it; a save that lands after its dialog closed leaves another chat's dialog open
 luau: Choose folder keeps the dialog's folder, and Shuffle shows with one
+engine: the_tool_server_reaches_its_tools_with_the_token_it_is_given
+engine: a_client_outside_zeron_binds_a_hidden_chat_and_acts_as_it
+harness: acp::tests::a_sign_in_into_its_own_home_reads_that_homes_method
+harness: omp::sessions::tests::resolves_title_prefixed_files_by_index_and_by_search
+mcp: ui_driver::tests::a_loopback_app_is_alive_while_it_listens_and_gets_its_token_before_each_request

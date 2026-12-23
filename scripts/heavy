@@ -1,5 +1,5 @@
 #!/bin/bash
-# One heavy job at a time on this Mac, and Reina's PC takes the checks and tests it can run.
+# One heavy job at a time on this Mac, the merge gate's next, and Reina's PC takes the checks and tests it can run.
 # Linked as cargo, xcodebuild and xcrun in ~/.local/bin, so every agent and every script passes here.
 # Outside a zeron-fork or zgx checkout, or typed in a terminal, it runs the real program at once.
 #   scripts/heavy <command ...>               run another heavy command in this Mac's turn
@@ -82,7 +82,28 @@ queue() {
     say "waiting for this Mac's turn:"
     jobs_list >&2
   fi
+  # (lockf lets its waiters in by no order, so only the first in line waits on it.)
+  while ! first; do sleep "${ZERON_LINE_POLL:-3}"; done
   exec /usr/bin/lockf -k "$LOCK" "$SELF" --run "$$" "$@"
+}
+
+place() { # when it came, folder, pid: the merge gate's worktree goes first
+  case "$2/" in */.maestro/worktree/batch/*) printf '0%012d%07d' "$1" "$3" ;; *) printf '1%012d%07d' "$1" "$3" ;; esac
+}
+
+# Whether no other job waits in a better place than this one.
+first() {
+  local file since state dir _ mine
+  IFS=$'\t' read -r since state dir _ <"$STATE/jobs/$$"
+  mine="$(place "$since" "$dir" "$$")"
+  for file in "$STATE"/jobs/*; do
+    state=''
+    { IFS=$'\t' read -r since state dir _ <"$file"; } 2>/dev/null
+    [ "$state" = waiting ] && [[ "$(place "$since" "$dir" "${file##*/}")" < "$mine" ]] || continue
+    # The number of a job that was killed may belong to another program by now.
+    case "$(/bin/ps -o command= -p "${file##*/}")" in *bash\ * | *"$LOCK"*) return 1 ;; esac
+    rm -f "$file"
+  done
 }
 
 run() {
@@ -91,6 +112,7 @@ run() {
   start="$(date +%s)"
   since="$(cut -f1 "$job" 2>/dev/null)"
   printf '%s\trunning\t%s\t%s\n' "$start" "$PWD" "${*##*/}" >"$job"
+  "$SCRIPTS/ram-target.sh" --room "$PWD"
   nice -n 10 "$@"
   code=$?
   record mac $((start - ${since:-start})) $(($(date +%s) - start)) "$code" "$*"

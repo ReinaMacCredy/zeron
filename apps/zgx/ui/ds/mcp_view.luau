@@ -673,6 +673,7 @@ local function text_view(text: string): Node
 	if M.reads_like_prose(text) then
 		return bounded(ui.column {
 			class = "mcp-prose",
+			provide = { code_hold = 8 },
 			w_full = true,
 			px = "$space.3",
 			py = "$space.2",
