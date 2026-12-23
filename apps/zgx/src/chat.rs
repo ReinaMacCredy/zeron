@@ -8943,7 +8943,7 @@ fn line_block(part: &Json, streaming: bool) -> Option<Value> {
                     status => status,
                 };
                 let placeholder = match &q.kind {
-                    Some(zeron_proto::UserInputKind::Secret { placeholder }) => placeholder.as_deref(),
+                    Some(zeron_proto::UserInputKind::Secret { placeholder, .. }) => placeholder.as_deref(),
                     _ => None,
                 };
                 return block(

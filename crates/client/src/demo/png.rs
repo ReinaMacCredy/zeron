@@ -66,13 +66,33 @@ pub(crate) fn gradient(width: u32, height: u32, seed: u32) -> Vec<u8> {
             raw.push(mix(238, tint.2));
         }
     }
+    encode(width, height, &raw)
+}
+
+/// Flat boxes (x, y, w, h, 0xRRGGBB) on a plain ground, later ones on top.
+pub(crate) fn boxes(width: u32, height: u32, ground: u32, boxes: &[(u32, u32, u32, u32, u32)]) -> Vec<u8> {
+    let mut raw = Vec::with_capacity(((width * 3 + 1) * height) as usize);
+    for y in 0..height {
+        raw.push(0);
+        for x in 0..width {
+            let color = boxes
+                .iter()
+                .rfind(|(bx, by, w, h, _)| x >= *bx && y >= *by && x < bx + w && y < by + h)
+                .map_or(ground, |(.., color)| *color);
+            raw.extend_from_slice(&color.to_be_bytes()[1..]);
+        }
+    }
+    encode(width, height, &raw)
+}
+
+fn encode(width: u32, height: u32, raw: &[u8]) -> Vec<u8> {
     let mut out = vec![0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a];
     let mut ihdr = Vec::with_capacity(13);
     ihdr.extend_from_slice(&width.to_be_bytes());
     ihdr.extend_from_slice(&height.to_be_bytes());
     ihdr.extend_from_slice(&[8, 2, 0, 0, 0]);
     chunk(&mut out, b"IHDR", &ihdr);
-    chunk(&mut out, b"IDAT", &zlib_stored(&raw));
+    chunk(&mut out, b"IDAT", &zlib_stored(raw));
     chunk(&mut out, b"IEND", &[]);
     out
 }

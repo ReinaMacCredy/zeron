@@ -28,6 +28,8 @@ const BUTTON_GAP: f32 = 8.0;
 const RISK_PAD: f32 = 8.0;
 const RISK_GAP: f32 = 2.0;
 const RISK_TITLE: &str = "Elevated Risk";
+const POINTER: &str = "cursorarrow";
+const STOPPED: &str = "stop.circle";
 
 pub(crate) struct CardButton {
     pub label: PText,
@@ -145,13 +147,19 @@ fn card_row(ctx: &mut Ctx, key: &str, entry_id: &str, spec: Spec) -> RowCore {
     }
 }
 
-fn event_row(ctx: &mut Ctx, entry_id: &str, part_id: &str, warning: bool, text: &str) -> RowCore {
-    let (icon, color) = if warning {
-        ("stop.circle", ColorRole::Warning)
-    } else {
-        ("cursorarrow", ColorRole::TextSecondary)
-    };
+fn event_row(ctx: &mut Ctx, entry_id: &str, part_id: &str, icon: &'static str, text: &str) -> RowCore {
+    let color = if icon == STOPPED { ColorRole::Warning } else { ColorRole::TextSecondary };
     chip_row(ctx, entry_id, part_id, icon, color, text, WhiteSpace::Normal)
+}
+
+/// The site a page's sign-in is for; none for a secret the agent asked for.
+pub(crate) fn sign_in_site(question: &UserInputQuestion) -> Option<&str> {
+    match &question.kind {
+        Some(UserInputKind::Secret { sign_in: Some(ask), .. }) => {
+            Some(ask.origin.split_once("://").map_or(ask.origin.as_str(), |(_, host)| host))
+        }
+        _ => None,
+    }
 }
 
 pub(crate) fn notice_row(
@@ -170,12 +178,12 @@ pub(crate) fn notice_row(
                 ctx,
                 entry_id,
                 part,
-                true,
+                STOPPED,
                 &revoked_label(text, hint),
             ));
         }
         ComputerNotice::Paused | ComputerNotice::Foreground | ComputerNotice::LeftOpen => {
-            return Some(event_row(ctx, entry_id, part, false, text));
+            return Some(event_row(ctx, entry_id, part, POINTER, text));
         }
         ComputerNotice::ControlDenied => vec![COMPUTER_DENIED_HINT],
         ComputerNotice::SetupRequired | ComputerNotice::Unavailable => hint.into_iter().collect(),
@@ -238,9 +246,14 @@ pub(crate) fn consent_row(
     let scope = consent_scope(question);
     let app = consent_app(question);
     let pane = pane_consent_kind(question);
+    let icon = match (&pane, &app) {
+        (Some(_), _) => "tool-global",
+        (None, Some(_)) => "display",
+        (None, None) => POINTER,
+    };
     if let Some(outcome) = consent_outcome(resolved, answers) {
         let label = consent_event_label(outcome, scope, app.as_ref(), pane.as_deref());
-        return event_row(ctx, entry_id, part_id, false, &label);
+        return event_row(ctx, entry_id, part_id, icon, &label);
     }
     let detail = consent_detail(question);
     let title = consent_card_title(scope, app.as_ref());
@@ -258,7 +271,7 @@ pub(crate) fn consent_row(
         key,
         entry_id,
         Spec {
-            icon: "cursorarrow",
+            icon,
             risk: app.as_ref().and_then(elevated_risk),
             title: &title,
             lines: (!detail.is_empty())
@@ -291,7 +304,7 @@ pub(crate) fn foreground_row(
     answers: Option<&[UserInputAnswer]>,
 ) -> Option<RowCore> {
     if let Some(label) = foreground_outcome_label(questions, answers) {
-        return Some(event_row(ctx, entry_id, part_id, false, &label));
+        return Some(event_row(ctx, entry_id, part_id, POINTER, &label));
     }
     if resolved {
         return None;

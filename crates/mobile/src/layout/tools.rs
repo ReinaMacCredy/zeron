@@ -12,10 +12,11 @@ use zeron_client::workspace::WorkspaceSnapshot;
 use zeron_doc::parts::{MessagePart, SubagentStatus};
 use zeron_markdown::parser::{Block, BlockTree, IncrementalParser, InlineRun, InlineStyle};
 use zeron_proto::computer::presentation::{
-    computer_action_label, computer_call, computer_call_app, computer_call_js_actions, computer_call_rows, computer_group_segment,
+    browser_group_segment, computer_action_label, computer_call, computer_call_app, computer_call_js_actions, computer_call_rows, computer_group_segment,
     computer_js_action_label, computer_output_hidden,
 };
 use zeron_proto::device_tools::device_call;
+use zeron_proto::tools::BROWSER_TOOL;
 use zeron_proto::{ChildRoute, DelegationStatus, HarnessId, ToolCall, tool_words};
 use zeron_text::WhiteSpace;
 
@@ -157,9 +158,13 @@ fn group_summary(thoughts: usize, calls: &[(ToolCall, bool)], computer_apps: &[&
         1 => segments.push("thought process".into()),
         n => segments.push(format!("thought {n} times")),
     }
-    let computer_actions = calls.iter().filter(|(call, _)| computer_call(call).is_some()).count();
-    if computer_actions > 0 {
-        segments.push(computer_group_segment(computer_apps, computer_actions));
+    let driven = calls.iter().filter_map(|(call, _)| computer_call(call));
+    let (browser, computer): (Vec<_>, Vec<_>) = driven.partition(|call| call.tool == BROWSER_TOOL);
+    if !browser.is_empty() {
+        segments.push(browser_group_segment(browser.len()));
+    }
+    if !computer.is_empty() {
+        segments.push(computer_group_segment(computer_apps, computer.len()));
     }
     let calls: Vec<(ToolCall, bool)> = calls.iter().filter(|(call, _)| computer_call(call).is_none()).cloned().collect();
     let devices = calls.iter().filter(|(call, _)| device_call(call).is_some()).count();
@@ -1361,6 +1366,7 @@ impl RowBuilder {
                 });
                 Some(ToolLine {
                     icon: match (&computer, agents) {
+                        (Some(c), _) if c.tool == BROWSER_TOOL => "tool-global".to_owned(),
                         (Some(_), _) => "cursorarrow".to_owned(),
                         (None, false) if device.is_some() => "tool-smartphone".to_owned(),
                         (None, true) if subagent_ref.is_some() => brand_icon(self.harness, call.subagent_model()),

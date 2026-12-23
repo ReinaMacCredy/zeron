@@ -1076,8 +1076,26 @@ pub(crate) fn seed(
     for space in &spaces {
         doc.upsert_space(space)?;
     }
-    let all = chats();
-    for mut demo in chats() {
+    let shown = || {
+        let mut all = chats();
+        if computer_still {
+            all.push(DemoChat {
+                status: Some(SessionStatus::AwaitingInput),
+                last_ago_ms: 10_000,
+                created_ago_ms: 8 * MIN,
+                ..chat(
+                    super::control::CHAT,
+                    Some("space-zeron"),
+                    MAC,
+                    "Restock the kitchen",
+                    "I'll open the shop and fill the cart.",
+                )
+            });
+        }
+        all
+    };
+    let all = shown();
+    for mut demo in shown() {
         if computer_still && demo.id == "chat-computer" {
             demo.status = Some(SessionStatus::Working);
         }

@@ -117,6 +117,7 @@ impl SecretRequests {
                     .placeholder
                     .map(|text| text.trim().to_owned())
                     .filter(|text| !text.is_empty()),
+                sign_in: None,
             }),
             prefill: None,
             multiline: false,

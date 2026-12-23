@@ -1766,7 +1766,18 @@ pub enum UserInputKind {
     Secret {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         placeholder: Option<String>,
+        /// A page's sign-in rather than an agent's request.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sign_in: Option<SignInAsk>,
     },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SignInAsk {
+    pub origin: String,
+    #[serde(default)]
+    pub fields: Vec<String>,
 }
 
 impl UserInputQuestion {

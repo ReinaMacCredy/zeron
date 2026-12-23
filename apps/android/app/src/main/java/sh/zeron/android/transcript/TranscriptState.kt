@@ -43,6 +43,7 @@ class TranscriptState {
         }
     var dragging by mutableStateOf(false)
     val fonts = StyleFonts()
+    val runPictures = RunPictures()
     internal val knownKeys = HashSet<ULong>()
     internal var settled = false
 
@@ -153,6 +154,7 @@ class TranscriptState {
                 pendingFold = null
                 140 to false
             }
+            band.any { row -> row.kind == RowKind.CONTROL && height(new, row.key).let { it != null && it != row.height } } -> 260 to true
             band.any { it.kind == RowKind.TOOLS && (height(new, it.key) ?: 0f) > it.height } -> 360 to true
             else -> return null
         }
@@ -185,6 +187,9 @@ class TranscriptState {
         pendingFold = key
         engine.toggle(key)
     }
+
+    /** A live run as one line, for the whole chat. */
+    fun hideRuns(hidden: Boolean) = engine.setControlHidden(hidden)
 
     fun toggleDetail(row: ULong, detail: ULong, open: Boolean) {
         pendingFold = row
