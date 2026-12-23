@@ -665,6 +665,10 @@ final class MainTabController: UITabBarController, UIGestureRecognizerDelegate, 
 
     /// Push a session on the Sessions tab (from new-session, deep links, search).
     func openSession(_ chatId: String) {
+        app.whenLoaded(chatId) { [weak self] in self?.showSession(chatId) }
+    }
+
+    private func showSession(_ chatId: String) {
         guard let tab = tabs.first(where: { $0.identifier == "sessions" }) else { return }
         selectedTab = tab
         guard let nav = tab.viewController as? UINavigationController else { return }

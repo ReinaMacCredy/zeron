@@ -125,11 +125,21 @@ fun SessionScreen(
 ) {
     val client by model.client.collectAsState()
     val core = client ?: return
-    val handle: SessionHandle = remember(chatId) { runCatching { core.openSession(chatId) }.getOrNull() } ?: run {
+    var opened by remember(chatId) { mutableStateOf(core.session(chatId)?.let { runCatching { core.openSession(chatId) }.getOrNull() }) }
+    val handle: SessionHandle = opened ?: run {
+        var slow by remember(chatId) { mutableStateOf(false) }
         LaunchedEffect(chatId) {
-            model.toast("Couldn't open session. Try again.")
-            onBack()
+            launch {
+                delay(300)
+                slow = true
+            }
+            opened = withContext(Dispatchers.IO) { runCatching { core.openSession(chatId) }.getOrNull() }
+            if (opened == null) {
+                model.toast("Couldn't open session. Try again.")
+                onBack()
+            }
         }
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { if (slow) LoadingIndicator() }
         return
     }
     val transcript = remember(chatId) { TranscriptState() }

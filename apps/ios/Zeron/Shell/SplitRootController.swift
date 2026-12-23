@@ -152,6 +152,10 @@ final class SplitRootController: UISplitViewController, UISplitViewControllerDel
     func openSession(_ chatId: String) {
         if presentedViewController != nil { dismiss(animated: true) }
         guard !isCollapsed else { return tabs.openSession(chatId) }
+        app.whenLoaded(chatId) { [weak self] in self?.showSession(chatId) }
+    }
+
+    private func showSession(_ chatId: String) {
         if currentChatId == chatId, detail.viewControllers.first is SessionViewController { return }
         followInspector(to: chatId)
         guard let session = SessionViewController(app: app, chatId: chatId) else {

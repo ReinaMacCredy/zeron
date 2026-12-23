@@ -132,7 +132,12 @@ final class AppModel {
     private var sessionObservers: [String: [UUID: () -> Void]] = [:]
     private var workspaceObservers: [UUID: () -> Void] = [:]
     private lazy var bridge = ListenerBridge(app: self)
-    private var refreshScheduled = false
+    private var refreshing = false
+    private var refreshAgain = false
+    private let listQueue = DispatchQueue(label: "sh.zeron.list", qos: .userInitiated)
+    private let loadQueue = DispatchQueue(label: "sh.zeron.load", qos: .utility)
+    private var loadingAsks = Set<String>()
+    private var openRequest = 0
     private var clock: Timer?
     private let path = NWPathMonitor()
     private var pathShape: String?
@@ -269,10 +274,10 @@ final class AppModel {
             // (and would be rejected by the production edge next launch).
             if case .workOs = credentials { Credentials.store(credentials) }
             refreshWorkspace()
-            client?.preloadSessions()
+            loadQueue.async { [client] in client?.preloadSessions() }
             backfillProfile()
             clock?.invalidate()
-            clock = Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { [weak self] _ in self?.refreshWorkspace() }
+            clock = Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { [weak self] _ in self?.scheduleRefresh() }
             return true
         } catch {
             NSLog("core start failed: \(error)")
@@ -475,76 +480,108 @@ final class AppModel {
     }
 
     private func scheduleRefresh() {
-        guard !refreshScheduled else { return }
-        refreshScheduled = true
-        DispatchQueue.main.async { [weak self] in
-            self?.refreshScheduled = false
-            self?.refreshWorkspace()
+        guard let client else { return }
+        guard !refreshing else { return refreshAgain = true }
+        refreshing = true
+        listQueue.async { [weak self] in
+            let list = ListCopy(client)
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.refreshing = false
+                if self.client === client, list.revision >= self.workspaceRevision { self.show(list) }
+                guard self.refreshAgain else { return }
+                self.refreshAgain = false
+                self.scheduleRefresh()
+            }
         }
     }
 
     func workspaceDidChange() { refreshWorkspace() }
 
+    /// What the person just did shows in the same frame.
     private func refreshWorkspace() {
         guard let client else { return }
-        let ws = client.workspace()
-        workspaceRevision = ws.revision
-        var all: [String: SessionRow] = [:]
-        func vm(_ r: SessionRow) -> SessionRowVM {
-            all[r.id] = r
-            return Self.vm(r)
-        }
-        var page = FrontPage()
-        let pinned = ws.front.pinned.map(vm)
-        if !pinned.isEmpty {
-            page.folders.append(FolderRowVM(id: "pinned", name: "Pinned", count: pinned.count, symbol: "pin"))
-        }
-        page.sectionSessions["pinned"] = pinned
-        for s in ws.front.sections {
-            let list = s.sessions.map(vm).map { row -> SessionRowVM in
-                var on = row
-                on.railed = true
-                return on
+        show(ListCopy(client))
+    }
+
+    private struct ListCopy {
+        let revision: UInt64
+        let pinsReady: Bool
+        let projects: [ProjectView]
+        let page: FrontPage
+        let archived: [SessionRowVM]
+        let rows: [String: SessionRow]
+        let tasks: TasksPage
+        let today: TodayPage
+
+        init(_ client: CoreClient) {
+            let ws = client.workspace()
+            var all: [String: SessionRow] = [:]
+            func vm(_ r: SessionRow) -> SessionRowVM {
+                all[r.id] = r
+                return AppModel.vm(r)
             }
-            let pinnedGroup = s.sessions.first?.pinned == true
-            page.folders.append(FolderRowVM(id: s.id, name: s.name, count: list.count, symbol: pinnedGroup ? "pin" : "list.bullet.indent", collapsed: s.collapsed))
-            page.sectionSessions[s.id] = list
+            var page = FrontPage()
+            let pinned = ws.front.pinned.map(vm)
+            if !pinned.isEmpty {
+                page.folders.append(FolderRowVM(id: "pinned", name: "Pinned", count: pinned.count, symbol: "pin"))
+            }
+            page.sectionSessions["pinned"] = pinned
+            for s in ws.front.sections {
+                let list = s.sessions.map(vm).map { row -> SessionRowVM in
+                    var on = row
+                    on.railed = true
+                    return on
+                }
+                let pinnedGroup = s.sessions.first?.pinned == true
+                page.folders.append(FolderRowVM(id: s.id, name: s.name, count: list.count, symbol: pinnedGroup ? "pin" : "list.bullet.indent", collapsed: s.collapsed))
+                page.sectionSessions[s.id] = list
+            }
+            page.sessions = ws.front.recent.map(vm)
+            page.groups = ws.front.groups.map { GroupVM(id: "group:" + $0.id, name: $0.name, sessions: $0.sessions.map(vm)) }
+            page.settled = ws.front.settled.map(vm)
+            page.nested = ws.front.nested.mapValues { $0.map(vm) }
+            for p in ws.projects {
+                for r in p.sessions where all[r.id] == nil { all[r.id] = r }
+            }
+            archived = ws.archived.map(vm)
+            revision = ws.revision
+            pinsReady = ws.pinsReady
+            projects = ws.projects
+            self.page = page
+            rows = all
+            tasks = client.tasksPage()
+            today = client.todayPage()
         }
-        page.sessions = ws.front.recent.map(vm)
-        page.groups = ws.front.groups.map { GroupVM(id: "group:" + $0.id, name: $0.name, sessions: $0.sessions.map(vm)) }
-        page.settled = ws.front.settled.map(vm)
-        page.nested = ws.front.nested.mapValues { $0.map(vm) }
-        rawProjects = ws.projects
-        for p in ws.projects {
-            for r in p.sessions where all[r.id] == nil { all[r.id] = r }
-        }
-        let archivedVMs = ws.archived.map(vm)
+    }
+
+    private func show(_ list: ListCopy) {
+        workspaceRevision = list.revision
+        rawProjects = list.projects
         var counts = LiveCounts()
-        counts.working = Self.working(in: page).count
-        let rowsChanged = all.count != rows.count || all.contains { rows[$0.key]?.revision != $0.value.revision }
-        rows = all
-        let nextNeeds = waitingAsks()
+        counts.working = Self.working(in: list.page).count
+        let rowsChanged = list.rows.count != rows.count || list.rows.contains { rows[$0.key]?.revision != $0.value.revision }
+        rows = list.rows
+        let nextNeeds = waitingAsks(loading: true)
         counts.awaiting = nextNeeds.count
         // Devices coming and going (Settings, host pickers) count as changes.
         let hosts = hostOptions
-        let tasksPage = client.tasksPage()
-        let todayPage = client.todayPage()
-        let changed = rowsChanged || page != frontPage || archivedVMs != archived || counts != live || hosts != lastHosts
-            || tasksPage != tasks || nextNeeds != needsYou || todayPage != today
+        let changed = rowsChanged || list.page != frontPage || list.archived != archived || counts != live || hosts != lastHosts
+            || list.tasks != tasks || nextNeeds != needsYou || list.today != today
         let needsChanged = nextNeeds != needsYou
         if hosts != lastHosts { refreshToday() }
         lastHosts = hosts
-        today = todayPage
-        tasks = tasksPage
+        today = list.today
+        tasks = list.tasks
         live = counts
         if !freshSideChats.isEmpty { sweepFreshSideChats() }
-        frontPage = page
-        archived = archivedVMs
+        frontPage = list.page
+        archived = list.archived
         needsYou = nextNeeds
         if changed { observers.values.forEach { $0() } }
         if needsChanged { needsYouObservers.values.forEach { $0() } }
         workspaceObservers.values.forEach { $0() }
-        sweepIdle(pinsReady: ws.pinsReady)
+        sweepIdle(pinsReady: list.pinsReady)
     }
 
     private func sweepIdle(pinsReady: Bool, now: Date = Date()) {
@@ -580,16 +617,30 @@ final class AppModel {
         }
     }
 
-    private func waitingAsks() -> [NeedsYouAsk] {
+    private func waitingAsks(loading: Bool = false) -> [NeedsYouAsk] {
         guard let client else { return [] }
         return rows.values
             .filter { !$0.archived && $0.indicator == .awaitingInput }
             .sorted { ($0.workingSinceMs ?? $0.lastActivityMs, $0.id) > ($1.workingSinceMs ?? $1.lastActivityMs, $1.id) }
             .compactMap { row -> NeedsYouAsk? in
-                let input = (try? client.openSession(chatId: row.id))?.composer().openInput
+                let handle = client.session(chatId: row.id)
+                if handle == nil, loading { loadAsk(row.id) }
+                let input = handle?.composer().openInput
                 if input?.answered == true { return nil }
                 return NeedsYouAsk(chatId: row.id, requestId: input?.requestId, questions: input?.questions ?? [], approval: input?.approval, destructive: input?.destructive ?? false, hostName: row.deviceName ?? "", atMs: row.workingSinceMs ?? row.lastActivityMs)
             }
+    }
+
+    private func loadAsk(_ chatId: String) {
+        guard let client, loadingAsks.insert(chatId).inserted else { return }
+        loadQueue.async { [weak self] in
+            let handle = try? client.openSession(chatId: chatId)
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.loadingAsks.remove(chatId)
+                if handle != nil, self.client === client { self.setNeedsYou(self.waitingAsks()) }
+            }
+        }
     }
 
     private func setNeedsYou(_ next: [NeedsYouAsk]) {
@@ -773,6 +824,19 @@ final class AppModel {
     func createSection(_ name: String) { attempt("section") { _ = try client?.createSection(name: name) } }
     func rename(_ id: String, _ title: String) { attempt("rename") { try client?.renameSession(chatId: id, title: title) } }
     func markSeen(_ id: String) { attempt("seen") { try client?.markSeen(chatId: id) } }
+
+    /// Runs `open` with the chat loaded: at once when it is warm, else after a load off the main thread, unless another chat was asked for meanwhile.
+    func whenLoaded(_ chatId: String, _ open: @escaping () -> Void) {
+        openRequest += 1
+        guard let client, client.session(chatId: chatId) == nil else { return open() }
+        let request = openRequest
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let handle = try? client.openSession(chatId: chatId)
+            DispatchQueue.main.async {
+                withExtendedLifetime(handle) { if self?.openRequest == request { open() } }
+            }
+        }
+    }
 
     func sessionSource(_ chatId: String) -> SessionSource? {
         guard let client else { return nil }
