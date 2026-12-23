@@ -10,7 +10,7 @@ use zeron_rpc::{LinkCache, LinkCacheConfig, PeerLiveness, RpcError, methods};
 
 use super::direct_upload::DirectUpload;
 use super::{Bearer, b64};
-use crate::attachments::{HostFile, Revision, named_by_content};
+use crate::attachments::{HostFile, Revision, in_foreground, named_by_content};
 use crate::client::ClientInner;
 use crate::error::{ClientError, Result};
 use crate::rpc::ProgressFn;
@@ -560,8 +560,17 @@ impl Relay {
         Ok(path)
     }
 
-    pub(crate) async fn read_attachment(&self, device_id: &str, path: &str) -> Result<HostFile> {
-        let mut file = read_chunks(|offset| self.read_piece(device_id, path, offset)).await?;
+    pub(crate) async fn read_attachment(
+        &self,
+        inner: &ClientInner,
+        device_id: &str,
+        path: &str,
+    ) -> Result<HostFile> {
+        let mut file = read_chunks(|offset| async move {
+            in_foreground(inner).await;
+            self.read_piece(device_id, path, offset).await
+        })
+        .await?;
         if named_by_content(path, &file.bytes) {
             file.revision = Revision::Final;
         }
@@ -578,15 +587,14 @@ impl Relay {
     }
 
     /// Asks for what follows the file's last byte: nothing, and the revision it has now.
-    pub(crate) async fn attachment_changed(
+    pub(crate) async fn attachment_revision(
         &self,
         device_id: &str,
         path: &str,
         size: u64,
-        known: &str,
-    ) -> bool {
-        let reply = self.read_piece(device_id, path, size).await;
-        reply.is_ok_and(|reply| revision(&reply) != Revision::At(known.to_owned()))
+    ) -> Result<Revision> {
+        let reply = self.read_piece(device_id, path, size).await?;
+        Ok(revision(&reply))
     }
 
     pub(crate) fn clear_unsupported(&self) {

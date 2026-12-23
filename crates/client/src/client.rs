@@ -13,7 +13,7 @@ use tokio_util::sync::CancellationToken;
 use zeron_doc::RegistryDoc;
 use zeron_proto::{Chat, ChatConfig, SidebarPinChange, SidebarSectionChange, SidebarSettle};
 
-use crate::attachments::{self, AttachmentCache, HostFile, Revision};
+use crate::attachments::{self, AttachmentCache};
 use crate::auth::TokenProvider;
 use crate::catalog::{self, HarnessInfo, ModelInfo};
 use crate::config::{AuthTokens, ClientConfig, Credentials};
@@ -2322,36 +2322,9 @@ impl Client {
         }
     }
 
-    /// One read before shows as it was then; a change is looked for after.
     pub async fn read_attachment(&self, device_id: &str, path: &str) -> Result<Arc<Vec<u8>>> {
-        if let Some(file) = self.inner.attachment_cache.find(device_id, path).await {
-            if let Revision::At(revision) = file.revision {
-                let (client, device, path) = (self.clone(), device_id.to_owned(), path.to_owned());
-                let size = file.bytes.len() as u64;
-                crate::runtime::shared().spawn(async move {
-                    if let Some(live) = client.inner.live()
-                        && live
-                            .relay
-                            .attachment_changed(&device, &path, size, &revision)
-                            .await
-                    {
-                        let _ = client.fetch_attachment(&device, &path).await;
-                    }
-                });
-            }
-            return Ok(file.bytes);
-        }
-        Ok(self.fetch_attachment(device_id, path).await?.bytes)
-    }
-
-    async fn fetch_attachment(&self, device_id: &str, path: &str) -> Result<HostFile> {
-        let file = match self.inner.backend() {
-            Backend::Demo(demo) => HostFile::lasting(demo.read_attachment(path).await?),
-            Backend::Live(live) => live.relay.read_attachment(device_id, path).await?,
-        };
-        let cache = &self.inner.attachment_cache;
-        cache.keep(device_id, path, &file).await;
-        Ok(file)
+        let file = attachments::read(&self.inner, device_id, path).await?;
+        Ok(file.bytes)
     }
 
     pub fn set_network_online(&self, online: bool) {

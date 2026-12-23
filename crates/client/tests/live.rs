@@ -9,8 +9,8 @@ use sha2::{Digest, Sha256};
 use support::mock_edge::MockEdge;
 use zeron_client::events::NullListener;
 use zeron_client::{
-    ChatIndicator, Client, ClientConfig, ConnectivityState, Credentials, MessageRole, SendOutcome,
-    SendRequest,
+    ChatIndicator, Client, ClientConfig, ClientError, ConnectivityState, Credentials, MessageRole,
+    SendOutcome, SendRequest,
 };
 use zeron_doc::{
     MessagePart, RegistryDoc, SessionCommandPayload, SessionCommandStatus, SessionDoc,
@@ -606,6 +606,8 @@ struct HostService {
     chart: Mutex<Vec<u8>>,
     asked: Mutex<Vec<(String, u64)>>,
     old: std::sync::atomic::AtomicBool,
+    /// Answers no piece while set.
+    hold: std::sync::atomic::AtomicBool,
     chunks: Mutex<std::collections::BTreeMap<(String, u64), String>>,
     committed: Mutex<Vec<(String, String, Vec<u8>)>>,
     spaces: Mutex<Vec<String>>,
@@ -682,6 +684,9 @@ impl zeron_rpc::RpcService for HostService {
                     .lock()
                     .unwrap()
                     .push((path.to_owned(), offset as u64));
+                while self.hold.load(std::sync::atomic::Ordering::Relaxed) {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
                 let bytes = match path {
                     CHART => self.chart.lock().unwrap().clone(),
                     HOST_IMAGE => host_image(),
@@ -1014,6 +1019,66 @@ async fn a_file_seen_before_shows_after_a_relaunch_with_no_network() {
     client.shutdown();
     let mut left = std::fs::read_dir(dir.path().join("attachments")).unwrap();
     assert!(left.next().is_none(), "signing out takes the files");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_file_is_fetched_once_for_all_who_ask_and_goes_on_without_them() {
+    let edge = MockEdge::start().await;
+    let service = Arc::new(HostService::default());
+    let _relay = reachable_host(&edge, &service).await;
+    let dir = tempfile::tempdir().unwrap();
+    let client = phone(&edge, dir.path());
+    let hold = |on| service.hold.store(on, std::sync::atomic::Ordering::Relaxed);
+    let asked = |path: &str| {
+        let asked = service.asked.lock().unwrap();
+        let mut pieces: Vec<u64> = asked.iter().filter(|a| a.0 == path).map(|a| a.1).collect();
+        pieces.sort();
+        pieces
+    };
+    let ask = async |path: &'static str| {
+        let before = asked(path).len();
+        let client = client.clone();
+        let asker = tokio::spawn(async move { client.read_attachment(HOST, path).await });
+        let start = Instant::now();
+        while asked(path).len() == before && start.elapsed() < Duration::from_millis(500) {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        asker
+    };
+
+    hold(true);
+    let gone = ask(HOST_PAGE).await;
+    let stays = ask(HOST_PAGE).await;
+    gone.abort();
+    client.on_background();
+    let before = asked(HOST_PAGE);
+    hold(false);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(
+        asked(HOST_PAGE),
+        before,
+        "nothing is asked for in the background"
+    );
+    client.on_foreground();
+    assert_eq!(**stays.await.unwrap().unwrap(), host_page());
+    let mut once = asked(HOST_PAGE);
+    once.dedup();
+    assert_eq!(asked(HOST_PAGE), once);
+
+    hold(true);
+    ask(HOST_IMAGE).await.abort();
+    hold(false);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let landed = asked(HOST_IMAGE);
+    assert_eq!(read(&client, HOST_IMAGE).await, host_image());
+    let mut again = asked(HOST_IMAGE);
+    again.retain(|piece| *piece != host_image().len() as u64);
+    assert_eq!(again, landed, "it arrived with nobody waiting");
+
+    hold(true);
+    let asker = ask(CHART).await;
+    client.shutdown();
+    assert!(matches!(asker.await.unwrap(), Err(ClientError::Closed)));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

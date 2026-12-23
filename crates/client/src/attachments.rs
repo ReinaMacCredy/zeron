@@ -6,7 +6,10 @@ use sha2::{Digest, Sha256};
 use crate::config::{ClientConfig, Credentials};
 use crate::lock;
 
+mod downloads;
 mod kept;
+use downloads::Downloads;
+pub(crate) use downloads::{in_foreground, read};
 use kept::Kept;
 
 pub use zeron_proto::attachment_mentions::{
@@ -237,6 +240,7 @@ pub(crate) struct AttachmentCache {
     budget: usize,
     inner: Mutex<CacheInner>,
     kept: Option<Arc<Kept>>,
+    downloads: Downloads,
 }
 
 #[derive(Default)]
@@ -254,11 +258,12 @@ impl AttachmentCache {
             inner: Mutex::new(CacheInner::default()),
             kept: (!credentials.is_demo())
                 .then(|| Arc::new(Kept::open(&config.data_dir, &account))),
+            downloads: Downloads::default(),
         }
     }
 
     /// From memory or this device's disk.
-    pub(crate) async fn find(&self, device_id: &str, path: &str) -> Option<HostFile> {
+    async fn find(&self, device_id: &str, path: &str) -> Option<HostFile> {
         if let Some(hit) = self.held(device_id, path) {
             return Some(hit);
         }
@@ -270,7 +275,7 @@ impl AttachmentCache {
         Some(file)
     }
 
-    pub(crate) async fn keep(&self, device_id: &str, path: &str, file: &HostFile) {
+    async fn keep(&self, device_id: &str, path: &str, file: &HostFile) {
         self.hold(device_id, path, file.clone());
         if let Some(kept) = self.kept.clone() {
             let (name, file) = (format!("{device_id}\n{path}"), file.clone());
