@@ -665,6 +665,16 @@ fn settings_url(which: &str) -> &'static str {
     }
 }
 
+/// Asks macOS, which also lists this copy of the app on that System Settings page.
+#[cfg(target_os = "macos")]
+pub(crate) fn request_permission(which: &str) {
+    match which {
+        "text" => macos::request_semantic_access(),
+        "input" => macos::request_input_monitoring(),
+        _ => macos::request_capture_access(),
+    }
+}
+
 pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
     let shots = Rc::new(Appshots {
         prefs: RefCell::new(Prefs::default()),
@@ -738,11 +748,7 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
     host.action("appshots.request", move |arg| {
         let which = arg.field("which").map(crate::auth::text).unwrap_or_default();
         #[cfg(target_os = "macos")]
-        match which.as_str() {
-            "text" => macos::request_semantic_access(),
-            "input" => macos::request_input_monitoring(),
-            _ => macos::request_capture_access(),
-        }
+        request_permission(&which);
         if matches!(arg.field("open"), Some(Value::Bool(true))) {
             let _ = std::process::Command::new("/usr/bin/open")
                 .arg(settings_url(&which))

@@ -1,9 +1,20 @@
-use super::{ComputerConsentApp, ComputerConsentScope, ComputerPermission};
+use super::{
+    ComputerConsentApp, ComputerConsentScope, ComputerPermission, list_computer_permissions,
+    sort_computer_permissions,
+};
 use crate::{UserInputAnswer, UserInputQuestion};
 
 pub const COMPUTER_CONSENT_ALLOW: &str = "Allow";
 pub const COMPUTER_CONSENT_DECLINE: &str = "Deny";
 pub const COMPUTER_CONSENT_ALWAYS_PREFIX: &str = "Always allow ";
+/// An always-allowed site sits in the same list as the apps, told apart by this.
+pub const COMPUTER_ALLOWED_SITE_PREFIX: &str = "site:";
+/// The tool a consent card names when it asks for macOS permissions.
+pub const COMPUTER_PERMISSIONS_TOOL: &str = "computer_permissions";
+/// What `pane_consent_kind` calls that card.
+pub const COMPUTER_PERMISSIONS_KIND: &str = "permissions";
+/// What it calls the card for a browser profile the person is signed in with.
+pub const COMPUTER_PROFILE_KIND: &str = "profile";
 pub const COMPUTER_FOREGROUND_ALLOW: &str = "Allow for this turn";
 pub const COMPUTER_FOREGROUND_DECLINE: &str = "No";
 pub const COMPUTER_CONTROL_ON_DISCLOSURE: &str = "Computer control is on for this turn. If the user uses an app you are driving, input pauses: read fresh state and continue. If a computer tool returns user_revoked, the user pressed Stop: stop using computer tools and summarize.";
@@ -29,6 +40,15 @@ impl RevokeSource {
 pub fn consent_always_label(app: &ComputerConsentApp) -> Option<String> {
     app.verified()
         .then(|| format!("{COMPUTER_CONSENT_ALWAYS_PREFIX}{}", app.name))
+}
+
+pub fn site_always_label(origin: &str) -> String {
+    format!("{COMPUTER_CONSENT_ALWAYS_PREFIX}{}", site_name(origin))
+}
+
+/// A site as the person reads it: only an address that is not https keeps its scheme.
+pub fn site_name(origin: &str) -> &str {
+    origin.strip_prefix("https://").unwrap_or(origin)
 }
 
 pub fn foreground_allowed(answers: &[UserInputAnswer]) -> Option<bool> {
@@ -209,12 +229,21 @@ pub fn is_pane_consent(tool: &str, params: Option<&str>) -> bool {
 
 pub fn pane_consent_kind(question: &UserInputQuestion) -> Option<String> {
     let (tool, params) = consent_action(question)?;
+    if tool == COMPUTER_PERMISSIONS_TOOL {
+        return Some(COMPUTER_PERMISSIONS_KIND.to_owned());
+    }
+    let fields = serde_json::from_str::<serde_json::Value>(params?).ok()?;
+    if asks_profile(&fields) {
+        return Some(COMPUTER_PROFILE_KIND.to_owned());
+    }
     if !is_pane_consent(tool, params) {
         return None;
     }
-    serde_json::from_str::<serde_json::Value>(params?).ok()?["kind"]
-        .as_str()
-        .map(str::to_owned)
+    fields["kind"].as_str().map(str::to_owned)
+}
+
+fn asks_profile(params: &serde_json::Value) -> bool {
+    params["strategy"] == "existing_profile"
 }
 
 pub fn consent_action_sentence(
@@ -271,12 +300,41 @@ pub fn consent_answers(question_id: &str, choice: &ConsentChoice) -> Vec<UserInp
     }]
 }
 
+/// A consent card's words, the same on every device: what it asks, and what a yes means.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConsentCard {
+    pub title: String,
+    pub detail: String,
+    pub choices: Vec<(ConsentChoice, String)>,
+}
+
+pub fn consent_card(question: &UserInputQuestion) -> ConsentCard {
+    let scope = consent_scope(question);
+    let app = consent_app(question);
+    let title = consent_action(question)
+        .and_then(|(tool, params)| consent_words(scope, app.as_ref(), tool, params))
+        .map_or_else(|| consent_card_title(scope, app.as_ref()), |words| words.0);
+    let pane = pane_consent_kind(question);
+    let mut choices = consent_choices(scope, app.as_ref(), pane.as_deref());
+    // An engine from before "Always" for a site reads that answer as a no.
+    choices.retain(|(choice, _)| match choice {
+        ConsentChoice::AlwaysAllow(label) if pane.is_some() => question.options.contains(label),
+        _ => true,
+    });
+    ConsentCard {
+        title,
+        detail: consent_detail(question),
+        choices,
+    }
+}
+
 pub fn consent_detail(question: &UserInputQuestion) -> String {
     if let Some((tool, params)) = consent_action(question) {
-        if is_pane_consent(tool, params) {
-            return question.question.trim().to_owned();
-        }
-        return consent_action_sentence(tool, params, consent_app(question).as_ref());
+        let app = consent_app(question);
+        return consent_words(consent_scope(question), app.as_ref(), tool, params).map_or_else(
+            || consent_action_sentence(tool, params, app.as_ref()),
+            |words| words.1,
+        );
     }
     let text = question.question.trim();
     match consent_scope(question) {
@@ -288,39 +346,190 @@ pub fn consent_detail(question: &UserInputQuestion) -> String {
     }
 }
 
+/// The title and detail of a card that asks for something lasting, a permission or a page's
+/// action; `None` for the yes to one call, which says the call itself.
+pub fn consent_words(
+    scope: ComputerConsentScope,
+    app: Option<&ComputerConsentApp>,
+    tool: &str,
+    params: Option<&str>,
+) -> Option<(String, String)> {
+    let fields: serde_json::Value = params
+        .and_then(|params| serde_json::from_str(params).ok())
+        .unwrap_or_default();
+    if tool == COMPUTER_PERMISSIONS_TOOL {
+        return Some(permission_words(&fields));
+    }
+    if is_pane_consent(tool, params) {
+        return Some(pane_words(&fields, app));
+    }
+    if scope == ComputerConsentScope::Call {
+        let tool = super::presentation::computer_tool_name(tool).unwrap_or(tool);
+        return (tool == "computer_read_clipboard").then(|| {
+            (
+                "Let the agent read the clipboard?".to_owned(),
+                "It reads what you copied last, this once.".to_owned(),
+            )
+        });
+    }
+    let detail = match app {
+        Some(app) if asks_profile(&fields) => {
+            return Some((
+                format!("Let the agent use your {}?", app.name),
+                "It reads and acts in the tabs you are signed in to.".to_owned(),
+            ));
+        }
+        Some(app) => {
+            let unconfirmed = if app.verified() {
+                ""
+            } else {
+                " Zeron could not confirm which app this is, so a yes lasts for this reply only."
+            };
+            format!(
+                "It sees and controls {} windows in the background. Your mouse and keyboard stay yours.{unconfirmed}",
+                app.name
+            )
+        }
+        None => "It sees and controls your apps in the background until this reply ends. Your mouse and keyboard stay yours.".to_owned(),
+    };
+    Some((consent_card_title(scope, app), detail))
+}
+
+fn pane_words(fields: &serde_json::Value, app: Option<&ComputerConsentApp>) -> (String, String) {
+    let site = app.map_or("this site", |app| site_name(&app.name));
+    let name = |name: &str| -> String {
+        name.chars()
+            .filter(|c| !c.is_control() && *c != '"')
+            .take(80)
+            .collect()
+    };
+    match fields["kind"].as_str() {
+        Some("sign_in") => (
+            format!("Let the agent sign in on {site}?"),
+            "It is about to type a password into this page in the Zeron browser.".to_owned(),
+        ),
+        Some("upload") => {
+            let files: Vec<String> = fields["files"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(serde_json::Value::as_str)
+                .map(name)
+                .collect();
+            (
+                format!("Let the agent upload to {site}?"),
+                format!(
+                    "\"{}\" goes to {}.",
+                    files.join("\", \""),
+                    fields["url"].as_str().unwrap_or(site)
+                ),
+            )
+        }
+        Some("download") => (
+            format!("Save a file from {site}?"),
+            format!(
+                "\"{}\" goes into this chat's folder.",
+                name(fields["name"].as_str().unwrap_or("The download"))
+            ),
+        ),
+        _ => (
+            format!("Let the agent use {site}?"),
+            "It acts as you there, with your sign-in. Passwords and card numbers still wait for you.".to_owned(),
+        ),
+    }
+}
+
+/// What a permission card's params say: what is missing, and why System Settings did not open.
+pub fn permission_params(missing: &[ComputerPermission], problem: Option<&str>) -> String {
+    serde_json::json!({ "missing": missing, "problem": problem }).to_string()
+}
+
+fn permission_words(fields: &serde_json::Value) -> (String, String) {
+    let missing: Vec<ComputerPermission> =
+        serde_json::from_value(fields["missing"].clone()).unwrap_or_default();
+    let missing = sort_computer_permissions(&missing);
+    let need = |permission: &ComputerPermission| match permission {
+        ComputerPermission::Accessibility => "click and type in your apps",
+        ComputerPermission::ScreenRecording => "see the screen",
+        ComputerPermission::InputMonitoring => "notice when you take over",
+    };
+    let title = if missing.is_empty() {
+        "Turn on Zeron's macOS permission first".to_owned()
+    } else {
+        format!("Turn on {} first", list_computer_permissions(&missing))
+    };
+    let mut detail = match missing.as_slice() {
+        [ComputerPermission::ScreenRecording] => {
+            "Without it Zeron can't see the screen. The agent goes on by itself once it is on, or without pictures if you say not now.".to_owned()
+        }
+        [only] => format!(
+            "Without it Zeron can't {}, so nothing has started. The agent goes on by itself once it is on.",
+            need(only)
+        ),
+        [] => "Nothing has started. The agent goes on by itself once it is on.".to_owned(),
+        several => {
+            let each: Vec<String> = several
+                .iter()
+                .map(|permission| format!("{}: to {}.", permission.label(), need(permission)))
+                .collect();
+            format!(
+                "{} Nothing has started. The agent goes on by itself once they are on.",
+                each.join(" ")
+            )
+        }
+    };
+    if missing
+        .iter()
+        .any(|p| *p != ComputerPermission::Accessibility)
+    {
+        detail.push_str(" If macOS asks to quit and reopen Zeron, say yes: the agent waits.");
+    }
+    if let Some(problem) = fields["problem"].as_str() {
+        detail = format!("{problem} {detail}");
+    }
+    (title, detail)
+}
+
 pub fn consent_title(scope: ComputerConsentScope) -> &'static str {
     match scope {
-        ComputerConsentScope::Task => "Allow Zeron to use this Mac?",
+        ComputerConsentScope::Task => "Let the agent use this Mac?",
         ComputerConsentScope::Call => "Approve this tool call?",
     }
 }
 
 pub fn consent_card_title(scope: ComputerConsentScope, app: Option<&ComputerConsentApp>) -> String {
     match (scope, app) {
-        (ComputerConsentScope::Task, Some(app)) => format!("Allow Zeron to use {}?", app.name),
+        (ComputerConsentScope::Task, Some(app)) => format!("Let the agent use {}?", app.name),
         _ => consent_title(scope).to_owned(),
     }
 }
 
-pub const COMPUTER_FIRST_USE_DISCLOSURE: &str = "Computer use lets Zeron use apps on your computer. It may take screenshots and act in the background. You can stop at any time from the menu bar.";
+pub const COMPUTER_FIRST_USE_DISCLOSURE: &str = "Computer use lets Zeron use apps on your computer. It may take screenshots and act in the background. You can stop it at any time from the chat.";
 
 pub fn consent_choices(
     scope: ComputerConsentScope,
     app: Option<&ComputerConsentApp>,
     pane: Option<&str>,
 ) -> Vec<(ConsentChoice, String)> {
-    let allow = match (pane, scope) {
-        (Some("origin"), _) => "Allow for this chat",
-        (_, ComputerConsentScope::Task) => "Allow this conversation",
-        (_, ComputerConsentScope::Call) => "Allow once",
+    let always = match pane {
+        Some("origin") => app.map(|app| site_always_label(&app.name)),
+        None | Some(COMPUTER_PROFILE_KIND) if scope == ComputerConsentScope::Task => {
+            app.and_then(consent_always_label)
+        }
+        _ => None,
+    };
+    let (allow, decline) = match (pane, scope) {
+        (Some(COMPUTER_PERMISSIONS_KIND), _) => ("Open System Settings", "Not now"),
+        (Some(COMPUTER_PROFILE_KIND), ComputerConsentScope::Task) => {
+            ("Allow for this task", COMPUTER_CONSENT_DECLINE)
+        }
+        _ if always.is_some() => ("Allow in this chat", COMPUTER_CONSENT_DECLINE),
+        (None, ComputerConsentScope::Task) => ("Allow for this task", COMPUTER_CONSENT_DECLINE),
+        _ => ("Allow once", COMPUTER_CONSENT_DECLINE),
     };
     let mut choices = vec![(ConsentChoice::Allow, allow.to_owned())];
-    if scope == ComputerConsentScope::Task
-        && let Some(label) = app.and_then(consent_always_label)
-    {
-        choices.push((ConsentChoice::AlwaysAllow(label), "Always allow".to_owned()));
-    }
-    choices.push((ConsentChoice::Decline, COMPUTER_CONSENT_DECLINE.to_owned()));
+    choices.extend(always.map(|label| (ConsentChoice::AlwaysAllow(label), "Always".to_owned())));
+    choices.push((ConsentChoice::Decline, decline.to_owned()));
     choices
 }
 
@@ -430,18 +639,29 @@ pub fn consent_event_label(
     pane: Option<&str>,
 ) -> String {
     let name = app.map(|app| app.name.as_str());
-    if let Some(kind) = pane {
-        let origin = name.unwrap_or("this site");
+    if pane == Some(COMPUTER_PERMISSIONS_KIND) {
+        let what = name.unwrap_or("a macOS permission");
+        return match outcome {
+            ConsentOutcome::Allowed | ConsentOutcome::AlwaysAllowed => {
+                format!("Opened System Settings for {what}")
+            }
+            ConsentOutcome::Declined => format!("Left {what} off"),
+            // The card closes unanswered when the permission comes on, too.
+            ConsentOutcome::Cancelled => format!("Asked for {what}"),
+        };
+    }
+    let profile = pane == Some(COMPUTER_PROFILE_KIND);
+    if let Some(kind) = pane.filter(|_| !profile) {
+        let site = name.map_or("this site", site_name);
         let what = match kind {
-            "sign_in" => format!("sign-in on {origin}"),
-            "upload" => format!("upload to {origin}"),
-            "download" => format!("download from {origin}"),
-            _ => format!("site {origin}"),
+            "sign_in" => format!("sign-in on {site}"),
+            "upload" => format!("upload to {site}"),
+            "download" => format!("download from {site}"),
+            _ => site.to_owned(),
         };
         return match outcome {
-            ConsentOutcome::Allowed | ConsentOutcome::AlwaysAllowed if kind == "origin" => {
-                format!("Allowed {what} for this chat")
-            }
+            ConsentOutcome::Allowed if kind == "origin" => format!("Allowed {what} in this chat"),
+            ConsentOutcome::AlwaysAllowed if kind == "origin" => format!("Always allowed {what}"),
             ConsentOutcome::Allowed | ConsentOutcome::AlwaysAllowed => {
                 format!("Allowed {what} once")
             }
@@ -450,6 +670,11 @@ pub fn consent_event_label(
         };
     }
     match (outcome, scope, name) {
+        (ConsentOutcome::Allowed, ComputerConsentScope::Task, Some(name))
+            if !profile && app.is_some_and(ComputerConsentApp::verified) =>
+        {
+            format!("Allowed {name} in this chat")
+        }
         (ConsentOutcome::Allowed, ComputerConsentScope::Task, Some(name)) => {
             format!("Allowed {name} for this task")
         }
@@ -608,7 +833,7 @@ mod tests {
                 ConsentOutcome::Allowed,
                 task,
                 Some(&app),
-                "Allowed Safari for this task",
+                "Allowed Safari in this chat",
             ),
             (
                 ConsentOutcome::Allowed,
@@ -651,24 +876,55 @@ mod tests {
     }
 
     #[test]
-    fn an_app_card_names_the_app_and_offers_always_only_when_verified() {
+    fn an_app_and_a_site_offer_the_same_choices_and_always_only_when_known() {
         let verified = safari(Some("com.apple.Safari"));
         let task = ComputerConsentScope::Task;
         assert_eq!(
             consent_card_title(task, Some(&verified)),
-            "Allow Zeron to use Safari?"
+            "Let the agent use Safari?"
         );
-        assert_eq!(
-            consent_choices(task, Some(&verified), None)
+        let labels = |choices: Vec<(ConsentChoice, String)>| {
+            choices
                 .into_iter()
                 .map(|(_, label)| label)
-                .collect::<Vec<_>>(),
-            ["Allow this conversation", "Always allow", "Deny"]
+                .collect::<Vec<_>>()
+        };
+        let lasting = ["Allow in this chat", "Always", "Deny"];
+        assert_eq!(
+            labels(consent_choices(task, Some(&verified), None)),
+            lasting
+        );
+        let params = r#"{"kind":"origin","origin":"https://shop.example"}"#;
+        let mut site = consent(
+            ComputerConsentScope::Call,
+            Some(ComputerConsentApp {
+                name: "https://shop.example".into(),
+                bundle_id: None,
+                pid: None,
+            }),
+            Some("browser"),
+            Some(params),
+            "",
+        );
+        site.options = vec![
+            "Allow".into(),
+            "Always allow shop.example".into(),
+            "Deny".into(),
+        ];
+        let card = consent_card(&site);
+        assert_eq!(card.title, "Let the agent use shop.example?");
+        assert_eq!(card.choices[1].0.answer_label(), site.options[1]);
+        assert_eq!(labels(card.choices), lasting);
+        site.options.remove(1);
+        assert_eq!(
+            labels(consent_card(&site).choices),
+            ["Allow in this chat", "Deny"],
+            "an engine that never offered Always would read it as a no"
         );
         let unverified = safari(None);
         assert_eq!(
             consent_card_title(task, Some(&unverified)),
-            "Allow Zeron to use Safari?"
+            "Let the agent use Safari?"
         );
         assert_eq!(
             consent_choices(task, Some(&unverified), None)
@@ -678,11 +934,70 @@ mod tests {
             [ConsentChoice::Allow, ConsentChoice::Decline]
         );
         assert_eq!(
-            consent_choices(task, None, None)
-                .into_iter()
-                .map(|(_, label)| label)
-                .collect::<Vec<_>>(),
-            ["Allow this conversation", "Deny"]
+            labels(consent_choices(task, None, None)),
+            ["Allow for this task", "Deny"]
+        );
+        let profile = consent(
+            task,
+            Some(verified.clone()),
+            Some("computer_browser_prepare"),
+            Some(r#"{"strategy":"existing_profile"}"#),
+            "",
+        );
+        let kind = pane_consent_kind(&profile);
+        assert_eq!(
+            labels(consent_choices(task, Some(&verified), kind.as_deref())),
+            ["Allow for this task", "Always", "Deny"]
+        );
+        assert_eq!(
+            consent_event_label(
+                ConsentOutcome::Allowed,
+                task,
+                Some(&verified),
+                kind.as_deref()
+            ),
+            "Allowed Safari for this task"
+        );
+    }
+
+    #[test]
+    fn a_permission_card_names_what_is_missing_and_its_button_opens_settings() {
+        use ComputerPermission::{Accessibility, InputMonitoring, ScreenRecording};
+        let card = |missing: &[ComputerPermission]| {
+            consent_card(&consent(
+                ComputerConsentScope::Call,
+                None,
+                Some(COMPUTER_PERMISSIONS_TOOL),
+                Some(&permission_params(missing, None)),
+                "",
+            ))
+        };
+        let one = card(&[InputMonitoring]);
+        assert_eq!(one.title, "Turn on Input Monitoring first");
+        assert!(
+            one.detail
+                .starts_with("Without it Zeron can't notice when you take over"),
+            "{}",
+            one.detail
+        );
+        let shown: Vec<(&str, &str)> = one
+            .choices
+            .iter()
+            .map(|(choice, label)| (choice.answer_label(), label.as_str()))
+            .collect();
+        assert_eq!(
+            shown,
+            [("Allow", "Open System Settings"), ("Deny", "Not now")]
+        );
+        let all = card(&[InputMonitoring, ScreenRecording, Accessibility]);
+        assert_eq!(
+            all.title,
+            "Turn on Accessibility, Screen Recording and Input Monitoring first"
+        );
+        assert!(
+            card(&[ScreenRecording])
+                .detail
+                .contains("without pictures if you say not now")
         );
     }
 
@@ -767,12 +1082,15 @@ mod tests {
             "Allow Computer to use Ghostty? The agent will use Ghostty until this response ends.",
         );
         let detail = consent_detail(&question);
-        assert_eq!(detail, "Type in Ghostty");
+        assert!(
+            detail.starts_with("It sees and controls Ghostty windows in the background."),
+            "{detail}"
+        );
         for leak in ["computer_", "hunter2", "com.mitchellh", "4242"] {
             assert!(!detail.contains(leak), "{leak}: {detail}");
         }
         let launch = consent(
-            ComputerConsentScope::Task,
+            ComputerConsentScope::Call,
             Some(ghostty),
             Some("mcp__zeron__computer_launch_app"),
             Some(r#"{"app":"Ghostty"}"#),
@@ -789,11 +1107,11 @@ mod tests {
             Some(site.clone()),
             Some("browser"),
             Some(r#"{"kind":"sign_in","origin":"https://example.org"}"#),
-            "Let the agent sign in on https://example.org?",
+            "",
         );
         assert_eq!(
-            consent_detail(&pane),
-            "Let the agent sign in on https://example.org?"
+            consent_card(&pane).title,
+            "Let the agent sign in on example.org?"
         );
         let kind = pane_consent_kind(&pane);
         assert_eq!(
@@ -803,11 +1121,7 @@ mod tests {
                 Some(&site),
                 kind.as_deref()
             ),
-            "Allowed sign-in on https://example.org once"
-        );
-        assert_eq!(
-            consent_choices(ComputerConsentScope::Call, Some(&site), Some("origin"))[0].1,
-            "Allow for this chat"
+            "Allowed sign-in on example.org once"
         );
         assert_eq!(
             consent_event_label(
@@ -816,7 +1130,7 @@ mod tests {
                 Some(&site),
                 Some("origin")
             ),
-            "Allowed site https://example.org for this chat"
+            "Allowed example.org in this chat"
         );
         let call = consent(
             ComputerConsentScope::Call,

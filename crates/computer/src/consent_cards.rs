@@ -5,131 +5,63 @@ use zeron_proto::computer::{
 use zeron_proto::{UserInputAnswer, UserInputKind, UserInputQuestion};
 
 use super::approval_gate::ApprovalDecision;
-use super::manager::{
-    COMPUTER_BROWSER_PROFILE_CONSENT_PARAMS, COMPUTER_BROWSER_PROFILE_CONSENT_TOOL,
-    ComputerConsentCard,
-};
+use super::manager::ComputerConsentCard;
 
 pub use zeron_proto::computer::cards::{
     COMPUTER_CONSENT_ALLOW, COMPUTER_CONSENT_ALWAYS_PREFIX, COMPUTER_CONSENT_DECLINE,
     COMPUTER_FOREGROUND_ALLOW, COMPUTER_FOREGROUND_DECLINE, consent_always_label,
     foreground_allowed,
 };
+use zeron_proto::computer::cards::{consent_choices, consent_words, pane_consent_kind};
 pub const COMPUTER_FOREGROUND_QUESTION_ID: &str = "foreground";
 
-pub fn consent_app_title(app: &ComputerConsentApp) -> String {
-    format!("Allow Computer to use {}?", app.name)
-}
-
 pub fn consent_question(card: &ComputerConsentCard) -> UserInputQuestion {
-    let always = card
-        .app
-        .as_ref()
-        .filter(|_| card.scope == ComputerConsentScope::Task)
-        .and_then(consent_always_label);
-    let question = match (&card.app, card.scope) {
-        (Some(_), _)
-            if zeron_proto::computer::cards::is_pane_consent(
-                &card.tool_name,
-                Some(&card.params_display),
-            ) =>
-        {
-            pane_question(card)
-        }
-        (Some(app), _)
-            if card.tool_name == COMPUTER_BROWSER_PROFILE_CONSENT_TOOL
-                && card.params_display == COMPUTER_BROWSER_PROFILE_CONSENT_PARAMS =>
-        {
-            format!(
-                "Allow Zeron to use your {}? It can read and act in your signed-in tabs.",
-                app.name
-            )
-        }
-        (Some(app), ComputerConsentScope::Task) if app.verified() => format!(
-            "{} The agent will use {} until this response ends.",
-            consent_app_title(app),
-            app.name
-        ),
-        (Some(app), ComputerConsentScope::Task) => format!(
-            "{} Zeron could not confirm which app this is, so this permission lasts for this response only.",
-            consent_app_title(app)
-        ),
-        (_, ComputerConsentScope::Task) => "Allow Computer for this task? The agent will use this Mac's apps until this response ends.".to_owned(),
-        (_, ComputerConsentScope::Call) if card.tool_name == "computer_read_clipboard" => {
-            "Allow the agent to read the clipboard once?".to_owned()
-        }
-        (app, ComputerConsentScope::Call) => format!(
+    let kind = UserInputKind::Consent {
+        scope: card.scope,
+        app: card.app.clone(),
+        tool: Some(card.tool_name.clone()),
+        params: Some(card.params_display.clone()),
+    };
+    let words = consent_words(
+        card.scope,
+        card.app.as_ref(),
+        &card.tool_name,
+        Some(&card.params_display),
+    );
+    let question = match words {
+        Some((title, detail)) => format!("{title} {detail}"),
+        None => format!(
             "Allow the agent to use {} once?",
-            app.as_ref().map_or("the desktop", |app| app.name.as_str())
+            card.app
+                .as_ref()
+                .map_or("the desktop", |app| app.name.as_str())
         ),
     };
-    let mut options = vec![COMPUTER_CONSENT_ALLOW.to_owned()];
-    options.extend(always);
-    options.push(COMPUTER_CONSENT_DECLINE.into());
-    UserInputQuestion {
+    let mut question = UserInputQuestion {
         note: None,
         approval: false,
         id: "consent".into(),
         header: "Computer".into(),
         question,
-        options,
+        options: Vec::new(),
         multi_select: false,
-        kind: Some(UserInputKind::Consent {
-            scope: card.scope,
-            app: card.app.clone(),
-            tool: Some(card.tool_name.clone()),
-            params: Some(card.params_display.clone()),
-        }),
+        kind: Some(kind),
         prefill: None,
         multiline: false,
         action: None,
         details: Vec::new(),
         allow_note: false,
         quick: false,
-    }
-}
-
-fn pane_question(card: &ComputerConsentCard) -> String {
-    let params: serde_json::Value = serde_json::from_str(&card.params_display).unwrap_or_default();
-    let origin = card
-        .app
-        .as_ref()
-        .map_or("this site", |app| app.name.as_str());
-    match params["kind"].as_str() {
-        Some("sign_in") => format!(
-            "Let the agent sign in on {origin}? It is about to type a password into this page in the Zeron browser."
-        ),
-        Some("upload") => {
-            let files: Vec<String> = params["files"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(serde_json::Value::as_str)
-                .map(|name| {
-                    name.chars()
-                        .filter(|c| !c.is_control() && *c != '"')
-                        .take(80)
-                        .collect()
-                })
-                .collect();
-            format!(
-                "Allow upload to {}: \"{}\"?",
-                params["url"].as_str().unwrap_or(origin),
-                files.join("\", \"")
-            )
-        }
-        Some("download") => {
-            let name: String = params["name"]
-                .as_str()
-                .unwrap_or("a file")
-                .chars()
-                .filter(|c| !c.is_control() && *c != '"')
-                .take(80)
-                .collect();
-            format!("Save \"{name}\" from {origin} into this chat's folder?")
-        }
-        _ => format!("Allow the agent to use {origin} in the Zeron browser for this chat?"),
-    }
+    };
+    question.options = consent_choices(
+        card.scope,
+        card.app.as_ref(),
+        pane_consent_kind(&question).as_deref(),
+    )
+    .into_iter()
+    .map(|(choice, _)| choice.answer_label().to_owned())
+    .collect();
+    question
 }
 
 pub fn consent_pending(card: &ComputerConsentCard, input_id: &str) -> ComputerPendingRequest {
@@ -373,19 +305,19 @@ mod tests {
                     task,
                     Some(ghostty(Some("com.mitchellh.ghostty"))),
                 ),
-                "Allow Computer to use Ghostty? The agent will use Ghostty until this response ends.",
+                "Let the agent use Ghostty? It sees and controls Ghostty windows in the background. Your mouse and keyboard stay yours.",
             ),
             (
                 card("computer_type_text", task, Some(ghostty(None))),
-                "Allow Computer to use Ghostty? Zeron could not confirm which app this is, so this permission lasts for this response only.",
+                "Let the agent use Ghostty? It sees and controls Ghostty windows in the background. Your mouse and keyboard stay yours. Zeron could not confirm which app this is, so a yes lasts for this reply only.",
             ),
             (
                 card("computer_click", task, None),
-                "Allow Computer for this task? The agent will use this Mac's apps until this response ends.",
+                "Let the agent use this Mac? It sees and controls your apps in the background until this reply ends. Your mouse and keyboard stay yours.",
             ),
             (
                 card("computer_read_clipboard", call, None),
-                "Allow the agent to read the clipboard once?",
+                "Let the agent read the clipboard? It reads what you copied last, this once.",
             ),
             (
                 card("computer_click", call, Some(ghostty(None))),

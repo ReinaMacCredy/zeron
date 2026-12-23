@@ -13,6 +13,7 @@ pub enum ToolGroup {
     Delegation,
     Pages,
     Devices,
+    Browser,
     Computer,
     Plugins,
 }
@@ -319,9 +320,15 @@ pub const TOOL_GROUPS: &[ToolGroupInfo] = &[
         ],
     },
     ToolGroupInfo {
+        group: ToolGroup::Browser,
+        title: "Browser",
+        summary: "Real web pages in the chat's own browser. A new site asks once.",
+        tools: &[tool(BROWSER_TOOL, "")],
+    },
+    ToolGroupInfo {
         group: ToolGroup::Computer,
         title: "Computer",
-        summary: "Desktop and browser control on this Mac.",
+        summary: "This Mac's apps, seen and controlled in the background.",
         tools: &[],
     },
     ToolGroupInfo {
@@ -410,6 +417,7 @@ impl ToolGroupInfo {
         match self.group {
             ToolGroup::Computer => ZERON_COMPUTER_TOOL_NAMES
                 .iter()
+                .filter(|name| **name != BROWSER_TOOL)
                 .map(|name| tool(name, ""))
                 .collect(),
             _ => self.tools.to_vec(),
@@ -449,7 +457,10 @@ impl ToolSettings {
     }
 
     pub fn group_on(&self, group: ToolGroup) -> bool {
-        !self.disabled_groups.contains(&group)
+        match group {
+            ToolGroup::Browser => self.tool_on(BROWSER_TOOL),
+            _ => !self.disabled_groups.contains(&group),
+        }
     }
 
     pub fn set_tool(&mut self, name: &str, on: bool) {
@@ -460,6 +471,10 @@ impl ToolSettings {
     }
 
     pub fn set_group(&mut self, group: ToolGroup, on: bool) {
+        // An older phone or Mac fails to read settings that name a group it does not know.
+        if group == ToolGroup::Browser {
+            return self.set_tool(BROWSER_TOOL, on);
+        }
         self.disabled_groups.retain(|g| *g != group);
         if !on {
             self.disabled_groups.push(group);
@@ -627,9 +642,7 @@ impl ReceivedCount {
 impl ToolGroupInfo {
     pub fn received(&self, disabled: &BTreeSet<&str>) -> ReceivedCount {
         let tools = match self.group {
-            ToolGroup::Computer if cfg!(target_os = "macos") => {
-                vec![tool("computer", ""), tool(BROWSER_TOOL, "")]
-            }
+            ToolGroup::Computer if cfg!(target_os = "macos") => vec![tool("computer", "")],
             _ => self.tools(),
         };
         let mut count = ReceivedCount::default();
@@ -952,7 +965,11 @@ mod tests {
         assert!(!group_live(ToolGroup::Devices, &disabled));
         assert!(!group_live(ToolGroup::Computer, &disabled));
         assert!(group_live(ToolGroup::Threads, &disabled));
-        assert_eq!(disabled.len(), 4 + ZERON_COMPUTER_TOOL_NAMES.len());
+        assert!(
+            group_live(ToolGroup::Browser, &disabled),
+            "the browser has a switch of its own"
+        );
+        assert_eq!(disabled.len(), 4 + ZERON_COMPUTER_TOOL_NAMES.len() - 1);
     }
 
     #[test]
@@ -965,9 +982,9 @@ mod tests {
         assert_eq!((devices.tools, devices.actions), (1, 4));
         let computer = count(ToolGroup::Computer, &none).tools;
         if cfg!(target_os = "macos") {
-            assert_eq!(computer, 2);
+            assert_eq!(computer, 1);
         } else {
-            assert_eq!(computer, ZERON_COMPUTER_TOOL_NAMES.len());
+            assert_eq!(computer, ZERON_COMPUTER_TOOL_NAMES.len() - 1);
         }
 
         let mut settings = ToolSettings::default();
@@ -1028,9 +1045,11 @@ mod tests {
         let mut settings = ToolSettings::default();
         settings.set_tool("terminal", false);
         settings.set_group(ToolGroup::Delegation, false);
+        settings.set_group(ToolGroup::Browser, false);
+        assert!(!settings.group_on(ToolGroup::Browser));
         assert_eq!(
             serde_json::to_value(&settings).unwrap(),
-            serde_json::json!({ "disabledTools": ["terminal"], "disabledGroups": ["delegation"], "agentsUseFullToken": false })
+            serde_json::json!({ "disabledTools": ["terminal", "browser"], "disabledGroups": ["delegation"], "agentsUseFullToken": false })
         );
         assert_eq!(
             serde_json::from_value::<ToolSettings>(serde_json::json!({})).unwrap(),
