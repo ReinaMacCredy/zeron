@@ -1569,10 +1569,7 @@ pub fn verify_packaged_resources(
             bundled_plugins_complete_exact(&plugins, &m.builtins, Some(&m.builtins_sha256), true)?;
             Ok(Some(m))
         }
-        (None, ManifestPolicy::Required) => Err(PackageVerifyError::Integrity(format!(
-            "missing required {PACKAGE_MANIFEST_FILE} in {}",
-            resource_root.display()
-        ))),
+        (None, ManifestPolicy::Required) => Err(missing_package_manifest(resource_root)),
         (None, ManifestPolicy::AllowLegacy) => {
             let expected: std::collections::BTreeMap<String, Vec<String>> = REQUIRED_BUILTIN_PLUGINS
                 .iter()
@@ -1582,6 +1579,30 @@ pub fn verify_packaged_resources(
             Ok(None)
         }
     }
+}
+
+/// The built-in plugins' part of [`verify_packaged_resources`], without the far
+/// larger `ui/` folder.
+pub fn verify_packaged_builtins(
+    resource_root: &Path,
+) -> Result<PackageManifest, PackageVerifyError> {
+    check_real_dir_typed(resource_root)?;
+    let manifest = read_package_manifest_checked(resource_root)?
+        .ok_or_else(|| missing_package_manifest(resource_root))?;
+    bundled_plugins_complete_exact(
+        &resource_root.join("plugins-builtin"),
+        &manifest.builtins,
+        Some(&manifest.builtins_sha256),
+        true,
+    )?;
+    Ok(manifest)
+}
+
+fn missing_package_manifest(resource_root: &Path) -> PackageVerifyError {
+    PackageVerifyError::Integrity(format!(
+        "missing required {PACKAGE_MANIFEST_FILE} in {}",
+        resource_root.display()
+    ))
 }
 
 /// Whether a packaged desktop resource root (`Contents/Resources`,

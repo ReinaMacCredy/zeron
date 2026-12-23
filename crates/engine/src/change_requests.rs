@@ -104,10 +104,13 @@ struct Inner {
     shutdown: CancellationToken,
 }
 
+type FingerprintRead = Shared<BoxFuture<'static, Option<GitFingerprint>>>;
+
 struct GitWatch {
     git_dir: PathBuf,
     changed: watch::Receiver<u64>,
     watches: Vec<FsWatch>,
+    fingerprint: Mutex<Option<(u64, Instant, FingerprintRead)>>,
 }
 
 impl GitWatch {
@@ -125,8 +128,10 @@ impl GitWatch {
             .into_iter()
             .map(|(dir, mode)| {
                 let tx = tx.clone();
-                hub.watch(&dir, mode, move |_event| {
-                    tx.send_modify(|n| *n = n.wrapping_add(1));
+                hub.watch(&dir, mode, move |event| {
+                    if moves_the_fingerprint(event) {
+                        tx.send_modify(|n| *n = n.wrapping_add(1));
+                    }
                 })
             })
             .collect();
@@ -134,12 +139,58 @@ impl GitWatch {
             git_dir: git_dir.to_path_buf(),
             changed,
             watches,
+            fingerprint: Mutex::default(),
         }
     }
 
     fn live(&self) -> bool {
         self.watches.iter().all(FsWatch::is_live)
     }
+
+    /// One read for every subscription until something in the Git dir moves.
+    /// The user's own Git config is in it and isn't watched, hence `max_age`.
+    async fn fingerprint(&self, max_age: Duration) -> Option<GitFingerprint> {
+        let read = {
+            let mut shared = self
+                .fingerprint
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            let seen = *self.changed.borrow();
+            match &*shared {
+                Some((at, started, read))
+                    if *at == seen && started.elapsed() < max_age && self.live() =>
+                {
+                    read.clone()
+                }
+                _ => {
+                    let git_dir = self.git_dir.clone();
+                    let read = async move {
+                        tokio::task::spawn_blocking(move || GitFingerprint::read(&git_dir))
+                            .await
+                            .ok()
+                    }
+                    .boxed()
+                    .shared();
+                    *shared = Some((seen, Instant::now(), read.clone()));
+                    read
+                }
+            }
+        };
+        read.await
+    }
+}
+
+fn moves_the_fingerprint(event: &notify::Event) -> bool {
+    if event.need_rescan() || event.paths.is_empty() {
+        return true;
+    }
+    !matches!(event.kind, notify::EventKind::Access(_))
+        && event.paths.iter().any(|path| {
+            ["HEAD", "packed-refs", "config", "config.worktree"]
+                .iter()
+                .any(|name| path.ends_with(name))
+                || path.ancestors().any(|dir| dir.ends_with("refs/remotes"))
+        })
 }
 
 fn common_dir(git_dir: &Path) -> PathBuf {
@@ -375,6 +426,7 @@ impl CheckoutChangeRequests {
                 git_dir: git_dir.to_owned(),
                 changed: watch::channel(0).1,
                 watches: Vec::new(),
+                fingerprint: Mutex::default(),
             });
         let mut watches = self
             .inner
@@ -396,11 +448,11 @@ impl CheckoutChangeRequests {
     ) -> Result<CheckoutSourceContext, ChangeRequestError> {
         let cwd = state.cwd.as_path();
         let live = state.git.as_ref().is_some_and(|(git, _)| git.live());
-        let git_dir = state.identity.git_dir.clone();
-        let inputs = tokio::task::spawn_blocking(move || GitFingerprint::read(&git_dir))
-            .await
-            .ok();
         let max_age = self.inner.timing.context_poll_interval;
+        let inputs = match &state.git {
+            Some((git, _)) => git.fingerprint(max_age).await,
+            None => None,
+        };
         let run = {
             let mut inspections = self
                 .inner
