@@ -19,13 +19,14 @@ if (-not (Test-Path $repo)) {
 if (Test-Path "$PSScriptRoot/snap.bundle") {
   git -C $repo fetch -q "$PSScriptRoot/snap.bundle" "+refs/zeron-pc-out/*:refs/in/$Slug/*"
   if ($LASTEXITCODE) { exit 90 }
+  Remove-Item "$PSScriptRoot/snap.bundle"
 }
 git -C $repo cat-file -e "$Snap^{tree}" 2>$null
 if ($LASTEXITCODE) { exit 90 }
 git -C $repo update-ref "refs/snap/$Slug" $Snap
 git -C $repo for-each-ref --format='delete %(refname)' "refs/in/$Slug" | git -C $repo update-ref --stdin
 
-Enter-PcQueue "$Slug $($argv -join ' ')"
+Enter-PcQueue "$Slug $($argv -join ' ')" $Slug
 if (-not (Test-Path "$tree\.git")) {
   git -C $repo worktree prune
   git -C $repo worktree add -q -f --detach $tree $Snap

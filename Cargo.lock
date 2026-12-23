@@ -8619,6 +8619,34 @@ dependencies = [
 ]
 
 [[package]]
+name = "zeron-computer"
+version = "0.3.34"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "base64 0.22.1",
+ "chrono",
+ "futures",
+ "libc",
+ "miniz_oxide",
+ "pulldown-cmark",
+ "regex",
+ "rquickjs",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "thiserror 2.0.20",
+ "tokio",
+ "tokio-util",
+ "tracing",
+ "uuid",
+ "zeron-doc",
+ "zeron-proto",
+ "zeron-rpc",
+]
+
+[[package]]
 name = "zeron-computer-host"
 version = "0.3.34"
 dependencies = [
@@ -8692,7 +8720,6 @@ dependencies = [
  "regex",
  "reqwest",
  "ring",
- "rquickjs",
  "rusqlite",
  "same-file",
  "semver",
@@ -8713,6 +8740,7 @@ dependencies = [
  "usvg",
  "uuid",
  "windows-sys 0.61.2",
+ "zeron-computer",
  "zeron-doc",
  "zeron-harness",
  "zeron-launch",
