@@ -425,7 +425,7 @@ fn tail(log: &str) -> String {
 fn took(ms: u64) -> String {
     let secs = ms / 1000;
     if secs < 60 {
-        format!("{secs}s")
+        format!("{:.1}s", ms as f64 / 1000.0)
     } else {
         format!("{}m {}s", secs / 60, secs % 60)
     }
