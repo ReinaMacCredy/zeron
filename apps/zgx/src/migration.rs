@@ -228,7 +228,7 @@ const DEFAULTS: &[(&str, &str)] = &[
     ("screens/shell/sidebar.luau::shell_sidebar_show_pr", "false"),
     ("screens/shell/sidebar.luau::shell_sidebar_show_archived", "true"),
     ("screens/shell/sidebar.luau::shell_sidebar_show_project_filter", "true"),
-    ("screens/shell/sidebar.luau::shell_sidebar_show_working", "false"),
+    ("screens/shell/sidebar.luau::shell_sidebar_show_working", "true"),
     ("screens/shell/sidebar.luau::shell_sidebar_project", "null"),
     ("screens/shell/view.luau::shell_collapsed", "false"),
     ("screens/sidecar.luau::sidecar_collapsed", "false"),
