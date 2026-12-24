@@ -42,9 +42,13 @@ struct Pills {
     wanted_shells: RefCell<Vec<(String, String)>>,
 }
 
+/// One whose changes never fit would else ask for all of itself at every word.
+const ASK_WHOLE_EVERY: std::time::Duration = std::time::Duration::from_secs(10);
+
 #[derive(Default)]
 struct DocLook {
     _watch: Option<Watch>,
+    asked_whole: Option<std::time::Instant>,
     entries: Vec<Entry>,
     tokens: Option<f64>,
     spawns: Vec<Value>,
@@ -185,18 +189,20 @@ impl Pills {
     }
 
     fn heard_doc(self: &Rc<Self>, doc: &str, mut frame: Json) {
-        let (moved, applied) = {
+        let (moved, misfit) = {
             let mut docs = self.docs.borrow_mut();
             let Some(look) = docs.get_mut(doc) else { return };
-            look.hear(&mut frame)
+            let (moved, applied) = look.hear(&mut frame);
+            (moved, applied.is_err() && look.asked_whole.is_none_or(|at| at.elapsed() >= ASK_WHOLE_EVERY))
         };
-        if applied.is_err()
+        if misfit
             && let Some(rpc) = self.rpc.borrow().clone().filter(|r| !r.is_closed())
         {
             // (Not the tail first: what it shows stands until the whole copy, and a tail lacks its older spawns.)
             let watch = self.watch_doc(&rpc, doc, false);
             if let Some(look) = self.docs.borrow_mut().get_mut(doc) {
                 look._watch = Some(watch);
+                look.asked_whole = Some(std::time::Instant::now());
             }
         }
         if moved {

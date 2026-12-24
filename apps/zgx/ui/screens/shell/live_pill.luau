@@ -492,6 +492,7 @@ local function key_of(r: any): string
 		c.mark or c.agent or "",
 		c.agent_icon or "",
 		c.harness or "",
+		if c.mark or c.agent_icon then "" else c.title or "",
 	}, "\0")
 end
 

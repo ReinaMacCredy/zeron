@@ -3929,6 +3929,14 @@ mod bench {
         CLOCK.with(|c| c.set(Some(now)));
         threads::look();
         assert_eq!(reading(), Some(Value::Bool(false)));
+        // The timer is late, as after a sleep: the next time still counts, here of a side chat from a device whose clock is ahead.
+        let mut side = led(3, 1, 1, now)[2].clone();
+        side["id"] = json!("side");
+        side["sidechatSourceChatId"] = json!("chat-0");
+        side["lastMessageAt"] = json!(iso(now + 120));
+        chats.as_array_mut().unwrap().push(side);
+        s.heard_list(Slot::Chats, &Frame::for_tests(&chats, None, "id"));
+        assert_eq!(threads::looks_again_at(), Some(now + 120 + 86_400 + 1));
         now += 21;
         CLOCK.with(|c| c.set(Some(now)));
         s.publish();

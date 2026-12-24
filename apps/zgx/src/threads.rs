@@ -308,8 +308,9 @@ fn join(i: &Inputs) -> HashMap<String, Lead> {
             WorksFor::Lead => &mut children,
             WorksFor::Person if c.archived || c.is_old_aside(i.now) => continue,
             WorksFor::Person => {
-                if c.is_old_aside(i.now + DAY) {
-                    i.turns(c.last_message_at.unwrap_or(c.created_at) + DAY);
+                let day_over = c.last_message_at.unwrap_or(c.created_at) + DAY;
+                if c.is_old_aside(day_over) {
+                    i.turns(day_over);
                 }
                 &mut yours
             }
@@ -737,7 +738,9 @@ impl Threads {
     }
 
     fn look_again(self: &Rc<Self>, at: Option<i64>) {
-        let Some(at) = at.filter(|at| self.due.get().is_none_or(|due| *at < due)) else { return };
+        // (One that has passed holds back nothing: its timer stood still while the Mac slept.)
+        let due = self.due.get().filter(|due| *due > crate::sessions::now_seconds());
+        let Some(at) = at.filter(|at| due.is_none_or(|due| *at < due)) else { return };
         self.due.set(Some(at));
         let me = self.clone();
         engine::get().spawn(async move {
