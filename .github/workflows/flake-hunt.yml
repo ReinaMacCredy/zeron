@@ -128,6 +128,8 @@ jobs:
         with: { name: 'zgx-macos-${{ matrix.leg }}', path: logs }
 
   native-macos:
+    needs: ios
+    if: always()
     runs-on: macos-latest
     timeout-minutes: 350
     steps:
