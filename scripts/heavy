@@ -163,6 +163,8 @@ run() {
   printf '%s\trunning\t%s\t%s\n' "$start" "$PWD" "${*##*/}" >"$job"
   # (A trial on a lock of its own doesn't have the Mac's turn, so it clears nothing on the real RAM disk.)
   [ -n "${ZERON_HEAVY_LOCK:-}" ] && [ -z "${ZERON_RAM_MOUNT:-}" ] || "$SCRIPTS/ram-target.sh" --room "$PWD"
+  # (Gradle's daemon outlives the build that started it, under no turn: the cargo it runs would wait for this very job.)
+  export GRADLE_OPTS="${GRADLE_OPTS:+$GRADLE_OPTS }-Dorg.gradle.daemon=false"
   nice -n 10 "$@"
   code=$?
   record mac $((start - ${since:-start})) $(($(date +%s) - start)) "$code" "$*"
