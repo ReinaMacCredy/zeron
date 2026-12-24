@@ -19,7 +19,6 @@ const EXPAND: f32 = 22.0;
 
 pub(crate) struct HtmlSlot {
     pub id: String,
-    pub row_key: u64,
     pub device_id: String,
     pub path: String,
     agent_height: f32,
@@ -36,10 +35,9 @@ struct Measured {
 }
 
 impl HtmlSlot {
-    pub fn new(id: String, row_key: u64, device_id: &str, page: &HtmlRenderRef) -> Arc<Self> {
+    pub fn new(id: String, device_id: &str, page: &HtmlRenderRef) -> Arc<Self> {
         Arc::new(Self {
             id,
-            row_key,
             device_id: device_id.to_owned(),
             path: page.path.clone(),
             agent_height: shared::clamp_height(f64::from(page.height)) as f32,

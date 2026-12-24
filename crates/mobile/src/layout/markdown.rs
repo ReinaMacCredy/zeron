@@ -14,6 +14,7 @@ pub(crate) struct Ctx<'a> {
     pub math_area: f32,
     pub mentions: Option<Arc<super::mentions::Mentions>>,
     pub named: bool,
+    pub shells: Arc<super::facts::ZeronShells>,
     pub workspace: Option<Arc<zeron_client::WorkspaceSnapshot>>,
     /// The widest a chip may be: past it its title ends in an ellipsis.
     pub chip_room: f32,
@@ -356,6 +357,9 @@ pub(crate) fn prepare_runs(ctx: &mut Ctx, runs: &[InlineRun], kind: TextKind, mu
         }
         let badge = link.as_deref().and_then(|url| {
             let id = super::mentions::linked_chat(url);
+            if let Some(mentions) = &mentions {
+                ctx.drawn.kid(url, mentions);
+            }
             let (title, open, icon, end) = match mentions.as_ref().and_then(|m| m.badge(url)) {
                 Some(kid) => kid,
                 None => (content.clone(), super::strip::chat_link(id?), None, None),

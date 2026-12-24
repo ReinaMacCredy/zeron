@@ -7,6 +7,7 @@ while :; do
   case "$first" in
     *'"request_id":"zeron_initialize"'*)
       case "$first" in *'"perTaskStopAffordance":true'*) initialized=true ;; esac
+      case "$first" in *'"hookCallbackIds":["zeron_post_tool"]'*) hooked=true ;; esac
       printf '%s\n' '{"type":"control_response","response":{"subtype":"success","request_id":"zeron_initialize","response":{}}}'
       read -r first || exit 1
       ;;
@@ -779,6 +780,22 @@ case "$first" in
   *'"request_id":"cr-x"'*) case "$reply" in *'"subtype":"error"'*) result=answered ;; esac ;;
   esac
   emit "{\"type\":\"result\",\"subtype\":\"success\",\"result\":\"$result\",\"usage\":{\"input_tokens\":1,\"output_tokens\":1},\"session_id\":\"sess-uc\"}"
+  ;;
+
+*scenario:after-tool*)
+  [ "$hooked" = true ] || exit 7
+  emit '{"type":"system","subtype":"init","model":"claude-fable-5","tools":[],"cwd":"/tmp","session_id":"sess-at"}'
+  result=''
+  for agent in ',"agent_id":"a1"' '' ''; do
+    emit "{\"type\":\"control_request\",\"request_id\":\"cr-hook\",\"request\":{\"subtype\":\"hook_callback\",\"callback_id\":\"zeron_post_tool\",\"input\":{\"hook_event_name\":\"PostToolUse\",\"tool_name\":\"Bash\"$agent}}}"
+    read -r reply || exit 1
+    case "$reply" in
+    *'"additionalContext":"time to compact"'*) result="$result note" ;;
+    *'"response":{}'*) result="$result none" ;;
+    *) result="$result ?" ;;
+    esac
+  done
+  emit "{\"type\":\"result\",\"subtype\":\"success\",\"result\":\"$result\",\"usage\":{\"input_tokens\":1,\"output_tokens\":1},\"session_id\":\"sess-at\"}"
   ;;
 
 *scenario:set-model-fails*)

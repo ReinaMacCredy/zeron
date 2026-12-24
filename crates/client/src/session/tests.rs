@@ -10,7 +10,10 @@ use zeron_proto::{UserInputKind, UserInputQuestion};
 use super::{Entry, SessionHandle, open_input};
 use crate::config::{ClientConfig, Credentials, DemoOptions, StreamSpeed};
 use crate::events::NullListener;
-use crate::{Client, SendRequest};
+use crate::{Client, NewSession, SendRequest, SessionTarget};
+
+#[path = "long_chat.rs"]
+mod long_chat;
 
 fn demo(computer_still: bool) -> (Client, tempfile::TempDir) {
     let dir = tempfile::tempdir().unwrap();
@@ -558,3 +561,109 @@ fn terminals_and_project_actions_come_from_the_chats_host() {
     );
 }
 
+#[test]
+fn what_a_chat_keeps_of_its_messages_is_what_a_whole_reading_finds() {
+    use super::transcript::{Dirty, Tracker};
+    let (client, _dir) = demo(false);
+    let id = client.new_thread("chat-veil").unwrap();
+    let session = client.open_session(&id).unwrap();
+    let core = &session.core;
+    let step = |what: &str| {
+        core.refresh();
+        let read = || {
+            core.recompute_composer(&client.inner);
+            let messages: Vec<_> = super::lock(&core.state).tracker.entries().iter().map(|e| e.message.clone()).collect();
+            (messages, session.composer().open_input.clone(), session.background_roster())
+        };
+        let kept = read();
+        let mut whole = Tracker::new();
+        whole.refresh(core.doc().doc(), &Dirty::all());
+        let tracker = std::mem::replace(&mut super::lock(&core.state).tracker, whole);
+        let anew = read();
+        super::lock(&core.state).tracker = tracker;
+        assert!(kept.0 == anew.0, "{what}: the messages");
+        assert_eq!(kept.1, anew.1, "{what}: the question");
+        assert_eq!(kept.2, anew.2, "{what}: the roster");
+        (kept.1.map(|open| open.request_id), kept.2.agents.iter().filter(|a| a.state == zeron_proto::background::RunState::Working).count())
+    };
+    let write = |entries: &[Arc<SessionMessageEntry>]| entries.iter().for_each(|entry| core.doc().push_message(entry).unwrap());
+    write(&long_chat::transcript(20, &[]));
+    assert_eq!(step("the first copy"), (None, 0));
+    let mut state = zeron_doc::SegmentWriter::begin(core.doc(), "live", "mac", 1).unwrap().into_state();
+    let mut sync = |parts: &[MessagePart]| {
+        let mut writer = zeron_doc::SegmentWriter::resume(core.doc(), state.0, std::mem::take(&mut state.1));
+        writer.sync(parts).unwrap();
+        state = writer.into_state();
+    };
+    for batch in 0..30 {
+        sync(&long_chat::running(batch).parts);
+        assert_eq!(step("a batch"), (None, 0));
+    }
+    let agent = |status: &str| -> MessagePart {
+        serde_json::from_value(serde_json::json!({
+            "kind": "tool", "id": "agent", "resolved": status != "running", "isError": false, "subagentRef": "sub-1", "subagentStatus": status,
+            "call": { "kind": "unknown", "name": "Agent: Read the rows", "input": {} },
+        }))
+        .unwrap()
+    };
+    let mut parts = long_chat::running(30).parts;
+    parts.push(agent("running"));
+    sync(&parts);
+    assert_eq!(step("a subagent starts"), (None, 1));
+    parts.push(input("q0", false));
+    sync(&parts);
+    assert_eq!(step("a question is asked"), (Some("q0".into()), 1));
+    let at = parts.len() - 2;
+    parts[at] = agent("done");
+    sync(&parts);
+    assert_eq!(step("the subagent is done"), (Some("q0".into()), 0));
+    let answers = [zeron_proto::UserInputAnswer { question_id: "q".into(), labels: vec!["a".into()], note: None }];
+    core.doc().resolve_input("q0", Some(&answers), 2).unwrap();
+    assert_eq!(step("the question is answered"), (None, 0));
+    let mut asked = (*long_chat::transcript(1, &[])[0]).clone();
+    asked.id = "next".into();
+    write(&[Arc::new(asked)]);
+    step("the person asks on");
+    core.doc().doc().get_list("messages").delete(3, 2).unwrap();
+    core.doc().doc().commit();
+    step("two messages are removed");
+}
+
+#[test]
+#[ignore]
+fn bench_batches_into_a_long_chat() {
+    use long_chat::Clock;
+    println!("p50/p90 in us per streamed batch");
+    for (messages, others, written) in [(20, 0, 0), (68, 0, 0), (272, 0, 0), (272, 600, 0), (20, 0, 430), (272, 0, 430)] {
+        let (client, _dir) = demo(false);
+        let device_id = client.chat("chat-veil").unwrap().device_id;
+        for _ in 0..others {
+            client.create_session(NewSession { target: SessionTarget::Projectless { device_id: device_id.clone() }, config: None, branch: None, cwd: None, title: None }).unwrap();
+        }
+        let id = client.new_thread("chat-veil").unwrap();
+        let session = client.open_session(&id).unwrap();
+        let core = &session.core;
+        let entries = long_chat::transcript(messages, &[]);
+        entries.iter().for_each(|entry| core.doc().push_message(entry).unwrap());
+        let mut state = zeron_doc::SegmentWriter::begin(core.doc(), "live", "mac", 1).unwrap().into_state();
+        let start = long_chat::step_at(written);
+        core.refresh();
+        session.background_roster();
+        core.refresh();
+        let [mut refresh, mut composer, mut roster, mut again] = [(); 4].map(|_| Clock::default());
+        let decodes = super::lock(&core.state).tracker.decodes;
+        let batches = 110;
+        for step in start..start + batches {
+            let mut writer = zeron_doc::SegmentWriter::resume(core.doc(), state.0, state.1);
+            writer.sync(&long_chat::running(step).parts).unwrap();
+            state = writer.into_state();
+            refresh.time(|| core.refresh());
+            composer.time(|| core.recompute_composer(&client.inner));
+            roster.time(|| session.background_roster());
+            again.time(|| session.background_roster());
+        }
+        let decodes = super::lock(&core.state).tracker.decodes - decodes;
+        println!("{} (+{others} chats), {} parts being written", long_chat::counts(&entries), long_chat::running(start).parts.len());
+        println!("  refresh {refresh}  of it composer {composer}  roster {roster}, again {again}  decodes/batch {:.2}", decodes as f64 / batches as f64);
+    }
+}

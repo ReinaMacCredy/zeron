@@ -87,6 +87,55 @@ test("a chat's plan waiting for approval is approved from the tray", function()
 	expect(app:error()).to_be(nil)
 end)
 
+test("the tray asks for what its chats do only while it is open", function()
+	local function working(ids: { string })
+		local chats = {}
+		for _, id in ids do
+			table.insert(chats, chat(id, "working"))
+		end
+		return { state = "ready", devices = {}, projects = {}, chats = chats, archived = {}, places = { pinned = {}, sections = {} }, places_ready = true }
+	end
+	local app = open(working({ "w1", "w2", "w3" }).chats)
+	app:click("#live-pill")
+	app:frames(30)
+	expect(app:state("calls")).to_be("watch:3")
+	app:key("Escape")
+	app:frames(30)
+	expect(app:state("calls")).to_be("watch:3,watch:0")
+	app:set_state("sessions", working({ "w1", "w2", "w3", "w4" }))
+	app:frames(30)
+	expect(app:state("calls")).to_be("watch:3,watch:0")
+	app:click("#live-pill")
+	app:frames(30)
+	expect(app:state("calls")).to_be("watch:3,watch:0,watch:4")
+end)
+
+test("what a running chat does changes its row's words, and no row of the tray is built again", function()
+	local list = { chat("w1", "working"), chat("w2", "working"), chat("broke", "failed"), chat("asks", "input") }
+	local app = open(list, { ASK })
+	app:click("#live-pill")
+	app:click("#live-answer-asks")
+	app:frames(30)
+	local function rows(): string
+		local out = {}
+		for node in string.gmatch(app:tree("#live-tray"), "@%d+ #live%-[%w%-]+") do
+			table.insert(out, node)
+		end
+		return table.concat(out, " ")
+	end
+	local before = rows()
+	for i = 1, 5 do
+		app:set_state("chat.roster_doing", { w1 = `Ran step {i}` })
+		list[2] = table.clone(list[2])
+		list[2].running_subagents = i
+		app:set_state("sessions", { state = "ready", devices = {}, projects = {}, chats = list, archived = {}, places = { pinned = {}, sections = {} }, places_ready = true })
+		app:frames(5)
+		expect(app:tree("#live-row-w1")).to_contain(`Ran step {i}`)
+		expect(app:tree("#live-row-w2")).to_contain(`{i} agent`)
+	end
+	expect(rows()).to_be(before)
+end)
+
 test("the last one to finish leaves All done for a moment", function()
 	local app = open({ chat("a", "working"), chat("b", "working") })
 	app:set_state("sessions", { state = "ready", devices = {}, projects = {}, chats = { chat("a", "working"), chat("b", "done") }, archived = {}, places = { pinned = {}, sections = {} }, places_ready = true })

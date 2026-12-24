@@ -20,7 +20,7 @@ pub use client::{
 pub use computer_host::ComputerHost;
 pub use device_room::{
     CallerProof, CallerProofFn, DeviceFrameHeader, DeviceLink, HostRelay, HostRelayConfig,
-    LinkCache, LinkCacheConfig, caller_proof_message,
+    DirectWay, LinkCache, LinkCacheConfig, caller_proof_message,
     NudgeHandler, PeerLiveness, PeerLivenessProbe, StaticToken, TokenError, TokenSource,
     decode_device_frame, device_room_ws_url, encode_device_frame, is_liveness_probe,
 };
@@ -779,6 +779,18 @@ pub fn peer_refused(method: &str, params: &serde_json::Value) -> bool {
     }
 }
 
+/// The answer to a request [`peer_refused`] keeps here, the same on every way another device can reach this one.
+pub fn refuse_peer(method: &str, params: &serde_json::Value) -> Result<(), RpcError> {
+    if !peer_refused(method, params) {
+        return Ok(());
+    }
+    Err(RpcError::Failed(if local_only(method) {
+        format!("{method} is only answered over this device's local IPC")
+    } else {
+        format!("{method}: only this device's own window can do that")
+    }))
+}
+
 pub fn app_forward_only(method: &str, params: &serde_json::Value) -> bool {
     match method {
         methods::REVIEW_PLUGIN | methods::STAGE_PLUGIN_PACKAGE => true,
@@ -933,6 +945,14 @@ pub enum RpcError {
     Transport(String),
     #[error("connection closed")]
     Closed,
+}
+
+/// Nobody waits for that request's answer any more. Its handler goes on, unlike after a `cancel`: it may be
+/// half way through a commit.
+#[derive(Serialize, Deserialize)]
+pub(crate) struct Unwanted {
+    pub id: u64,
+    pub unwanted: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

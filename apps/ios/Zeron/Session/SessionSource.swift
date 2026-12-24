@@ -101,6 +101,7 @@ struct SessionChrome: Equatable {
         case reconnecting
         case offline
         case hostAway
+        case missing
 
         var text: String {
             switch self {
@@ -108,6 +109,7 @@ struct SessionChrome: Equatable {
             case .reconnecting: "Reconnecting…"
             case .offline: "Offline — this chat loads when you're back online"
             case .hostAway: "This chat lives on another device — it loads when that device is back online"
+            case .missing: "Can't open this session: it was deleted or isn't in your workspace"
             }
         }
 
@@ -160,10 +162,13 @@ protocol SessionSource: AnyObject {
     func signInTarget() -> AgentAccountsViewController.Target?
     func contextCardController() -> ComposerCard?
     func pullRequestMenu() -> UIMenuElement?
+    @MainActor
     func loadImage(_ reference: String, into view: UIImageView)
-    func image(_ reference: String) async -> UIImage?
+    @MainActor
+    func openImage(_ reference: String) -> FileLoad?
     func attachmentText(_ reference: String) async -> String?
-    func chatFile(_ path: String) async throws -> Data
+    @MainActor
+    func chatFile(_ path: String) -> FileLoad?
     /// Workspace files for `@` mentions.
     func searchFiles(_ query: String) async -> [FileMatch]
     func branchBlocked(rewind: Bool) async -> String?
@@ -174,7 +179,7 @@ protocol SessionSource: AnyObject {
     func limitCard(chatId: String) -> LimitCard?
     func resolveLimit(chatId: String, choice: String) async throws
     func setLimitResume(chatId: String, auto: Bool) async throws
-    func htmlPage(deviceId: String, path: String) async throws -> String
+    func htmlPage(deviceId: String, path: String) -> FileLoad?
     func threadMentions(_ query: String) -> [ThreadMention]
     @MainActor
     func invocationCatalog(skill: Bool) async -> InvocationCatalog?
@@ -380,19 +385,19 @@ final class FixtureSessionSource: SessionSource {
             setEffort: { [weak self] e in self?.update { $0.controls.effort = reasoningLabel(level: e) } },
             toggleFast: {},
             accessMenu: { nil },
-            groups: { [weak self] show in
-                show(.init(groups: [.init(title: "Claude", harness: "claude-code", rows: ["Opus 4.5", "Sonnet 4.5", "Haiku 4.5"].map { m in
+            groups: { [weak self] in
+                [.init(title: "Claude", harness: "claude-code", rows: ["Opus 4.5", "Sonnet 4.5", "Haiku 4.5"].map { m in
                     .init(id: m, agent: "claude-code", title: m, action: .pick { [weak self] in self?.update { $0.controls.model = m } })
-                })]))
+                })]
             }
         )
         shownModel = card
         return card
     }
     func loadImage(_ reference: String, into view: UIImageView) {}
-    func image(_ reference: String) async -> UIImage? { nil }
+    func openImage(_ reference: String) -> FileLoad? { nil }
     func attachmentText(_ reference: String) async -> String? { nil }
-    func chatFile(_ path: String) async throws -> Data { throw CancellationError() }
+    func chatFile(_ path: String) -> FileLoad? { nil }
     func searchFiles(_ query: String) async -> [FileMatch] { [] }
     func branchBlocked(rewind: Bool) async -> String? { "Not available in the lab" }
     func fork(from entryId: String) async throws -> String { throw CancellationError() }
@@ -402,7 +407,7 @@ final class FixtureSessionSource: SessionSource {
     func limitCard(chatId: String) -> LimitCard? { nil }
     func resolveLimit(chatId: String, choice: String) async throws { throw CancellationError() }
     func setLimitResume(chatId: String, auto: Bool) async throws { throw CancellationError() }
-    func htmlPage(deviceId: String, path: String) async throws -> String { throw CancellationError() }
+    func htmlPage(deviceId: String, path: String) -> FileLoad? { nil }
     func threadMentions(_ query: String) -> [ThreadMention] { [] }
 }
 

@@ -7,9 +7,9 @@ final class HtmlSheetViewController: UIViewController {
     private let segments = UISegmentedControl(items: ["Live", "Source"])
     private var saveButton: UIBarButtonItem?
 
-    init(title: String, html: @escaping () async throws -> String, openURL: @escaping (URL) -> Void) {
+    init(title: String, load: FileLoad?, openURL: @escaping (URL) -> Void) {
         pageTitle = title
-        page = HtmlPageView(source: html)
+        page = HtmlPageView(load: load)
         super.init(nibName: nil, bundle: nil)
         page.scrolls = true
         page.accessibilityIdentifier = "html-sheet-page"

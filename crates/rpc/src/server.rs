@@ -311,13 +311,18 @@ async fn serve_ws_socket(stream: TcpStream, service: Arc<dyn RpcService>, tokens
     let (out_tx, out_rx) = mpsc::channel::<String>(256);
     let (in_tx, in_rx) = mpsc::channel::<String>(256);
 
+    let scope = scope.into_inner().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let agent = scope.is_some();
     let pump = tokio::spawn(async move {
-        if let Some(reason) = crate::ws::pump(ws, out_rx, in_tx).await {
-            tracing::warn!(%reason, "rpc: lost a viewport connection");
+        match crate::ws::pump(ws, out_rx, in_tx).await {
+            // An agent's process ends with its run and says no goodbye.
+            Some(reason) if agent => tracing::debug!(%reason, "rpc: an agent's connection ended"),
+            Some(reason) => tracing::warn!(%reason, "rpc: lost a viewport connection"),
+            None => {}
         }
     });
 
-    let service: Arc<dyn RpcService> = match scope.into_inner().unwrap_or_else(std::sync::PoisonError::into_inner) {
+    let service: Arc<dyn RpcService> = match scope {
         Some((chat, client)) => Arc::new(AgentGuard { inner: service, chat, pinned: false, client }),
         None => service,
     };

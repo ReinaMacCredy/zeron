@@ -1806,7 +1806,7 @@ impl DocHost {
     }
 
     fn child_entries(&self, chat_id: &str) -> Option<Vec<SessionMessageEntry>> {
-        self.open(chat_id)
+        self.open_to_read(chat_id)
             .ok()
             .and_then(|handle| handle.doc.read_entries().ok())
     }
@@ -1841,7 +1841,7 @@ impl DocHost {
         // Ids number the reply the review completed with; a later follow-up must not renumber them.
         let settled = delegation.completed_at.map(|at| at.timestamp_millis());
         let text = self
-            .open(&child.id)
+            .open_to_read(&child.id)
             .ok()
             .and_then(|handle| handle.doc.read_entries().ok())
             .map(|mut entries| {
@@ -2042,7 +2042,7 @@ impl DocHost {
     }
 
     fn task_queued(&self, chat_id: &str, anchor: &str) -> bool {
-        self.open(chat_id)
+        self.open_to_read(chat_id)
             .ok()
             .and_then(|handle| handle.doc.read_queue().ok())
             .is_some_and(|queue| queue.iter().any(|row| row.id == anchor))
@@ -2187,7 +2187,7 @@ impl DocHost {
             if watchers.is_empty() {
                 continue;
             }
-            let pending = self.open(&asker.id).ok().and_then(|handle| {
+            let pending = self.open_to_read(&asker.id).ok().and_then(|handle| {
                 let entries = handle.doc().read_entries_shared().ok()?;
                 entries.iter().rev().flat_map(|e| e.parts.iter().rev()).find_map(|part| match part {
                     MessagePart::Input { request_id, questions, resolved: false, .. } => {
@@ -2383,7 +2383,7 @@ impl DocHost {
     /// `chat_id` ran after `since`: what the wake row that started that turn
     /// records, read from the chat's synced transcript on any device.
     fn wake_causes(&self, chat_id: &str, since: Option<&str>) -> std::collections::BTreeSet<String> {
-        let Ok(handle) = self.open(chat_id) else {
+        let Ok(handle) = self.open_to_read(chat_id) else {
             return Default::default();
         };
         let Ok(entries) = handle.doc().read_entries_shared() else {
@@ -2408,7 +2408,12 @@ impl DocHost {
     }
 
     fn last_reply(&self, chat_id: &str) -> Option<String> {
-        let entries = self.open(chat_id).ok()?.doc().read_entries_shared().ok()?;
+        let entries = self
+            .open_to_read(chat_id)
+            .ok()?
+            .doc()
+            .read_entries_shared()
+            .ok()?;
         entries
             .iter()
             .rev()
@@ -2802,7 +2807,7 @@ impl DocHost {
                 let session = sessions.session_status(&chat.id);
                 let after_restart = booted_at.is_some_and(|at| delegation.started_at < at);
                 let task_queued = self.task_queued(&chat.id, &delegation.anchor);
-                let handle = self.open(&chat.id).ok();
+                let handle = self.open_local(&chat.id).ok();
                 if task_queued
                     && !delegation.cancel_requested
                     && let Some(handle) = &handle
@@ -3088,7 +3093,7 @@ impl DocHost {
                 continue;
             }
             let Some(anchor) = self
-                .open(&chat.id)
+                .open_to_read(&chat.id)
                 .ok()
                 .and_then(|handle| handle.doc.read_entries().ok())
                 .and_then(|entries| rerun_anchor(&entries, delegation))

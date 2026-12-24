@@ -247,10 +247,6 @@ final class TasksViewController: UIViewController, UICollectionViewDelegate {
     }
 
     static func push(thread chatId: String, app: AppModel, from nav: UINavigationController?) {
-        guard let session = SessionViewController(app: app, chatId: chatId) else {
-            Toast.show("Couldn't open that thread.", in: nav?.view.window)
-            return
-        }
-        nav?.pushViewController(session, animated: true)
+        nav?.pushViewController(SessionViewController(app: app, chatId: chatId), animated: true)
     }
 }

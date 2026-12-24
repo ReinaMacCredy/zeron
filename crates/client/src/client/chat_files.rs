@@ -1,14 +1,17 @@
+use std::sync::Arc;
+
 use serde_json::{Value, json};
 use zeron_proto::device_paths::{drive_path, expand_home};
 use zeron_proto::{
     FolderListing, ListWorkspaceDirectoryRequest, WorkspaceDirectoryPage, WorkspaceEntry,
-    WorkspaceEntryKind, WorkspaceFileText, WorkspaceImageChunk, WorkspaceReadOnlyReason,
-    WorkspaceTarget,
+    WorkspaceEntryKind, WorkspaceFileText, WorkspaceReadOnlyReason, WorkspaceTarget,
 };
 use zeron_rpc::methods;
 
-use super::Client;
+use super::{Backend, Client};
+use crate::attachments::{FileLoad, HostFile, Place, Remote, Revision, in_foreground};
 use crate::error::{ClientError, Result};
+use crate::live::relay::{Arrived, READ_PIECE_BYTES, read_chunks};
 
 const MAX_PAGES: usize = 64;
 const PICTURES: [&str; 9] = [
@@ -36,6 +39,57 @@ fn within<'a>(path: &'a str, root: &str) -> Option<&'a str> {
     path[root.len()..]
         .strip_prefix('/')
         .filter(|rest| same && !rest.is_empty() && !root.is_empty())
+}
+
+/// A chat's folder and file with `/` on every host: a Windows host's agents write `\`.
+fn chat_path(cwd: &str, path: &str) -> (String, String) {
+    let slashed = |s: &str| {
+        if drive_path(cwd) {
+            s.replace('\\', "/")
+        } else {
+            s.to_owned()
+        }
+    };
+    (slashed(cwd), slashed(path))
+}
+
+fn picture_below(cwd: &str, path: &str) -> Option<String> {
+    let cwd = cwd.trim_end_matches('/');
+    let below = within(path, cwd).unwrap_or(path);
+    let whole = !below.starts_with('/') && !below.starts_with("~/") && !drive_path(below);
+    (whole && picture(below)).then(|| format!("{cwd}/{below}"))
+}
+
+fn remote(device: &str, place: Place, fit: Option<[u32; 2]>) -> Remote {
+    Remote {
+        device: device.to_owned(),
+        place,
+        fit,
+    }
+}
+
+/// How the host is asked for a file, once it is clear where that is.
+enum Asked {
+    Whole(String),
+    Picture(Value),
+    Text { target: Value, path: String },
+}
+
+impl Asked {
+    fn picture(mut target: Value, path: &str, checkout: &str) -> Self {
+        target["path"] = json!(path);
+        target["expectedCheckoutId"] = json!(checkout);
+        Self::Picture(target)
+    }
+}
+
+fn piece_of(picture: &Value, offset: u64, known: Option<&str>, fit: Option<[u32; 2]>) -> Value {
+    let mut params = picture.clone();
+    params["offset"] = json!(offset);
+    params["limit"] = json!(READ_PIECE_BYTES);
+    params["expectedContentHash"] = json!(known);
+    params["fit"] = json!(fit);
+    params
 }
 
 impl Client {
@@ -93,38 +147,164 @@ impl Client {
         Ok((entries, false))
     }
 
-    pub async fn read_project_file(
+    /// A page or a picture of a chat. In a row, once asked for it goes on, whoever scrolls away.
+    pub fn open_attachment(
+        &self,
+        device: &str,
+        path: &str,
+        viewer: bool,
+        fit: Option<[u32; 2]>,
+    ) -> FileLoad {
+        let place = Place::Whole(path.to_owned());
+        FileLoad::new(self, remote(device, place, fit), viewer)
+    }
+
+    /// A file for a viewer that opens at once, and whose closing ends the download.
+    pub fn open_chat_file(&self, chat_id: &str, path: &str, fit: Option<[u32; 2]>) -> FileLoad {
+        let chat = self.chat(chat_id);
+        let device = chat.as_ref().map(|chat| chat.device_id.clone());
+        // The way its row in the chat asks for it too.
+        let whole = chat
+            .and_then(|chat| chat.cwd)
+            .map(|cwd| chat_path(&cwd, path))
+            .and_then(|(cwd, path)| picture_below(&cwd, &path));
+        let place = whole.map_or_else(
+            || Place::Chat {
+                chat_id: chat_id.to_owned(),
+                path: path.to_owned(),
+            },
+            Place::Whole,
+        );
+        FileLoad::new(self, remote(&device.unwrap_or_default(), place, fit), true)
+    }
+
+    pub fn open_project_file(
         &self,
         device: &str,
         space_id: &str,
         path: &str,
-    ) -> Result<Vec<u8>> {
-        let target = json!({ "spaceId": space_id });
-        if picture(path) {
-            // The host reads a project picture only for the checkout it last listed.
-            let request = ListWorkspaceDirectoryRequest {
-                target: WorkspaceTarget {
-                    chat_id: None,
-                    space_id: Some(space_id.to_owned()),
-                    checkout_path: None,
-                },
-                directory: path.rsplit_once('/').map_or("", |(dir, _)| dir).to_owned(),
-                include_ignored: true,
-                cursor: None,
-            };
-            let listed: WorkspaceDirectoryPage = self
-                .host_call(device, methods::LIST_WORKSPACE_DIRECTORY, json!(request))
-                .await?;
-            let checkout = listed.checkout_id.unwrap_or_default();
-            return self
-                .workspace_picture(device, target, path, &checkout)
-                .await;
+        fit: Option<[u32; 2]>,
+    ) -> FileLoad {
+        let place = Place::Project {
+            space_id: space_id.to_owned(),
+            path: path.to_owned(),
+        };
+        FileLoad::new(self, remote(device, place, fit), true)
+    }
+
+    pub(crate) async fn fetch(&self, file: &Remote, have: &Arrived) -> Result<HostFile> {
+        match self.asked(file).await? {
+            Asked::Whole(path) => match self.inner.backend() {
+                Backend::Demo(demo) => Ok(HostFile::lasting(demo.read_attachment(&path).await?)),
+                Backend::Live(live) => {
+                    let relay = &live.relay;
+                    relay
+                        .read_attachment(&self.inner, &file.device, &path, file.fit, have)
+                        .await
+                }
+            },
+            Asked::Picture(params) => {
+                read_chunks(have, |offset| {
+                    let known = have.revision().filter(|_| offset > 0);
+                    let params = piece_of(&params, offset, known.as_deref(), file.fit);
+                    async move {
+                        in_foreground(&self.inner).await;
+                        let method = methods::READ_WORKSPACE_IMAGE;
+                        self.inner.host_rpc(&file.device, method, params).await
+                    }
+                })
+                .await
+            }
+            Asked::Text { target, path } => {
+                in_foreground(&self.inner).await;
+                let read = self.workspace_text(&file.device, target, &path).await?;
+                let text = read.text.ok_or_else(|| {
+                    ClientError::Unsupported("a preview of this kind of file".into())
+                })?;
+                Ok(HostFile {
+                    bytes: Arc::new(text.into_bytes()),
+                    revision: read.content_hash.map_or(Revision::Unsaid, Revision::At),
+                    reduced: false,
+                })
+            }
         }
-        self.workspace_text(device, target, path)
-            .await?
-            .text
-            .map(String::into_bytes)
-            .ok_or_else(|| ClientError::Unsupported("a preview of this kind of file".into()))
+    }
+
+    /// Whether a copy from before is worth another read: a picture's host says so, a text is read again.
+    pub(crate) async fn may_have_changed(&self, file: &Remote, known: &HostFile) -> bool {
+        let Revision::At(revision) = &known.revision else {
+            return false;
+        };
+        match self.asked(file).await {
+            Ok(Asked::Whole(path)) => {
+                let Some(live) = self.inner.live() else {
+                    return false;
+                };
+                let now = live.relay.attachment_revision(&file.device, &path).await;
+                now.is_ok_and(|now| now != known.revision)
+            }
+            Ok(Asked::Picture(params)) => {
+                let (end, fit) = (known.bytes.len() as u64, file.fit.filter(|_| known.reduced));
+                let params = piece_of(&params, end, Some(revision), fit);
+                let method = methods::READ_WORKSPACE_IMAGE;
+                let same = self.inner.host_rpc(&file.device, method, params).await;
+                matches!(same, Err(ClientError::HostError(_)))
+            }
+            Ok(Asked::Text { .. }) => true,
+            Err(_) => false,
+        }
+    }
+
+    async fn asked(&self, file: &Remote) -> Result<Asked> {
+        match &file.place {
+            Place::Whole(path) => Ok(Asked::Whole(path.clone())),
+            Place::Chat { chat_id, path } => {
+                let (device, cwd) = self.chat_place(chat_id)?;
+                let (cwd, path) = self.host_place(&device, &cwd, path).await?;
+                if let Some(whole) = picture_below(&cwd, &path) {
+                    return Ok(Asked::Whole(whole));
+                }
+                let target = json!({ "chatId": chat_id });
+                let path = within(&path, cwd.trim_end_matches('/')).unwrap_or(&path);
+                Ok(if picture(path) {
+                    Asked::picture(target, path, "")
+                } else {
+                    Asked::Text {
+                        target,
+                        path: path.to_owned(),
+                    }
+                })
+            }
+            Place::Project { space_id, path } => {
+                let target = json!({ "spaceId": space_id });
+                if !picture(path) {
+                    return Ok(Asked::Text {
+                        target,
+                        path: path.clone(),
+                    });
+                }
+                // The host reads a project picture only for the checkout it last listed.
+                let request = ListWorkspaceDirectoryRequest {
+                    target: WorkspaceTarget {
+                        chat_id: None,
+                        space_id: Some(space_id.clone()),
+                        checkout_path: None,
+                    },
+                    directory: path.rsplit_once('/').map_or("", |(dir, _)| dir).to_owned(),
+                    include_ignored: true,
+                    cursor: None,
+                };
+                let listed: WorkspaceDirectoryPage = self
+                    .host_call(
+                        &file.device,
+                        methods::LIST_WORKSPACE_DIRECTORY,
+                        json!(request),
+                    )
+                    .await?;
+                let checkout = listed.checkout_id.unwrap_or_default();
+                Ok(Asked::picture(target, path, &checkout))
+            }
+        }
     }
 
     async fn workspace_text(
@@ -138,58 +318,20 @@ impl Client {
             .await
     }
 
-    async fn workspace_picture(
-        &self,
-        device: &str,
-        mut params: Value,
-        path: &str,
-        checkout: &str,
-    ) -> Result<Vec<u8>> {
-        params["path"] = json!(path);
-        params["expectedCheckoutId"] = json!(checkout);
-        let mut out = Vec::new();
-        loop {
-            params["offset"] = json!(out.len());
-            let chunk: WorkspaceImageChunk = self
-                .host_call(device, methods::READ_WORKSPACE_IMAGE, params.clone())
-                .await?;
-            let data = crate::live::b64::decode(&chunk.data)
-                .ok_or_else(|| ClientError::HostError("picture data is not base64".into()))?;
-            if data.is_empty() && !chunk.done {
-                return Err(ClientError::HostError(
-                    "picture read made no progress".into(),
-                ));
-            }
-            out.extend(data);
-            if chunk.done {
-                return Ok(out);
-            }
-            params["expectedContentHash"] = json!(chunk.content_hash);
-        }
-    }
-
     /// A chat's file and folder as its host reads them: a Windows host's with
     /// `/` (its agents write `\`), and `~/…` under that host's home, which its
     /// folder listing names.
     async fn host_place(&self, device: &str, cwd: &str, path: &str) -> Result<(String, String)> {
-        let windows = drive_path(cwd);
-        let slashed = |s: &str| {
-            if windows {
-                s.replace('\\', "/")
-            } else {
-                s.to_owned()
-            }
-        };
-        let mut path = slashed(path);
+        let (cwd, mut path) = chat_path(cwd, path);
         if path.starts_with("~/") {
             let home: FolderListing = self
                 .host_call(device, methods::LIST_FOLDERS, json!({}))
                 .await?;
             if let Some(whole) = expand_home(&path, &home.path) {
-                path = slashed(&whole);
+                path = chat_path(&cwd, &whole).1;
             }
         }
-        Ok((slashed(cwd), path))
+        Ok((cwd, path))
     }
 
     pub async fn chat_file_size(&self, chat_id: &str, path: &str) -> Result<u64> {
@@ -202,30 +344,5 @@ impl Client {
             return Err(ClientError::NotFound(path));
         }
         Ok(file.size)
-    }
-
-    pub async fn read_chat_file(&self, chat_id: &str, path: &str) -> Result<Vec<u8>> {
-        let (device, cwd) = self.chat_place(chat_id)?;
-        let (cwd, file) = self.host_place(&device, &cwd, path).await?;
-        let path = within(&file, cwd.trim_end_matches('/')).unwrap_or(&file);
-        if !picture(path) {
-            let file = self
-                .workspace_text(&device, json!({ "chatId": chat_id }), path)
-                .await?;
-            return file
-                .text
-                .map(String::into_bytes)
-                .ok_or_else(|| ClientError::Unsupported("a preview of this kind of file".into()));
-        }
-        if !path.starts_with('/') && !drive_path(path) {
-            let whole = format!("{}/{path}", cwd.trim_end_matches('/'));
-            return Ok(self
-                .read_attachment(&device, &whole)
-                .await?
-                .as_ref()
-                .clone());
-        }
-        self.workspace_picture(&device, json!({ "chatId": chat_id }), path, "")
-            .await
     }
 }

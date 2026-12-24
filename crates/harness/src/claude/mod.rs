@@ -618,10 +618,6 @@ impl ClaudeHarness {
             settings.insert(
                 "hooks".into(),
                 serde_json::json!({
-                    "PostToolUse": [{
-                        "matcher": "*",
-                        "hooks": [{ "type": "command", "command": command }],
-                    }],
                     "PreCompact": [{
                         "hooks": [{ "type": "command", "command": command }],
                     }],
@@ -1318,7 +1314,11 @@ impl ClaudeHarness {
 
         let lock_dir = refresh_lock::config_dir_for(&launcher.env(&request));
         if !title_only {
-            stdin.line(wire::initialize_request_line("zeron_initialize"));
+            let after_tool = controls.turn.note_after_tool.is_some();
+            stdin.line(wire::initialize_request_line(
+                "zeron_initialize",
+                after_tool,
+            ));
         }
 
         let images = load_image_blocks(&request.attachments).await;
@@ -2140,7 +2140,11 @@ async fn run_session(session: Session) {
                     observe_tool_execution(&frame, &turn);
                     turn.set_awaits_subagent(!shells.open_spawns().is_empty());
                     if let Frame::ControlRequest(req) = frame {
-                        handle_control_request(req, title_only, &config, &request_input, &stdin.tx);
+                        if req.request.callback_id == wire::AFTER_TOOL_HOOK {
+                            answer_after_tool(req, &turn, &stdin.tx);
+                        } else {
+                            handle_control_request(req, title_only, &config, &request_input, &stdin.tx);
+                        }
                         continue;
                     }
                     if let Frame::PromptSuggestion(text) = frame {
@@ -2736,6 +2740,38 @@ type RequestInputFn = Box<
         + Send
         + Sync,
 >;
+
+/// Serve the `PostToolUse` hook a run registers in its `initialize`. The CLI holds the tool's result
+/// until this answer.
+fn answer_after_tool(
+    req: ControlRequestFrame,
+    turn: &crate::TurnControl,
+    stdin_tx: &mpsc::UnboundedSender<StdinMsg>,
+) {
+    // A subagent's tool call carries its id; the note is for the agent of the chat it runs under.
+    let in_subagent = req.request.input["agent_id"]
+        .as_str()
+        .is_some_and(|id| !id.is_empty());
+    let note = turn.note_after_tool.clone().filter(|_| !in_subagent);
+    let stdin_tx = stdin_tx.clone();
+    tokio::spawn(async move {
+        let text = match note {
+            Some(note) => tokio::task::spawn_blocking(move || note())
+                .await
+                .ok()
+                .flatten(),
+            None => None,
+        };
+        let response = match text {
+            Some(text) => serde_json::json!({
+                "hookSpecificOutput": { "hookEventName": "PostToolUse", "additionalContext": text }
+            }),
+            None => serde_json::json!({}),
+        };
+        let line = control_response_line(&req.request_id, response);
+        let _ = stdin_tx.send(StdinMsg::Line(line));
+    });
+}
 
 /// Serve one `can_use_tool` control request. The CLI blocks until SOME
 /// response arrives, so every request must be answered. Under Full every
@@ -3799,13 +3835,17 @@ mod tests {
                 .collect();
             let at = args.iter().position(|a| a == "--settings").unwrap();
             let settings: Value = serde_json::from_str(&args[at + 1]).unwrap();
-            for event in ["PostToolUse", "PreCompact", "SessionStart"] {
+            for event in ["PreCompact", "SessionStart"] {
                 assert_eq!(
                     settings["hooks"][event][0]["hooks"][0]["command"], hook,
                     "{event} with mcp {:?}",
                     request.mcp.is_some()
                 );
             }
+            assert!(
+                settings["hooks"].get("PostToolUse").is_none(),
+                "no process per tool call"
+            );
         }
     }
 }
