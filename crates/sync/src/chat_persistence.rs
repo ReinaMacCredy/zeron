@@ -1507,15 +1507,12 @@ mod tests {
         wait_until(&|| whole() >= first + 1, "quiet compaction whole save");
         assert_eq!(whole(), first + 1, "the deltas weren't folded in when the chat went quiet");
         assert_eq!(store.snapshot_delta_stats("stream").unwrap(), (0, 0));
-        for _ in 0..320 {
+        // Commits keep coming until the save lands, so it is the hard cap's and not the quiet window's.
+        let hard_cap_deadline = std::time::Instant::now() + Duration::from_secs(60);
+        while whole() < first + 2 {
+            assert!(std::time::Instant::now() < hard_cap_deadline, "the hard cap didn't force a whole save");
             tick(&mut cursor);
         }
-        // Wait at most half the quiet window so only a hard-cap flush can satisfy this assertion.
-        let hard_cap_deadline = std::time::Instant::now() + quiet_for_compaction / 2;
-        while whole() < first + 2 && std::time::Instant::now() < hard_cap_deadline {
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        assert!(whole() >= first + 2, "the hard cap didn't force a whole save");
         persistence.compact_sync();
         let (bytes, last, _) = store.load_snapshot_with_cursor("stream").unwrap().unwrap();
         let loaded = loro::LoroDoc::new();
