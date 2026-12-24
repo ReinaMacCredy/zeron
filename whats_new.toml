@@ -61,6 +61,9 @@ text = "On iPhone, a tile on More grows into its page and the page shrinks back 
 text = "On iPhone and iPad, a picture you copied pastes straight into the message, from the Paste menu or from the suggestion above the keyboard."
 
 [[entry.improvements]]
+text = "On iPhone, dragging a thread out of its group into Pinned pins that thread alone, as on your computer. It used to pin the whole group."
+
+[[entry.improvements]]
 text = "Threads is one list in order of what matters: waiting on you, ready for review, stopped, working, and last your own threads: the ones you started from the chat, forks and the ones an agent opened for you. A batch of threads with numbered names folds into one row, and Select all turns into Unselect all. Press a group's title to fold it, here and in Activity on iPhone, and a long group you opened has Show less."
 
 [[entry.improvements]]
