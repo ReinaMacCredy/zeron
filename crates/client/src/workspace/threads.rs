@@ -147,6 +147,10 @@ pub(crate) fn list(
         let key = if of == RowOf::Person { format!("yours:{}", chat.id) } else { format!("owned:{}", chat.id) };
         known.push(Known { row: row(chat, None, of, key, zeron_proto::chat_state(chat, indicator(chat))), chat: Some(chat), step: None });
     }
+    for chat in plan.iter().flat_map(|c| c.watched(|id| state.chats.iter().find(|c| c.id == id))) {
+        let place = zeron_proto::chat_state(chat, indicator(chat));
+        known.push(Known { row: row(chat, None, RowOf::Watched, format!("peer:{}", chat.id), place), chat: Some(chat), step: None });
+    }
     let rows: Vec<ThreadRow> = known.iter().map(|k| k.row.clone()).collect();
     let by_key: HashMap<&str, &Known> = known.iter().map(|k| (k.row.key.as_str(), k)).collect();
     let line = |section: ThreadSection, k: &Known| {
@@ -217,6 +221,7 @@ fn line(section: ThreadSection, known: &Known, session: Option<&Session>) -> Thr
         _ => note.unwrap_or(said).to_owned(),
     };
     let working = row.state == ThreadState::Working;
+    let acts = chat.is_some() && row.of != RowOf::Watched;
     ThreadLine {
         key: row.key.clone(),
         chat_id: chat.map(|c| c.id.clone()),
@@ -242,8 +247,8 @@ fn line(section: ThreadSection, known: &Known, session: Option<&Session>) -> Thr
             .map(|at| at.timestamp_millis())
             .or(row.updated.map(|at| at * 1000)),
         yours: row.of == RowOf::Person,
-        can_stop: chat.is_some() && (working || section == ThreadSection::WaitingOnYou),
-        can_archive: chat.is_some()
+        can_stop: acts && (working || section == ThreadSection::WaitingOnYou),
+        can_archive: acts
             && match section {
                 ThreadSection::ReadyForReview | ThreadSection::Stopped => true,
                 ThreadSection::Yours => !working,
@@ -271,4 +276,40 @@ fn batch_words(section: ThreadSection, members: &[&Known], gone: usize) -> Strin
         }
     }
     said.join(" · ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_a_chat_on_another_device_watches_is_listed_once_and_only_to_read() {
+        let chat = |id: &str, more: serde_json::Value| -> Chat {
+            let mut row = serde_json::json!({
+                "id": id, "deviceId": "mac", "title": id, "archived": false,
+                "createdAt": "2026-12-20T10:00:00Z", "lastMessageAt": "2026-12-20T11:00:00Z",
+            });
+            row.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+            serde_json::from_value(row).unwrap()
+        };
+        let state = WorkspaceState {
+            chats: vec![
+                chat("lead", serde_json::json!({ "watching": ["gone", "opened", "peer", "put-away"] })),
+                chat("peer", serde_json::json!({})),
+                chat("opened", serde_json::json!({ "createdByChatId": "lead" })),
+                chat("put-away", serde_json::json!({ "archived": true })),
+            ],
+            devices: Vec::new(),
+            sessions: Vec::new(),
+            spaces: Vec::new(),
+            tasks: Vec::new(),
+        };
+        let shown = list("lead", &state, &[], &WorkspaceSnapshot::default(), Utc::now());
+        let rows: Vec<(&str, &str, bool)> = shown
+            .groups
+            .iter()
+            .flat_map(|g| g.lines.iter().map(|l| (g.title, l.title.as_str(), l.can_stop || l.can_archive || !l.changes.is_empty())))
+            .collect();
+        assert_eq!(rows, [("Watching", "peer", false), ("Your threads", "opened", true)]);
+    }
 }
