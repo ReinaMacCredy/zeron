@@ -69,6 +69,31 @@ While it holds the takeover, Zeron wakes that chat at once when a thread asks a 
 
 On the tab bar, the tabs it manages fold into small tiles inside one thin outline, and the Zeron logo at the end of the bar shows how many threads it manages. Click the logo for the list and **Hand back**. One chat holds the takeover at a time. It lasts across restarts, and ends when you say to hand the threads back, press **Hand back**, or archive that chat. Stop in that chat only stops its running turn.
 
+## Let one chat test and merge
+
+When several chats work on one project, each on its own branch, one chat can test and merge for all of them. Tell a chat to run the project's merge queue ("run the merge queue for this project") and its agent calls `merge_queue`. Tell the others to hand their branches in when they are done. The chat that runs it needs **Full access**.
+
+- It puts the waiting branches together in a worktree of its own and runs the project's checks once for all of them. A check that fails gets a second try, then runs on the main branch too, to see whether these branches broke it.
+- It fixes conflicts and small breaks itself. A branch with a real fault goes back to its chat with the reason and the log, and the rest go on.
+- A branch that changes something you can see waits for your answer on a card. Your yes covers that branch at that commit only.
+- You can follow the queue and answer it on the [Git page](zeron://docs/git) too: its **Merge queue** card shows the batch, each check with its log, the branches sent back and why, and the commits the chat added itself. Answering there is the same answer as on the card, and each shows what the other said. No agent can answer for you, there or on the card.
+- When everything is in order, the batch is merged into the main branch on this device. Files you have not committed stay as they are: a merge that would touch one is refused. It never pushes.
+
+Zeron keeps the queue, the results and the logs, so a restart picks up where it stopped. Zeron itself, not the agent, checks that the tests passed on exactly the code being merged and that you said yes.
+
+The checks are commands such as `npm test`. The chat proposes them, and Zeron runs only the ones you allowed, on this device. To share them with the project, put them in `zeron.json`:
+
+```json
+{
+  "checks": [
+    { "name": "Unit tests", "command": "npm test", "paths": ["src/**"], "heavy": true },
+    { "name": "Types", "command": "npx tsc --noEmit" }
+  ]
+}
+```
+
+With `paths`, a check runs only when one of those files changed. With `heavy`, one such check runs at a time. A branch that changes the checks waits until you allow the new ones. A check also gets `ZERON_PROJECT_ROOT` and `ZERON_WORKTREE_PATH`, and the project's setup action runs first in a new worktree.
+
 ## Stop, rename, archive, keep, mark done and group
 
 - `interrupt_thread` stops another chat's running turn, as its stop button does. An agent never stops its own chat this way.
@@ -101,7 +126,7 @@ The app has the tools a full-access chat has: it can find, read, start, message,
 
 - What shows in the calling chat: `ask_user`, `request_secret`, `html_render`, `show_visual`, `show_image`.
 - What needs a running agent there: `html_preview`, `device`, `compact`, `context_settings`, `advisor`, `move_thread`, `tandem_handoff`, `tandem_return`, and computer use.
-- What reports back by waking the calling chat: `watch_threads`, `takeover`, `review_changes`.
+- What reports back by waking the calling chat: `watch_threads`, `takeover`, `merge_queue`, `review_changes`.
 - Delegation: `create_chat`, `create_chats`, `plan`, `task_status`, `cancel_task`, `resume_task`, `resolve_findings`. A chat delegated by a hidden chat would have no row in the sidebar, so the app starts work with `create_thread`, which takes a project, a device, an agent and a model.
 
 Nothing wakes the app. After it starts or messages a chat it waits, with `wait` on that call or with `wait_threads`, then reads the reply with `read_thread`.
@@ -110,7 +135,7 @@ The app must run on the computer Zeron runs on, under your account. It proves it
 
 ## Limits
 
-- A chat on another device is reached only while that device is online, except that `list_threads` and `search_threads` still show what this device has of it. `watch_threads` wakes for such a chat once its question or its status reaches this device. Answering with `scope` run, and `takeover`, cover chats on this device only.
+- A chat on another device is reached only while that device is online, except that `list_threads` and `search_threads` still show what this device has of it. `watch_threads` wakes for such a chat once its question or its status reaches this device. Answering with `scope` run, `takeover` and `merge_queue` cover chats on this device only.
 - There is no tool that deletes a chat; `set_thread` archives one.
 - The chats an agent started that are still working count, with its delegated tasks, against **Delegated tasks per chat**; see [Delegation and subagents](zeron://docs/delegation).
 - A chat can watch up to 50 other chats.

@@ -662,6 +662,12 @@ pub(crate) struct RawChat {
     last_seen_at: Option<i64>,
     #[serde(default)]
     room_gen: Option<u32>,
+    #[serde(default, deserialize_with = "lenient")]
+    thread: Option<zeron_proto::threads::ThreadRecord>,
+    #[serde(default, deserialize_with = "lenient")]
+    watching: Option<Vec<String>>,
+    #[serde(default, deserialize_with = "lenient")]
+    order: Option<zeron_proto::Order>,
     #[serde(default)]
     sidechat_source_chat_id: Option<String>,
     #[serde(default)]
@@ -736,7 +742,7 @@ where
 
 impl From<RawChat> for Chat {
     fn from(raw: RawChat) -> Self {
-        Chat {
+        let mut chat = Chat {
             id: raw.id,
             device_id: raw.device_id,
             title: raw.title,
@@ -756,9 +762,12 @@ impl From<RawChat> for Chat {
             space_id: raw.space_id,
             last_seen_at: raw.last_seen_at.map(dt),
             room_gen: raw.room_gen,
+            thread: None,
             sidechat_source_chat_id: raw.sidechat_source_chat_id,
             created_by_chat_id: raw.created_by_chat_id,
             child_kind: raw.child_kind,
+            watching: raw.watching.unwrap_or_default(),
+            order: raw.order,
             forked_from_chat_id: raw.forked_from_chat_id,
             previous_harnesses: raw.previous_harnesses,
             delegation: raw.delegation,
@@ -773,7 +782,12 @@ impl From<RawChat> for Chat {
             plan: raw.plan,
             plan_pending: raw.plan_pending.unwrap_or_default(),
             moved: raw.moved,
+        };
+        if let Some(record) = raw.thread {
+            record.mirror(&mut chat);
+            chat.thread = Some(record);
         }
+        chat
     }
 }
 
@@ -967,9 +981,12 @@ mod tests {
             space_id: None,
             last_seen_at: None,
             room_gen: None,
+            thread: None,
             sidechat_source_chat_id: None,
             created_by_chat_id: None,
             child_kind: None,
+            watching: Vec::new(),
+            order: None,
             forked_from_chat_id: None,
             previous_harnesses: Vec::new(),
             delegation: None,

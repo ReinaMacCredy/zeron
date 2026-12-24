@@ -1,4 +1,4 @@
-The right pane sits next to the chat. Its tool tabs show the chat's **Changes**, its **Files**, a **Browser** and a **Device**, and the agents, forks and side chats the chat starts open there as tabs of their own.
+The right pane sits next to the chat. Its tool tabs show the chat's **Changes**, its **Files**, a **Browser** and a **Device**, and the agents, forks and threads the chat starts open there as tabs of their own.
 
 ![The right pane's tool tabs and three child tabs, each with its kind badge](right-pane-tabs.jpg)
 
@@ -19,9 +19,9 @@ The tool tabs sit at the head of the pane's tab strip, before any other tab:
 
 An empty pane opens on the tool you picked last, else on **Changes** in a git project or **Files**. New chat has only **Browser** and **Device**, because Changes and Files need a chat. Terminals are not pane tabs: they open in the dock under the chat (Cmd+J). See [Terminal](zeron://docs/terminal).
 
-## Agents, forks and side chats
+## Agents, forks and threads
 
-Every child a chat starts opens here as a tab with a badge for its kind: an agent, a delegated task, a fork or a side chat. It opens the same tab from every place you click it: the transcript chip, the Sidecar's **Beside this thread** list, the Files tab, the Cmd+I tray, or the command palette. A tab that is already open is brought forward instead of opened twice. A running child keeps its icon with a small dot on the badge. A thread an agent started with `create_thread` opens as a chat of its own instead; see [Agents and other threads](zeron://docs/threads).
+Every child a chat starts opens here as a tab with a badge for its kind: an agent, a delegated task, a fork or a thread of yours. It opens the same tab from every place you click it: the transcript chip, the Sidecar's **Beside this thread** list, the Files tab, the Cmd+I tray, or the command palette. A tab that is already open is brought forward instead of opened twice. A running child keeps its icon with a small dot on the badge. A thread an agent started with `create_thread` opens as a chat of its own instead; see [Agents and other threads](zeron://docs/threads).
 
 When the tabs do not fit, the tabs you are not on shrink to their badges, and past that a **⋯ N** button lists the rest. The tab you are on always keeps its name and close button.
 
@@ -35,7 +35,7 @@ Tabs belong to each chat: switching chats shows that chat's own tabs. They last 
 - Drag tabs to reorder them, and middle-click to close one. Drag a file tab onto the composer to attach that file.
 - After you close a tab, the tab you used most recently before it becomes active. Closing the last tab closes the pane.
 
-Right-click a tab for **Close tab**, **Close other tabs**, **Close tabs to the left**, and **Close tabs to the right**. On a side chat or delegated child tab, the menu also has **Rename** and **Delete…** for that chat, plus **Add plan** on a delegated child that can take one. On a device tab it adds **Rename**.
+Right-click a tab for **Close tab**, **Close other tabs**, **Close tabs to the left**, and **Close tabs to the right**. On the tab of a thread of yours or a delegated child, the menu also has **Rename** and **Delete…** for that chat, plus **Add plan** on a delegated child that can take one. On a device tab it adds **Rename**.
 
 Cmd+W closes the active pane tab first. When the pane has focus, Ctrl+Tab and Ctrl+Shift+Tab move between its tabs.
 
@@ -100,9 +100,9 @@ Right-click for **Add to chat**, **Copy path**, **Rename…**, and **Delete…**
 Under the tree, two sections list what this chat has started:
 
 - **Subagents**: the agent's built-in subagents, running ones first. Finished ones fold under **Finished**. Click a row to read its transcript in the right pane. A running Claude Code subagent that was started in the background also takes a message there: see [Delegation and subagents](zeron://docs/delegation).
-- **Chats**: side chats, forks, and delegated children of this chat, newest activity first. Click a row to open it in the right pane, double-click to rename it, or right-click for its menu.
+- **Chats**: threads, forks, and delegated children of this chat, newest activity first. Click a row to open it in the right pane, double-click to rename it, or right-click for its menu.
 
-Hover the **Chats** header for **New side chat** (an empty chat that starts fresh beside this one) and **Fork this chat** (a copy of this conversation that carries on by itself). Both open as tabs in this pane. See [Side chat](zeron://docs/side-chat). Each section shows 10 rows, then **Show N more**.
+Hover the **Chats** header for **New thread** (one that reads this chat) and **Fork this chat** (a copy of this conversation that carries on by itself). Both open as tabs in this pane. See [Side questions with /btw](zeron://docs/side-chat). Each section shows 10 rows, then **Show N more**.
 
 ## Edit files
 

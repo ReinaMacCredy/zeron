@@ -191,6 +191,15 @@ pub mod methods {
     /// input. `{chatId, add?, remove?}` → `{watching: [chatId]}`.
     pub const SET_THREAD_WATCHES: &str = "SetThreadWatches";
     pub const SET_TAKEOVER: &str = "SetTakeover";
+    pub const MERGE_QUEUE: &str = "MergeQueue";
+    /// A project's merge queue as the person's Git page shows it.
+    /// `{spaceId}` → the queue, or null when the project has none. With
+    /// `seen` (a stamp it gave, or null) it waits for a change:
+    /// `{queue, stamp}`.
+    pub const GET_MERGE_QUEUE: &str = "GetMergeQueue";
+    /// The person's own decisions on the page (approve, send back, undo):
+    /// the local person only, never an agent or another device.
+    pub const ANSWER_MERGE_QUEUE: &str = "AnswerMergeQueue";
     pub const GET_TAKEOVER: &str = "GetTakeover";
     pub const WATCH_TAKEOVER: &str = "WatchTakeover";
     pub const CLOSE_TAKEOVER_TABS: &str = "CloseTakeoverTabs";
@@ -306,8 +315,8 @@ pub mod methods {
     pub const WATCH_BOTS: &str = "WatchBots";
     /// Entity mutations against the workspace doc (feature-inventory §2 DataRpc).
     /// Params are tagged `{op: createChat|createSpace|renameSpace|setSpaceIcon|
-    /// deleteSpace|renameChat|setChatArchived|deleteChat|renameDevice|removeDevice|
-    /// markChatSeen, …}`.
+    /// deleteSpace|renameChat|setChatArchived|archiveChats|deleteChat|renameDevice|
+    /// removeDevice|markChatSeen, …}`.
     pub const MUTATE: &str = "Mutate";
     pub const LOCAL_DEVICE: &str = "LocalDevice";
     pub const ENGINE_INFO: &str = "EngineInfo";
@@ -752,6 +761,10 @@ pub fn local_only(method: &str) -> bool {
             // Who looks after this device's threads is its person's to say, here.
             | methods::SET_TAKEOVER
             | methods::CLOSE_TAKEOVER_TABS
+            // It merges into this device's checkout and runs its project's commands.
+            | methods::MERGE_QUEUE
+            | methods::GET_MERGE_QUEUE
+            | methods::ANSWER_MERGE_QUEUE
             | methods::REPORT_TABS
             | methods::REPORT_PERSON_TYPING
     )
@@ -868,6 +881,7 @@ pub fn fork_agent_allowed(method: &str) -> bool {
             | methods::LIST_AGENT_PROFILES
             | methods::LIST_PROJECT_ACTIONS
             | methods::LIST_TERMINALS
+            | methods::MERGE_QUEUE
             | methods::MID_TURN_NUDGE
             | methods::PRE_COMPACT_NOTE
             | methods::COMPACTED_NOTE

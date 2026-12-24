@@ -356,14 +356,15 @@ fn key_of(arg: &Value) -> String {
 }
 
 fn publish() {
-    RUNS.with(|r| {
+    let (rev, shared) = RUNS.with(|r| {
         let mut r = r.borrow_mut();
         r.rev += 1.;
-        let rev = Value::from(r.rev);
-        for shared in &r.shared {
-            shared.set(rev.clone());
-        }
+        (Value::from(r.rev), r.shared.clone())
     });
+    // Its readers ask for a result as it's set: `RUNS` has to be free by then.
+    for shared in shared {
+        shared.set(rev.clone());
+    }
 }
 
 fn stored(dir: &Path, key: &str) -> Option<serde_json::Value> {

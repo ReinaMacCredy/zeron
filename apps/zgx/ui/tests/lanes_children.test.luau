@@ -33,7 +33,7 @@ end)
 
 test("children: a side chat says nothing of a parent", function()
 	local app = open()
-	app:click('#session-lanes >> role:button "Open side chat Looking at the tests"')
+	app:click('#session-lanes >> role:button "Open thread Looking at the tests"')
 	app:frames(30)
 	expect(app:has(".side-chat-tab")).to_be(true)
 	expect(app:has("#delegate-owner-side-a")).to_be(false)

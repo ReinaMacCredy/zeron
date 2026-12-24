@@ -11,7 +11,7 @@
 //! - `WatchSessions` → stream of `Session[]`: this engine's live statuses merged with
 //!   remote devices' workspace session rows
 //! - `Mutate {op, …}` → `{ok}` — workspace entity mutations (createChat, renameChat,
-//!   setChatArchived, deleteChat, renameDevice, removeDevice, markChatSeen)
+//!   setChatArchived, archiveChats, deleteChat, renameDevice, removeDevice, markChatSeen)
 //! - `EngineInfo` → `{deviceId, workspaceScope}` — this runtime's fixed identity
 //!   and data boundary (never forwarded)
 //! - `LocalDevice` → `{deviceId}` — legacy engine identity (never forwarded)
@@ -115,7 +115,7 @@ const FILE_SEARCH_RPC_TIMEOUT: Duration = Duration::from_secs(6);
 const FILE_SEARCH_FEATURED_PATHS: usize = 32;
 /// Under the 30-minute MCP call ceiling the harnesses are configured with, so
 /// the call returns here instead of being abandoned; the card stays open.
-const ASK_USER_WAIT: Duration = Duration::from_secs(25 * 60);
+pub(crate) const ASK_USER_WAIT: Duration = Duration::from_secs(25 * 60);
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -1296,8 +1296,21 @@ enum MutateParams {
     SetChatHost { chat_id: String, device_id: String },
     #[serde(rename_all = "camelCase")]
     SetChatArchived { chat_id: String, archived: bool },
+    /// Many at once, with the groups they were cleared out of (`zeron_proto::clear_out`).
+    #[serde(rename_all = "camelCase")]
+    ArchiveChats {
+        chat_ids: Vec<String>,
+        #[serde(default)]
+        section_ids: Vec<String>,
+        archived: bool,
+    },
     #[serde(rename_all = "camelCase")]
     KeepChat { chat_id: String, reason: String },
+    #[serde(rename_all = "camelCase")]
+    ChangeThread {
+        chat_id: String,
+        change: zeron_proto::threads::ThreadChange,
+    },
     #[serde(rename_all = "camelCase")]
     SetChatSettled { chat_id: String, settled: bool },
     /// Change one pin without replacing another device's edits.
@@ -3947,6 +3960,62 @@ impl EngineRpc {
         RpcReply::value(&serde_json::json!({ "ok": true }))
     }
 
+    async fn delegate_task_reply(&self, params: serde_json::Value) -> Result<RpcReply, RpcError> {
+        let mut p: crate::doc_host::DelegateTaskParams = parse_params(params)?;
+        p.task = zeron_proto::agent_messages::quote_forwards(&p.task);
+        if p.forward {
+            let said = self
+                .doc_host
+                .last_person_message(&p.owner_chat_id)
+                .map_err(|e| RpcError::Failed(e.to_string()))?
+                .filter(|said| !said.is_empty())
+                .ok_or_else(|| {
+                    RpcError::Failed(
+                        "invalid_request: this chat has no message from the person to forward; write the task in prompt".into(),
+                    )
+                })?;
+            if p.title.as_deref().is_none_or(|title| title.trim().is_empty()) {
+                p.title = said.lines().find(|line| !line.trim().is_empty()).map(str::to_owned);
+            }
+            let owner = self.workspace.chat(&p.owner_chat_id).ok().flatten();
+            p.task = zeron_proto::agent_messages::forwarded_message(
+                &agent_gate::label(owner.as_ref(), &p.owner_chat_id),
+                &p.owner_chat_id,
+                &said,
+                &p.task,
+            );
+        }
+        if p
+            .client_request_id
+            .as_deref()
+            .is_some_and(|id| id.starts_with(crate::review::REQUEST_PREFIX))
+        {
+            return Err(RpcError::Failed(format!(
+                "invalid_request: clientRequestId prefix {} is reserved for review_changes",
+                crate::review::REQUEST_PREFIX
+            )));
+        }
+        let p = if self.doc_host.delegated_before(&p) {
+            p
+        } else if p.step_id.is_some() {
+            self.step_delegation(p)?
+        } else {
+            self.doc_host
+                .refuse_unapproved_mission(&p.owner_chat_id)
+                .map_err(|e| RpcError::Failed(e.to_string()))?;
+            match self.route_delegation(p, None)? {
+                Ok(p) => p,
+                Err(native) => return Ok(RpcReply::Value(native)),
+            }
+        };
+        let view = self
+            .doc_host
+            .delegate_task(p, self.registry.delegation_settings())
+            .await
+            .map_err(|e| RpcError::Failed(e.to_string()))?;
+        RpcReply::value(&view)
+    }
+
     async fn mutate(&self, params: MutateParams) -> Result<(), RpcError> {
         let failed = |e: crate::EngineError| RpcError::Failed(e.to_string());
         match params {
@@ -4153,23 +4222,29 @@ impl EngineRpc {
                     .map_err(failed)
                     .map(drop)
             }
-            MutateParams::SetChatArchived { chat_id, archived } => {
-                if !archived {
-                    // Brought back: its owner's next turn must not put it away again.
-                    self.workspace
-                        .update_chat_delegation(&chat_id, |d| std::mem::take(&mut d.auto_archive))
-                        .map_err(failed)?;
-                }
-                self.workspace
-                    .set_chat_archived(&chat_id, archived)
-                    .map_err(failed)
-                    .map(drop)
-            }
+            MutateParams::SetChatArchived { chat_id, archived } => self
+                .workspace
+                .archive_chats(&[chat_id], &[], archived)
+                .map_err(failed),
+            MutateParams::ArchiveChats {
+                chat_ids,
+                section_ids,
+                archived,
+            } => self
+                .workspace
+                .archive_chats(&chat_ids, &section_ids, archived)
+                .map_err(failed),
             MutateParams::KeepChat { chat_id, reason } => self
                 .workspace
                 .keep_chat(&chat_id, &reason)
                 .map_err(failed)
                 .map(drop),
+            MutateParams::ChangeThread { chat_id, change } => {
+                if !self.workspace.change_thread(&chat_id, change).map_err(failed)? {
+                    return Err(RpcError::Failed("That thread changed meanwhile".into()));
+                }
+                Ok(())
+            }
             MutateParams::SetChatSettled { chat_id, settled } => self
                 .workspace
                 .set_chat_settled(&chat_id, settled)
@@ -4394,17 +4469,13 @@ impl EngineRpc {
     }
 }
 
-// A thread an agent opened (`created_by_chat_id` alone) is the person's to keep.
 fn chat_descendants(
     chats: &[zeron_proto::Chat],
     root: &str,
     root_on_cloud: bool,
 ) -> Vec<(String, bool)> {
     let owned_by = |chat: &zeron_proto::Chat, parent: &str| {
-        chat.delegated_by() == Some(parent)
-            || chat.sidechat_source_chat_id.as_deref() == Some(parent)
-            || (chat.created_by_chat_id.as_deref() == Some(parent)
-                && (chat.forked_from_chat_id.is_some() || chat.child_kind.is_some()))
+        chat.relation().is_some_and(|relation| relation.from == parent && relation.goes_with)
     };
     let mut out: Vec<(String, bool)> = Vec::new();
     let mut seen: std::collections::HashSet<&str> = std::collections::HashSet::from([root]);
@@ -5740,6 +5811,9 @@ impl RpcService for EngineRpc {
         if method == methods::MUTATE {
             return Box::pin(self.mutate_reply(params)).await;
         }
+        if method == methods::DELEGATE_TASK {
+            return Box::pin(self.delegate_task_reply(params)).await;
+        }
         if crate::plugins::handles(method) {
             let Some(plugins) = self.plugins.clone() else {
                 return Err(RpcError::Failed("Plugins aren't available here".into()));
@@ -5907,7 +5981,9 @@ impl EngineRpc {
                     .borrow()
                     .entries
                     .clone();
-                let transcript = crate::advisor::transcript(&entries, &self.sessions.journaled_tools(&p.chat_id));
+                let wanted = crate::advisor::tool_ids(entries.iter().map(|entry| &**entry));
+                let journal = self.sessions.journaled_tools(&p.chat_id, wanted, usize::MAX);
+                let transcript = crate::advisor::transcript(&entries, &journal);
                 let cwd = self.workspace.chat(&p.chat_id).ok().flatten().and_then(|chat| chat.cwd);
                 let advice = crate::advisor::consult(&self.registry, harness, cwd.as_deref(), &transcript, p.question.as_deref())
                     .await
@@ -6380,7 +6456,7 @@ impl EngineRpc {
                 let p: CreateSidechatParams = parse_params(params)?;
                 let chat = self
                     .workspace
-                    .create_sidechat(&p.source_chat_id, &p.chat_id)
+                    .open_thread(&p.source_chat_id, &p.chat_id)
                     .map_err(|e| RpcError::Failed(e.to_string()))?;
                 RpcReply::value(&chat)
             }
@@ -6464,61 +6540,6 @@ impl EngineRpc {
                     .set_thread_watches_for(&p.chat_id, &p.add, &p.remove)
                     .map_err(|e| RpcError::Failed(e.to_string()))?;
                 RpcReply::value(&serde_json::json!({ "watching": watching }))
-            }
-            methods::DELEGATE_TASK => {
-                let mut p: crate::doc_host::DelegateTaskParams = parse_params(params)?;
-                p.task = zeron_proto::agent_messages::quote_forwards(&p.task);
-                if p.forward {
-                    let said = self
-                        .doc_host
-                        .last_person_message(&p.owner_chat_id)
-                        .map_err(|e| RpcError::Failed(e.to_string()))?
-                        .filter(|said| !said.is_empty())
-                        .ok_or_else(|| {
-                            RpcError::Failed(
-                                "invalid_request: this chat has no message from the person to forward; write the task in prompt".into(),
-                            )
-                        })?;
-                    if p.title.as_deref().is_none_or(|title| title.trim().is_empty()) {
-                        p.title = said.lines().find(|line| !line.trim().is_empty()).map(str::to_owned);
-                    }
-                    let owner = self.workspace.chat(&p.owner_chat_id).ok().flatten();
-                    p.task = zeron_proto::agent_messages::forwarded_message(
-                        &agent_gate::label(owner.as_ref(), &p.owner_chat_id),
-                        &p.owner_chat_id,
-                        &said,
-                        &p.task,
-                    );
-                }
-                if p
-                    .client_request_id
-                    .as_deref()
-                    .is_some_and(|id| id.starts_with(crate::review::REQUEST_PREFIX))
-                {
-                    return Err(RpcError::Failed(format!(
-                        "invalid_request: clientRequestId prefix {} is reserved for review_changes",
-                        crate::review::REQUEST_PREFIX
-                    )));
-                }
-                let p = if self.doc_host.delegated_before(&p) {
-                    p
-                } else if p.step_id.is_some() {
-                    self.step_delegation(p)?
-                } else {
-                    self.doc_host
-                        .refuse_unapproved_mission(&p.owner_chat_id)
-                        .map_err(|e| RpcError::Failed(e.to_string()))?;
-                    match self.route_delegation(p, None)? {
-                        Ok(p) => p,
-                        Err(native) => return Ok(RpcReply::Value(native)),
-                    }
-                };
-                let view = self
-                    .doc_host
-                    .delegate_task(p, self.registry.delegation_settings())
-                    .await
-                    .map_err(|e| RpcError::Failed(e.to_string()))?;
-                RpcReply::value(&view)
             }
             methods::TASK_STATUS => {
                 let p: TaskParams = parse_params(params)?;
@@ -6771,6 +6792,39 @@ impl EngineRpc {
                 };
                 RpcReply::value(&view.map_err(|e| RpcError::Failed(e.to_string()))?)
             }
+            methods::MERGE_QUEUE => {
+                let p: crate::doc_host::MergeQueueParams = parse_params(params)?;
+                if p.action.needs_full_access() && !self.chat_in_full_access(Some(&p.chat_id)) {
+                    return Err(RpcError::Failed(
+                        "This chat isn't in full access, and running a merge queue runs the project's commands and moves its branch outside a chat's sandbox: tell the person, who can change the chat's access in Zeron".into(),
+                    ));
+                }
+                let done = Box::pin(self.doc_host.merge_queue_action(p)).await;
+                RpcReply::value(&done.map_err(RpcError::Failed)?)
+            }
+            methods::GET_MERGE_QUEUE | methods::ANSWER_MERGE_QUEUE => {
+                // The person's page: an agent, a peer or a relayed device never reaches it.
+                if !zeron_rpc::caller().is_local() {
+                    return Err(RpcError::Failed(
+                        "Only the person answers the merge queue, on this device's Git page".into(),
+                    ));
+                }
+                if method == methods::ANSWER_MERGE_QUEUE {
+                    let p: crate::doc_host::PersonParams = parse_params(params)?;
+                    let done = Box::pin(self.doc_host.merge_queue_person(p)).await;
+                    return RpcReply::value(&done.map_err(RpcError::Failed)?);
+                }
+                let space = params["spaceId"]
+                    .as_str()
+                    .filter(|space| !space.is_empty())
+                    .ok_or_else(|| RpcError::BadParams("spaceId".into()))?;
+                if params.get("seen").is_some() {
+                    let seen = params["seen"].as_str();
+                    let page = Box::pin(self.doc_host.wait_merge_queue(space, seen)).await;
+                    return RpcReply::value(&page.map_err(RpcError::Failed)?);
+                }
+                RpcReply::value(&self.doc_host.merge_queue_page(space).await.map_err(RpcError::Failed)?)
+            }
             methods::GET_TAKEOVER => RpcReply::value(&self.doc_host.takeover_view()),
             methods::WATCH_TAKEOVER => {
                 let takeover = self
@@ -6960,8 +7014,8 @@ impl EngineRpc {
                     chat_id: String,
                     source_chat_id: String,
                     /// Where the fork hangs in the tree. Defaults to the
-                    /// source; a side chat's own fork button passes the
-                    /// side chat's parent so the copy lists as a sibling.
+                    /// source; a thread's own fork button passes the
+                    /// thread's parent so the copy lists as a sibling.
                     #[serde(default, alias = "parentChatId")]
                     created_by_chat_id: Option<String>,
                     #[serde(default)]
@@ -7014,16 +7068,20 @@ impl EngineRpc {
                     }
                     None => entries.iter().rposition(complete).ok_or_else(|| {
                         RpcError::Failed(
-                            "Wait for a completed response before starting a side chat".into(),
+                            "Wait for a completed response before forking this chat".into(),
                         )
                     })?,
                 };
                 let mut chat = source.clone();
                 chat.id = p.chat_id;
-                chat.created_by_chat_id = Some(created_by_chat_id);
+                let record = zeron_proto::threads::ThreadRecord {
+                    started_with: zeron_proto::threads::StartedWith::Copy,
+                    ..zeron_proto::threads::ThreadRecord::opened_from(&created_by_chat_id)
+                };
+                record.mirror(&mut chat);
                 chat.forked_from_chat_id = Some(source.id.clone());
-                chat.delegation = None;
-                chat.title = None; // First side-chat turn receives its own generated title.
+                chat.thread = Some(record);
+                chat.title = None; // Its first turn receives its own generated title.
                 chat.archived = false;
                 chat.created_at = chrono::Utc::now();
                 chat.last_message_at = None;

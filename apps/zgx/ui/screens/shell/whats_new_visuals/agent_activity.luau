@@ -8,7 +8,7 @@ local NARROW, WIDE, SEG = 206, 316, 46
 local HEAD, ROW, GROUP, BODY = 22, 18, 16, 106
 local X0, LANE, TEXT_L, R = 6, 12, 28, 3
 local LEAD, THREAD = "Claude", "Usage page"
--- The marks' 3x3 patterns and inks, a lane each, as ds/agent_log draws them.
+-- The marks' 3x3 patterns and inks, a lane each, as the Workspace card's Activity drew them.
 local PATTERNS = { { 1, 1, 1, 0, 1, 0, 1, 0, 1 }, { 1, 0, 1, 1, 1, 1, 0, 0, 0 } }
 local INKS = { "#3b82f6", "#8b5cf6" }
 

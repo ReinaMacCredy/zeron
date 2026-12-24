@@ -136,9 +136,12 @@ fn child(spec: Child<'_>) -> Chat {
         last_seen_at: Some(spec.started_at),
         harness_session_id: None,
         harness_session_cwd: None,
+        thread: None,
         sidechat_source_chat_id: None,
         created_by_chat_id: Some(spec.owner.id.clone()),
         child_kind: None,
+        watching: Vec::new(),
+        order: None,
         forked_from_chat_id: None,
         previous_harnesses: Vec::new(),
         settle: None,
@@ -167,6 +170,7 @@ fn child(spec: Child<'_>) -> Chat {
             tandem: false,
             auto_archive: false,
             kept: None,
+            handed: false,
         }),
         ..spec.owner.clone()
     }

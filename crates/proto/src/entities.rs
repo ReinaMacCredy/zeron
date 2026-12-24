@@ -450,9 +450,16 @@ pub struct Chat {
     pub last_seen_at: Option<DateTime<Utc>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub room_gen: Option<u32>,
-    /// The chat this one is a guarded side conversation of. Set once at
-    /// creation; `None` for an ordinary chat. Nesting is refused, so this
-    /// chat's own id never appears here on a third chat.
+    /// Whom it works for and whether it goes with the chat it came from, once someone answered:
+    /// then the four fields below only repeat it, for older builds. Read [`Chat::relation`].
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "lenient_option")]
+    pub thread: Option<crate::threads::ThreadRecord>,
+    /// The other threads this one is woken for, as its device keeps them: only that device writes it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub watching: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "lenient_option")]
+    pub order: Option<crate::delegation::Order>,
+    /// The chat this one reads as background; `None` for an ordinary chat.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sidechat_source_chat_id: Option<String>,
     /// The chat whose agent opened this one through the thread tools. Sidebar
@@ -795,6 +802,9 @@ pub struct Delegation {
     /// Why the owner left this finished child for the person to look at.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kept: Option<String>,
+    /// The person handed it over: no call of the owner's gave it its task.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub handed: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -906,16 +916,12 @@ impl Chat {
             .or(self.cwd.as_deref())
     }
 
-    pub fn sidechat_expired(&self, now: DateTime<Utc>) -> bool {
-        self.sidechat_source_chat_id.is_some()
-            && now.signed_duration_since(self.created_at)
-                >= chrono::Duration::hours(crate::sidechat::SIDECHAT_LIFETIME_HOURS)
-    }
-
-    pub fn live_sidechat_source(&self, now: DateTime<Utc>) -> Option<&str> {
-        self.sidechat_source_chat_id
-            .as_deref()
-            .filter(|_| !self.archived && !self.sidechat_expired(now))
+    /// Asked on the side when that still ended after a day, and quiet since: the lists leave it out,
+    /// or hundreds of old ones would stand in them.
+    pub fn is_old_aside(&self, now: DateTime<Utc>) -> bool {
+        self.thread.is_none()
+            && self.sidechat_source_chat_id.is_some()
+            && now.signed_duration_since(self.last_message_at.unwrap_or(self.created_at)) >= chrono::Duration::hours(24)
     }
 
     /// A session the user sees in chat lists: neither a delegated child nor a
@@ -946,7 +952,6 @@ impl Chat {
         self.config
             .as_ref()
             .and_then(|config| config.mission)
-            .filter(|_| self.sidechat_source_chat_id.is_none())
     }
 
     pub fn tandem(&self) -> Option<&ChatTandem> {
@@ -956,9 +961,9 @@ impl Chat {
             .filter(|_| self.may_tandem())
     }
 
-    /// A side chat or a delegated child plans for nobody.
+    /// A thread that works for a lead plans for nobody.
     pub fn may_tandem(&self) -> bool {
-        self.sidechat_source_chat_id.is_none() && self.delegation.is_none()
+        self.delegation.is_none()
     }
 
     /// The other device the Tandem executor runs on: a pair that names this chat's own names none.
@@ -987,10 +992,10 @@ impl Chat {
     }
 
     pub fn is_person_opened(&self) -> bool {
-        self.created_by_chat_id.is_none() && self.delegation.is_none() && !self.is_system()
+        !self.is_system() && self.relation().is_none_or(|relation| relation.is_the_persons())
     }
 
-    /// Whether `chat_id` opened, delegated, or is the side-chat source of this chat.
+    /// Whether `chat_id` opened or delegated this chat, or it reads that one.
     pub fn is_child_of(&self, chat_id: &str) -> bool {
         [
             self.created_by_chat_id.as_deref(),
@@ -1495,7 +1500,7 @@ pub fn step_state(
     thread: Option<&Chat>,
     indicator: Option<ChatIndicator>,
 ) -> ThreadState {
-    let thread = thread.filter(|_| step.chat_id.is_some());
+    let thread = thread.filter(|thread| step.chat_id.is_some() && !thread.left_its_step());
     thread_state(
         step.outcome,
         thread.and_then(|thread| thread.delegation.as_ref()),
@@ -1508,6 +1513,9 @@ pub fn chat_state(chat: &Chat, indicator: ChatIndicator) -> ThreadState {
         .live_settle()
         .filter(|settle| settle.settled)
         .map(|_| StepOutcome::Done);
+    if mark.is_none() && chat.awaits_its_lead() && indicator != ChatIndicator::AwaitingInput {
+        return ThreadState::Working;
+    }
     thread_state(mark, chat.delegation.as_ref(), Some(indicator))
 }
 
@@ -3975,6 +3983,7 @@ mod tests {
             tandem: false,
             auto_archive: false,
             kept: None,
+            handed: false,
             route: None,
         });
         chat
@@ -4235,20 +4244,20 @@ mod tests {
     }
 
     #[test]
-    fn sidechat_expires_at_24_hours_from_creation_not_last_activity() {
+    fn only_an_aside_from_before_threads_leaves_the_lists_after_a_quiet_day() {
         let mut chat: Chat = serde_json::from_value(serde_json::json!({
             "id": "side", "deviceId": "dev", "archived": false,
             "createdAt": "2026-09-18T00:00:00Z", "sidechatSourceChatId": "parent"
         }))
         .unwrap();
-        let deadline = chat.created_at + chrono::Duration::hours(24);
-        assert!(!chat.sidechat_expired(chat.created_at - chrono::Duration::seconds(1)));
-        assert!(!chat.sidechat_expired(deadline - chrono::Duration::milliseconds(1)));
-        assert!(chat.sidechat_expired(deadline));
-        chat.last_message_at = Some(deadline + chrono::Duration::minutes(1));
-        assert!(chat.sidechat_expired(deadline + chrono::Duration::minutes(1)));
-        chat.sidechat_source_chat_id = None;
-        assert!(!chat.sidechat_expired(deadline + chrono::Duration::days(100)));
+        let day = chat.created_at + chrono::Duration::hours(24);
+        assert!(!chat.is_old_aside(day - chrono::Duration::milliseconds(1)));
+        assert!(chat.is_old_aside(day));
+        chat.last_message_at = Some(day);
+        assert!(!chat.is_old_aside(day), "written to again, it is back");
+        chat.last_message_at = None;
+        chat.thread = Some(crate::threads::ThreadRecord::opened_from("parent"));
+        assert!(!chat.is_old_aside(day + chrono::Duration::days(100)));
     }
 
     #[test]

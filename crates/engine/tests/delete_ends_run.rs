@@ -365,6 +365,7 @@ fn delegate(core: &EngineCore, chat: &str, owner: &str, depth: u32) {
         tandem: false,
         auto_archive: false,
         kept: None,
+        handed: false,
         route: None,
     };
     core.workspace
@@ -387,7 +388,7 @@ async fn deleting_a_parent_deletes_its_local_children_and_ends_their_runs() {
     let rig = rig();
     let here = rig.core.workspace.device_id().to_string();
     delegate(&rig.core, "subagent", CHAT, 1);
-    rig.core.workspace.create_sidechat(CHAT, "side").unwrap();
+    rig.core.workspace.open_thread(CHAT, "side").unwrap();
     delegate(&rig.core, "grandchild", "subagent", 2);
     create_chat(&rig.core, "fork");
     let mut fork = rig.core.workspace.chat("fork").unwrap().unwrap();

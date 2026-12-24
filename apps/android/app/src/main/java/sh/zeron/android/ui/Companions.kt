@@ -74,35 +74,31 @@ import uniffi.zeron_core.AgentRunState
 import uniffi.zeron_core.CoreException
 import uniffi.zeron_core.InputRequest
 import uniffi.zeron_core.SessionHandle
-import uniffi.zeron_core.SessionRow
 import uniffi.zeron_core.ShellRow
 import uniffi.zeron_core.SubagentRow
 import uniffi.zeron_core.SubagentState
+import uniffi.zeron_core.ThreadChange
+import uniffi.zeron_core.ThreadGroup
+import uniffi.zeron_core.ThreadLine
+import uniffi.zeron_core.ThreadList
+import uniffi.zeron_core.ThreadMark
 import uniffi.zeron_core.TerminalPhase
 import uniffi.zeron_core.UserInputAnswer
+import uniffi.zeron_core.threadChangeWords
 
-enum class CompanionSection(val title: String) { Agents("Agents"), SideChats("Side chats"), Terminals("Terminals") }
+enum class CompanionSection(val title: String) { Agents("Agents"), Threads("Your threads"), Terminals("Terminals") }
 
+/** A chat's threads come sorted and worded from the core, the same list on every device. */
 @Stable
-class Companions(val agents: List<SubagentRow>, val sideChats: List<SessionRow>, val terminals: List<TerminalTab>) {
-    val runningAgents: Int get() = agents.count { it.state == SubagentState.RUNNING }
-    val askingAgents: Int get() = agents.count { it.asks }
+class Companions(val agents: List<SubagentRow>, val threads: ThreadList, val terminals: List<TerminalTab>) {
+    private val lines get() = threads.groups.flatMap { it.lines }.flatMap { it.batch.ifEmpty { listOf(it) } }
+    val workingThreads: Int get() = lines.count { !it.yours && it.mark == ThreadMark.WORKING }
+    val runningAgents: Int get() = agents.count { it.chatId == null && it.state == SubagentState.RUNNING } + workingThreads
+    val asking: Int get() = lines.count { it.mark == ThreadMark.ASKS }
+    val yours: Int get() = lines.count { it.yours }
     val liveTerminals: Int get() = terminals.count { it.isLive }
-    val isEmpty: Boolean get() = askingAgents == 0 && sideChats.isEmpty() && terminals.isEmpty()
+    val isEmpty: Boolean get() = asking == 0 && yours == 0 && terminals.isEmpty()
 }
-
-val SubagentRow.isDelegated: Boolean get() = chatId != null
-
-internal fun sideChatsOf(children: List<SessionRow>): List<SessionRow> = children.filter { !it.archived && !it.delegated }
-
-internal fun orderedAgents(agents: List<SubagentRow>): List<SubagentRow> {
-    val (delegated, native) = agents.partition { it.isDelegated }
-    val live = compareByDescending<IndexedValue<SubagentRow>> { it.value.state == SubagentState.RUNNING }
-    return native.withIndex().sortedWith(live.thenByDescending { it.index }).map { it.value } +
-        delegated.withIndex().sortedWith(compareByDescending<IndexedValue<SubagentRow>> { it.value.asks }.then(live).thenBy { it.index }).map { it.value }
-}
-
-internal fun delegatedDetail(a: SubagentRow): String = listOfNotNull(a.kind, a.deviceName).joinToString(" · ")
 
 internal fun askCommand(question: String): String? {
     Regex("```[^\\n]*\\n([\\s\\S]*?)```").find(question)?.let { return it.groupValues[1].trim().ifEmpty { null } }
@@ -113,14 +109,14 @@ internal fun answersInPlace(input: InputRequest): Boolean =
     !input.isApproval && input.questions.size == 1 && input.questions[0].let { !it.multiSelect && it.options.size in 1..5 }
 
 @Composable
-fun rememberCompanions(model: AppModel, chatId: String, includeSideChats: Boolean = true): Companions {
+fun rememberCompanions(model: AppModel, chatId: String): Companions {
     fun load() = Companions(
         model.sessionSubagents(chatId),
-        if (includeSideChats) model.sideChats(chatId) else emptyList(),
+        model.threads(chatId),
         model.terminals.tabs(chatId),
     )
     var value by remember(chatId) { mutableStateOf(load()) }
-    LaunchedEffect(chatId, includeSideChats) {
+    LaunchedEffect(chatId) {
         val dirty = Channel<Unit>(Channel.CONFLATED)
         launch { model.sessionEvents.collect { if (it == chatId) dirty.trySend(Unit) } }
         launch { model.workspace.collect { dirty.trySend(Unit) } }
@@ -208,7 +204,7 @@ fun CompanionsContent(
         dismissThen { onOpenSubagent(sub) }
     }
     fun newSideChat() {
-        val id = model.createSideChat(chatId) ?: return model.toast("Couldn't start a side chat")
+        val id = model.newThread(chatId) ?: return model.toast("Couldn't start a thread")
         dismissThen { onOpenSideChat(id) }
     }
     fun fork() {
@@ -227,31 +223,54 @@ fun CompanionsContent(
         }
     }
 
-    val agents = remember(c.agents) { orderedAgents(c.agents) }
-    val asks = rememberChildAsks(model, remember(c.agents) { c.agents.filter { it.asks }.mapNotNull { it.chatId } })
-    val turn = runs.filter { !it.delegated || it.review != null }
-    val listed = turn.map { it.taskId }.toSet()
-    val asking = agents.filter { it.isDelegated && it.asks }
-    val started = agents.filter { it.isDelegated && !it.asks && it.chatId !in listed }
-    fun openAgent(a: SubagentRow) {
-        val chat = a.chatId
-        if (chat != null) dismissThen { onOpenSideChat(chat) } else if (a.docId != null) dismissThen { onOpenSubagent(a) }
+    val groups = c.threads.groups
+    val asks = rememberChildAsks(model, remember(groups) { groups.flatMap { it.lines }.filter { it.mark == ThreadMark.ASKS }.mapNotNull { it.chatId } })
+    val listed = groups.flatMap { it.lines }.flatMap { listOf(it) + it.batch }.mapNotNull { it.chatId }.toSet()
+    val turn = runs.filter { !it.delegated || (it.review != null && it.taskId !in listed) }
+    var unfolded by remember { mutableStateOf(emptySet<String>()) }
+    fun rowsOf(group: ThreadGroup): List<Any> = group.lines.flatMap { line ->
+        listOf(line) + when {
+            line.batch.isNotEmpty() -> if (line.key in unfolded) line.batch else emptyList()
+            line.mark == ThreadMark.ASKS -> listOfNotNull(line.chatId?.let { asks[it] })
+            else -> emptyList()
+        }
     }
     val list = rememberLazyListState()
     LaunchedEffect(initialSection) {
         val section = initialSection ?: return@LaunchedEffect
         val first = if (showTitle) 1 else 0
-        val needs = if (asking.isEmpty()) 0 else 1 + asking.sumOf { a -> 1 + if (a.chatId?.let { asks[it] } != null) 1 else 0 }
+        val threads = groups.filter { !it.yours }.sumOf { 1 + rowsOf(it).size }
+        val yours = 1 + (groups.firstOrNull { it.yours }?.lines?.size ?: 3)
         val running = if (turn.isEmpty() && shells.isEmpty()) 0 else 1 + turn.size + shells.size
-        val chats = if (started.isEmpty()) 0 else 1 + started.size
-        val terminals = first + needs + running + chats
         val index = when (section) {
             CompanionSection.Agents -> first
-            CompanionSection.Terminals -> terminals
-            CompanionSection.SideChats -> terminals + 1 + if (c.terminals.isEmpty()) 2 else c.terminals.size
+            CompanionSection.Threads -> first + threads + running
+            CompanionSection.Terminals -> first + threads + yours + running
         }
         delay(150)
         list.animateScrollToItem(index.coerceAtLeast(0))
+    }
+
+    fun LazyListScope.threadRows(rows: List<Any>) {
+        itemsIndexed(rows, key = { _, r -> if (r is ThreadLine) "thread/${r.key}" else "ask/${(r as ChildAsk).chatId}" }) { i, r ->
+            when (r) {
+                is ChildAsk -> AskCard(r, i, rows.size, Modifier.animateItem()) { dismissThen { onOpenSideChat(r.chatId) } }
+                is ThreadLine -> {
+                    val row = @Composable { modifier: Modifier ->
+                        ThreadRow(r, i, rows.size, now, modifier, menu = threadMenu(model, r), onStop = { r.chatId?.let(model::interruptChat) }) {
+                            val chat = r.chatId
+                            if (r.batch.isNotEmpty()) unfolded = if (r.key in unfolded) unfolded - r.key else unfolded + r.key
+                            else if (chat != null) dismissThen { onOpenSideChat(chat) }
+                        }
+                    }
+                    if (r.canArchive) {
+                        Swipeable(ZIcons.Archive, "Archive", Modifier.animateItem(), onSwipe = { model.archive((listOf(r) + r.batch).mapNotNull { it.chatId }) }, index = i, count = rows.size) { row(Modifier) }
+                    } else {
+                        row(Modifier.animateItem().padding(bottom = ListItemDefaults.SegmentedGap))
+                    }
+                }
+            }
+        }
     }
 
     run {
@@ -262,18 +281,9 @@ fun CompanionsContent(
                     CompanionsSubtitle(c)
                 }
             }
-            if (asking.isNotEmpty()) {
-                header("h-needs", "Needs you")
-                val rows: List<Any> = asking.flatMap { a -> listOfNotNull(a, a.chatId?.let { asks[it] }) }
-                itemsIndexed(rows, key = { _, s -> if (s is SubagentRow) "needs/${s.id}" else "ask/${(s as ChildAsk).chatId}" }) { i, s ->
-                    when (s) {
-                        is ChildAsk -> AskCard(s, i, rows.size, Modifier.animateItem()) { dismissThen { onOpenSideChat(s.chatId) } }
-                        is SubagentRow -> {
-                            val chat = s.chatId ?: return@itemsIndexed
-                            DelegatedRow(s, asks[chat]?.input, i, rows.size, now, Modifier.animateItem(), onStop = { model.interruptChat(chat) }) { openAgent(s) }
-                        }
-                    }
-                }
+            for (group in groups.filter { !it.yours }) {
+                header("h-${group.title}", group.title)
+                threadRows(rowsOf(group))
             }
             if (turn.isNotEmpty() || shells.isNotEmpty()) {
                 header("h-turn", "Agents in this turn")
@@ -303,12 +313,27 @@ fun CompanionsContent(
                     ) { shell = s }
                 }
             }
-            if (started.isNotEmpty()) {
-                header("h-started", "Chats it started")
-                itemsIndexed(started, key = { _, a -> "started/${a.id}" }) { i, a ->
-                    val chat = a.chatId ?: return@itemsIndexed
-                    DelegatedRow(a, null, i, started.size, now, Modifier.animateItem(), onStop = { model.interruptChat(chat) }) { openAgent(a) }
+            header(CompanionSection.Threads) {
+                var menu by remember { mutableStateOf(false) }
+                Box {
+                    TonalCircleButton(ZIcons.Plus, "New thread from this chat", onClick = { menu = true }, size = 36.dp)
+                    ActionMenu(
+                        menu,
+                        { menu = false },
+                        listOf(
+                            MenuAction("New thread from this chat", ZIcons.SideChats) { newSideChat() },
+                            MenuAction("Fork this chat", ZIcons.Fork) { fork() },
+                        ),
+                    )
                 }
+            }
+            val yours = groups.firstOrNull { it.yours }
+            if (yours == null) {
+                empty("yours-empty", "Ask something on the side without derailing this chat.")
+                item("yours-new") { ActionRow(ZIcons.SideChats, "New thread from this chat", 0, 2, Modifier.animateItem()) { newSideChat() } }
+                item("yours-fork") { ActionRow(ZIcons.Fork, if (forking) "Forking…" else "Fork this chat", 1, 2, Modifier.animateItem(), busy = forking) { fork() } }
+            } else {
+                threadRows(rowsOf(yours))
             }
             header(CompanionSection.Terminals) {
                 TonalCircleButton(ZIcons.Plus, "New terminal", onClick = { dismissThen { onOpenTerminal(null) } }, size = 36.dp)
@@ -320,31 +345,6 @@ fun CompanionsContent(
                 itemsIndexed(c.terminals, key = { _, t -> "term/${t.ref.id}" }) { i, tab ->
                     Swipeable(ZIcons.Close, "Close", Modifier.animateItem(), onSwipe = { model.terminals.close(tab) }, index = i, count = c.terminals.size, destructive = true) {
                         TerminalRow(tab, model.deviceName(tab.ref.deviceId), i, c.terminals.size) { dismissThen { onOpenTerminal(tab) } }
-                    }
-                }
-            }
-            header(CompanionSection.SideChats) {
-                var menu by remember { mutableStateOf(false) }
-                Box {
-                    TonalCircleButton(ZIcons.Plus, "Add side chat", onClick = { menu = true }, size = 36.dp)
-                    ActionMenu(
-                        menu,
-                        { menu = false },
-                        listOf(
-                            MenuAction("New side chat", ZIcons.SideChats) { newSideChat() },
-                            MenuAction("Fork this chat", ZIcons.Fork) { fork() },
-                        ),
-                    )
-                }
-            }
-            if (c.sideChats.isEmpty()) {
-                empty("side-empty", "Ask something on the side without derailing the main thread.")
-                item("side-new") { ActionRow(ZIcons.SideChats, "New side chat", 0, 2, Modifier.animateItem()) { newSideChat() } }
-                item("side-fork") { ActionRow(ZIcons.Fork, if (forking) "Forking…" else "Fork this chat", 1, 2, Modifier.animateItem(), busy = forking) { fork() } }
-            } else {
-                itemsIndexed(c.sideChats, key = { _, r -> "side/${r.id}" }) { i, row ->
-                    Swipeable(ZIcons.Archive, "Archive", Modifier.animateItem(), onSwipe = { model.archive(row.id) }, index = i, count = c.sideChats.size) {
-                        SideChatRow(row, i, c.sideChats.size) { dismissThen { onOpenSideChat(row.id) } }
                     }
                 }
             }
@@ -466,13 +466,13 @@ private fun ReviewRow(review: uniffi.zeron_core.ReviewChipView, modifier: Modifi
 @Composable
 fun CompanionsSubtitle(c: Companions) {
     val running = c.runningAgents
-    val asking = c.askingAgents
+    val asking = c.asking
     val scheme = MaterialTheme.colorScheme
     Text(
         when {
-            asking > 0 -> if (asking == 1) "A subagent needs you" else "$asking subagents need you"
+            asking > 0 -> if (asking == 1) "A thread needs you" else "$asking threads need you"
             running > 0 -> "$running agent${if (running == 1) "" else "s"} working"
-            else -> "Agents, side chats & terminals"
+            else -> "Threads & terminals"
         },
         style = MaterialTheme.typography.bodyMedium,
         color = when {
@@ -529,66 +529,75 @@ fun rememberChildAsks(model: AppModel, chatIds: List<String>): Map<String, Child
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-private fun DelegatedRow(a: SubagentRow, input: InputRequest?, index: Int, count: Int, now: Long, modifier: Modifier, onStop: () -> Unit, onOpen: () -> Unit) {
+private fun ThreadRow(t: ThreadLine, index: Int, count: Int, now: Long, modifier: Modifier, menu: List<MenuAction>, onStop: () -> Unit, onOpen: () -> Unit) {
     val scheme = MaterialTheme.colorScheme
-    val running = a.state == SubagentState.RUNNING
-    val detail = delegatedDetail(a)
-    val approval = input?.isApproval == true
     val view = LocalView.current
+    val said = when (t.mark) {
+        ThreadMark.ASKS -> "needs you"
+        ThreadMark.WORKING -> "working"
+        ThreadMark.FAILED -> "stopped"
+        ThreadMark.PLANNED -> "planned"
+        ThreadMark.UNSEEN -> "new"
+        ThreadMark.DONE -> "done"
+        ThreadMark.QUIET -> null
+    }
     SegmentedListItem(
         onClick = onOpen,
         shapes = segmentedShapes(index, count),
         colors = ListItemDefaults.segmentedColors(containerColor = cardColor()),
-        modifier = modifier.padding(bottom = ListItemDefaults.SegmentedGap).semantics {
-            contentDescription = "${a.title}, " + listOf(
-                when {
-                    a.asks -> if (approval) "needs approval" else "has a question"
-                    running -> "working"
-                    a.state == SubagentState.FAILED -> "failed"
-                    else -> "done"
-                },
-                detail,
-            ).filter { it.isNotEmpty() }.joinToString(", ")
-        },
+        modifier = modifier.semantics { contentDescription = listOfNotNull(t.title, said, t.line.ifEmpty { null }).joinToString(", ") },
         leadingContent = {
-            when {
-                a.asks && approval -> Tile(attentionContainer()) { ZIcon(ZIcons.StatusApproval, null, Modifier.size(22.dp), tint = warningColor()) }
-                a.asks -> Tile(scheme.primaryContainer) { ZIcon(ZIcons.StatusInput, null, Modifier.size(22.dp), tint = scheme.primary) }
-                running -> Tile(scheme.primaryContainer) { LoadingIndicator(Modifier.size(30.dp)) }
-                a.state == SubagentState.DONE -> Tile(successColor().copy(alpha = 0.14f)) { ZIcon(ZIcons.Check, null, Modifier.size(20.dp), tint = successColor()) }
-                else -> Tile(scheme.errorContainer) { ZIcon(ZIcons.Close, null, Modifier.size(20.dp), tint = scheme.onErrorContainer) }
+            when (t.mark) {
+                ThreadMark.ASKS -> Tile(attentionContainer()) { ZIcon(ZIcons.StatusInput, null, Modifier.size(22.dp), tint = warningColor()) }
+                ThreadMark.WORKING -> Tile(scheme.primaryContainer) { LoadingIndicator(Modifier.size(30.dp)) }
+                ThreadMark.DONE -> Tile(successColor().copy(alpha = 0.14f)) { ZIcon(ZIcons.Check, null, Modifier.size(20.dp), tint = successColor()) }
+                ThreadMark.FAILED -> Tile(scheme.errorContainer) { ZIcon(ZIcons.Close, null, Modifier.size(20.dp), tint = scheme.onErrorContainer) }
+                ThreadMark.PLANNED -> Tile(chipContainer()) { ZIcon(ZIcons.TabTasks, null, Modifier.size(20.dp), tint = scheme.onSurfaceVariant) }
+                ThreadMark.UNSEEN -> Tile(chipContainer()) { Box(Modifier.size(9.dp).clip(CircleShape).background(successColor())) }
+                ThreadMark.QUIET -> Tile(chipContainer()) { ZIcon(ZIcons.SideChats, null, Modifier.size(20.dp), tint = scheme.onSurfaceVariant) }
             }
         },
-        supportingContent = {
+        supportingContent = if (t.line.isEmpty()) null else ({ Text(t.line, maxLines = 1, overflow = TextOverflow.Ellipsis) }),
+        trailingContent = {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                sh.zeron.android.design.HarnessMark(a.harness, 14.dp, tint = scheme.onSurfaceVariant)
-                Spacer(Modifier.width(6.dp))
-                Text(
-                    when {
-                        a.state == SubagentState.FAILED -> if (detail.isEmpty()) "Didn't finish" else "Failed · $detail"
-                        else -> detail.ifEmpty { a.harness ?: "Subagent" }
-                    },
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-        },
-        trailingContent = if (running) {
-            {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(SubagentFormat.elapsedSince(a.startedAtMs, now), style = MaterialTheme.typography.labelLarge, color = if (a.asks) scheme.onSurfaceVariant else scheme.primary)
+                t.atMs?.let {
+                    Text(uniffi.zeron_core.relativeTimeLabel(it, now), style = MaterialTheme.typography.labelLarge, color = scheme.onSurfaceVariant)
+                }
+                if (t.canStop) {
                     IconButton(onClick = {
                         view.performHapticFeedback(HapticFeedbackConstants.CONFIRM)
                         onStop()
                     }, modifier = Modifier.size(40.dp)) {
-                        ZIcon(ZIcons.Stop, "Stop ${a.title}", Modifier.size(18.dp), tint = scheme.onSurfaceVariant)
+                        ZIcon(ZIcons.Stop, "Stop ${t.title}", Modifier.size(18.dp), tint = scheme.onSurfaceVariant)
+                    }
+                }
+                if (menu.isNotEmpty()) {
+                    var open by remember { mutableStateOf(false) }
+                    Box {
+                        IconButton(onClick = { open = true }, modifier = Modifier.size(40.dp)) {
+                            ZIcon(ZIcons.More, "More for ${t.title}", Modifier.size(18.dp), tint = scheme.onSurfaceVariant)
+                        }
+                        ActionMenu(open, { open = false }, menu)
                     }
                 }
             }
-        } else {
-            { ZIcon(ZIcons.ChevronRight, null, Modifier.size(18.dp), tint = scheme.outline) }
         },
-    ) { Text(a.title, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+    ) { Text(t.title, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+}
+
+/** What a thread's "..." changes about it; the core says which apply. */
+private fun threadMenu(model: AppModel, t: ThreadLine): List<MenuAction> {
+    val id = t.chatId ?: return emptyList()
+    if (t.batch.isNotEmpty()) return emptyList()
+    val changes = t.changes.map { change ->
+        val icon = when (change) {
+            ThreadChange.TAKE_OVER -> ZIcons.Chat
+            ThreadChange.HAND_OVER -> ZIcons.FolderTree
+            ThreadChange.KEEP, ThreadChange.PUT_BACK -> ZIcons.Menu
+        }
+        MenuAction(threadChangeWords(change), icon) { model.changeThread(id, change) }
+    }
+    return changes + listOfNotNull(if (t.canArchive) MenuAction("Archive", ZIcons.Archive) { model.archive(listOf(id)) } else null)
 }
 
 private const val ASK_HOLD_MS = 4_000L
@@ -684,26 +693,6 @@ private fun Busy(busy: Boolean, label: String) {
 }
 
 private val ASK_INSET = 76.dp
-
-@OptIn(ExperimentalMaterial3ExpressiveApi::class)
-@Composable
-private fun SideChatRow(row: SessionRow, index: Int, count: Int, onClick: () -> Unit) {
-    SegmentedListItem(
-        onClick = onClick,
-        shapes = segmentedShapes(index, count),
-        colors = ListItemDefaults.segmentedColors(containerColor = cardColor()),
-        leadingContent = { HarnessTile(row) },
-        supportingContent = { Text(row.preview ?: "No messages yet", maxLines = 1, overflow = TextOverflow.Ellipsis) },
-        trailingContent = { StatusLabel(row) },
-    ) {
-        Text(
-            if (row.hasTitle) row.title else "Side chat",
-            style = if (row.unseen) MaterialTheme.typography.titleMediumEmphasized else MaterialTheme.typography.titleMedium,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-    }
-}
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable

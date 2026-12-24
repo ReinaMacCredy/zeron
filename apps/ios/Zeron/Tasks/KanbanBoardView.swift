@@ -104,6 +104,9 @@ private final class KanbanCard: UIControl {
         layer.cornerCurve = .continuous
         layer.borderWidth = 1
         layer.borderColor = Palette.hairline.cgColor
+        registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (self: KanbanCard, _) in
+            self.layer.borderColor = Palette.hairline.resolvedColor(with: self.traitCollection).cgColor
+        }
         accessibilityIdentifier = "kanban-card-\(row.id)"
         isAccessibilityElement = true
         accessibilityLabel = row.title

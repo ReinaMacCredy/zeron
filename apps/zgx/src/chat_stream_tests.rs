@@ -17,7 +17,6 @@ fn open_chat() -> (TestApp, Rc<View>) {
         pending: RefCell::default(),
         editing: RefCell::default(),
         subagents: app.host.shared("test.subagents", Value::Nil),
-        activity: None,
         tandem: None,
         generation: Cell::new(0),
         snapshot: Cell::new(false),

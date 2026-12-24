@@ -24,6 +24,7 @@ local FileLinks = require("@app/screens/chat/file_links")
 local RowProps = require("@app/screens/chat/row_props")
 local LinkChips = require("@app/screens/chat/link_chips")
 local LinkMenu = require("@app/screens/chat/link_menu")
+local OwnLinks = require("@app/screens/chat/own_links")
 local boundary = require("@app/screens/shell/boundary")
 local Draft = require("@ds/draft_text")
 -- (The chat page's places in its chats, which a split's panes share.)
@@ -63,11 +64,18 @@ end
 
 local M = {}
 
+-- An archived child has no row any more: its open tab keeps the name it had.
+local names: { [string]: string } = {}
+
 function M.title(tab: any): string
 	-- (Its chat's name as it's named or renamed; before that, as it was opened.)
 	local row = if tab.kind == "side_chat" then lanes.child_row(tab.chat) else nil
 	if row and row.title and row.title ~= "" then
+		names[tab.chat] = row.title
 		return row.title
+	end
+	if tab.chat and names[tab.chat] then
+		return names[tab.chat]
 	end
 	if tab.title and tab.title ~= "" then
 		return tab.title
@@ -955,26 +963,6 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 		end
 		return { id = s.id, device = s.device, cwd = s.cwd, here = sessions.now:get().here }
 	end)
-	-- A side chat past its day: nothing more goes to it (Zeron's composer.rs).
-	local function expired(): boolean
-		if split then
-			return false
-		end
-		for _, list in sessions.now:get().children or {} do
-			for _, c in list do
-				if c.id == chat then
-					return c.expires ~= nil and c.expires <= os.time()
-				end
-			end
-		end
-		return false
-	end
-	local expired_line = ui.row {
-		id = "expired-sidechat",
-		w_full = true,
-		p = "$space.3",
-		ui.text { ui.t("chat.composer.expired"), grow = 1, wrap = true, text_size = "$font.size.sm", color = "$text.tertiary" },
-	}
 	local cargo_props = Shared.cargo_props(chat)
 	local function send_text(text: string, opts: { resume: boolean? }?)
 		local say = function(n: any)
@@ -1085,7 +1073,7 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 		end
 		sent:after(function() end, failed)
 	end
-	return ui.column { w_full = true, switch_dialog, profile_dialog, ui.show(expired, expired_line, ds.Composer {
+	return ui.column { w_full = true, switch_dialog, profile_dialog, ds.Composer {
 		field = field,
 		dictation = dictation,
 		value = draft,
@@ -1312,7 +1300,7 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 			end
 		end,
 		tray = tray,
-	}) }
+	} }
 end
 
 local function forking(chat: string): Node
@@ -1848,9 +1836,7 @@ M.Tab = ui.component(function(props: { tab: any, panel_key: string? }): Node
 		return if s then s.id else nil
 	end
 	local function open_link(target: string)
-		local other = string.match(target, "^zeron%-chat:([%w%-_]+)$")
-		if other then
-			route.open_session(other)
+		if OwnLinks.open(target) then
 			return
 		end
 		local s = RowProps.folder(chat, view.session:peek())

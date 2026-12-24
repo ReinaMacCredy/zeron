@@ -49,3 +49,17 @@ When a merge, rebase, cherry-pick or revert conflicts, Zeron undoes it and lists
 Under **Changes**, **Pull requests** lists the open ones of the project's GitHub repository: **Mine**, **To review** and **All open**. Click one to review and merge it beside the list. **Show in graph** goes to its commit and **Check out** switches to its branch. See [Pull requests](zeron://docs/pull-requests).
 
 The section shows only for a project with a GitHub remote, while the GitHub plugin is on.
+
+## Merge queue
+
+When a chat runs the project's [merge queue](zeron://docs/threads), a **Merge queue** card sits above **Changes**. Its first row is the batch being tested now, or the last one merged, and **Next batch** lists the branches handed in since. Click a row to see it beside the list. It follows the queue as it goes, and after a restart too.
+
+- **Branches**: each one in the batch, with what you asked its chat for. Click one for **Open chat** and **See changes**. A branch sent back says why.
+- **Checks**: each check with how long it took, or how long it has been running, and its log when you click it. A check that failed says whether it also fails on the main branch.
+- Commits the chat that runs the queue added to the batch itself, such as a fixed conflict, are listed by name.
+- **Approve checks**, **Approve and merge** and **Let it through** answer the same card the chat showed you, in that chat: either place shows the answer. An approval covers the commit the card was about, never a later one.
+- **Send back…** returns a branch to its chat with your note. The batch goes on without it.
+- **Undo merge** puts the main branch back where the last batch found it, while nothing has landed on it since and it was not pushed. Files you have not committed stay as they are. Its branches wait in the queue again, and each lands again only once you say yes to it.
+- The gear shows the checks you allowed.
+
+The card shows for a project on this device. Only you can answer it: an agent, another device or a plugin cannot.

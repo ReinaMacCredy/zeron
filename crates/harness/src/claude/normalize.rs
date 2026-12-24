@@ -2210,6 +2210,11 @@ fn session_path(config_root: &std::path::Path, session_id: &str) -> Option<std::
         .find(|path| path.is_file())
 }
 
+/// A call a Code Mode script made, not the model itself.
+pub(super) fn is_script_call(id: &str) -> bool {
+    id.starts_with("toolu_cc_")
+}
+
 /// Code Mode: an inner call (`toolu_cc_…`) streams under its script's
 /// message id, which two scripts sent together share. The script itself
 /// (the `REPL` call and its description) reaches only the session log,
@@ -2227,7 +2232,7 @@ pub(crate) struct CodeModeLog {
 
 impl CodeModeLog {
     fn started(&mut self, id: &str, message: &str) -> Option<AgentEvent> {
-        if self.root.is_none() || !id.starts_with("toolu_cc_") {
+        if self.root.is_none() || !is_script_call(id) {
             return None;
         }
         self.waiting.insert(id.to_owned(), message.to_owned());

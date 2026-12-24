@@ -48,7 +48,7 @@ local shared = {
 		archived = ui.persist("shell_sidebar_show_archived", true),
 		-- (Zeron's project filter over the list: off until asked for.)
 		project_filter = ui.persist("shell_sidebar_show_project_filter", true),
-		working = ui.persist("shell_sidebar_show_working", false),
+		working = ui.persist("shell_sidebar_show_working", true),
 		pr = ui.persist("shell_sidebar_show_pr", false),
 		-- The projects with none but archived sessions, folded into one row
 		-- at the projects' end: listed there (closed until it's opened), or
@@ -62,7 +62,7 @@ local shared = {
 	selected = ui.state("shell_selected", nil :: string?),
 	marked = ui.state("shell_sidebar_marked", {} :: { [string]: boolean }),
 	offset = ui.state("shell_sidebar_offset", 0),
-	folded = ui.persist("shell_sidebar_folded", { ["group:inbox:working"] = true, ["group:inbox:settled"] = true } :: { [string]: boolean }),
+	folded = ui.persist("shell_sidebar_folded", { ["group:inbox:settled"] = true } :: { [string]: boolean }),
 }
 
 local function same(a: any, b: any): boolean
@@ -422,7 +422,7 @@ local function put_down(c: any): boolean
 end
 local inbox_marks: { [string]: { working: boolean, since: number? } } = {}
 local function inbox_place(c: any, status: string?, days: number, working_shelf: boolean, at: number): (string, number)
-	local working = status == "working"
+	local working = status == "working" or status == "waiting"
 	local mark = inbox_marks[c.id]
 	if not mark then
 		mark = { working = working, since = nil }
@@ -1033,22 +1033,26 @@ function M.archive(id: string)
 	sessions.archive(id)
 end
 
--- A group's finished chats put away; the one showing gives way to its lead, and Undo brings both back.
+-- The chat showing, when it is one of `ids`: it gives way to `main`, else to its lead.
+local function leave(ids: { string }, main: string?): string?
+	local open = route.current:peek().session
+	if not open or not table.find(ids, open) then
+		return nil
+	end
+	local lead = main or delegates.lead(open)
+	if lead ~= open and not table.find(ids, lead) then
+		route.open_session(lead)
+	else
+		route.new_chat()
+	end
+	return open
+end
+-- A group's finished chats put away; Undo brings them back.
 function M.archive_done(ids: { string })
 	if #ids == 0 then
 		return
 	end
-	local open = route.current:peek().session
-	local back: string? = nil
-	if open and table.find(ids, open) then
-		back = open
-		local lead = delegates.lead(open)
-		if lead ~= open and not table.find(ids, lead) then
-			route.open_session(lead)
-		else
-			route.new_chat()
-		end
-	end
+	local back = leave(ids)
 	sessions.archive_all(ids, function(n: number)
 		ds.toast.show { title = locale.s("shell.sidebar.notice.archive_failed", { n = n }), tone = "danger" }
 	end)
@@ -1066,6 +1070,134 @@ ds.toast.action("sidebar.unarchive", function(was: { ids: { string }, back: stri
 		route.open_session(was.back)
 	end
 end)
+
+local clear_open = ui.state("shell_clear_open", false)
+local clearing = ui.state("shell_clearing", nil :: { group: string, n: number, left: number, main: boolean }?)
+local function put_away(load: sessions.Load, main: string?, left: number?)
+	if load.n == 0 then
+		return
+	end
+	local back = leave(load.chats, main)
+	sessions.put_away(load, true):after(function() end, function()
+		ds.toast.show { title = locale.s("shell.sidebar.notice.archive_failed", { n = load.n }), tone = "danger" }
+	end)
+	ds.toast.show {
+		title = if left and left > 0 then locale.s("shell.sidebar.clear.part", { n = load.n, left = left }) else locale.s("shell.sidebar.clear.done", { n = load.n }),
+		duration = 9000,
+		action = { label = locale.s("shell.updates.undo"), run = "sidebar.put_back", value = { load = load, back = back } },
+	}
+end
+ds.toast.action("sidebar.put_back", function(was: { load: sessions.Load, back: string? })
+	sessions.put_away(was.load, false):after(function() end, function()
+		ds.toast.show { title = locale.s("shell.sidebar.clear.undo_failed"), tone = "danger" }
+	end)
+	if was.back then
+		route.open_session(was.back)
+	end
+end)
+function M.clears(group: string): (number, boolean)
+	local out = sessions.clear_out { group = group }
+	if not out then
+		return 0, false
+	end
+	return out.all.n, out.main ~= nil
+end
+-- A group's chats put away but its main one, and the group with them; asked first while one still works.
+function M.clear_group(group: string)
+	local out = sessions.clear_out { group = group }
+	if not out then
+		return
+	end
+	local left = out.all.n - out.idle.n
+	if left == 0 then
+		put_away(out.all, out.main)
+	else
+		clearing:set({ group = group, n = out.all.n, left = left, main = out.main ~= nil })
+		clear_open:set(true)
+	end
+end
+function M.clear_settled(ids: { string })
+	local out = sessions.clear_out { settled = ids }
+	if out then
+		put_away(out.idle)
+	end
+end
+local function clear_dialog(): Node
+	local function now(): { group: string, n: number, left: number, main: boolean }
+		return clearing:get() or { group = "", n = 0, left = 0, main = false }
+	end
+	-- (Read again as it is answered: what works may have changed since.)
+	local function go(all: boolean)
+		clear_open:set(false)
+		local out = sessions.clear_out { group = now().group }
+		if not out then
+			return
+		end
+		if not all then
+			put_away(out.idle, out.main, out.all.n - out.idle.n)
+			return
+		end
+		for _, id in out.stop do
+			sessions.stop(id):after(function() end, function() end)
+		end
+		put_away(out.all, out.main)
+	end
+	-- (The keys start on what stops nothing.)
+	local function first(el: Element)
+		ui.after(0, function()
+			el:focus()
+		end)
+	end
+	return ds.Dialog {
+		open = clear_open,
+		title = function(): string
+			return locale.s("shell.sidebar.clear.title", { n = now().left })
+		end,
+		body = function(): string
+			return locale.s(if now().main then "shell.sidebar.clear.body_main" else "shell.sidebar.clear.body", { n = now().left })
+		end,
+		size = "sm",
+		foot = ui.column {
+			w_full = true,
+			gap = "$space.2",
+			ui.show(function(): boolean
+				return now().n > now().left
+			end, ds.Button {
+				function(): string
+					return locale.s("shell.sidebar.clear.keep", { n = now().n - now().left, left = now().left })
+				end,
+				w_full = true,
+				on_mount = first,
+				on_click = function()
+					go(false)
+				end,
+			}),
+			ds.Button {
+				function(): string
+					return locale.s("shell.sidebar.clear.stop", { n = now().n, left = now().left })
+				end,
+				tone = "danger",
+				w_full = true,
+				on_click = function()
+					go(true)
+				end,
+			},
+			ds.Button {
+				ui.t("common.cancel") :: any,
+				tone = "secondary",
+				w_full = true,
+				on_mount = function(el: Element)
+					if now().n == now().left then
+						first(el)
+					end
+				end,
+				on_click = function()
+					clear_open:set(false)
+				end,
+			},
+		},
+	}
+end
 
 local function copy(text: string?, what: string)
 	if text then
@@ -1474,6 +1606,8 @@ local function menu_of(wanted: { string }): { any }?
 	end
 	local one = if #ids == 1 then chats[1] else nil
 	local side = one ~= nil and is_side(one.id)
+	local own_group = `opened:{ids[1]}`
+	local under_it = if one then M.clears(own_group) else 0
 	local pinned = true
 	for _, id in ids do
 		pinned = pinned and pinned_in(shared.places:peek(), id)
@@ -1508,6 +1642,14 @@ local function menu_of(wanted: { string }): { any }?
 				for _, id in ids do
 					M.archive(id)
 				end
+			end,
+		},
+		under_it > 0 and {
+			label = locale.s("ds.sidebar.archive_rest"),
+			icon = "archive-minimalistic",
+			shortcut = tostring(under_it),
+			on_select = function()
+				M.clear_group(own_group)
 			end,
 		},
 		not side and {
@@ -1950,6 +2092,9 @@ M.Sidebar = ui.component(function(props: Props): Node
 			end
 		end,
 		on_archive = M.archive_done,
+		clears = M.clears,
+		on_clear = M.clear_group,
+		on_clear_settled = M.clear_settled,
 		on_threads = function(id: string)
 			route.open_session(id)
 			-- (The chat brings its own panel, open or shut, as it shows: this after it.)
@@ -2038,6 +2183,7 @@ M.Sidebar = ui.component(function(props: Props): Node
 		card = card,
 		card_x = rail.W + 5,
 		options_x = if props.island then nil else top_bar.options_x,
+		options_open = if props.island then nil else top_bar.options_open,
 		card_bg = function(): string
 			local frame: any = boundary.load("@app/screens/shell/frame")
 			return if frame and frame.framed:get() then "#00000000" else "$zeron.inset.bg"
@@ -2149,6 +2295,7 @@ M.Sidebar = ui.component(function(props: Props): Node
 	}))
 	table.insert(holder, rename_dialog())
 	table.insert(holder, delete_dialog())
+	table.insert(holder, clear_dialog())
 	table.insert(holder, sleep_dialog())
 	table.insert(holder, move_dialog())
 	table.insert(holder, project_dialogs())
@@ -2158,6 +2305,11 @@ end)
 function M.edit_project(id: string, start: { [string]: any }?, also: { string }?)
 	project_editor().open(id, start, also)
 	project_editor_used:set(true)
+end
+
+-- Opens the list of the chats under `lead`.
+function M.unfold(lead: string)
+	shared.expanded:set_key(`kids:{lead}`, true)
 end
 
 function M.rename(id: string)
@@ -2316,12 +2468,12 @@ function M.project_glyph(project: string?, size: number): Node?
 		size = size,
 	}
 end
--- Working and Settled fold each launch: crates/ui's `sidebar_collapsed_groups` is in memory.
+-- Each launch the shelves stand as new: Settled folded, the others open.
 local shelves_folded = ui.state("shell_sidebar_shelves_folded", false)
 if not shelves_folded:peek() then
 	shelves_folded:set(true)
 	local f = table.clone(shared.folded:peek())
-	f["group:inbox:working"], f["group:inbox:settled"] = true, true
+	f["group:inbox:working"], f["group:inbox:inbox"], f["group:inbox:settled"] = nil, nil, true
 	shared.folded:set(f)
 end
 

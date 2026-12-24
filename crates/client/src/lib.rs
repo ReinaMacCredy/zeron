@@ -24,8 +24,9 @@ pub mod model_menu;
 pub mod model_switch;
 pub mod rpc;
 pub mod runtime;
+mod search;
 pub mod session;
-pub mod sidechat;
+mod open_thread;
 pub mod thread_mentions;
 pub mod subagents;
 pub mod terminal;
@@ -43,6 +44,7 @@ pub use connectivity::{Connectivity, ConnectivityState, SendState};
 pub use error::ClientError;
 pub use events::{ClientEvent, ClientListener};
 pub use provider_login::{LoginProvider, ProviderLoginStart};
+pub use search::{FileHit, MessageHit, MessagePage, MessageSearch};
 pub use session::{
     AppendHint, BusyPolicy, ComposerState, Entry, HostCapabilities, HostInfo, InputRequest,
     LiveStatus, LocalEcho, OutgoingAttachment, PendingKind, PendingSend, QueueEditAction,
@@ -56,7 +58,7 @@ pub use workspace::{
     ContextChat, DeviceView, FrontGroup, FrontPage, HostRef, OutlineRow, ProjectRef, ProjectView,
     PullRequestGroups, SearchField, SearchHit, SectionView, SessionRow, SidebarView, TaskDetail,
     TaskDraft, TaskRow, TasksPage, TodayPage, TodayPart, TodayPullRequests, TodaySlot, TodayTask,
-    TodayUsage, WorkspaceSnapshot, project_color_index, relative_time_label,
+    TodayUsage, ThreadGroup, ThreadLine, ThreadList, ThreadMark, WorkspaceSnapshot, project_color_index, relative_time_label,
 };
 pub use zeron_term_link::remote::TerminalPath;
 

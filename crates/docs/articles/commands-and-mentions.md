@@ -6,7 +6,7 @@ Type `/` to list the agent's built-in commands. They come from the agent itself,
 
 | Command | What it does |
 | --- | --- |
-| `/btw` | Side chat: ask about this chat without touching it. It opens in the right pane. `/sidechat` does the same when typed, but is not listed. |
+| `/btw` | New thread: ask about this chat without touching it. It opens in the right pane. `/sidechat` does the same when typed, but is not listed. |
 | `/compact` | Free up context by summarizing the conversation. |
 | `/computer-use` | Use Zeron Computer for this request only. Offered for Claude Code, Codex, Devin, Grok, and Hermes. |
 | `/model` | Choose agent, model, and reasoning. |
@@ -41,7 +41,7 @@ Commands that only run in Claude Code's terminal, such as `/status` or `/theme`,
 
 ### Claude Code settings
 
-Type `/config` in a Claude Code chat, or pick it from the `/` menu, to open Claude Code's settings over the chat. It opens on **Config**, with **Status**, **Stats**, **Zeron** and **settings.json** beside it. In other chats `/config` opens the **Zeron** tab alone. In a side chat's composer it opens the settings of the chat the side chat belongs to. Plan usage lives on the rail ring and the Usage page. On the New chat page the panel opens above the composer and pushes it down.
+Type `/config` in a Claude Code chat, or pick it from the `/` menu, to open Claude Code's settings over the chat. It opens on **Config**, with **Status**, **Stats**, **Zeron** and **settings.json** beside it. In other chats `/config` opens the **Zeron** tab alone. In the composer of a thread beside a chat it opens the settings of the chat the thread came from. Plan usage lives on the rail ring and the Usage page. On the New chat page the panel opens above the composer and pushes it down.
 
 ![Claude Code's settings over a chat](claude-config-panel.jpg)
 
@@ -85,13 +85,13 @@ When Claude Code loads a skill, its row in the transcript names the skill in vio
 Type `@` to open one menu with three sections:
 
 - **Threads** lists up to six other threads from all your devices, with their status (**Working**, **Input**, **Failed**, **Done**) and project; a thread on another device also shows that device's name. Threads in this chat's project come first. Type to match a title. Picking one inserts a link the agent can open with Zeron's `read_thread` tool, wherever the thread runs (see [Agents and other threads](zeron://docs/threads)).
-- **Tasks** lists up to five open tasks from the [Tasks](zeron://docs/tasks) page, this chat's project first, with their status. Type to match a title, finished tasks included. Picking one inserts the task's title in the accent color with its status circle; click it to open the task's card. The agent gets a link with the task's id and reads the whole task with Zeron's `tasks` tool.
+- **Tasks** lists up to six open tasks (all of them under its own tab) from the [Tasks](zeron://docs/tasks) page, this chat's project first, with their status. Type to match a title, finished tasks included. Picking one inserts the task's title in the accent color with its status circle; in the sent message, click it to open the task's card. The agent gets a link with the task's id and reads the whole task with Zeron's `tasks` tool.
 - **Files** lists files and folders in the project, plus anything you have attached. Picking one inserts a link to its path.
 
-Type `@task ` (with the space) to search only tasks. A task already in your message reads **added**, so you can pick several in a row.
+Type `@task ` (with the space) to search only tasks.
 
 ![The @ menu listing threads and files](commands-mention-menu.jpg)
 
 You can also drag a file from the file tree, or a session from the sidebar (**Drop to mention**), onto the conversation to insert the same mention.
 
-> `/btw` runs a side question without disturbing the thread. Cmd+; (**Side chat**) and the **Side chat** tab on the composer reopen this chat's latest side chat, or start a new one. See [Side questions with /btw](zeron://docs/side-chat).
+> `/btw` runs a side question without disturbing the thread. Cmd+; reopens the thread you last asked in within the day, or starts a new one. See [Side questions with /btw](zeron://docs/side-chat).

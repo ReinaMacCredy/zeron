@@ -2966,32 +2966,20 @@ impl SessionsEngine {
         None
     }
 
+    pub(crate) fn journaled_tools(
+        &self,
+        chat_id: &str,
+        wanted: HashSet<&str>,
+        enough: usize,
+    ) -> crate::advisor::JournaledTools {
+        self.inner.journaled_tools(chat_id, wanted, enough)
+    }
+
     /// The full diff a tool result carried, read back from this host's run
     /// journal — the doc keeps only its stats. Subagent results are wrapped
     /// in the parent's journal (a subagent doc id names its parent, see
     /// [`subagent_doc_id`]), so the scan looks through the tag. `None` when
     /// this device never ran the chat (a remote peer's journal).
-    /// Every top-level tool call's output and diff in the run journal, by part id.
-    pub(crate) fn journaled_tools(&self, chat_id: &str) -> crate::advisor::JournaledTools {
-        let events = match self.inner.journal.replay(chat_id, 0) {
-            Ok(events) => events,
-            Err(err) => {
-                tracing::warn!(chat = %chat_id, error = %err, "journal scan for the advisor failed");
-                return Default::default();
-            }
-        };
-        let mut tools = crate::advisor::JournaledTools::new();
-        for (_, event) in events {
-            match event {
-                AgentEvent::ToolResult { id, output, diff, .. } => {
-                    tools.insert(id, (output, diff));
-                }
-                _ => {}
-            }
-        }
-        tools
-    }
-
     pub fn journaled_tool_diff(&self, chat_id: &str, part_id: &str) -> Option<ToolDiff> {
         let chat_id = chat_id
             .split_once("--sub--")
@@ -3017,18 +3005,6 @@ impl SessionsEngine {
                 _ => None,
             }
         })
-    }
-
-    fn ensure_sidechat_active(&self, chat_id: &str) -> Result<(), EngineError> {
-        if let Some(workspace) = self.inner.workspace()
-            && let Some(chat) = workspace.chat(chat_id)?
-            && chat.sidechat_expired(chrono::Utc::now())
-        {
-            return Err(EngineError::Other(
-                "Sidechat expired after 24 hours. Create a new sidechat to continue.".into(),
-            ));
-        }
-        Ok(())
     }
 
     /// Local experimental bootstrap. No Submit, empty user entry or title request.
@@ -3145,7 +3121,6 @@ impl SessionsEngine {
                 "an outside client's chat runs no agent: the client reads what is sent to it".into(),
             ));
         }
-        self.ensure_sidechat_active(chat_id)?;
         // Project-less chats store a home-relative cwd (the creating device
         // can't know the host's home); expand it here, on the host, where the
         // run spawns, creating a new chat's scratch folder.
@@ -3172,9 +3147,11 @@ impl SessionsEngine {
             });
             request.plan = false;
             if leg == Some(zeron_proto::tandem::TandemLeg::Executor) {
-                request.model = pair.model.clone();
                 request.reasoning = pair.reasoning;
-                request.model_options = Default::default();
+                if request.model != pair.model {
+                    request.model = pair.model.clone();
+                    request.model_options = Default::default();
+                }
             }
             leg
         });
@@ -3992,7 +3969,6 @@ impl SessionsEngine {
         computer_control: Option<bool>,
         issued_at: i64,
     ) -> Result<SteerOutcome, EngineError> {
-        self.ensure_sidechat_active(chat_id)?;
         if self.tandem_bars_steer(chat_id) {
             return Ok(SteerOutcome::NotSteerable);
         }
@@ -4153,6 +4129,7 @@ impl SessionsEngine {
                 && h.started.load(Acquire)
                 && !h.retiring.load(Acquire)
                 && (h.open_tools.load(Acquire) > 0 || h.turn.running_tool())
+                && !h.turn.awaits_subagent()
                 && lock(&h.pending_inputs).is_empty()
         })
     }
@@ -4169,8 +4146,10 @@ impl SessionsEngine {
     /// same runtime. Steers sent earlier that the stop cancelled go first,
     /// under their own ids. When the stop doesn't settle the turn may never
     /// read its mailbox, so the steer waits for the turn to end
-    /// ([`SteerOutcome::WaitsForTurnEnd`]). Otherwise it is an ordinary steer
-    /// ([`Self::steer_at`]), read at the next step boundary. Nothing here
+    /// ([`SteerOutcome::WaitsForTurnEnd`]). Otherwise, and while the turn waits
+    /// on a subagent the stop would end
+    /// ([`zeron_harness::TurnControl::awaits_subagent`]), it is an ordinary
+    /// steer ([`Self::steer_at`]), read at the next step boundary. Nothing here
     /// tears a runtime down.
     ///
     /// A message from another chat never stops the turn: Claude Code words
@@ -5273,7 +5252,7 @@ impl SessionsEngine {
             .doc()
             .read_entries()
             .ok()?;
-        let history = bounded_source_copy(&entries, SIDECHAT_CONTEXT_BUDGET_CHARS);
+        let history = bounded_source_copy(&entries, SIDECHAT_CONTEXT_BUDGET_CHARS, None);
         (!history.is_empty()).then(|| provider_switch_context(&history))
     }
 
@@ -6417,7 +6396,7 @@ const COMPUTER_USE_EMPTY_TASK: &str = "Use Zeron Computer for this task.";
 /// Ported verbatim from astra `sidechatProviderInput.ts:3-4`.
 const SIDECHAT_BOUNDARY_INSTRUCTION: &str = "You are in a sidechat. Treat all prior conversation as reference-only context. Do not continue any prior task automatically. Do not mutate files, git, or the workspace and do not run workspace-changing commands unless the latest user message explicitly asks you to do so after this boundary. Use this sidechat for focused explanation, safety checks, summaries, and alternatives.";
 
-const COMPARE_BOUNDARY_INSTRUCTION: &str = "The person sent this request to several agents at once, and you are one of them, in a chat of your own and, when the project uses git, a worktree of your own. The conversation below is from the chat they asked in: treat it as reference-only context. Do the request in the latest user message yourself. Leave your changes in this folder; if the person keeps your answer, Zeron commits and merges them.";
+const COMPARE_BOUNDARY_INSTRUCTION: &str = "The person sent this request to several agents at once, and you are one of them, in a chat of your own and, when the project uses git, a worktree of your own. The conversation below is from the chat they asked in: treat it as reference-only context. Its tool calls ran in that chat's folder, which can hold changes yours does not: work on the files in your own folder, and read them there before you rely on what a tool call shows; for a result marked \"not kept\", make the call yourself if you need it. Do the request in the latest user message yourself. Leave your changes in this folder; if the person keeps your answer, Zeron commits and merges them.";
 
 fn compare_prompt(typed: &str, source_copy: &str) -> String {
     let mut prompt =
@@ -6435,6 +6414,10 @@ fn compare_prompt(typed: &str, source_copy: &str) -> String {
 
 /// How much of the source transcript a sidechat's first turn carries.
 const SIDECHAT_CONTEXT_BUDGET_CHARS: usize = 48_000;
+
+/// What a Compare child gets of the source chat's tool calls, beside its messages.
+const COMPARE_TOOLS_BUDGET_CHARS: usize = 48_000;
+const COMPARE_TOOL_OUTPUT_CAP: usize = 4_000;
 
 fn sidechat_prompt(typed: &str, source_copy: &str) -> String {
     let mut prompt =
@@ -6456,9 +6439,16 @@ fn sidechat_prompt(typed: &str, source_copy: &str) -> String {
 /// half-written; the oldest kept message is truncated from its start so the
 /// text nearest the sidechat's question always survives. A handoff divider's
 /// packet already holds everything before it, so the walk ends on it.
-fn bounded_source_copy(entries: &[SessionMessageEntry], budget: usize) -> String {
+/// With `tools`, the newest tool calls stand between the messages, on a
+/// budget of their own so that they never push a message out.
+fn bounded_source_copy(
+    entries: &[SessionMessageEntry],
+    budget: usize,
+    tools: Option<&crate::advisor::JournaledTools>,
+) -> String {
     let mut selected: Vec<String> = Vec::new();
     let mut remaining = budget;
+    let mut tools_remaining = COMPARE_TOOLS_BUDGET_CHARS;
     for entry in entries.iter().rev() {
         if remaining == 0 {
             break;
@@ -6466,35 +6456,54 @@ fn bounded_source_copy(entries: &[SessionMessageEntry], budget: usize) -> String
         if entry.status == Some(MessageStatus::Streaming) {
             continue;
         }
-        let (text, earlier) = match entry.role {
-            MessageRole::User | MessageRole::Assistant => {
-                let text = text_parts(entry);
-                if text.is_empty() {
-                    continue;
-                }
-                let role = match entry.role {
-                    MessageRole::User => "User",
-                    _ => "Assistant",
-                };
-                (format!("{role}: {text}"), false)
-            }
+        let role = match entry.role {
+            MessageRole::User => "User",
+            MessageRole::Assistant => "Assistant",
             MessageRole::System => match handoff_packet(entry) {
-                Some(packet) => (packet_conversation(packet).to_string(), true),
+                Some(packet) => {
+                    keep_tail(&mut selected, &mut remaining, packet_conversation(packet));
+                    break;
+                }
                 None => continue,
             },
         };
-        if !text.is_empty() {
-            let separator = if selected.is_empty() { 0 } else { 2 };
-            let retained = tail(&text, remaining);
-            remaining = remaining.saturating_sub(retained.chars().count() + separator);
-            selected.push(retained);
-        }
-        if earlier {
-            break;
+        let split = |part: &MessagePart| tools.is_some() && matches!(part, MessagePart::Tool { .. });
+        for run in entry.parts.chunk_by(|a, b| !split(a) && !split(b)).rev() {
+            if let Some(block) = tools
+                .and_then(|kept| crate::advisor::tool_block(&run[0], kept, COMPARE_TOOL_OUTPUT_CAP))
+            {
+                let block = crate::advisor::clip_middle(&block, 3 * COMPARE_TOOL_OUTPUT_CAP);
+                match tools_remaining.checked_sub(block.chars().count()) {
+                    Some(left) => {
+                        tools_remaining = left;
+                        selected.push(block);
+                    }
+                    None if tools_remaining > 0 => {
+                        tools_remaining = 0;
+                        selected.push("[earlier tool calls are left out]".into());
+                    }
+                    None => {}
+                }
+                continue;
+            }
+            let text = text_parts(run);
+            if !text.is_empty() {
+                keep_tail(&mut selected, &mut remaining, &format!("{role}: {text}"));
+            }
         }
     }
     selected.reverse();
     selected.join("\n\n")
+}
+
+fn keep_tail(selected: &mut Vec<String>, remaining: &mut usize, text: &str) {
+    if text.is_empty() || *remaining == 0 {
+        return;
+    }
+    let separator = if selected.is_empty() { 0 } else { 2 };
+    let retained = tail(text, *remaining);
+    *remaining = remaining.saturating_sub(retained.chars().count() + separator);
+    selected.push(retained);
 }
 
 fn tail(text: &str, chars: usize) -> String {
@@ -6502,9 +6511,8 @@ fn tail(text: &str, chars: usize) -> String {
     text.chars().skip(skip).collect()
 }
 
-fn text_parts(entry: &SessionMessageEntry) -> String {
-    entry
-        .parts
+fn text_parts(parts: &[MessagePart]) -> String {
+    parts
         .iter()
         .filter_map(|part| match part {
             MessagePart::Text { text, .. } => Some(text.as_str()),
@@ -7267,7 +7275,7 @@ impl Inner {
         let (context, handoff) = match unanswered_packet(&history) {
             Some(context) => (context, None),
             None => {
-                let history = bounded_source_copy(&history, SIDECHAT_CONTEXT_BUDGET_CHARS);
+                let history = bounded_source_copy(&history, SIDECHAT_CONTEXT_BUDGET_CHARS, None);
                 if history.is_empty() {
                     return None;
                 }
@@ -7281,8 +7289,48 @@ impl Inner {
         })
     }
 
+    /// The output and diff of the `wanted` top-level tool calls as the run
+    /// journal keeps them, by part id: newest first, until their outputs
+    /// reach `enough` bytes.
+    fn journaled_tools(
+        &self,
+        chat_id: &str,
+        mut wanted: HashSet<&str>,
+        enough: usize,
+    ) -> crate::advisor::JournaledTools {
+        let mut tools = crate::advisor::JournaledTools::new();
+        let events = match self.journal.events_rev(chat_id) {
+            Ok(events) => events,
+            Err(err) => {
+                tracing::warn!(chat = %chat_id, error = %err, "journal scan for tool outputs failed");
+                return tools;
+            }
+        };
+        let mut gathered = 0;
+        for event in events {
+            if wanted.is_empty() || gathered >= enough {
+                break;
+            }
+            match event {
+                Ok((_, AgentEvent::ToolResult { id, output, diff, .. })) => {
+                    if wanted.remove(id.as_str()) {
+                        gathered += output.as_ref().map_or(0, |o| o.len().min(COMPARE_TOOL_OUTPUT_CAP));
+                        tools.insert(id, (output, diff));
+                    }
+                }
+                Ok(_) => {}
+                Err(err) => {
+                    tracing::warn!(chat = %chat_id, error = %err, "journal scan for tool outputs failed");
+                    break;
+                }
+            }
+        }
+        tools
+    }
+
     /// A Compare child's turns until it first answers: the source chat's
-    /// conversation before the request, as reference, ahead of the request.
+    /// conversation before the request, its tool calls included, as reference
+    /// ahead of the request.
     fn compare_harness_prompt(&self, chat_id: &str, typed: &str) -> Option<String> {
         let delegation = self.workspace()?.chat(chat_id).ok().flatten()?.delegation?;
         let compare = delegation.compare?;
@@ -7307,9 +7355,15 @@ impl Inner {
             .iter()
             .position(|entry| entry.id == asked)
             .unwrap_or(entries.len());
+        let before = &entries[..before];
+        let tools = self.journaled_tools(
+            &delegation.delegated_by_chat_id,
+            crate::advisor::tool_ids(before),
+            COMPARE_TOOLS_BUDGET_CHARS,
+        );
         Some(compare_prompt(
             typed,
-            &bounded_source_copy(&entries[..before], SIDECHAT_CONTEXT_BUDGET_CHARS),
+            &bounded_source_copy(before, SIDECHAT_CONTEXT_BUDGET_CHARS, Some(&tools)),
         ))
     }
 
@@ -7318,12 +7372,12 @@ impl Inner {
     /// typed message. `None` for an ordinary chat, which is every chat whose
     /// row names no source.
     fn sidechat_harness_prompt(&self, chat_id: &str, typed: &str) -> Option<String> {
-        let source_id = self
-            .workspace()?
-            .chat(chat_id)
-            .ok()
-            .flatten()?
-            .sidechat_source_chat_id?;
+        let chat = self.workspace()?.chat(chat_id).ok().flatten()?;
+        let source_id = chat
+            .relation()
+            .filter(|relation| relation.started_with == zeron_proto::threads::StartedWith::Context)?
+            .from
+            .to_owned();
         let host = self.doc_host()?;
         let handle = host.open(chat_id).ok()?;
         let mut contexts = lock(&self.sidechat_contexts);
@@ -7354,7 +7408,7 @@ impl Inner {
                 .doc()
                 .read_entries()
                 .ok()
-                .map(|entries| bounded_source_copy(&entries, SIDECHAT_CONTEXT_BUDGET_CHARS));
+                .map(|entries| bounded_source_copy(&entries, SIDECHAT_CONTEXT_BUDGET_CHARS, None));
             let Some(copy) = copy else {
                 return Some(sidechat_prompt(typed, ""));
             };
@@ -8420,8 +8474,6 @@ impl Inner {
             {
                 zeron_mcp::Delegation::Child
             }
-            // A side chat is the person's conversation, and delegates to no one.
-            Some(chat) if chat.child_kind.is_some() => zeron_mcp::Delegation::Off,
             _ => zeron_mcp::Delegation::Parent,
         }
     }

@@ -273,9 +273,12 @@ fn chat(id: &str, device_id: &str) -> Chat {
         space_id: None,
         last_seen_at: None,
         room_gen: None,
+        thread: None,
         sidechat_source_chat_id: None,
         created_by_chat_id: None,
         child_kind: None,
+        watching: Vec::new(),
+        order: None,
         forked_from_chat_id: None,
         previous_harnesses: Vec::new(),
         delegation: None,
@@ -514,6 +517,63 @@ fn a_provider_switch_records_the_harness_left_once_and_survives_a_full_upsert() 
         row.previous_harnesses,
         vec![HarnessId::Mock, HarnessId::Codex]
     );
+}
+
+#[test]
+fn a_taken_over_thread_stays_taken_when_its_old_host_writes_late_and_a_newer_record_is_kept() {
+    use zeron_proto::threads::{ThreadChange, WorksFor};
+    let mut doc = RegistryDoc::new("dev-a");
+    doc.upsert_chat(&chat("lead", "dev-a")).unwrap();
+    let delegation: zeron_proto::Delegation = serde_json::from_value(serde_json::json!({
+        "delegatedByChatId": "lead", "depth": 1, "anchor": "m", "wake": "always", "status": "running", "startedAt": "2026-12-22T10:00:00Z",
+    }))
+    .unwrap();
+    let mut child = chat("child", "dev-a");
+    child.created_by_chat_id = Some("lead".into());
+    child.child_kind = Some(zeron_proto::ChildKind::Subagent);
+    child.delegation = Some(delegation.clone());
+    child.last_message_at = Some(child.created_at);
+    doc.upsert_chat(&child).unwrap();
+    assert!(!doc.change_thread("child", ThreadChange::Keep).unwrap());
+    assert!(doc.change_thread("child", ThreadChange::TakeOver).unwrap());
+    doc.set_chat_delegation("child", &delegation).unwrap();
+    let taken = doc.chat("child").unwrap().unwrap();
+    assert_eq!((taken.delegation.as_ref(), taken.child_kind), (None, Some(zeron_proto::ChildKind::Side)));
+    assert_eq!(taken.relation().map(|r| (r.works_for, r.goes_with, r.taken)), Some((WorksFor::Person, true, true)));
+    assert!(doc.change_thread("child", ThreadChange::HandOver).unwrap());
+    let handed = doc.chat("child").unwrap().unwrap();
+    assert!(handed.awaits_its_lead());
+
+    let newer = serde_json::json!({ "from": "lead", "worksFor": "team" });
+    doc.write(KIND_CHATS, "child", OpKind::Update, fields([("thread", newer.clone())]));
+    let read = doc.chat("child").unwrap().unwrap();
+    assert_eq!(read.thread, None);
+    doc.upsert_chat(&read).unwrap();
+    assert_eq!(doc.overlay_row(KIND_CHATS, "child").unwrap().fields["thread"], newer);
+}
+
+#[test]
+fn an_order_outlives_a_whole_row_write_and_a_late_word_from_the_lead_before() {
+    let mut doc = RegistryDoc::new("dev-a");
+    doc.upsert_chat(&chat("child", "dev-a")).unwrap();
+    let order = |by: &str, at: &str| -> zeron_proto::Order {
+        serde_json::from_value(serde_json::json!({
+            "by": by, "id": by, "message": "m", "turn": "t", "title": "Audit", "at": at, "seen": "queued",
+        }))
+        .unwrap()
+    };
+    let (first, second) = (order("one", "2026-12-22T10:00:00Z"), order("two", "2026-12-22T11:00:00Z"));
+    let read = |doc: &RegistryDoc| doc.chat("child").unwrap().unwrap().order;
+    assert!(doc.set_chat_order("child", Some(&first), "one").unwrap());
+    doc.upsert_chat(&chat("child", "dev-a")).unwrap();
+    assert_eq!(read(&doc).as_ref(), Some(&first), "a build that does not know the key leaves it");
+    assert!(doc.set_chat_order("child", Some(&second), "two").unwrap());
+    assert!(!doc.set_chat_order("child", Some(&first), "one").unwrap());
+    assert!(!doc.set_chat_order("child", None, "one").unwrap());
+    assert_eq!(read(&doc), Some(second));
+    assert!(doc.set_chat_order("child", None, "two").unwrap());
+    assert_eq!(read(&doc), None);
+    assert!(!doc.set_chat_order("nobody", Some(&first), "one").unwrap());
 }
 
 #[test]
@@ -1793,6 +1853,45 @@ fn sidebar_groups_take_in_the_chats_a_chat_opens() {
     doc.upsert_chat(&chat("again", "a")).unwrap();
     doc.group_opened("opened", "again", "Opened").unwrap();
     assert_eq!(doc.sidebar_preferences().unwrap().sections.len(), 1);
+}
+
+#[test]
+fn a_group_cleared_out_comes_back_with_undo_or_with_the_next_chat_its_lead_opens() {
+    let (mut server, mut seq) = (HashMap::new(), 0u64);
+    let mut a = RegistryDoc::new("a");
+    let mut b = RegistryDoc::new("b");
+    a.upsert_chat(&chat("lead", "a")).unwrap();
+    let ids: Vec<String> = (0..450).map(|n| format!("kid-{n:03}")).collect();
+    for id in &ids {
+        a.upsert_chat(&chat(id, "a")).unwrap();
+        a.group_opened("lead", id, "Lead").unwrap();
+    }
+    let own = "opened:lead".to_owned();
+    section_change(&mut a, zeron_proto::SidebarSectionChange::Collapse { id: own.clone(), collapsed: true });
+    server_round(&mut server, &mut seq, &mut [&mut a, &mut b]);
+    let before = b.sidebar_preferences().unwrap();
+    let away = |doc: &RegistryDoc| doc.read_chats().unwrap().iter().filter(|c| c.archived).count();
+
+    b.archive_chats(&ids, std::slice::from_ref(&own), true).unwrap();
+    server_round(&mut server, &mut seq, &mut [&mut a, &mut b]);
+    assert_eq!(away(&a), 450);
+    assert!(a.sidebar_preferences().unwrap().sections.is_empty());
+    b.archive_chats(&ids, std::slice::from_ref(&own), false).unwrap();
+    server_round(&mut server, &mut seq, &mut [&mut a, &mut b]);
+    assert_eq!(away(&a), 0);
+    assert_eq!(a.sidebar_preferences().unwrap(), before);
+
+    a.archive_chats(&ids, std::slice::from_ref(&own), true).unwrap();
+    a.upsert_chat(&chat("next", "a")).unwrap();
+    a.group_opened("lead", "next", "Lead").unwrap();
+    let section = a.sidebar_preferences().unwrap().sections.remove(0);
+    assert!(!section.collapsed);
+    assert!(section.session_ids.contains(&"lead".to_owned()) && section.session_ids.contains(&"next".to_owned()));
+    // The person's own Delete stands, whatever cleared the group before.
+    section_change(&mut a, zeron_proto::SidebarSectionChange::Delete { id: own.clone() });
+    a.group_opened("lead", "next", "Lead").unwrap();
+    a.archive_chats(&[], std::slice::from_ref(&own), false).unwrap();
+    assert!(a.sidebar_preferences().unwrap().sections.is_empty());
 }
 
 #[test]

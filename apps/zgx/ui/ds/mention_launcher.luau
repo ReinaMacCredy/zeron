@@ -463,7 +463,7 @@ function M.Panel(props: Props): Node
 							min_w = 0,
 							gap = "$space.2",
 							items = "baseline",
-							ui.row { grow = 1, min_w = 0, title(item.label or "", query(), item.section ~= "chats") },
+							ui.row { grow = 1, min_w = 0, title(item.label or "", query(), item.section ~= "chats" and item.section ~= "tasks") },
 							if #meta > 0 then ui.row(meta) else nil,
 						},
 					},

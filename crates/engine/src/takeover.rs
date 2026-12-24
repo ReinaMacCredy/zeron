@@ -383,8 +383,9 @@ pub fn in_scope(chat: &Chat, holder: &str, device: &str) -> bool {
         && chat.id != holder
         && !chat.archived
         && !chat.is_system()
-        && chat.child_kind.is_none()
-        && chat.delegation.is_none()
+        && chat
+            .relation()
+            .is_none_or(|r| r.works_for == zeron_proto::threads::WorksFor::Person)
 }
 
 // Reads the approval's own wording, so a doubtful one goes to the person.

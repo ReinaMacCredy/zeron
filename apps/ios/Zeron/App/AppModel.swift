@@ -122,11 +122,15 @@ final class AppModel {
     private(set) var live = LiveCounts()
     private(set) var tasks = TasksPage(needsYou: [], working: [], toDo: [], done: [], board: [], needsYouCount: 0)
     private(set) var needsYou: [NeedsYouAsk] = []
+    /// Answered here: the question closes before the host's row stops saying it waits.
+    private var answeredChats: Set<String> = []
     private(set) var today = TodayPage(greeting: "", summary: "", tasks: [], openTasks: 0, prompts: 0, digest: [], slots: [], usage: nil, pullRequests: nil, runsLoaded: false, updated: nil)
     private var needsYouObservers: [UUID: () -> Void] = [:]
     private var rows: [String: SessionRow] = [:]
     private var rawProjects: [ProjectView] = []
     private var lastHosts: [HostOption] = []
+    /// What each computer last said about its accounts, so the model sheet opens on numbers.
+    var deviceAccounts: [String: [DeviceAccountInfo]] = [:]
     private var workspaceRevision: UInt64 = 0
     private var observers: [UUID: () -> Void] = [:]
     private var sessionObservers: [String: [UUID: () -> Void]] = [:]
@@ -350,6 +354,7 @@ final class AppModel {
         rows = [:]
         rawProjects = []
         lastHosts = []
+        deviceAccounts = [:]
         connectivity = nil
         live = LiveCounts()
         workspaceRevision = 0
@@ -598,12 +603,13 @@ final class AppModel {
 
     private func waitingAsks() -> [NeedsYouAsk] {
         guard let client else { return [] }
-        return rows.values
-            .filter { !$0.archived && $0.indicator == .awaitingInput }
+        let waiting = rows.values.filter { !$0.archived && $0.indicator == .awaitingInput }
+        answeredChats.formIntersection(waiting.map(\.id))
+        return waiting
             .sorted { ($0.workingSinceMs ?? $0.lastActivityMs, $0.id) > ($1.workingSinceMs ?? $1.lastActivityMs, $1.id) }
             .compactMap { row -> NeedsYouAsk? in
                 let input = (try? client.openSession(chatId: row.id))?.composer().openInput
-                if input?.answered == true { return nil }
+                if input?.answered == true || input == nil && answeredChats.contains(row.id) { return nil }
                 return NeedsYouAsk(chatId: row.id, requestId: input?.requestId, questions: input?.questions ?? [], approval: input?.approval, destructive: input?.destructive ?? false, hostName: row.deviceName ?? "", atMs: row.workingSinceMs ?? row.lastActivityMs)
             }
     }
@@ -611,6 +617,7 @@ final class AppModel {
     private func setNeedsYou(_ next: [NeedsYouAsk]) {
         guard next != needsYou else { return }
         needsYou = next
+        live.awaiting = next.count
         needsYouObservers.values.forEach { $0() }
     }
 
@@ -652,7 +659,6 @@ final class AppModel {
             pinned: r.pinned,
             sendFailed: r.sendState == .failed,
             settled: r.settled,
-            expired: r.sidechatExpired,
             waiting: r.indicator == .waiting,
             canStopWaiting: r.waitsOnProcess,
             waitingOn: r.waitingOn.first,
@@ -716,12 +722,33 @@ final class AppModel {
         attempt("pin") { pinned ? try client?.pinSession(chatId: id) : try client?.unpinSession(chatId: id) }
     }
 
-    func archive(_ id: String) {
-        attempt("archive") { try client?.archiveSession(chatId: id) }
+    func archive(_ ids: String...) { archive(ids) }
+
+    func archive(_ ids: [String]) {
+        for id in ids { attempt("archive") { try client?.archiveSession(chatId: id) } }
         let window = UIApplication.shared.connectedScenes.compactMap { ($0 as? UIWindowScene)?.keyWindow }.first
-        Toast.show("Archived", action: "Undo", in: window) { [weak self] in self?.unarchive(id) }
+        Toast.show("Archived", action: "Undo", in: window) { [weak self] in ids.forEach { self?.unarchive($0) } }
     }
     func unarchive(_ id: String) { attempt("unarchive") { try client?.unarchiveSession(chatId: id) } }
+
+    /// What clearing a group puts away: every thread but its main one, and the group with them.
+    func clearGroup(_ id: String) -> ClearOut? { client?.clearGroup(sectionId: id) }
+
+    func clearSettled(_ ids: [String]) {
+        guard let load = client?.clearSettled(chatIds: ids) else { return }
+        putAway(load)
+    }
+
+    func putAway(_ load: ArchiveLoad, stopping: [String] = [], leaving left: UInt32 = 0) {
+        guard load.threads > 0 else { return }
+        stopping.forEach(interrupt)
+        attempt("archive") { try client?.archiveSessions(load: load, archived: true) }
+        let said = left > 0 ? "Archived \(load.threads) · \(left) still working \(left == 1 ? "stays" : "stay")" : "Archived \(load.threads) thread\(load.threads == 1 ? "" : "s")"
+        let window = UIApplication.shared.connectedScenes.compactMap { ($0 as? UIWindowScene)?.keyWindow }.first
+        Toast.show(said, action: "Undo", in: window, lasting: 9) { [weak self] in
+            self?.attempt("unarchive") { try self?.client?.archiveSessions(load: load, archived: false) }
+        }
+    }
 
     func sleep(_ id: String, until: Date) {
         do {
@@ -815,7 +842,13 @@ final class AppModel {
             return false
         }
         noteDeliveryActivity()
+        answeredChats.insert(chatId)
         setNeedsYou(waitingAsks())
+        // It may be waiting again by then, on something that has no question to show.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 5) { [weak self] in
+            guard let self, self.answeredChats.remove(chatId) != nil else { return }
+            self.setNeedsYou(self.waitingAsks())
+        }
         return true
     }
 
@@ -823,12 +856,11 @@ final class AppModel {
     private static var failsNextAnswer = ProcessInfo.processInfo.arguments.contains("-fail-answer")
     #endif
 
-    // MARK: Companions (side chats, subagents)
+    // MARK: Companions (threads, subagents)
 
-    /// A session's side chats, newest first (the chats its agent delegated
-    /// to are its subagents, not side chats).
-    func sideChats(of chatId: String) -> [SessionRowVM] {
-        (client?.childSessions(parentId: chatId) ?? []).filter { !$0.archived && !$0.delegated }.map(Self.vm)
+    /// A chat's threads, sorted and worded by the core: the same list on every device.
+    func threads(of chatId: String) -> ThreadList {
+        client?.threadsOf(chatId: chatId) ?? ThreadList(groups: [], archived: 0)
     }
 
     func sessionSubagents(_ chatId: String) -> [SubagentRow] {
@@ -857,15 +889,38 @@ final class AppModel {
         }
     }
 
-    func createSideChat(parentId: String) -> String? {
+    func newThread(from chatId: String) -> String? {
         do {
-            let id = try client?.createSideChat(parentId: parentId)
+            let id = try client?.newThread(from: chatId)
             if let id { freshSideChats.insert(id) }
             refreshWorkspace()
             return id
         } catch {
-            NSLog("side chat failed: \(error)")
+            NSLog("new thread failed: \(error)")
             return nil
+        }
+    }
+
+    func openThread(from chatId: String, prompt: String?) -> String? {
+        do {
+            let id = try client?.openThread(from: chatId, prompt: prompt)
+            if prompt == nil, let id, rows[id]?.preview == nil { freshSideChats.insert(id) }
+            refreshWorkspace()
+            return id
+        } catch {
+            NSLog("open thread failed: \(error)")
+            return nil
+        }
+    }
+
+    func changeThread(_ chatId: String, _ change: ThreadChange) -> Bool {
+        do {
+            try client?.changeThread(chatId: chatId, change: change)
+            refreshWorkspace()
+            return true
+        } catch {
+            NSLog("change thread failed: \(error)")
+            return false
         }
     }
 

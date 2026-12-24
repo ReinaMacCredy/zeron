@@ -91,6 +91,8 @@ pub(crate) struct SystemFrame {
     pub prompt: Option<Value>,
     #[serde(default)]
     pub spawn_depth: Option<u32>,
+    #[serde(default)]
+    pub is_backgrounded: Option<bool>,
     /// `compact_boundary`: the CLI's own measurement of the compaction it
     /// just performed.
     #[serde(default)]
@@ -642,6 +644,16 @@ pub(crate) fn stop_task_request_line(request_id: &str, task_id: &str) -> String 
         "type": "control_request",
         "request_id": request_id,
         "request": { "subtype": "stop_task", "task_id": task_id },
+    })
+    .to_string()
+}
+
+/// The call's result comes back at once and its work runs on in the background.
+pub(crate) fn background_call_request_line(request_id: &str, tool_use_id: &str) -> String {
+    json!({
+        "type": "control_request",
+        "request_id": request_id,
+        "request": { "subtype": "background_tasks", "tool_use_id": tool_use_id },
     })
     .to_string()
 }

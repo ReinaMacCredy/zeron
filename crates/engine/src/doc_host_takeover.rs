@@ -91,7 +91,7 @@ impl DocHost {
             && !observed.changes.is_empty()
         {
             let text = folded_text(&observed.changes, &chats, sessions);
-            if let Err(err) = self.queue_wake_note(holder, None, None, &[], text).await {
+            if let Err(err) = self.post(holder, Post { text, ..Post::default() }).await {
                 tracing::warn!(chat = %holder, error = %err, "takeover wake failed");
             }
         }
@@ -119,8 +119,9 @@ impl DocHost {
             .ok_or_else(|| EngineError::Other(format!("no such chat: {chat_id}")))?;
         if chat.device_id != self.inner.config.device_id
             || chat.is_system()
-            || chat.child_kind.is_some()
-            || chat.delegation.is_some()
+            || chat
+                .relation()
+                .is_some_and(|r| r.works_for == zeron_proto::threads::WorksFor::Lead)
         {
             return Err(EngineError::Other(
                 "only one of the person's own chats on this device takes over their threads".into(),

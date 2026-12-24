@@ -48,4 +48,4 @@ Agents can add, change and delete actions too, with the `project_actions` tool. 
 
 Check **Run automatically on worktree creation** to make an action the project's setup action. Only one action per project can have it. It runs in each new worktree that Zeron creates for a chat.
 
-> Zeron also reads a `zeron.json` file at the project root and offers its actions with an **Import** tag, in the Live state column and in Cmd+K. Importing one opens the editor so you can save it.
+> Zeron also reads a `zeron.json` file at the project root and offers its actions with an **Import** tag, in the Live state column and in Cmd+K. Importing one opens the editor so you can save it. The same file can hold the project's `checks` for [the merge queue](zeron://docs/threads).

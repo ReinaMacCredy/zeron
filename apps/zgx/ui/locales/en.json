@@ -123,11 +123,11 @@
       "actions": "Files actions"
     },
     "session_lanes": {
-      "open_side": "Open side chat {title}",
+      "open_side": "Open thread {title}",
       "open_subagent": "Open subagent {title}",
       "show_more": "Show {n} more",
-      "side_chats": "Side chats",
-      "new_side": "New side chat",
+      "side_chats": "Threads",
+      "new_side": "New thread",
       "fork": "Fork chat",
       "subagents": "Subagents",
       "collapse_finished": "Collapse {n} finished subagents",
@@ -561,7 +561,7 @@
       "inbox": "Inbox",
       "working": "Working",
       "asleep": "Asleep",
-      "settled": "Marked done",
+      "settled": "Settled",
       "drop_to_unpin": "Drop here to unpin",
       "by": "by",
       "asking": "Asking",
@@ -583,6 +583,8 @@
       "new_group": "New group",
       "loose": "Not in a group",
       "to_top": "Move to top",
+      "archive_rest": "Archive all but main",
+      "archive_threads": "Archive all threads",
       "ungroup": "Ungroup",
       "new_chat_group": "New chat in this group",
       "mark_done": "Mark done",
@@ -809,8 +811,8 @@
       },
       "terminal": "Terminal",
       "resume": "Resume",
-      "side_chat": "Side chat",
-      "side_chat_tip": "Side chat (/btw): ask on the side, opens in the right pane",
+      "side_chat": "New thread",
+      "side_chat_tip": "New thread from this chat (/btw): ask on the side, opens in the right pane",
       "footer_removed": "· removed",
       "notice_error": "Error",
       "notice_warning": "Warning",
@@ -988,10 +990,6 @@
         "timed-out_hint": "The agent's reviewer didn't decide in time, so this didn't run.",
         "risk": "Risk: {risk}"
       }
-    },
-    "agent_log": {
-      "working": "Working",
-      "events": "{n, plural, one {# event} other {# events}}"
     },
     "message_rail": {
       "attached_image": "Attached image",
@@ -1262,6 +1260,10 @@
       "reasoning": "REASONING",
       "account": "Account",
       "account_of": "{name} account",
+      "switch_account": "Switch account",
+      "window_resets": "{window} {words}",
+      "manage_accounts": "Manage…",
+      "week": "Week",
       "no_account": "None",
       "model": "Model",
       "search_starred": "Search starred models…",
@@ -1595,6 +1597,7 @@
         "files": "No files",
         "folders": "No folders",
         "chats": "No other chats",
+        "tasks": "No tasks",
         "attachments": "Nothing attached to this message"
       },
       "none": {
@@ -1602,9 +1605,10 @@
         "files": "No files match “{q}”",
         "folders": "No folders match “{q}”",
         "chats": "No chats match “{q}”",
+        "tasks": "No tasks match “{q}”",
         "attachments": "No attachments match “{q}”"
       },
-      "placeholder": "Search files, chats, attachments"
+      "placeholder": "Search files, chats, tasks, attachments"
     },
     "pasted_text": {
       "viewer": "Pasted text",
@@ -1657,7 +1661,7 @@
       "close": "Close",
       "kind": {
         "fork": "Fork",
-        "side_chat": "Side chat",
+        "side_chat": "Thread",
         "thread": "Thread",
         "delegated": "Delegated"
       },
@@ -1887,7 +1891,7 @@
     },
     "annotation": {
       "add_to_chat": "Add to chat",
-      "ask_side": "Ask in side chat",
+      "ask_side": "Ask in a thread",
       "comment": "Comment",
       "placeholder": "Add an optional comment...",
       "add": "Add annotation",
@@ -2815,8 +2819,8 @@
       },
       "native_subagents": {
         "label": "Native subagents",
-        "terms": "subagent delegate side chats tasks spawn",
-        "description": "Off, it delegates through side chats."
+        "terms": "subagent delegate threads tasks spawn",
+        "description": "Off, it delegates through Zeron's threads."
       },
       "code_mode": {
         "label": "Code mode",
@@ -4669,9 +4673,9 @@
         "will_delete": "“{title}” will be permanently deleted. This can’t be undone.",
         "will_delete_some": "{n, plural, one {# session} other {# sessions}} will be permanently deleted. This can’t be undone.",
         "will_delete_with": "{will} {also}",
-        "also_deletes_side": "{n, plural, one {This also deletes {of, plural, one {its} other {their}} side chat.} other {This also deletes {of, plural, one {its} other {their}} # side chats.}}",
+        "also_deletes_side": "{n, plural, one {This also deletes {of, plural, one {its} other {their}} thread.} other {This also deletes {of, plural, one {its} other {their}} # threads.}}",
         "also_deletes_subagents": "{n, plural, one {This also deletes {of, plural, one {its} other {their}} subagent.} other {This also deletes {of, plural, one {its} other {their}} # subagents.}}",
-        "also_deletes_both": "This also deletes {of, plural, one {its} other {their}} {subagents, plural, one {# subagent} other {# subagents}} and {sides, plural, one {# side chat} other {# side chats}}.",
+        "also_deletes_both": "This also deletes {of, plural, one {its} other {their}} {subagents, plural, one {# subagent} other {# subagents}} and {sides, plural, one {# thread} other {# threads}}.",
         "delete_title": "Delete session?",
         "delete_title_some": "{n, plural, one {Delete # session?} other {Delete # sessions?}}",
         "couldnt_delete": "Couldn’t delete “{title}”",
@@ -4691,6 +4695,16 @@
         "archive_failed": "{n, plural, one {Could not archive # session. Try again.} other {Could not archive # sessions. Try again.}}",
         "archived": "{n, plural, one {Archived # chat} other {Archived # chats}}",
         "marked_done": "{n, plural, one {Marked # chat done} other {Marked # chats done}}"
+      },
+      "clear": {
+        "title": "{n, plural, one {# thread is still working} other {# threads are still working}}",
+        "body": "{n, plural, one {Archiving it stops its work.} other {Archiving them stops their work.}}",
+        "body_main": "{n, plural, one {Archiving it stops its work.} other {Archiving them stops their work.}} The main thread stays either way.",
+        "keep": "Archive {n}, Keep {left} Working",
+        "stop": "Stop {left} and Archive All {n}",
+        "done": "{n, plural, one {Archived # thread} other {Archived # threads}}",
+        "part": "{left, plural, one {Archived {n} · # still working stays} other {Archived {n} · # still working stay}}",
+        "undo_failed": "Couldn't bring them back. Open Settings, then Archived."
       },
       "work_back": {
         "done": "{branch} is in {project}, not merged.",
@@ -4771,7 +4785,7 @@
         "shell_reload_interface": "Reload interface",
         "shell_dictate": "Hold to dictate",
         "shell_random_wallpaper": "Random wallpaper",
-        "chat_side_chat": "Side chat",
+        "chat_side_chat": "New thread from this chat",
         "shell_about": "About Zeron",
         "shell_check_updates": "Check for Updates…",
         "shell_whats_new": "What's New…",
@@ -5022,8 +5036,7 @@
       "close_idle": "Close idle and done",
       "pin": "Pin tab",
       "unpin": "Unpin tab",
-      "unpin_short": "Unpin",
-      "drag_to_unpin": "or drag down",
+      "pinned": "Pinned tabs",
       "new_session": "New session",
       "group": {
         "count": "{n, plural, one {# chat in this group} other {# chats in this group}}",
@@ -5220,32 +5233,10 @@
       "threads": "Threads",
       "opened_by": "Opened by",
       "previous": "Previous agents",
-      "side_chats": "Side chats",
+      "side_chats": "Threads",
       "show_more": "Show {n} more",
-      "view": "View",
-      "activity": "Activity",
       "no_threads": "No threads yet",
       "running": "{n} running"
-    },
-    "activity": {
-      "asks": "asks",
-      "you_chose": "You chose {answer}",
-      "needs_approval": "needs approval",
-      "agent": "Agent",
-      "thread": "thread",
-      "got_back": "got back from {title}",
-      "wrote": "wrote",
-      "edited": "edited",
-      "ran_tests": "ran the tests",
-      "passed": "passed",
-      "failed": "failed",
-      "sent": "sent a subagent",
-      "started": "started a thread",
-      "child_asking": "is waiting on you",
-      "child_working": "is working",
-      "child_failed": "failed",
-      "child_stopped": "stopped",
-      "child_done": "finished"
     },
     "goal": {
       "title": "Goal",
@@ -5375,8 +5366,8 @@
     },
     "lane_tab": {
       "subagent": "Subagent",
-      "side_chat": "Side chat",
-      "placeholder": "Ask the side chat…",
+      "side_chat": "Thread",
+      "placeholder": "Ask in this thread…",
       "didnt_send": "Your message didn't send",
       "file_too_large": "That file is too large to upload (24 MB max).",
       "couldnt_fork": "Couldn't fork this chat",
@@ -5385,7 +5376,7 @@
       "subagent_of": "Subagent of {title}",
       "open_parent": "Open parent",
       "this_chat": "this chat",
-      "sidechat_of": "Sidechat of {title} · source transcript copied as reference-only context",
+      "sidechat_of": "Reads {title} · changes no files unless you ask",
       "opened_by": "Opened by {title}",
       "agent_message": {
         "placeholder": "Message this agent",
@@ -5411,10 +5402,10 @@
     },
     "lanes": {
       "subagent": "Subagent",
-      "need_conversation": "Start a conversation before creating a side chat.",
-      "new_side_chat": "New side chat",
-      "side_chat": "Side chat",
-      "couldnt_create": "Couldn't create the side chat."
+      "need_conversation": "Start a conversation before opening a thread from it.",
+      "new_side_chat": "New thread",
+      "side_chat": "Thread",
+      "couldnt_create": "Couldn't open the thread."
     },
     "zeron_commands": {
       "model": "Zeron: choose agent, model, and reasoning",
@@ -5546,6 +5537,7 @@
         "files": "Files",
         "folders": "Folders",
         "chats": "Chats",
+        "tasks": "Tasks",
         "attachments": "Attachments"
       },
       "attachment_kind": {
@@ -5562,7 +5554,7 @@
       "compact_in_progress": "Compaction in progress",
       "compact_wait_turn": "Wait for the current turn to finish",
       "compact_needs_chat": "Start a chat before compacting its context.",
-      "sidechat_needs_chat": "Start a chat before opening a sidechat.",
+      "sidechat_needs_chat": "Start a chat before opening a thread from it.",
       "too_large_remote": "An attachment is too large to send to another device (24 MB max).",
       "linked_elsewhere": "{name} is too large to send to another device (24 MB max).",
       "too_large": "An attachment is too large (24 MB max).",
@@ -5590,7 +5582,6 @@
         "at": "at {time}",
         "waiting_compacts": "Waiting for the {name} reset: compacts, then resumes {at}."
       },
-      "expired": "Expired after 24 hours. Create a new sidechat to continue.",
       "steer_queues": "This agent can't be steered mid-turn. Your message will be queued and sent when the current turn finishes.",
       "queue_gone": "That message had already left the queue",
       "queue_remove_failed": "Couldn't remove the message: {err}",
@@ -5780,6 +5771,7 @@
       "select": "Select {title}",
       "picked": "{n, plural, one {# selected} other {# selected}}",
       "show_more": "{n, plural, one {Show # more} other {Show # more}}",
+      "show_less": "Show less",
       "none_here": "No threads here.",
       "menu_head": "{n, plural, one {# thread working} other {# threads working}}",
       "show_all": "Show in Threads",
@@ -5812,11 +5804,16 @@
         "working": "Working",
         "planned": "Planned",
         "stopped": "Stopped",
-        "watching": "Watching"
+        "watching": "Watching",
+        "yours": "Your threads"
       },
       "menu": {
         "open": "Open thread",
         "stop": "Stop",
+        "takeOver": "Take it over",
+        "keep": "Keep in the sidebar",
+        "putBack": "Take out of the sidebar",
+        "handOver": "Hand to this chat",
         "done": "Mark done",
         "skip": "Skip",
         "retry": "Run again"
@@ -5869,6 +5866,15 @@
         "card": "Plan {number}, {done} of {total} done",
         "carry": "Add to current plan",
         "carry_label": "Add {title} to the current plan"
+      },
+      "new": "New thread from this chat",
+      "in_sidebar": "{from} · in the sidebar",
+      "from": {
+        "reads": "Reads this chat",
+        "fork": "Fork of this chat",
+        "opened": "Opened by the agent",
+        "started": "Started here",
+        "taken": "Taken over from the lead"
       }
     },
     "config_panel": {
@@ -5992,7 +5998,6 @@
     "running": "{n} running",
     "open": "Open",
     "stopped": "Stopped",
-    "expired": "Expired",
     "ago": "{time} ago",
     "previous": "Previous ({n})",
     "failed": "{n} failed",
@@ -6007,7 +6012,7 @@
     "kind": {
       "agent": "Agent",
       "fork": "Fork",
-      "side_chat": "Side chat"
+      "side_chat": "Thread"
     },
     "elapsed": {
       "s": "{n}s",
@@ -6048,7 +6053,7 @@
       "files": "File viewer",
       "terminal": "Terminal",
       "title": "Open a tab",
-      "side_chat": "Side chat",
+      "side_chat": "New thread",
       "fork": "Fork chat",
       "device": "Device"
     },
@@ -6205,14 +6210,14 @@
       "run_named": "Run {name}",
       "import": "Import",
       "import_named": "Import {name}",
-      "side_chats": "Side chats",
+      "side_chats": "Your threads",
       "subagents": "Subagents",
-      "open_side": "Open side chat {title}",
+      "open_side": "Open thread {title}",
       "open_subagent": "Open subagent {title}",
       "working_first": "Working first",
       "mark_all_read": "Mark all done as read",
-      "new_side_in": "New side chat in {name}",
-      "new_side_on": "New side chat on {name}",
+      "new_side_in": "New thread in {name}",
+      "new_side_on": "New thread on {name}",
       "editor": {
         "add_title": "Add action",
         "edit_title": "Edit action",
@@ -6962,6 +6967,7 @@
   "tasks": {
     "title": "Tasks",
     "untitled": "Untitled task",
+    "gone": "This task is no longer in your list",
     "nothing": "Nothing to do",
     "to_do_count": "{n} to do",
     "view": "Tasks view",

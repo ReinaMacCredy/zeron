@@ -4,7 +4,7 @@ Zeron tells you when a chat needs you: a short sound, a desktop banner, or both.
 
 ## What triggers a notification
 
-A notification fires when a chat you started changes state, when Zeron loses its connection, or when something new is available:
+A notification fires when a chat of yours changes state, when Zeron loses its connection, or when something new is available:
 
 | Event | Banner |
 | --- | --- |
@@ -17,7 +17,7 @@ A notification fires when a chat you started changes state, when Zeron loses its
 
 On macOS, click a chat's banner to open that chat. When the chat still asks you something or has a plan waiting, the banner opens the **Waiting** card above the composer on that chat's tab instead, so you can answer it where you are; a failed chat opens the Cmd+I tray. On Linux, banners go through `notify-send` and clicking them does not open anything in Zeron. Windows shows no banners yet; the sounds still play there.
 
-Only chats you opened yourself notify you. Side chats, delegated child threads, and the voice session stay quiet. A side chat's or child thread's status shows beside its parent chat, in the **Live state** column under **Beside this thread**.
+Chats that work for you and stand in the sidebar notify you: the ones you opened yourself, and the ones an agent opened for you with `create_thread`. Threads you started from a chat and did not keep in the sidebar, delegated child threads, and the voice session stay quiet. Such a thread's status shows beside its parent chat, in the **Live state** column under **Beside this thread**.
 
 ## Desktop
 

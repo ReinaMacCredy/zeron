@@ -16,6 +16,8 @@ use std::sync::Arc;
 
 use chrono::{DateTime, Local, Utc};
 use zeron_doc::WorkspaceState;
+use zeron_proto::fold::fold;
+use zeron_proto::threads::WorksFor;
 use zeron_proto::sidebar_view::{
     SidebarOrganization, SidebarSort, compare_sidebar_rows, promote_group,
 };
@@ -100,10 +102,6 @@ pub struct SessionRow {
     pub parent_chat_id: Option<String>,
     /// On the Settled shelf by its host's `settle_after_days` or a Settle.
     pub settled: bool,
-    pub sidechat_of: Option<String>,
-    /// Fixed 24 h from creation; an expired sidechat takes no more sends.
-    pub sidechat_expired: bool,
-    pub sidechats: Vec<String>,
     /// A child its parent's agent delegated to ([`zeron_proto::ChildKind::Subagent`]).
     pub delegated: bool,
     pub waiting_on: Vec<String>,
@@ -287,7 +285,7 @@ impl WorkspaceSnapshot {
     }
 
     pub fn search(&self, query: &str, limit: usize) -> Vec<SearchHit> {
-        let terms: Vec<String> = query.split_whitespace().map(|t| t.to_lowercase()).collect();
+        let terms = crate::search::terms(query);
         if terms.is_empty() {
             return Vec::new();
         }
@@ -313,14 +311,10 @@ impl WorkspaceSnapshot {
 }
 
 fn score_row(row: &SessionRow, terms: &[String]) -> Option<(u32, SearchField)> {
-    let title = row.title.to_lowercase();
-    let project = row
-        .project
-        .as_ref()
-        .map(|p| p.name.to_lowercase())
-        .unwrap_or_default();
-    let branch = row.branch.as_deref().unwrap_or("").to_lowercase();
-    let preview = row.preview.as_deref().unwrap_or("").to_lowercase();
+    let title = fold(&row.title);
+    let project = row.project.as_ref().map(|p| fold(&p.name)).unwrap_or_default();
+    let branch = fold(row.branch.as_deref().unwrap_or(""));
+    let preview = fold(row.preview.as_deref().unwrap_or(""));
     let mut total = 0u32;
     let mut best: Option<(u32, SearchField)> = None;
     for term in terms {
@@ -516,9 +510,6 @@ fn hash_row(row: &SessionRow) -> u64 {
     row.send_state.hash(&mut h);
     row.parent_chat_id.hash(&mut h);
     row.settled.hash(&mut h);
-    row.sidechat_of.hash(&mut h);
-    row.sidechat_expired.hash(&mut h);
-    row.sidechats.hash(&mut h);
     row.room_gen.hash(&mut h);
     row.sleep_until_ms.hash(&mut h);
     row.woke_at_ms.hash(&mut h);
@@ -548,7 +539,6 @@ struct RowContext<'a> {
     pinned: HashSet<&'a str>,
     section_of: HashMap<&'a str, &'a str>,
     pinned_sections: HashSet<&'a str>,
-    sidechats: HashMap<&'a str, Vec<&'a Chat>>,
     /// Chats a delegated child of which asks the person something.
     asking_under: HashSet<&'a str>,
     chat_ids: HashSet<&'a str>,
@@ -586,7 +576,7 @@ fn build_row(chat: &Chat, rc: &RowContext<'_>, cx: &DeriveContext<'_>) -> Arc<Se
     let ring = rc
         .host_sessions
         .get(chat.id.as_str())
-        .filter(|_| send_state.is_none() && !chat.sidechat_expired(cx.now))
+        .filter(|_| send_state.is_none())
         .and_then(|s| zeron_proto::background::sidebar_ring(indicator, Some(s)).map(|n| (s, n)));
     let background_label = ring
         .filter(|_| indicator == ChatIndicator::Working)
@@ -700,15 +690,8 @@ fn build_row(chat: &Chat, rc: &RowContext<'_>, cx: &DeriveContext<'_>) -> Arc<Se
         section_id: rc.section_of.get(chat.id.as_str()).map(|s| (*s).to_owned()),
         pull_request: change_request_for_chat(chat, cx.change_requests).cloned(),
         send_state,
-        parent_chat_id: chat.created_by_chat_id.clone(),
+        parent_chat_id: opened_in(chat).map(str::to_owned),
         settled: cx.settled_at(chat, indicator).is_some(),
-        sidechat_of: chat.sidechat_source_chat_id.clone(),
-        sidechat_expired: chat.sidechat_expired(cx.now),
-        sidechats: rc
-            .sidechats
-            .get(chat.id.as_str())
-            .map(|list| list.iter().map(|c| c.id.clone()).collect())
-            .unwrap_or_default(),
         delegated: chat.child_kind == Some(zeron_proto::ChildKind::Subagent),
         waiting_on,
         waiting_since_ms,
@@ -735,11 +718,21 @@ fn build_row(chat: &Chat, rc: &RowContext<'_>, cx: &DeriveContext<'_>) -> Arc<Se
     Arc::new(row)
 }
 
-/// The host mints a sidechat when the btw sheet opens; it lists only once used.
-fn unstarted_sidechat(chat: &Chat, cx: &DeriveContext<'_>) -> bool {
-    chat.sidechat_source_chat_id.is_some()
-        && chat.last_message_at.is_none()
-        && !cx.send_states.contains_key(&chat.id)
+/// The chat whose screen it was opened from; a plain fork stands beside its source.
+fn opened_in(chat: &Chat) -> Option<&str> {
+    chat.created_by_chat_id.as_deref().or(chat.sidechat_source_chat_id.as_deref())
+}
+
+/// The person's own thread, listed under the chat it came from.
+fn aside_of(chat: &Chat) -> Option<&str> {
+    chat.relation()
+        .filter(|relation| relation.works_for == WorksFor::Person && relation.goes_with)
+        .map(|relation| relation.from)
+}
+
+/// An aside's row is made as its screen opens; it lists only once used.
+fn unstarted_aside(chat: &Chat, cx: &DeriveContext<'_>) -> bool {
+    aside_of(chat).is_some() && chat.last_message_at.is_none() && !cx.send_states.contains_key(&chat.id)
 }
 
 /// Build the whole snapshot. Pure given its inputs.
@@ -779,18 +772,6 @@ pub(crate) fn derive(
             .filter(|s| s.pinned)
             .map(|s| s.id.as_str())
             .collect(),
-        sidechats: {
-            let mut by_source: HashMap<&str, Vec<&Chat>> = HashMap::new();
-            for chat in &state.chats {
-                if let Some(source) = chat.live_sidechat_source(cx.now) {
-                    by_source.entry(source).or_default().push(chat);
-                }
-            }
-            for list in by_source.values_mut() {
-                list.sort_by_key(|c| c.created_at);
-            }
-            by_source
-        },
         asking_under: HashSet::new(),
         chat_ids: state.chats.iter().map(|c| c.id.as_str()).collect(),
     };
@@ -818,34 +799,37 @@ pub(crate) fn derive(
     let moved = zeron_proto::handoff::moved_copies(
         state.chats.iter().map(zeron_proto::handoff::move_row),
     );
+    let standing: HashSet<&str> = state.chats.iter().filter(|c| !c.archived).map(|c| c.id.as_str()).collect();
     let mut active: Vec<&Chat> = state
         .chats
         .iter()
-        // (Delegated children stand in the section the engine puts them in.)
+        // (Delegated children stand in the section the engine puts them in, an aside under its chat
+        // while that is there.)
         .filter(|c| {
             !c.archived
-                && (c.is_top_level()
-                    || (rc.section_of.contains_key(c.id.as_str())
-                        && !c.is_system()
-                        && c.child_kind != Some(zeron_proto::ChildKind::Side)
-                        && c.sidechat_source_chat_id.is_none()))
+                && !c.is_system()
+                && match aside_of(c) {
+                    Some(from) => !standing.contains(from) && !c.is_old_aside(cx.now),
+                    None => c.is_top_level() || rc.section_of.contains_key(c.id.as_str()),
+                }
         })
-        .filter(|c| !unstarted_sidechat(c, cx))
+        .filter(|c| !unstarted_aside(c, cx))
         .filter(|c| {
             !moved.contains(c.id.as_str())
                 || state.chats.iter().any(|o| {
                     o.created_by_chat_id.as_deref() == Some(c.id.as_str())
                         && !o.archived
                         && o.is_top_level()
-                        && !unstarted_sidechat(o, cx)
+                        && !unstarted_aside(o, cx)
                         && o.space_id
                             .as_deref()
                             .is_none_or(|id| rc.spaces.contains_key(id))
                 })
-                || rc.sidechats.get(c.id.as_str()).is_some_and(|sides| {
-                    sides
-                        .iter()
-                        .any(|side| !side.archived && !unstarted_sidechat(side, cx))
+                || state.chats.iter().any(|o| {
+                    aside_of(o) == Some(c.id.as_str())
+                        && !o.archived
+                        && !o.is_old_aside(cx.now)
+                        && !unstarted_aside(o, cx)
                 })
         })
         .filter(|c| {
@@ -926,7 +910,11 @@ pub(crate) fn derive(
             .min()
             .unwrap_or(usize::MAX)
     };
-    section_views.sort_by_key(|s| (!s.pinned, if s.pinned { 0 } else { newest(s) }));
+    // The person's own stand as they put them, a chat's own (`opened:`) by its newest member.
+    section_views.sort_by_key(|s| {
+        let own = !s.id.starts_with("opened:");
+        (!s.pinned, !s.pinned && !own, if s.pinned || own { 0 } else { newest(s) })
+    });
     let (mut settled_chats, unsettled): (Vec<&Chat>, Vec<&Chat>) = front_order
         .iter()
         .copied()
@@ -1055,12 +1043,12 @@ pub(crate) fn derive(
     let mut child_chats: Vec<&Chat> = state
         .chats
         .iter()
-        .filter(|c| c.created_by_chat_id.is_some())
+        .filter(|c| opened_in(c).is_some())
         .collect();
     sort_recency(&mut child_chats);
     for chat in child_chats {
-        if let Some(parent) = &chat.created_by_chat_id {
-            children.entry(parent.clone()).or_default().push(row(chat));
+        if let Some(parent) = opened_in(chat) {
+            children.entry(parent.to_owned()).or_default().push(row(chat));
         }
     }
 

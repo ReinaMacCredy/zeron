@@ -332,7 +332,7 @@ impl Mentions {
             let Some(chat) = client.chat(&row.id) else {
                 continue;
             };
-            if chat.child_kind.is_some() {
+            if chat.child_kind.is_some() || chat.sidechat_source_chat_id.is_some() {
                 continue;
             }
             let delegation = chat.delegation.as_ref().map(|d| d.status);
@@ -343,17 +343,12 @@ impl Mentions {
             } else {
                 Kind::Thread
             };
-            let title = chat
-                .title
-                .as_deref()
-                .filter(|t| !t.trim().is_empty())
-                .or(row.preview.as_deref().filter(|t| !t.trim().is_empty()))
-                .unwrap_or("New side chat");
+            let title = chat.display_title();
             kids.push((
                 row.id.clone(),
                 Kid {
                     kind,
-                    title: title.to_owned(),
+                    title,
                     state: Some(chat_state(delegation, row.indicator)),
                     meta: joined(
                         kid_harness.map(|h| h.display_name().to_owned()),

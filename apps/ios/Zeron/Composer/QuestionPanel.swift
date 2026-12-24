@@ -10,14 +10,26 @@ final class QuestionPanel: UIView, UITextFieldDelegate, UITextViewDelegate {
     var onFold: (() -> Void)? { didSet { fold.isHidden = onFold == nil } }
     var onOpenThread: (() -> Void)?
     var quickAnswer = true
+    /// Why it can't be answered here.
+    var note: String?
 
+    struct Draft {
+        var page = 0
+        var picks: [String: Set<String>] = [:]
+        var custom: [String: String] = [:]
+    }
+
+    private let bare: Bool
     private let card = Glass.surface(radius: 26)
     private let dots = UIStackView()
     private let header = UILabel()
     private let fold = UIButton(type: .system)
-    private let scroll = UIScrollView()
+    private let scroll = TopFadeScrollView()
     private let body = UIStackView()
     private let question = UILabel()
+    private let command = UILabel()
+    private let well = UIView()
+    private let reason = UILabel()
     private let options = UIStackView()
     private let other = UITextField()
     private let editor = UITextView()
@@ -30,14 +42,19 @@ final class QuestionPanel: UIView, UITextFieldDelegate, UITextViewDelegate {
     private lazy var deny = AskButton(.soft, radius: 14) { [weak self] in self?.decide(allow: false) }
     private lazy var allow = AskButton(.solid, radius: 14) { [weak self] in self?.decide(allow: true) }
     private var rows: [AskOption] = []
+    private weak var pressed: AskButton?
 
     private(set) var ask: SessionChrome.Ask?
     private var page = 0
     private var picks: [String: Set<String>] = [:]
     private var custom: [String: String] = [:]
 
-    override init(frame: CGRect) {
-        super.init(frame: frame)
+    var draft: Draft { Draft(page: page, picks: picks, custom: custom) }
+
+    /// Bare, it draws no card of its own: it stands in one, under the name of its thread.
+    init(bare: Bool = false) {
+        self.bare = bare
+        super.init(frame: .zero)
         build()
         registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) { (self: QuestionPanel, _) in self.render() }
     }
@@ -48,6 +65,16 @@ final class QuestionPanel: UIView, UITextFieldDelegate, UITextViewDelegate {
         header.textColor = Palette.secondary
         question.textColor = Palette.text
         question.numberOfLines = 0
+        command.textColor = Palette.color(.codeText)
+        command.numberOfLines = 0
+        command.lineBreakMode = .byCharWrapping
+        command.translatesAutoresizingMaskIntoConstraints = false
+        well.backgroundColor = Palette.controlFill
+        well.layer.cornerRadius = 12
+        well.layer.cornerCurve = .continuous
+        well.addSubview(command)
+        reason.textColor = Palette.secondary
+        reason.numberOfLines = 0
         dots.spacing = 5
         dots.alignment = .center
         for v in [options, body] {
@@ -93,7 +120,6 @@ final class QuestionPanel: UIView, UITextFieldDelegate, UITextViewDelegate {
         }, for: .touchUpInside)
         openThread.accessibilityIdentifier = "question-open-thread"
         openThread.addAction(UIAction { [weak self] _ in self?.onOpenThread?() }, for: .touchUpInside)
-        send.accessibilityIdentifier = "question-next"
         for b in [skip, openThread] {
             b.configuration = .plain()
             b.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
@@ -115,8 +141,9 @@ final class QuestionPanel: UIView, UITextFieldDelegate, UITextViewDelegate {
         verdict.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 2, leading: 16, bottom: 12, trailing: 16)
         for v in [deny, allow] { verdict.addArrangedSubview(v) }
 
-        for v in [question, options, other, editor] as [UIView] { body.addArrangedSubview(v) }
+        for v in [question, well, reason, options, other, editor] as [UIView] { body.addArrangedSubview(v) }
         body.setCustomSpacing(12, after: question)
+        body.setCustomSpacing(10, after: well)
         scroll.showsVerticalScrollIndicator = false
         scroll.alwaysBounceVertical = false
         scroll.keyboardDismissMode = .interactive
@@ -128,18 +155,25 @@ final class QuestionPanel: UIView, UITextFieldDelegate, UITextViewDelegate {
         head.alignment = .center
         let foot = UIStackView(arrangedSubviews: [verdict, footer])
         foot.axis = .vertical
-        let content = card.contentView
-        addSubview(card)
         for v in [scroll, head, foot, fold] as [UIView] { content.addSubview(v) }
         for v in [card, head, scroll, body, foot, fold] as [UIView] { v.translatesAutoresizingMaskIntoConstraints = false }
+        if !bare {
+            addSubview(card)
+            NSLayoutConstraint.activate([
+                card.topAnchor.constraint(equalTo: topAnchor),
+                card.leadingAnchor.constraint(equalTo: leadingAnchor),
+                card.trailingAnchor.constraint(equalTo: trailingAnchor),
+                card.bottomAnchor.constraint(equalTo: bottomAnchor),
+            ])
+        }
         // The question and its answers give way first; what is above and below them stays in view.
         let whole = scroll.frameLayoutGuide.heightAnchor.constraint(equalTo: scroll.contentLayoutGuide.heightAnchor)
         whole.priority = UILayoutPriority(500)
         NSLayoutConstraint.activate([
-            card.topAnchor.constraint(equalTo: topAnchor),
-            card.leadingAnchor.constraint(equalTo: leadingAnchor),
-            card.trailingAnchor.constraint(equalTo: trailingAnchor),
-            card.bottomAnchor.constraint(equalTo: bottomAnchor),
+            command.topAnchor.constraint(equalTo: well.topAnchor, constant: 11),
+            command.bottomAnchor.constraint(equalTo: well.bottomAnchor, constant: -11),
+            command.leadingAnchor.constraint(equalTo: well.leadingAnchor, constant: 13),
+            command.trailingAnchor.constraint(equalTo: well.trailingAnchor, constant: -13),
             head.topAnchor.constraint(equalTo: content.topAnchor, constant: 13),
             head.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 16),
             head.trailingAnchor.constraint(lessThanOrEqualTo: fold.leadingAnchor, constant: -8),
@@ -172,12 +206,12 @@ final class QuestionPanel: UIView, UITextFieldDelegate, UITextViewDelegate {
 
     /// Keyed by the request: the same words asked again are a new question, and what was picked for a
     /// request stays while it is open.
-    func configure(_ next: SessionChrome.Ask) {
+    func configure(_ next: SessionChrome.Ask, resuming draft: Draft? = nil) {
         guard next != ask else { return }
         if next.id != ask?.id {
-            page = 0
-            picks = [:]
-            custom = [:]
+            page = draft?.page ?? 0
+            picks = draft?.picks ?? [:]
+            custom = draft?.custom ?? [:]
             scroll.contentOffset = .zero
         }
         for q in next.questions where custom[q.id] == nil { custom[q.id] = q.prefill ?? "" }
@@ -188,6 +222,8 @@ final class QuestionPanel: UIView, UITextFieldDelegate, UITextViewDelegate {
 
     /// The question on screen, for the bar the panel folds into.
     var headline: String { current?.text ?? "" }
+
+    private var content: UIView { bare ? self : card.contentView }
 
     private var items: [SessionChrome.Question] { ask?.questions ?? [] }
 
@@ -205,6 +241,16 @@ final class QuestionPanel: UIView, UITextFieldDelegate, UITextViewDelegate {
         renderDots()
         // A typed answer would cross the relay in the chat document, so a secret is entered on the Mac.
         question.text = q.secret ? "\(q.text)\n\nEnter it on your Mac. It stays out of chat." : q.text
+        let line = bare && ask?.approval != nil ? DelegatedAsk.backticked(q.text) : nil
+        if let line {
+            command.font = Fonts.ui(.mono, TypeScale.size(14))
+            command.text = line
+            question.text = q.text.prefix { $0 != "`" }.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        well.isHidden = line == nil
+        reason.font = Fonts.ui(.sans, TypeScale.size(14))
+        reason.text = note
+        reason.isHidden = note == nil
 
         let approval = quickAnswer ? ask?.approval : nil
         let answerable = quickAnswer && !q.secret && approval == nil
@@ -230,15 +276,19 @@ final class QuestionPanel: UIView, UITextFieldDelegate, UITextViewDelegate {
             deny.accessibilityIdentifier = "question-option-\(approval.deny)"
             allow.accessibilityIdentifier = "question-option-\(approval.allow)"
         }
-        send.isHidden = !answerable
-        send.setTitle(page == items.count - 1 ? "Send" : "Next", size: 15)
-        send.setReady(answered(q), animated: false)
+        send.isHidden = quickAnswer && !answerable
+        send.setTitle(!quickAnswer ? "Open thread" : page == items.count - 1 ? "Send" : "Next", size: 15)
+        send.accessibilityIdentifier = quickAnswer ? "question-next" : "question-open-thread"
+        send.setReady(!quickAnswer || answered(q), animated: false)
         skip.isHidden = page == 0 && !answerable
         setTitle(skip, page > 0 ? "Back" : "Skip")
         skip.accessibilityIdentifier = page > 0 ? "question-back" : "question-skip"
-        openThread.isHidden = onOpenThread == nil
+        openThread.isHidden = onOpenThread == nil || !quickAnswer
         setTitle(openThread, "Open thread")
         footer.isHidden = skip.isHidden && openThread.isHidden && send.isHidden
+        rule.isHidden = approval != nil
+        footer.directionalLayoutMargins.top = approval == nil ? 9 : 0
+        verdict.directionalLayoutMargins.bottom = footer.isHidden ? 12 : 2
     }
 
     private func renderDots() {
@@ -303,7 +353,7 @@ final class QuestionPanel: UIView, UITextFieldDelegate, UITextViewDelegate {
         super.layoutSubviews()
         guard bounds.height != laidOutHeight else { return }
         laidOutHeight = bounds.height
-        card.layoutIfNeeded()
+        content.layoutIfNeeded()
         reveal()
     }
 
@@ -320,7 +370,7 @@ final class QuestionPanel: UIView, UITextFieldDelegate, UITextViewDelegate {
     private func go(_ delta: Int) {
         endEditing(true)
         page = max(0, min(items.count - 1, page + delta))
-        UIView.transition(with: card.contentView, duration: UIAccessibility.isReduceMotionEnabled ? Ease.reduced : 0.2, options: [.transitionCrossDissolve, .allowUserInteraction]) {
+        UIView.transition(with: content, duration: UIAccessibility.isReduceMotionEnabled ? Ease.reduced : 0.2, options: [.transitionCrossDissolve, .allowUserInteraction]) {
             self.render()
             self.scroll.contentOffset = .zero
             UIView.performWithoutAnimation { self.body.layoutIfNeeded() }
@@ -329,9 +379,10 @@ final class QuestionPanel: UIView, UITextFieldDelegate, UITextViewDelegate {
     }
 
     private func advance() {
+        guard quickAnswer else { return onOpenThread?() ?? () }
         guard let q = current, !q.secret, answered(q) else { return }
         if page < items.count - 1 { return go(1) }
-        submit(items.map { q in
+        submit(from: send, items.map { q in
             var labels = q.options.filter { (picks[q.id] ?? []).contains($0) }
             if q.multiline {
                 labels.append(custom[q.id] ?? "")
@@ -344,13 +395,19 @@ final class QuestionPanel: UIView, UITextFieldDelegate, UITextViewDelegate {
 
     private func decide(allow: Bool) {
         guard let approval = ask?.approval, let q = current else { return }
-        submit([(q.id, [q.options[Int(allow ? approval.allow : approval.deny)]])])
+        submit(from: allow ? self.allow : deny, [(q.id, [q.options[Int(allow ? approval.allow : approval.deny)]])])
     }
 
-    private func submit(_ answers: Answers) {
+    private func submit(from button: AskButton? = nil, _ answers: Answers) {
+        pressed = button
         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
         if onSubmit?(answers) == false { UINotificationFeedbackGenerator().notificationOccurred(.error) }
     }
+
+    /// The button that sent the answer says so, for as long as the panel still stands.
+    func confirm() { pressed?.confirm() }
+
+    func refuse() { pressed?.shake() }
 }
 
 final class QueuePanel: UIView {

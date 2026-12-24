@@ -23,7 +23,7 @@ Tap a session on the iPhone to open its transcript. It shows the same rows as th
 - Subagent rows carry the model maker's mark, or else the chat's agent mark, or else a bot.
 - **Started thread** rows name a thread the agent created, with **Open**.
 - Messages from another thread show who sent them, and tapping the name opens that thread. Handback quotes from finished steps fold under their message, and a queued message from another thread names its sender.
-- **Agents** in the session's **…** menu lists the subagents and background shells still running (see [The composer on iPhone](zeron://docs/mobile-composer)).
+- **Activity** in the session's **…** menu lists the threads of this chat, and the subagents and background shells still running (see [The composer on iPhone](zeron://docs/mobile-composer)).
 
 ## Copy, fork and rewind
 
@@ -51,4 +51,4 @@ A turn that stopped or failed can be resumed: with an empty composer, the send b
 
 ## The session's … menu
 
-The menu opens with the session's title and where it runs. From top to bottom: **Stop Computer Use** while the agent is using apps; **Pin** or **Unpin**; **Session Info**; **Terminal** and **Project Actions** (see [Devices and computer use on iPhone](zeron://docs/mobile-devices)); **Copy Transcript**; **Agents**, **New sidechat**, **Hand off thread** and **Compact Context**; **Archive**.
+The menu opens with the session's title and where it runs. From top to bottom: **Stop Computer Use** while the agent is using apps; **Pin** or **Unpin**; **Session Info**; **Terminal** and **Project Actions** (see [Devices and computer use on iPhone](zeron://docs/mobile-devices)); **Copy Transcript**; **Agents**, **New thread from this chat**, **Hand off thread** and **Compact Context**; **Archive**.

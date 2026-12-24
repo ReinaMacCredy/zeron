@@ -13,6 +13,7 @@ zeron-proto.workspace = true
 zeron-theme.workspace = true
 zeron-doc.workspace = true
 zeron-sync.workspace = true
+zeron-computer.workspace = true
 zeron-harness.workspace = true
 semver = "1"
 zeron-rpc.workspace = true
@@ -44,7 +45,6 @@ libc.workspace = true
 gethostname.workspace = true
 tokio-util = { workspace = true, features = ["rt"] }
 sha2.workspace = true
-icu_normalizer.workspace = true
 reqwest.workspace = true
 tokio-tungstenite.workspace = true
 # A large chat2 checkpoint sent in parts, sliced from one buffer.
@@ -68,7 +68,6 @@ tempfile.workspace = true
 sysinfo = { version = "0.31.4", default-features = false, features = ["system", "disk"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
-rquickjs = "0.14"
 # The battery's IOKit power-source dictionary (device_stats.rs); already in the tree.
 core-foundation = "0.10"
 
@@ -79,6 +78,7 @@ windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Securit
 [dev-dependencies]
 dunce = "1"
 tracing-subscriber.workspace = true
+zeron-computer = { workspace = true, features = ["test-support"] }
 zeron-harness = { workspace = true, features = ["installer-fixture"] }
 tokio = { workspace = true, features = ["test-util"] }
 zip.workspace = true

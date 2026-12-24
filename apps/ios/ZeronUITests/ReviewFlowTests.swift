@@ -160,12 +160,9 @@ final class ReviewFlowTests: XCTestCase {
         let button = app.buttons["session-companions"]
         XCTAssertTrue(button.waitForExistence(timeout: 10))
         button.tap()
-        let done = app.descendants(matching: .any)["activity-fold-done"]
-        XCTAssertTrue(done.waitForExistence(timeout: 10))
-        done.tap()
-        let row = app.cells["activity-run-0"]
+        let row = app.cells.matching(NSPredicate(format: "identifier BEGINSWITH 'companion-thread-'")).containing(NSPredicate(format: "label == 'Review changes'")).firstMatch
         XCTAssertTrue(row.waitForExistence(timeout: 10))
-        XCTAssertEqual(row.staticTexts["activity-run-0-title"].label, "Review changes")
+        XCTAssertTrue(app.buttons["Ready for review \u{00B7} 1"].exists)
         snapshot(app, "review-ios-activity-sheet")
         row.tap()
         XCTAssertTrue(app.tables["review-findings"].waitForExistence(timeout: 10))

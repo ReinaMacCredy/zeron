@@ -204,8 +204,6 @@ test("elapsed and ago read the time as they're worked out, with nothing having t
 	all.children = {
 		a1 = {
 			{ id = "old", kind = "side_chat", title = "Old", updated = now - 1800 },
-			{ id = "lapsing", kind = "side_chat", title = "Lapsing", updated = now - 60, expires = now + 2 },
-			{ id = "lapsed", kind = "side_chat", title = "Lapsed", updated = now - 60, expires = now - 1 },
 		},
 	}
 	app:set_state("sessions", all)
@@ -221,12 +219,6 @@ test("elapsed and ago read the time as they're worked out, with nothing having t
 	app:click("#sidecar-panel-tab-thread")
 	app:click("#sidecar-panel-fold")
 	expect(says("#sidecar-panel-child-old", "30m ago")).to_be(true)
-	expect(says("#sidecar-panel-child-lapsed", "Expired")).to_be(true)
-	expect(says("#sidecar-panel-child-lapsing", "1m ago")).to_be(true)
-	app:wait('"never shown, only waited past"', { timeout_ms = 2500 })
-	app:hover(SIDE)
-	app:hover("#sidecar-panel-machine")
-	expect(says("#sidecar-panel-child-lapsing", "Expired")).to_be(true)
 end)
 
 test("the tick comes at the soonest change of what's running", function()

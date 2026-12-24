@@ -33,7 +33,7 @@ local tasks: { any } = {
 	task("t6", "Write the release notes", "a6", { chat = "a2" }),
 	task("t7", "Tell the docs channel", "a7", { chat = "gone" }),
 	task("t8", "Ask the design team", "a8", { chat = "a3", send_error = "The thread's device is offline" }),
-	task("t9", "Answer the design review", "a9", { completed = (NOW - 60) * 1000 }),
+	task("t9", "Answer the design review", "a9", { completed = NOW * 1000 }),
 	task("t10", "Upgrade the build image", "b0", { completed = (NOW - 2 * DAY) * 1000 }),
 }
 local function as_host(t: any, chats: { [string]: any }): any
@@ -230,7 +230,7 @@ invocations_stub.read = function(harness: string, target: any): any
 	return done({
 		rows = {
 			{ kind = "command", name = "review", label = "/review", detail = "Review the diff", link = "[/review](zeron-invoke:7b7d)", task = true },
-			{ kind = "command", name = "btw", label = "/btw", detail = "Side chat", link = "/btw", plain = true },
+			{ kind = "command", name = "btw", label = "/btw", detail = "New thread", link = "/btw", plain = true },
 			{ kind = "command", name = "clear", label = "/clear", detail = "Clear the conversation", link = "[/clear](zeron-invoke:7b7d)" },
 			{ kind = "skill", name = "code-review", label = "Code Review", detail = "Careful review", link = "[$code-review](zeron-invoke:7b7d)", path = "/s/code-review/SKILL.md", task = true },
 		},

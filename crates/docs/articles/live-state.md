@@ -19,11 +19,11 @@ The device the chat runs on (or **Local**) and its folder (or **No workspace**).
 Everything this chat started that runs beside it, under a header that counts the agents running, such as **3 agents running**:
 
 - its agents, each with how long it has run, and the finished ones folded under **Previous agents (N)**;
-- its side chats, forks and the threads an agent started, each with its status or **Expired**;
+- your threads from this chat, its forks and the threads an agent started, each with its status;
 - background shells, with **Stop** on hover;
 - **Stop all**, while anything here can be stopped.
 
-Click a row to open it as a tab in the right pane; the row you have open reads **Open**. A thread an agent started opens as a chat of its own. Past eight children the rest fold under a **N more** row. With nothing beside the chat the section reads **Nothing beside this thread**. See [Delegation](zeron://docs/delegation) and [Side chat](zeron://docs/side-chat).
+Click a row to open it as a tab in the right pane; the row you have open reads **Open**. A thread an agent started opens as a chat of its own. Past eight children the rest fold under a **N more** row. With nothing beside the chat the section reads **Nothing beside this thread**. See [Delegation](zeron://docs/delegation) and [Side questions with /btw](zeron://docs/side-chat).
 
 ## Actions
 

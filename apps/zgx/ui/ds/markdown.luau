@@ -24,10 +24,12 @@ local look = require("@self/look")
 local References = require("@self/references")
 local FileCard = require("@self/file_card")
 local PythonRun = require("@self/python_run")
+local CodeStrip = require("@self/code_strip")
 local Mentions = require("@self/chat_mentions")
 
 export type LinkEntry = Links.Entry
 export type FileCards = FileCard.Files
+type Window = { key: string, view: Ref, offset: State<number>, live: (() -> boolean)?, at_end: State<boolean>?, row: Ref? }
 export type Props = {
 	veil: boolean?,
 	veil_seed: boolean?,
@@ -60,7 +62,7 @@ export type Props = {
 	-- words that say so of nothing it carries stay words.)
 	attached: { [string]: { kind: string, icon: string? } }?,
 	task: ((k: number, done: boolean) -> ())?,
-	window: { key: string, view: Ref, offset: State<number>, live: (() -> boolean)?, at_end: State<boolean>?, row: Ref? }?,
+	window: Window?,
 	pictures: ReplyPicture.Pictures?,
 	group: string?,
 	find: Find?,
@@ -281,6 +283,7 @@ end
 export type RunCode = { can: () -> boolean, run: (text: string) -> (), python: PythonRun.Runner? }
 
 type Ctx = {
+	window: Window?,
 	veil: Veil?,
 	run_code: RunCode?,
 	veil_seed: boolean?,
@@ -427,7 +430,7 @@ local function chip_icon(icon: { [string]: any }): { [string]: any }
 end
 
 -- A mention in a prompt (Zeron's `[name](zeron-file:path)`, a chat's
--- `zeron-chat:`): a chip in the line, as Zeron's sent bubble draws it
+-- `zeron-chat:`, a task's `zeron-task:`): a chip in the line, as Zeron's sent bubble draws it
 -- (transcript.rs `user_bubble_text`, composer/chip.rs `paint_chip`): its
 -- name in the body's ink on the composer chip's wash, corner 5, its file's
 -- icon (or a chat's) before it. Its click is the document's `open`.
@@ -460,6 +463,7 @@ local function mention_chip(span: { [any]: any }, target: string, name: string, 
 		elseif mention and mention.kind == "subagent" then chip_icon { src = "assets/icons/ui/bot.svg", tint = "$zeron.chip.glyph" }
 		elseif mention and mention.kind == "thread" then chip_icon { src = "assets/icons/ui/chat-round-line.svg", tint = "$zeron.chip.glyph" }
 		elseif chat then chip_icon { src = "assets/icons/ui/side-chat.svg", tint = "$zeron.chip.glyph" }
+		elseif string.match(target, "^zeron%-task:") then chip_icon { src = "assets/icons/ui/check-circle.svg", tint = "$zeron.chip.glyph" }
 		else chip_icon { src = FileIcon.src(if string.find(file, ".", 1, true) or dir then file else name, dir, dark) }
 	if mention then
 		span.icon_end = Mentions.end_icon(mention)
@@ -856,6 +860,7 @@ local function runs_now(list: { MarkdownRun }, style: { [string]: any }?, ctx: C
 					mention
 					or string.match(r.a, "^zeron%-file:")
 					or string.match(r.a, "^zeron%-chat:")
+					or string.match(r.a, "^zeron%-task:")
 					or (chip and chip.file)
 				then
 					mention_chip(span, r.a, r.x, ctx, mention)
@@ -891,7 +896,7 @@ local function runs_now(list: { MarkdownRun }, style: { [string]: any }?, ctx: C
 					span.href = target
 					-- (⌘-click on a file opens nothing, as gpui's `activate_session_link` refuses External.)
 					span.on_click = function(keys: any?): boolean
-						if not (keys and keys.cmd) or string.match(target, "^zeron%-chat:") then
+						if not (keys and keys.cmd) or string.match(target, "^zeron%-chat:") or string.match(target, "^zeron%-task:") then
 							open(target)
 						end
 						return true
@@ -1351,6 +1356,60 @@ local function run_text(lang: string?, text: string): string?
 	return if #lines > 0 then table.concat(lines, "\n") else nil
 end
 
+-- Wrapping moves every line under the first it wraps. Pressed from the held
+-- buttons, the line at the top of the view is put back where it was, whatever
+-- the blocks over it did.
+local function keep_line(window: Window, code: Ref, text: string, wraps: boolean)
+	local el, view = code:peek(), window.view:peek()
+	if not el or not view or el.y == nil or view.y == nil or (window.at_end and window.at_end:peek()) then
+		return
+	end
+	local into = (view.y :: number) + CodeStrip.HOLD - (el.y :: number)
+	if into <= 0 then
+		return
+	end
+	local function points(name: string): number
+		return ui.theme.get(name) :: number
+	end
+	local tall = points("zeron.prose.code.line")
+	local ends: { number } = {}
+	for at in string.gmatch(text, "()\n") do
+		table.insert(ends, at :: any)
+	end
+	local style: any = {
+		font = look.code_family(),
+		size = points("zeron.prose.code.size"),
+		line_height = tall,
+		max_w = (el.width :: number) - points("space.4") - points("space.5"),
+	}
+	local function top_of(line: number, wrapped: boolean): number
+		if not wrapped or line == 0 then
+			return line * tall
+		end
+		return ui.measure_text(string.sub(text, 1, ends[line] - 1), style).h
+	end
+	local line, past = 0, #ends + 1
+	while past - line > 1 do
+		local mid = (line + past) // 2
+		if top_of(mid, not wraps) <= into then
+			line = mid
+		else
+			past = mid
+		end
+	end
+	local was = top_of(line, not wraps)
+	local at = (el.y :: number) + was + (into - was) // tall * tall
+	local top = top_of(line, wraps)
+	local function settle()
+		local now = code:peek()
+		if now and now.y ~= nil then
+			window.offset:set(math.max(0, window.offset:peek() + (now.y :: number) + top - at))
+		end
+	end
+	ui.after(0, settle)
+	ui.after(16, settle)
+end
+
 -- The code block's controls: concentric with it, its corner less its edge and their inset.
 local CONTROL_CORNER = look.corner(function(): any
 	return ui.raw(control.nest("$radius.xl", 1, 5), "concentric with the code block")
@@ -1360,7 +1419,7 @@ end)
 -- terminal) and Copy over its lines, one quiet panel.
 -- (`class` and `provide`: what plugins place it by, and read where they
 -- do; `block` gives them.)
-local CodeBlock = ui.component(function(props: { lang: string, text: string, class: string?, provide: { [string]: any }?, find: CodeFind?, veil: CodeVeil?, render: (() -> Node)?, run: RunCode?, live: (() -> boolean)? }): Node
+local CodeBlock = ui.component(function(props: { lang: string, text: string, class: string?, provide: { [string]: any }?, find: CodeFind?, veil: CodeVeil?, render: (() -> Node)?, run: RunCode?, live: (() -> boolean)?, window: Window? }): Node
 	local python = if props.run and PythonRun.runs(props.lang) then props.run.python else nil
 	local copied = ui.use_state(false)
 	local rendered = ui.use_state(props.render ~= nil)
@@ -1380,6 +1439,7 @@ local CodeBlock = ui.component(function(props: { lang: string, text: string, cla
 			copied:set(false)
 		end)
 	end
+	local code = ui.ref()
 	return ui.column {
 		class = props.class,
 		provide = props.provide,
@@ -1390,22 +1450,9 @@ local CodeBlock = ui.component(function(props: { lang: string, text: string, cla
 		border = 1,
 		border_color = "$zeron.prose.code.edge",
 		overflow = "hidden",
-		ui.row {
-			h = 34,
-			pl = "$space.4",
-			pr = ui.raw(5, "even with Copy's room in the 34 strip"),
-			items = "center",
-			gap = "$space.1",
-			selectable = false,
-			focus_group = "horizontal",
-			ui.text {
-				if Syntax.highlighter(props.lang) then Syntax.name(props.lang) elseif props.lang == "" then "text" else props.lang,
-				literal = true,
-				text_size = "$font.size.xs",
-				color = "$text.tertiary",
-				grow = 1,
-				min_w = 0,
-			},
+		relative = true,
+		CodeStrip.Language(if Syntax.highlighter(props.lang) then Syntax.name(props.lang) elseif props.lang == "" then "text" else props.lang),
+		CodeStrip.Buttons {
 			if props.render
 				then ToggleButton {
 					on = rendered,
@@ -1425,6 +1472,11 @@ local CodeBlock = ui.component(function(props: { lang: string, text: string, cla
 				size = "sm",
 				tooltip = locale.s("ds.markdown.fit_content"),
 				rounded = CONTROL_CORNER,
+				on_change = function(on: boolean)
+					if props.window then
+						keep_line(props.window, code, text, on)
+					end
+				end,
 			}),
 			if python
 				then PythonRun.Controls(python, props.text, props.live)
@@ -1493,7 +1545,7 @@ local CodeBlock = ui.component(function(props: { lang: string, text: string, cla
 				fade_overflow = true,
 				code_text(text, props.lang, nil, props.find, props.veil),
 			}
-		end, { w_full = true, min_w = 0 }),
+		end, { ref = code, w_full = true, min_w = 0 }),
 		if python then PythonRun.Output(python, props.text) else nil,
 	}
 end)
@@ -2203,6 +2255,7 @@ local function block(b: MarkdownBlock, ink: string?, ctx: Ctx?, veil_id: string?
 				veil = code_veil,
 				run = if ctx then ctx.run_code else nil,
 				live = if ctx then ctx.live else nil,
+				window = if ctx then ctx.window else nil,
 				class = if lang ~= "" then `md-code lang-{lang}` else "md-code",
 				-- (Deeper ones stay source: a tool's output can nest fences thousands deep.)
 				render = if (lang == "markdown" or lang == "md") and (if ctx then ctx.depth or 0 else 0) < MAX_NESTED_MARKDOWN
@@ -2478,7 +2531,7 @@ return function(props: Props): Node
 	local text = props.text
 	local opts: MarkdownOptions = { key = props.key, breaks = props.breaks }
 	local ctx: Ctx? = if props.image or props.open or props.link_menu or props.link_chip or props.attached or props.task or props.pictures or props.small or props.invocations or props.run_code or props.file_cards or props.mentions
-		then { run_code = props.run_code, image = props.image, image_size = props.image_size, open = props.open, link_menu = props.link_menu, link_chip = props.link_chip, attached = props.attached, file_link = props.file_link, chat_mark = props.chat_mark, mentions = props.mentions, attachment_icon = props.attachment_icon, invocations = props.invocations, task = props.task, tasks = {}, pictures = props.pictures, group = props.group, small = props.small }
+		then { window = props.window, run_code = props.run_code, image = props.image, image_size = props.image_size, open = props.open, link_menu = props.link_menu, link_chip = props.link_chip, attached = props.attached, file_link = props.file_link, chat_mark = props.chat_mark, mentions = props.mentions, attachment_icon = props.attachment_icon, invocations = props.invocations, task = props.task, tasks = {}, pictures = props.pictures, group = props.group, small = props.small }
 		else nil
 	if ctx and (props.file_cards or props.mentions) then
 		-- (A reply being written: its files stay words until it ends, so a paragraph turns to cards once.)
@@ -2649,14 +2702,7 @@ return function(props: Props): Node
 	local window = props.window
 	local judges: { [number]: () -> boolean } = {}
 	local function windowed(run: State<{ MarkdownBlock }>, at: number, after: () -> number): Node
-		local w = window :: {
-			key: string,
-			view: Ref,
-			offset: State<number>,
-			live: (() -> boolean)?,
-			at_end: State<boolean>?,
-			row: Ref?,
-		}
+		local w = window :: Window
 		local k = `{w.key}:{at}`
 		local function last(): boolean
 			return after() == 0

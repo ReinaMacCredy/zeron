@@ -543,6 +543,9 @@ local function lanes(props: Props, sid: string): Node
 		local parent = chat_of(sid)
 		local project = if parent then parent.project else nil
 		for _, c in (if props.side then props.side(sid) else {}) do
+			if c.yours == false then
+				continue
+			end
 			table.insert(out, {
 				id = c.id,
 				title = c.title,

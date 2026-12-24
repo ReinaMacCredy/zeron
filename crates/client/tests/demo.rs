@@ -78,7 +78,6 @@ fn front_page_mirrors_the_desktop_sidebar() {
             "chat-seams",
             "chat-deploy",
             "chat-computer",
-            "chat-btw",
             "chat-reads",
             "chat-tools",
             "chat-old-mini"
@@ -89,7 +88,7 @@ fn front_page_mirrors_the_desktop_sidebar() {
         ids(ws.children("chat-veil")),
         ["chat-side-easing", "chat-side"]
     );
-    assert!(ws.session("chat-btw").unwrap().sidechat_expired);
+    assert!(ws.session("chat-btw").is_some(), "an old question can still be opened");
 
     let veil = ws.session("chat-veil").unwrap();
     assert_eq!(veil.indicator, ChatIndicator::Working);
@@ -135,6 +134,22 @@ fn front_page_mirrors_the_desktop_sidebar() {
 
     let hits = client.search("scroll", 5);
     assert_eq!(hits[0].session.id, "chat-ios-scroll");
+
+    assert_eq!(ws.unsearched_devices(), ["Mac Studio"]);
+    let mut projects: Vec<String> = ws.search_projects("ZER").into_iter().map(|p| p.id).collect();
+    projects.sort();
+    assert_eq!(projects, ["space-fork", "space-mobile", "space-zeron", "space-zeron-vps"]);
+    let rt = zeron_client::runtime::shared();
+    // Both words, in one thread, and only one of them in its title.
+    let search = client.search_messages("veil CLÁMP");
+    let page = rt.block_on(search.next());
+    assert_eq!(page.hits[0].chat_id, "chat-veil");
+    assert!(page.hits[0].snippet.to_lowercase().contains("veil") || page.hits[0].snippet.contains("clamp"));
+    assert!(page.unreached.is_empty() && !page.more);
+    assert!(rt.block_on(client.search_messages("veil zzqx").next()).hits.is_empty());
+    let files = rt.block_on(client.search_recent_files("layout rows"));
+    assert!(files.iter().all(|file| file.path == "crates/mobile/src/layout/rows.rs"), "{files:?}");
+    assert!(!files.is_empty());
 }
 
 #[test]
@@ -978,27 +993,14 @@ fn continuing_in_a_new_thread_lands_on_the_picked_agent() {
 }
 
 #[test]
-fn a_bare_btw_reopens_the_live_sidechat_and_a_prompt_starts_a_new_one() {
+fn a_bare_btw_goes_back_to_todays_thread_and_a_prompt_starts_a_new_one() {
     let (client, _dir) = demo(fast());
-    let rt = zeron_client::runtime::shared();
-    let first = rt
-        .block_on(client.open_sidechat("chat-home", None))
-        .unwrap();
-    assert_eq!(
-        rt.block_on(client.open_sidechat("chat-home", None))
-            .unwrap(),
-        first
-    );
-    let second = rt
-        .block_on(client.open_sidechat("chat-home", Some("Why 2ⁿ and not jitter?".into())))
+    let first = client.open_thread("chat-home", None).unwrap();
+    assert_eq!(client.open_thread("chat-home", None).unwrap(), first);
+    let second = client
+        .open_thread("chat-home", Some("Why 2ⁿ and not jitter?".into()))
         .unwrap();
     assert_ne!(second, first);
-    let rows = client.sidechats_of("chat-home");
-    assert_eq!(
-        rows.iter().map(|r| r.chat_id.as_str()).collect::<Vec<_>>(),
-        [&first, &second]
-    );
-    assert!(rows[0].time_left.ends_with("left of 24 h"));
     let sent = client.open_session(&second).unwrap();
     wait_for("the prompt is sent", Duration::from_secs(5), || {
         let snapshot = sent.snapshot();
@@ -1008,7 +1010,7 @@ fn a_bare_btw_reopens_the_live_sidechat_and_a_prompt_starts_a_new_one() {
                 .iter()
                 .any(|e| e.role() == zeron_doc::MessageRole::User)
     });
-    assert!(rt.block_on(client.create_sidechat(&second)).is_err());
+    assert!(client.new_thread(&second).is_ok(), "a thread may open its own");
 }
 
 #[test]

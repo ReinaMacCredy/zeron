@@ -4,6 +4,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use zeron_proto::threads::WorksFor;
 use zeron_proto::view::{Indicator, effective_indicator};
 use zeron_proto::{Chat, ConnectivityState, HarnessUpdatePhase, HarnessUpdateStatus, Session};
 
@@ -318,8 +319,9 @@ impl Notifier {
             let prev = self
                 .baselines
                 .insert(session.chat_id.clone(), status.clone());
-            // Side chats keep their baselines current but never ring.
-            if !chat.is_some_and(|chat| chat.is_person_opened() && chat.sidechat_source_chat_id.is_none()) {
+            // What works for a lead or goes with its chat keeps its baseline current but never rings.
+            let rings = |chat: &Chat| !chat.is_system() && chat.relation().is_none_or(|r| r.works_for == WorksFor::Person && !r.goes_with);
+            if !chat.is_some_and(rings) {
                 continue;
             }
             if status.indicator != Indicator::None {
@@ -774,14 +776,23 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (mut notifier, posted, focus) = notifier(dir.path());
         let now = chrono::Utc::now();
+        let mut opened = chat("opened", "Plan the sale", None);
+        opened.created_by_chat_id = Some("a".into());
+        let mut delegated = opened.clone();
+        delegated.id = "delegated".into();
+        delegated.child_kind = Some(zeron_proto::ChildKind::Subagent);
         let chats = [
             chat("a", "Fix the build", None),
             chat("side", "Side", Some("a")),
+            opened,
+            delegated,
         ];
         notifier.sessions(
             &[
                 session("a", Some("t1"), now),
                 session("side", Some("s1"), now),
+                session("opened", Some("o1"), now),
+                session("delegated", Some("d1"), now),
             ],
             &chats,
             now,
@@ -791,23 +802,23 @@ mod tests {
             &[
                 session("a", Some("t2"), now),
                 session("side", Some("s2"), now),
+                session("opened", Some("o2"), now),
+                session("delegated", Some("d2"), now),
             ],
             &chats,
             now,
         );
         notifier.flush(now + DONE_SETTLE);
+        posted.lock().unwrap().sort();
         assert_eq!(
             *posted.lock().unwrap(),
-            vec![(
-                "Fix the build".into(),
-                "Run finished".into(),
-                Some("a".into())
-            )]
+            [("Fix the build", "a"), ("Plan the sale", "opened")]
+                .map(|(title, id)| (title.into(), "Run finished".into(), Some(id.into())))
         );
         focus.set("window", true);
         notifier.sessions(&[session("a", Some("t3"), now)], &chats, now);
         notifier.flush(now + DONE_SETTLE);
-        assert_eq!(posted.lock().unwrap().len(), 1);
+        assert_eq!(posted.lock().unwrap().len(), 2);
         focus.set("window", false);
         std::fs::write(
             dir.path().join("ui-settings.json"),
@@ -816,7 +827,7 @@ mod tests {
         .unwrap();
         notifier.sessions(&[session("a", Some("t4"), now)], &chats, now);
         notifier.flush(now + DONE_SETTLE);
-        assert_eq!(posted.lock().unwrap().len(), 1);
+        assert_eq!(posted.lock().unwrap().len(), 2);
     }
 
     fn working(chat_id: &str, turn: Option<&str>, now: chrono::DateTime<chrono::Utc>) -> Session {

@@ -270,8 +270,9 @@ impl Paint {
         height
     }
 
+    /// `para` for a drawing: VoiceOver has its words elsewhere.
     #[allow(clippy::too_many_arguments)]
-    fn draw_para(
+    pub fn draw_para(
         &mut self,
         ctx: &mut TextCtx,
         para: &Para,

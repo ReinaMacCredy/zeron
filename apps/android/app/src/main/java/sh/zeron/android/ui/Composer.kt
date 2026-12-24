@@ -135,7 +135,7 @@ fun Composer(
     onNeedsYou: () -> Unit = {},
     onOpenRoute: (String) -> Unit = {},
     onCompact: (String?) -> Unit = {},
-    onSidechat: (String?) -> Unit = {},
+    onThread: (String?) -> Unit = {},
     onOpenFindings: () -> Unit = {},
     onOpenChanges: (String) -> Unit = {},
     quotes: kotlinx.coroutines.flow.Flow<String> = kotlinx.coroutines.flow.emptyFlow(),
@@ -317,9 +317,9 @@ fun Composer(
             sent()
             return onCompact(it.focus)
         }
-        if (row?.sidechatOf == null) sidechatCommand(body)?.let { command ->
+        sidechatCommand(body)?.let { command ->
             sent()
-            return onSidechat(command.prompt)
+            return onThread(command.prompt)
         }
         if (!beforeSend()) return
         try {

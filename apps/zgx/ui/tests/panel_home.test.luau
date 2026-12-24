@@ -373,9 +373,9 @@ end
 
 test("the side chats and subagents lists open their lanes' tabs", function()
 	local app = home()
-	expect(app:has('#panel-home-side >> "Side chats"')).to_be(true)
+	expect(app:has('#panel-home-side >> "Your threads"')).to_be(true)
 	expect(app:has('#panel-home-subagents >> "Subagents"')).to_be(true)
-	app:click('role:button "Open side chat Why does the sync test flake?"')
+	app:click('role:button "Open thread Why does the sync test flake?"')
 	expect(eventually(app, function(): boolean
 		return app:has(".side-chat-tab") and calls(app):find("watch:side-a", 1, true) ~= nil
 	end)).to_be(true)
@@ -407,9 +407,9 @@ test("hundreds of lanes: the first five and those needing you, then Show N more;
 	app:frames(30)
 	app:click("#panel-home-side-head")
 	app:frames(30)
-	expect(built(app, 'button "Open side chat ')).to_be(6)
-	expect(app:has('role:button "Open side chat Side chat 250"')).to_be(true)
-	expect(app:has('role:button "Open side chat Side chat 4"')).to_be(false)
+	expect(built(app, 'button "Open thread ')).to_be(6)
+	expect(app:has('role:button "Open thread Side chat 250"')).to_be(true)
+	expect(app:has('role:button "Open thread Side chat 4"')).to_be(false)
 	expect(app:has('#panel-home-side-list-pager >> "Show 296 more"')).to_be(true)
 	local function subagents_shown(): number
 		local h = app:tree("#panel-home-subagent-list"):match("^%s*@%d+[^\n]- [%-%d.]+,[%-%d.]+ [%d.]+x([%d.]+)")
@@ -438,22 +438,22 @@ test("hundreds of lanes: the first five and those needing you, then Show N more;
 	expect(app:has('#panel-home-side-list-pager >> "Show less"')).to_be(true)
 	local view = app:tree("#panel-empty"):match("^%s*@%d+[^\n]- [%-%d.]+,[%-%d.]+ [%d.]+x([%d.]+)")
 	local fits = math.ceil((tonumber(view) :: number) / 32) + 4
-	expect(built(app, 'button "Open side chat ') <= fits).to_be(true)
+	expect(built(app, 'button "Open thread ') <= fits).to_be(true)
 	app:click("#panel-home-side-head")
 	app:frames(30)
 	app:click("#panel-home-side-head")
 	app:frames(30)
-	local shown = built(app, 'button "Open side chat ')
+	local shown = built(app, 'button "Open thread ')
 	expect(shown > 0 and shown <= fits).to_be(true)
 	local most = 0
 	for _ = 1, 40 do
 		app:scroll("#panel-empty", 600)
 		app:frames(2)
-		most = math.max(most, built(app, 'button "Open side chat '))
+		most = math.max(most, built(app, 'button "Open thread '))
 	end
 	expect(most > 0 and most <= fits).to_be(true)
-	expect(app:has('role:button "Open side chat Side chat 300"')).to_be(true)
-	app:click('role:button "Open side chat Side chat 300"')
+	expect(app:has('role:button "Open thread Side chat 300"')).to_be(true)
+	app:click('role:button "Open thread Side chat 300"')
 	expect(eventually(app, function(): boolean
 		return calls(app):find("watch:side-300", 1, true) ~= nil
 	end)).to_be(true)
@@ -464,7 +464,7 @@ test("hundreds of lanes: the first five and those needing you, then Show N more;
 	end
 	app:click("#panel-home-side-list-pager")
 	app:frames(30)
-	expect(built(app, 'button "Open side chat ')).to_be(6)
+	expect(built(app, 'button "Open thread ')).to_be(6)
 end)
 
 test("Show N more and Show less ease the list, what's under it going with it, over rows that are still there", function()
@@ -504,11 +504,11 @@ test("Show N more and Show less ease the list, what's under it going with it, ov
 	app:frames(4)
 	local going = y_of("#panel-home-side-list")
 	expect(going > list_y).to_be(true)
-	expect(built(app, 'button "Open side chat ') > 6).to_be(true)
+	expect(built(app, 'button "Open thread ') > 6).to_be(true)
 	expect(under_y() - pager_y()).to_be(apart)
 	app:frames(30)
 	expect(y_of("#panel-home-side-list") > going).to_be(true)
-	expect(built(app, 'button "Open side chat ')).to_be(6)
+	expect(built(app, 'button "Open thread ')).to_be(6)
 	expect(app:has('#panel-home-side-list-pager >> "Show 296 more"')).to_be(true)
 	expect(under_y() - pager_y()).to_be(apart)
 end)
@@ -543,20 +543,20 @@ test("a part folded stays folded for its session, across sessions and a reload; 
 	local app = home()
 	app:click("#panel-home-side-head")
 	app:frames(30)
-	expect(app:has('role:button "Open side chat Why does the sync test flake?"')).to_be(false)
+	expect(app:has('role:button "Open thread Why does the sync test flake?"')).to_be(false)
 	expect(app:has('role:button "Open subagent scan the repo"')).to_be(true)
 	app:set_state("test_home_session", { id = "chat-2", cwd = "/srv" })
 	expect(app:wait('#panel-home-device >> "devbox"', { timeout_ms = 15000 })).to_be(true)
 	app:set_state("test_home_session", { id = "chat-1", cwd = "/proj" })
 	expect(app:wait('#panel-home-device >> "work-laptop"', { timeout_ms = 15000 })).to_be(true)
-	expect(app:has('role:button "Open side chat Why does the sync test flake?"')).to_be(false)
+	expect(app:has('role:button "Open thread Why does the sync test flake?"')).to_be(false)
 	app:set_state("test_home_generation", 2)
 	expect(app:wait('#panel-home-side-head', { timeout_ms = 15000 })).to_be(true)
 	app:frames(10)
-	expect(app:has('role:button "Open side chat Why does the sync test flake?"')).to_be(false)
+	expect(app:has('role:button "Open thread Why does the sync test flake?"')).to_be(false)
 	app:click("#panel-home-side-head")
 	app:frames(10)
-	expect(app:has('role:button "Open side chat Why does the sync test flake?"')).to_be(true)
+	expect(app:has('role:button "Open thread Why does the sync test flake?"')).to_be(true)
 end)
 
 local function span_of(app: any, target: string): (number, number)
@@ -635,14 +635,14 @@ test("a finished lane shows its check until its tab is opened, then its time; fi
 
 	app:command("side_done")
 	app:frames(10)
-	expect(lane_row(app, "Open side chat Draft the release notes")).to_contain("Completed")
-	app:click('role:button "Open side chat Draft the release notes"')
+	expect(lane_row(app, "Open thread Draft the release notes")).to_contain("Completed")
+	app:click('role:button "Open thread Draft the release notes"')
 	expect(app:wait(".side-chat-tab", { timeout_ms = 15000 })).to_be(true)
 	back_home(app)
-	expect(lane_row(app, "Open side chat Draft the release notes")).never.to_contain("Completed")
+	expect(lane_row(app, "Open thread Draft the release notes")).never.to_contain("Completed")
 	app:command("side_done")
 	app:frames(10)
-	expect(lane_row(app, "Open side chat Draft the release notes")).to_contain("Completed")
+	expect(lane_row(app, "Open thread Draft the release notes")).to_contain("Completed")
 	local kept = (app:state("screens/panel/lanes_seen.luau::panel_lanes_seen") :: any) or {}
 	expect(kept["chat-1--sub--2"] ~= nil).to_be(true)
 end)
@@ -681,8 +681,8 @@ test("side chats are grouped as the sidebar's view groups sessions (by project, 
 	expect(app:has('#panel-home-subagent-list >> role:button "Open subagent scan the repo"')).to_be(true)
 	app:click('#panel-home-side-list >> role:button "devbox"')
 	app:frames(30)
-	expect(app:has('role:button "Open side chat Try it on the devbox"')).to_be(false)
-	expect(app:has('role:button "Open side chat Draft the release notes"')).to_be(true)
+	expect(app:has('role:button "Open thread Try it on the devbox"')).to_be(false)
+	expect(app:has('role:button "Open thread Draft the release notes"')).to_be(true)
 end)
 
 test("side chats on separate Cloud sandboxes group together under one Cloud device group", function()
@@ -692,15 +692,15 @@ test("side chats on separate Cloud sandboxes group together under one Cloud devi
 	app:set_state("sidebar.view", { organize = { "project", "device" } })
 	app:frames(30)
 	expect(table.concat(groups(app, "#panel-home-side-list"), ",")).to_be("comet-native,Cloud session,work-laptop")
-	expect(app:has('role:button "Open side chat Cloud run one"')).to_be(true)
-	expect(app:has('role:button "Open side chat Cloud run two"')).to_be(true)
-	expect(app:has('role:button "Open side chat Cloud run archived sandbox"')).to_be(true)
+	expect(app:has('role:button "Open thread Cloud run one"')).to_be(true)
+	expect(app:has('role:button "Open thread Cloud run two"')).to_be(true)
+	expect(app:has('role:button "Open thread Cloud run archived sandbox"')).to_be(true)
 	app:click('#panel-home-side-list >> role:button "Cloud session"')
 	app:frames(30)
-	expect(app:has('role:button "Open side chat Cloud run one"')).to_be(false)
-	expect(app:has('role:button "Open side chat Cloud run two"')).to_be(false)
-	expect(app:has('role:button "Open side chat Cloud run archived sandbox"')).to_be(false)
-	expect(app:has('role:button "Open side chat Draft the release notes"')).to_be(true)
+	expect(app:has('role:button "Open thread Cloud run one"')).to_be(false)
+	expect(app:has('role:button "Open thread Cloud run two"')).to_be(false)
+	expect(app:has('role:button "Open thread Cloud run archived sandbox"')).to_be(false)
+	expect(app:has('role:button "Open thread Draft the release notes"')).to_be(true)
 	app:set_state("sidebar.view", { organize = "device" })
 	app:frames(30)
 	app:hover('#panel-home-side-list >> role:button "Cloud session"')
@@ -737,19 +737,19 @@ test("side chats follow the sidebar's density: compact rows as the sidebar's, re
 	local app = home()
 	app:set_state("sidebar.view", { compact = true, organize = "project" })
 	app:frames(30)
-	local sidebar_compact = row_h(app, "#panel-home-side-list", "Open side chat Draft the release notes") :: number
+	local sidebar_compact = row_h(app, "#panel-home-side-list", "Open thread Draft the release notes") :: number
 	app:set_state("sidebar.view", { compact = false, organize = "project" })
 	app:frames(40)
-	expect((row_h(app, "#panel-home-side-list", "Open side chat Draft the release notes") :: number) > sidebar_compact).to_be(true)
+	expect((row_h(app, "#panel-home-side-list", "Open thread Draft the release notes") :: number) > sidebar_compact).to_be(true)
 	-- Its second line: where it runs, as the sidebar's says (by project: its
 	-- device).
-	expect(app:tree('role:button "Open side chat Draft the release notes"')).to_contain("work-laptop")
+	expect(app:tree('role:button "Open thread Draft the release notes"')).to_contain("work-laptop")
 	app:set_state("sidebar.view", { compact = false, organize = "project", details = { location = false } })
 	app:frames(40)
-	expect(row_h(app, "#panel-home-side-list", "Open side chat Draft the release notes")).to_be(sidebar_compact)
+	expect(row_h(app, "#panel-home-side-list", "Open thread Draft the release notes")).to_be(sidebar_compact)
 	app:set_state("sidebar.view", { compact = true, organize = "project" })
 	app:frames(40)
-	expect(row_h(app, "#panel-home-side-list", "Open side chat Draft the release notes")).to_be(sidebar_compact)
+	expect(row_h(app, "#panel-home-side-list", "Open thread Draft the release notes")).to_be(sidebar_compact)
 end)
 
 test("a side chat row's menu is the sidebar's, without pin or move; a top-level chat's keeps them", function()
@@ -931,7 +931,7 @@ test("the wheel over a part's rows scrolls the home while the part has nothing t
 	app:frames(20)
 	ports(app, 2)
 	for _, over in {
-		'#panel-home-side-list >> role:button "Open side chat Draft the release notes"',
+		'#panel-home-side-list >> role:button "Open thread Draft the release notes"',
 		'#panel-home-subagent-list >> role:button "Open subagent scan the repo"',
 		'role:button "Open web preview"',
 		"#panel-home-side-head",
@@ -984,12 +984,12 @@ test("a part never scrolls on its own: the wheel over its rows scrolls the home,
 	app:frames(10)
 	app:wait('"never shown, only waited past"', { timeout_ms = 700 })
 	local page = y_of(app, "#panel-home-device") :: number
-	local first = y_of(app, '#panel-home-side-list >> role:button "Open side chat Side chat 1"') :: number
-	app:scroll('#panel-home-side-list >> role:button "Open side chat Side chat 1"', 300)
+	local first = y_of(app, '#panel-home-side-list >> role:button "Open thread Side chat 1"') :: number
+	app:scroll('#panel-home-side-list >> role:button "Open thread Side chat 1"', 300)
 	app:frames(10)
 	local moved = page - (y_of(app, "#panel-home-device") :: number)
 	expect(moved > 0).to_be(true)
-	expect(first - (y_of(app, '#panel-home-side-list >> role:button "Open side chat Side chat 1"') :: number)).to_be(moved)
+	expect(first - (y_of(app, '#panel-home-side-list >> role:button "Open thread Side chat 1"') :: number)).to_be(moved)
 end)
 
 local function item_line(app: any, name: string): string?
@@ -1025,7 +1025,7 @@ test("a lanes part's menu: Working first puts lanes at work above the rest, kept
 	local app = home()
 	app:command("lanes_at_work")
 	app:frames(20)
-	local SIDE_IDLE, SIDE_WORKING = "Open side chat Draft the release notes", "Open side chat Long-running refactor"
+	local SIDE_IDLE, SIDE_WORKING = "Open thread Draft the release notes", "Open thread Long-running refactor"
 	local SUB_DONE, SUB_RUNNING = "Open subagent read the docs", "Open subagent watch the build"
 	expect((top_of(app, SIDE_IDLE) :: number) < (top_of(app, SIDE_WORKING) :: number)).to_be(true)
 	expect((top_of(app, SUB_DONE) :: number) < (top_of(app, SUB_RUNNING) :: number)).to_be(true)
@@ -1040,7 +1040,7 @@ test("a lanes part's menu: Working first puts lanes at work above the rest, kept
 	expect(app:state("screens/panel/home.luau::panel_home_working_first")).to_be(true)
 	close_menu(app)
 	expect((top_of(app, SIDE_WORKING) :: number) < (top_of(app, SIDE_IDLE) :: number)).to_be(true)
-	expect((top_of(app, "Open side chat Why does the sync test flake?") :: number) < (top_of(app, SIDE_WORKING) :: number)).to_be(true)
+	expect((top_of(app, "Open thread Why does the sync test flake?") :: number) < (top_of(app, SIDE_WORKING) :: number)).to_be(true)
 	expect((top_of(app, SUB_RUNNING) :: number) < (top_of(app, SUB_DONE) :: number)).to_be(true)
 	expect((top_of(app, "Open subagent scan the repo") :: number) < (top_of(app, SUB_RUNNING) :: number)).to_be(true)
 	app:right_click("#panel-home-subagents-head")
@@ -1058,14 +1058,14 @@ test("a lanes part's menu: Mark all done as read clears every finished lane's ch
 	app:command("side_done")
 	app:frames(10)
 	expect(lane_row(app, "Open subagent read the docs")).to_contain("Completed")
-	expect(lane_row(app, "Open side chat Draft the release notes")).to_contain("Completed")
+	expect(lane_row(app, "Open thread Draft the release notes")).to_contain("Completed")
 	app:right_click("#panel-home-subagents-head")
 	app:frames(20)
 	expect(item_line(app, "Mark all done as read")).never.to_contain("disabled")
 	app:click('role:menuitem "Mark all done as read"')
 	app:frames(30)
 	expect(lane_row(app, "Open subagent read the docs")).never.to_contain("Completed")
-	expect(lane_row(app, "Open side chat Draft the release notes")).never.to_contain("Completed")
+	expect(lane_row(app, "Open thread Draft the release notes")).never.to_contain("Completed")
 	local kept = (app:state("screens/panel/lanes_seen.luau::panel_lanes_seen") :: any) or {}
 	expect(kept["chat-1--sub--2"] ~= nil).to_be(true)
 	expect(kept["side-b"] ~= nil).to_be(true)
@@ -1084,9 +1084,9 @@ test("a lanes part's title has the sidebar's \"…\" under the pointer, opening 
 	app:click("#panel-home-side-options")
 	app:frames(20)
 	expect(item_shows(app, "Working first")).to_be(true)
-	expect(app:has('role:button "Open side chat Draft the release notes"')).to_be(true)
+	expect(app:has('role:button "Open thread Draft the release notes"')).to_be(true)
 	close_menu(app)
-	app:right_click('role:button "Open side chat Draft the release notes"')
+	app:right_click('role:button "Open thread Draft the release notes"')
 	app:frames(20)
 	expect(item_shows(app, "Rename")).to_be(true)
 	expect(item_shows(app, "Working first")).to_be(false)
@@ -1117,7 +1117,7 @@ test("a side chats' group has the sidebar's \"+\" under the pointer: a new side 
 	app:hover('#panel-home-side-list >> role:button "devbox"')
 	app:frames(10)
 	expect(app:has(PLUS)).to_be(true)
-	expect(app:tree(PLUS)).to_contain('"New side chat on devbox"')
+	expect(app:tree(PLUS)).to_contain('"New thread on devbox"')
 	app:click(PLUS)
 	expect(app:wait(".side-chat-tab", { timeout_ms = 15000 })).to_be(true)
 	app:frames(20)
@@ -1135,14 +1135,14 @@ test("a side chats' group has the sidebar's \"+\" under the pointer: a new side 
 	end)).to_be(true)
 	expect(calls(app)).to_contain(`create:chat-1:{id}`)
 	back_home(app)
-	expect(app:has('role:button "Open side chat Try it on the devbox"')).to_be(true)
+	expect(app:has('role:button "Open thread Try it on the devbox"')).to_be(true)
 
 	app:set_state("sidebar.view", { organize = "project" })
 	app:frames(30)
 	app:hover('#panel-home-side-list >> role:button "comet-native"')
 	app:frames(10)
 	local IN = "#panel-home-side-list-new-project:p1"
-	expect(app:tree(IN)).to_contain('"New side chat in comet-native"')
+	expect(app:tree(IN)).to_contain('"New thread in comet-native"')
 	app:set_state("chat_lanes_starts", {})
 	app:click(IN)
 	expect(eventually(app, function(): boolean

@@ -455,11 +455,8 @@ pub struct SessionRow {
     pub parent_chat_id: Option<String>,
     /// On the Settled shelf (its host's `settle_after_days`, or a Settle).
     pub settled: bool,
-    pub sidechat_of: Option<String>,
-    pub sidechat_expired: bool,
-    pub sidechats: Vec<String>,
     /// A child its parent's agent delegated to (listed among the parent's
-    /// subagents, not its side chats).
+    /// subagents, not the threads opened from it).
     pub delegated: bool,
     pub waiting_on: Vec<String>,
     pub waiting_since_ms: Option<i64>,
@@ -528,9 +525,6 @@ impl From<&zc::SessionRow> for SessionRow {
             send_state: r.send_state.map(Into::into),
             parent_chat_id: r.parent_chat_id.clone(),
             settled: r.settled,
-            sidechat_of: r.sidechat_of.clone(),
-            sidechat_expired: r.sidechat_expired,
-            sidechats: r.sidechats.clone(),
             delegated: r.delegated,
             waiting_on: r.waiting_on.clone(),
             waiting_since_ms: r.waiting_since_ms,
@@ -554,6 +548,43 @@ impl From<&zc::SessionRow> for SessionRow {
 
 pub(crate) fn rows(rows: &[Arc<zc::SessionRow>]) -> Vec<SessionRow> {
     rows.iter().map(|r| SessionRow::from(&**r)).collect()
+}
+
+/// Threads put away together, with the groups that go once they are.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct ArchiveLoad {
+    /// Threads the sidebar lists; what goes with one is not counted.
+    pub threads: u32,
+    pub chat_ids: Vec<String>,
+    pub section_ids: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct ClearOut {
+    /// The chat that heads the group, which stays.
+    pub main: Option<String>,
+    pub all: ArchiveLoad,
+    /// Without the threads still working and those over them.
+    pub idle: ArchiveLoad,
+    pub stop: Vec<String>,
+}
+
+impl From<zeron_proto::clear_out::Load> for ArchiveLoad {
+    fn from(load: zeron_proto::clear_out::Load) -> Self {
+        Self { threads: load.threads, chat_ids: load.chat_ids, section_ids: load.section_ids }
+    }
+}
+
+impl From<ArchiveLoad> for zeron_proto::clear_out::Load {
+    fn from(load: ArchiveLoad) -> Self {
+        Self { threads: load.threads, chat_ids: load.chat_ids, section_ids: load.section_ids }
+    }
+}
+
+impl From<zeron_proto::clear_out::ClearOut> for ClearOut {
+    fn from(out: zeron_proto::clear_out::ClearOut) -> Self {
+        Self { main: out.main, all: out.all.into(), idle: out.idle.into(), stop: out.stop }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]

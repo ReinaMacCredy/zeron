@@ -1956,7 +1956,7 @@ pub(crate) fn place_row(
         Content::Files(card) => super::files::place_card(card, px, x, top, cw, out),
         Content::Merged => 0.0,
         Content::Lines(l) => super::document::place_lines(l, px, x, top, cw, out),
-        Content::Html(row) => super::html::place_html(row, visual.unwrap_or_else(|| row.slot.snapshot().1), px, x, top, cw, out),
+        Content::Html(row) => super::html::place_html(row, visual.unwrap_or_else(|| row.slot.snapshot(cw).1), px, x, top, cw, out),
         Content::Visual(slot) => {
             let h = visual.unwrap_or(px.v(VISUAL_LOADING));
             if let Some(out) = out {

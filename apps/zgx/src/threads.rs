@@ -7,6 +7,7 @@ use std::{
 use serde_json::{Value as Json, json};
 use zeron_proto::route_preview;
 use zeron_proto::routing::Preview;
+use zeron_proto::threads::{self, GoneThread, Origin, RowOf, ThreadChange, ThreadItem, ThreadRow, ThreadSection, WorksFor};
 use zeron_proto::{Chat, ChatIndicator, RouteTarget, Session, TaskStep, ThreadState};
 use zgx_desktop::WindowContext;
 use zgx_script::{ScriptHost, Shared, Value};
@@ -27,8 +28,7 @@ struct Threads {
     next_window: Cell<u64>,
     leads: RefCell<HashMap<String, Lead>>,
     previews: RefCell<HashMap<String, (String, Option<Preview>)>>,
-    followed: RefCell<HashMap<String, Option<String>>>,
-    peers: RefCell<HashMap<String, Vec<String>>>,
+    followed: RefCell<HashSet<String>>,
 }
 
 thread_local! {
@@ -44,6 +44,8 @@ struct Lead {
     steps: Vec<(String, String)>,
     states: Vec<ThreadState>,
     rows: Vec<Row>,
+    yours: Vec<Row>,
+    sections: Vec<(ThreadSection, Vec<ThreadItem>)>,
     unstarted: Option<(String, Vec<&'static str>)>,
     number: u32,
     closed: Vec<Closed>,
@@ -106,6 +108,34 @@ struct Row {
     archived: bool,
     cut_off: bool,
     reading: bool,
+    origin: Option<(Origin, bool)>,
+    unseen: bool,
+    changes: Vec<ThreadChange>,
+}
+
+impl Row {
+    /// As the Luau list's `key_of`.
+    fn list_key(&self) -> String {
+        self.step.as_ref().map_or_else(|| self.key.clone(), |step| format!("step:{step}"))
+    }
+
+    fn listed(&self) -> ThreadRow {
+        ThreadRow {
+            key: self.list_key(),
+            title: self.title.clone(),
+            of: match self.kind {
+                "yours" => RowOf::Person,
+                "peer" => RowOf::Watched,
+                _ => RowOf::Lead,
+            },
+            state: self.state,
+            cut_off: self.cut_off,
+            reading: self.reading,
+            archived: self.archived,
+            created: self.created,
+            updated: self.updated,
+        }
+    }
 }
 
 const ARCHIVED_SHOWN: usize = 300;
@@ -134,7 +164,6 @@ struct Inputs<'a> {
     live: &'a dyn Fn(&str) -> Option<Session>,
     now: chrono::DateTime<chrono::Utc>,
     steps: &'a [TaskStep],
-    peers: &'a HashMap<String, Vec<String>>,
     followed: &'a HashSet<String>,
     previews: &'a HashMap<String, (String, Option<Preview>)>,
     activity: &'a HashMap<String, Activity>,
@@ -150,7 +179,6 @@ fn first_line(text: Option<&str>) -> Option<String> {
 
 fn thread_row(chat: &Chat, kind: &'static str, state: ThreadState, step: Option<(&TaskStep, usize)>) -> Row {
     let config = chat.config.as_ref();
-    let title = chat.title.as_deref().map(str::trim).filter(|t| !t.is_empty()).map(str::to_owned);
     Row {
         key: format!("{kind}:{}", chat.id),
         kind,
@@ -158,12 +186,12 @@ fn thread_row(chat: &Chat, kind: &'static str, state: ThreadState, step: Option<
         step: step.map(|(s, _)| s.id.clone()),
         number: step.map(|(_, n)| n),
         plan: step.map(|(s, _)| s.plan),
-        title: title.or_else(|| step.map(|(s, _)| s.title.clone())).unwrap_or_else(|| chat.display_title()),
+        title: threads::row_title(chat, step.map(|(s, _)| s)),
         step_title: step.map(|(s, _)| s.title.clone()),
         state,
         harness: config.map(|c| c.harness.as_str().to_owned()),
         model: config.and_then(|c| c.model.clone()),
-        line: first_line(chat.last_message_preview.as_deref()),
+        line: first_line(threads::said(chat, state)),
         role: step.and_then(|(s, _)| s.role.clone()),
         target: step.and_then(|(s, _)| s.target.clone()),
         routed: None,
@@ -183,17 +211,10 @@ fn thread_row(chat: &Chat, kind: &'static str, state: ThreadState, step: Option<
         archived: chat.archived,
         cut_off: false,
         reading: false,
+        origin: None,
+        unseen: false,
+        changes: Vec::new(),
     }
-}
-
-/// The engine archives a finished child when the lead's turn ends, a moment
-/// after the lead itself reads idle: `LAG` covers that gap and the wake's own.
-fn reading(chat: &Chat, lead: Option<&Session>, now: chrono::DateTime<chrono::Utc>) -> bool {
-    const LAG: chrono::Duration = chrono::Duration::seconds(30);
-    let Some((d, lead)) = chat.delegation.as_ref().zip(lead) else { return false };
-    let Some(done) = d.completed_at.filter(|_| d.auto_archive && d.kept.is_none() && d.status == zeron_proto::DelegationStatus::Completed && d.delivery != Some(zeron_proto::DelegationDelivery::Disposed)) else { return false };
-    crate::sessions::turn_running(lead)
-        || lead.last_turn_outcome.is_none_or(|o| o.status == zeron_proto::DoneStatus::Completed && now - o.finished_at.max(done) < LAG)
 }
 
 fn background(chat: &Chat, session: Option<&Session>, now: chrono::DateTime<chrono::Utc>) -> Vec<String> {
@@ -209,18 +230,24 @@ fn join(i: &Inputs) -> HashMap<String, Lead> {
     let steps: Vec<&TaskStep> = i.steps.iter().filter(|s| !s.deleted).collect();
     let mut leads: HashSet<&str> = steps.iter().map(|s| s.owner_chat_id.as_str()).collect();
     let mut wanted: HashSet<&str> = steps.iter().flat_map(|s| s.chat_id.iter().chain(&s.earlier)).map(String::as_str).collect();
-    for (id, peers) in i.peers {
-        if !peers.is_empty() {
-            leads.insert(id);
-            wanted.extend(peers.iter().map(String::as_str));
-        }
-    }
     let rows = i.chats.as_array().map(Vec::as_slice).unwrap_or_default();
     for c in rows {
         let Some(id) = c["id"].as_str() else { continue };
+        if let Some(watched) = c["watching"].as_array().filter(|w| !w.is_empty()) {
+            leads.insert(id);
+            wanted.extend(watched.iter().filter_map(Json::as_str));
+        }
         if let Some(owner) = c["delegation"]["delegatedByChatId"].as_str() {
             leads.insert(owner);
             wanted.insert(id);
+        }
+        if c["archived"].as_bool() != Some(true) {
+            for link in ["createdByChatId", "sidechatSourceChatId", "forkedFromChatId"] {
+                if let Some(from) = c[link].as_str() {
+                    leads.insert(from);
+                    wanted.insert(id);
+                }
+            }
         }
         if c["plan"].is_object() || c["planPending"].as_bool() == Some(true) {
             leads.insert(id);
@@ -237,27 +264,26 @@ fn join(i: &Inputs) -> HashMap<String, Lead> {
     let indicator = |c: &Chat| indicator(c, (i.live)(&c.id).as_ref(), i.now);
     let mut children: HashMap<&str, Vec<&Chat>> = HashMap::new();
     let mut put_away: HashMap<&str, Vec<&Chat>> = HashMap::new();
+    let mut yours: HashMap<&str, Vec<&Chat>> = HashMap::new();
     for c in chats.values() {
-        if let Some(owner) = c.delegated_by() {
-            let to = if c.archived { &mut put_away } else { &mut children };
-            to.entry(owner).or_default().push(c);
-        }
+        let Some(relation) = c.relation_in(i.steps) else { continue };
+        let to = match relation.works_for {
+            WorksFor::Lead if c.archived => &mut put_away,
+            WorksFor::Lead => &mut children,
+            WorksFor::Person if c.archived || c.is_old_aside(i.now) => continue,
+            WorksFor::Person => &mut yours,
+        };
+        to.entry(relation.from).or_default().push(c);
     }
     let mut out = HashMap::new();
     for lead_id in leads {
         let Some(lead) = chats.get(lead_id) else { continue };
         let all: Vec<&TaskStep> = route_preview::plan_steps(lead_id, i.steps);
         let plan: Vec<&TaskStep> = all.iter().copied().filter(|s| lead.in_current_plan(s)).collect();
-        let thread_of = |s: &TaskStep| s.chat_id.as_deref().and_then(|id| chats.get(id));
+        let thread_of = |s: &TaskStep| s.chat_id.as_deref().and_then(|id| chats.get(id)).filter(|c| !c.left_its_step());
         let states_of = |plan: &[&TaskStep]| -> Vec<ThreadState> { plan.iter().map(|s| zeron_proto::step_state(s, thread_of(s), thread_of(s).map(indicator))).collect() };
         let rows_of = |plan: &[&TaskStep], states: &[ThreadState], targets: &mut dyn Iterator<Item = Option<RouteTarget>>| -> Vec<Row> {
-            let mut shows: HashMap<&str, usize> = HashMap::new();
-            for (ix, s) in plan.iter().enumerate() {
-                let Some(t) = thread_of(s) else { continue };
-                if shows.get(t.id.as_str()).is_none_or(|&at| plan[at].outcome.is_some()) {
-                    shows.insert(&t.id, ix);
-                }
-            }
+            let shows = threads::shown_at(plan);
             let mut rows = Vec::new();
             for (ix, s) in plan.iter().enumerate() {
                 match thread_of(s) {
@@ -306,6 +332,9 @@ fn join(i: &Inputs) -> HashMap<String, Lead> {
                             archived: false,
                             cut_off: false,
                             reading: false,
+                            origin: None,
+                            unseen: false,
+                            changes: Vec::new(),
                         });
                     }
                 }
@@ -346,11 +375,11 @@ fn join(i: &Inputs) -> HashMap<String, Lead> {
                 }
             })
             .collect();
-        let stepped: HashSet<&str> = all.iter().flat_map(|s| s.chat_id.iter().chain(&s.earlier)).map(String::as_str).collect();
+        let stepped = threads::stepped(&all);
         let mut own: Vec<&Chat> = children.get(lead_id).into_iter().flatten().copied().filter(|c| !stepped.contains(c.id.as_str())).collect();
         own.sort_by(|a, b| (a.created_at, &a.id).cmp(&(b.created_at, &b.id)));
         rows.extend(own.into_iter().map(|c| thread_row(c, "owned", zeron_proto::chat_state(c, indicator(c)), None)));
-        for peer in i.peers.get(lead_id).into_iter().flatten().filter_map(|id| chats.get(id.as_str())).filter(|c| !c.archived) {
+        for peer in lead.watched(|id| chats.get(id)) {
             rows.push(thread_row(peer, "peer", zeron_proto::chat_state(peer, indicator(peer)), None));
         }
         for row in rows.iter_mut().filter(|r| r.state == ThreadState::Working) {
@@ -361,8 +390,7 @@ fn join(i: &Inputs) -> HashMap<String, Lead> {
         for row in rows.iter_mut() {
             let Some(c) = row.chat.as_deref().and_then(|id| chats.get(id)) else { continue };
             row.branch = c.live_work_tree().filter(|w| lead.live_work_tree().is_none_or(|own| own.path != w.path)).and_then(|w| w.branch.clone());
-            row.cut_off = row.state == ThreadState::WaitingOnYou && indicator(c) != ChatIndicator::AwaitingInput;
-            row.reading = row.state == ThreadState::ReadyForReview && reading(c, lead_session.as_ref(), i.now);
+            (row.cut_off, row.reading) = threads::standing(c, row.state, indicator(c), lead_session.as_ref(), i.now);
         }
         let mut gone: Vec<Archived> = Vec::new();
         let away = put_away.get(lead_id).map(Vec::as_slice).unwrap_or_default();
@@ -371,6 +399,21 @@ fn join(i: &Inputs) -> HashMap<String, Lead> {
             gone.sort_by(|a, b| (b.at, &a.chat).cmp(&(a.at, &b.chat)));
             gone.truncate(ARCHIVED_SHOWN);
         }
+        let own = yours.get(lead_id).into_iter().flatten().map(|c| Row {
+            origin: c.relation().map(|r| (r.origin(), r.goes_with)),
+            unseen: zeron_proto::view::has_unseen_activity(c, (i.live)(&c.id).as_ref()),
+            ..thread_row(c, "yours", zeron_proto::chat_state(c, indicator(c)), None)
+        });
+        let mut own: Vec<Row> = own.collect();
+        own.sort_by(|a, b| (b.updated, &a.key).cmp(&(a.updated, &b.key)));
+        for row in rows.iter_mut().chain(&mut own) {
+            let Some(c) = row.chat.as_deref().and_then(|id| chats.get(id)) else { continue };
+            let relation = c.relation_in(i.steps).filter(|r| r.from == lead_id);
+            row.changes = relation.map(|r| c.changes(r, Some(lead))).unwrap_or_default();
+        }
+        let listed: Vec<ThreadRow> = rows.iter().chain(&own).map(Row::listed).collect();
+        let put_away: Vec<GoneThread> = gone.iter().map(|a| GoneThread { key: a.chat.clone(), title: a.title.clone(), created: a.created }).collect();
+        let sections = threads::arrange(&listed, &put_away);
         let roles = route_preview::preview_roles(&unstarted);
         out.insert(
             lead_id.to_owned(),
@@ -382,6 +425,8 @@ fn join(i: &Inputs) -> HashMap<String, Lead> {
                 steps: plan.iter().map(|s| (s.id.clone(), s.title.clone())).collect(),
                 states,
                 rows,
+                yours: own,
+                sections,
                 unstarted: (!roles.is_empty() && !same_agents).then_some((key, roles)),
                 number: lead.plan_number(),
                 closed,
@@ -431,6 +476,11 @@ fn row_value(r: &Row) -> Value {
         ("archived", Value::Bool(r.archived)),
         ("cut_off", Value::Bool(r.cut_off)),
         ("reading", Value::Bool(r.reading)),
+        ("group", r.listed().section().map_or(Value::Nil, |s| Value::from(group(s)))),
+        ("origin", r.origin.map_or(Value::Nil, |(origin, _)| Value::from(origin_word(origin)))),
+        ("unseen", Value::Bool(r.unseen)),
+        ("changes", strings_value(&r.changes.iter().map(|change| change_word(*change)).collect::<Vec<_>>())),
+        ("in_sidebar", Value::Bool(r.origin.is_some_and(|(_, goes_with)| !goes_with))),
         ("turn", r.turn.map_or(Value::Nil, |t| {
             let mut facts = vec![("ms", Value::from(t.ms as f64)), ("tools", Value::from(t.tools as f64)), ("failed", Value::from(t.failed as f64))];
             if t.no_text {
@@ -440,6 +490,46 @@ fn row_value(r: &Row) -> Value {
         })),
         ("earlier", if r.earlier.is_empty() { Value::Nil } else { Value::List(r.earlier.iter().map(|(id, title)| Value::record([("id", Value::from(id.as_str())), ("title", Value::from(title.as_str()))])).collect()) }),
     ])
+}
+
+fn group(section: ThreadSection) -> &'static str {
+    match section {
+        ThreadSection::WaitingOnYou => "waiting",
+        ThreadSection::ReadyForReview => "review",
+        ThreadSection::Stopped => "stopped",
+        ThreadSection::Working => "working",
+        ThreadSection::Planned => "planned",
+        ThreadSection::Watching => "watching",
+        ThreadSection::Yours => "yours",
+    }
+}
+
+fn change_word(change: ThreadChange) -> String {
+    serde_json::to_value(change).ok().and_then(|v| v.as_str().map(str::to_owned)).unwrap_or_default()
+}
+
+fn origin_word(origin: Origin) -> &'static str {
+    match origin {
+        Origin::ReadsThisChat => "reads",
+        Origin::ForkOfThisChat => "fork",
+        Origin::OpenedByTheAgent => "opened",
+        Origin::StartedHere => "started",
+        Origin::TakenOver => "taken",
+    }
+}
+
+fn section_value((section, items): &(ThreadSection, Vec<ThreadItem>)) -> Value {
+    let items = items.iter().map(|item| {
+        Value::record([
+            ("key", Value::from(item.key.as_str())),
+            ("title", Value::from(item.title.as_str())),
+            ("rows", Value::List(item.rows.iter().map(|k| Value::from(k.as_str())).collect())),
+            ("gone", Value::List(item.gone.iter().map(|k| Value::from(k.as_str())).collect())),
+            ("batch", Value::Bool(item.batch)),
+            ("at", item.at.map_or(Value::Nil, |at| Value::from(at as f64))),
+        ])
+    });
+    Value::record([("group", Value::from(group(*section))), ("items", Value::List(items.collect()))])
 }
 
 fn strings_value(list: &[String]) -> Value {
@@ -500,6 +590,8 @@ fn lead_value(lead: &Lead) -> Value {
     Value::record([
         ("plan", plan),
         ("rows", Value::List(lead.rows.iter().map(row_value).collect())),
+        ("yours", Value::List(lead.yours.iter().map(row_value).collect())),
+        ("sections", Value::List(lead.sections.iter().map(section_value).collect())),
         ("archived_count", Value::from(lead.archived_count as f64)),
         ("archived", Value::List(lead.archived.iter().map(|a| {
             Value::record([
@@ -549,13 +641,11 @@ impl Threads {
     fn recompute(self: &Rc<Self>) {
         let leads = {
             let steps = self.steps.borrow();
-            let peers = self.peers.borrow();
             let previews = self.previews.borrow();
             let activity = self.activity.borrow();
-            let followed: HashSet<String> = self.followed.borrow().keys().cloned().collect();
+            let followed = self.followed.borrow();
             crate::sessions::with_chats(|chats, live, now| {
-                self.follow_peers(chats);
-                join(&Inputs { chats, live, now, steps: &steps, peers: &peers, followed: &followed, previews: &previews, activity: &activity })
+                join(&Inputs { chats, live, now, steps: &steps, followed: &followed, previews: &previews, activity: &activity })
             })
         };
         self.fetch_previews(&leads);
@@ -592,43 +682,8 @@ impl Threads {
         }
     }
 
-    fn follow_peers(self: &Rc<Self>, chats: &Json) {
-        let here = crate::sessions::here();
-        let mut followed = self.followed.borrow_mut();
-        for (id, read_at) in followed.iter_mut() {
-            let chat = chats.as_array().into_iter().flatten().find(|c| c["id"].as_str() == Some(id));
-            if !chat.is_some_and(|c| here.is_some() && c["deviceId"].as_str() == here.as_deref() && !c["archived"].as_bool().unwrap_or(false)) {
-                continue;
-            }
-            let said = chat.and_then(|c| c["lastMessageAt"].as_str()).map(str::to_owned);
-            if *read_at == said && self.peers.borrow().contains_key(id) {
-                continue;
-            }
-            *read_at = said;
-            let (me, id) = (self.clone(), id.clone());
-            engine::get().spawn(async move {
-                let watching: Vec<String> = match engine::get().call("SetThreadWatches", json!({ "chatId": id })).await {
-                    Ok(answer) => answer["watching"].as_array().into_iter().flatten().filter_map(Json::as_str).map(str::to_owned).collect(),
-                    Err(_) => Vec::new(),
-                };
-                if !me.followed.borrow().contains_key(&id) {
-                    return;
-                }
-                let moved = me.peers.borrow().get(&id) != Some(&watching);
-                me.peers.borrow_mut().insert(id, watching);
-                if moved {
-                    me.recompute();
-                }
-            });
-        }
-    }
-
     fn follow(self: &Rc<Self>, chats: Vec<String>) {
-        self.followed.borrow_mut().retain(|id, _| chats.contains(id));
-        self.peers.borrow_mut().retain(|id, _| chats.contains(id));
-        for id in chats {
-            self.followed.borrow_mut().entry(id).or_insert(None);
-        }
+        *self.followed.borrow_mut() = chats.into_iter().collect();
         self.recompute();
     }
 
@@ -729,7 +784,6 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
         engine::get().on_connect(move |rpc| {
             let Some(t) = weak.upgrade() else { return };
             t.previews.borrow_mut().clear();
-            t.followed.borrow_mut().values_mut().for_each(|at| *at = None);
             let heard = Rc::downgrade(&t);
             *t.steps_watch.borrow_mut() = Some(rpc.watch("WatchTaskSteps", json!({}), move |item| {
                 if let Some(t) = heard.upgrade() {
@@ -759,6 +813,11 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
         allowed?;
         mutate(mark_params(&args)?).await
     } });
+    host.async_action("threads.change", |args| { let allowed = crate::plugins::preview::refuse("threads.change"); async move {
+        allowed?;
+        let word = |key: &str| args.field(key).map(text).unwrap_or_default();
+        mutate(json!({ "op": "changeThread", "chatId": word("chat"), "change": word("change") })).await
+    } });
     host.async_action("threads.retry", |args| { let allowed = crate::plugins::preview::refuse("threads.retry"); async move {
         allowed?;
         mutate(json!({ "op": "retryStep", "stepId": args.field("step").map(text).unwrap_or_default() })).await
@@ -777,7 +836,6 @@ pub(crate) fn join_for_tests(chats: Json, steps: Vec<TaskStep>) {
             live: &|_| None,
             now: chrono::Utc::now(),
             steps: &steps,
-            peers: &HashMap::new(),
             followed: &HashSet::new(),
             previews: &HashMap::new(),
             activity: &HashMap::new(),
@@ -826,13 +884,13 @@ pub(crate) mod tests {
             .collect()
     }
 
-    fn inputs<'a>(chats: &'a Json, steps: &'a [TaskStep], peers: &'a HashMap<String, Vec<String>>, previews: &'a HashMap<String, (String, Option<Preview>)>, live: &'a dyn Fn(&str) -> Option<Session>, activity: &'a HashMap<String, Activity>) -> Inputs<'a> {
+    fn inputs<'a>(chats: &'a Json, steps: &'a [TaskStep], previews: &'a HashMap<String, (String, Option<Preview>)>, live: &'a dyn Fn(&str) -> Option<Session>, activity: &'a HashMap<String, Activity>) -> Inputs<'a> {
         static NONE: std::sync::LazyLock<HashSet<String>> = std::sync::LazyLock::new(HashSet::new);
-        Inputs { chats, live, now: chrono::Utc::now(), steps, peers, followed: &NONE, previews, activity }
+        Inputs { chats, live, now: chrono::Utc::now(), steps, followed: &NONE, previews, activity }
     }
 
-    fn joined(chats: Json, steps: &[TaskStep], peers: HashMap<String, Vec<String>>, live: &dyn Fn(&str) -> Option<Session>) -> HashMap<String, Lead> {
-        join(&inputs(&chats, steps, &peers, &HashMap::new(), live, &HashMap::new()))
+    fn joined(chats: Json, steps: &[TaskStep], live: &dyn Fn(&str) -> Option<Session>) -> HashMap<String, Lead> {
+        join(&inputs(&chats, steps, &HashMap::new(), live, &HashMap::new()))
     }
 
     fn summary(lead: &Lead) -> Vec<(&'static str, Option<usize>, String, ThreadState)> {
@@ -842,7 +900,7 @@ pub(crate) mod tests {
     #[test]
     fn a_planning_chat_publishes_its_plan_and_its_steps_in_order_then_four_run_once_approved() {
         let pending = json!([chat("lead", json!({ "title": "Storefront", "plan": { "overview": "Four changes" }, "planPending": true }))]);
-        let leads = joined(pending.clone(), &plan("lead", &[]), HashMap::new(), &|_| None);
+        let leads = joined(pending.clone(), &plan("lead", &[]), &|_| None);
         let lead = &leads["lead"];
         assert_eq!(summary(lead), TITLES.iter().enumerate().map(|(i, t)| ("step", Some(i + 1), t.to_string(), ThreadState::Planned)).collect::<Vec<_>>());
         assert_eq!(lead.rows[0].spec.as_deref(), Some("spec of Add CSV export"));
@@ -861,7 +919,7 @@ pub(crate) mod tests {
         running.extend(["k1", "k2", "k3", "k4"].map(|k| owned(k, "lead", "running")));
         let working = |id: &str| (id == "k2").then(|| serde_json::from_value(json!({ "chatId": id, "deviceId": "mac", "status": "working", "updatedAt": chrono::Utc::now() })).unwrap());
         let steps = plan("lead", &[Some("k1"), Some("k2"), Some("k3"), Some("k4")]);
-        let leads = joined(Json::Array(running.clone()), &steps, HashMap::new(), &working);
+        let leads = joined(Json::Array(running.clone()), &steps, &working);
         let lead = &leads["lead"];
         assert_eq!(
             summary(lead),
@@ -892,7 +950,7 @@ pub(crate) mod tests {
         chats.push(settled);
         let mut steps = plan("lead", &[Some("k1"), None, Some("k1")]);
         steps.iter_mut().find(|s| s.id == "s1").unwrap().outcome = Some(zeron_proto::StepOutcome::Done);
-        let leads = joined(Json::Array(chats), &steps, HashMap::new(), &|_| None);
+        let leads = joined(Json::Array(chats), &steps, &|_| None);
         let rows = summary(&leads["lead"]);
         assert_eq!(rows[0], ("step", Some(2), TITLES[1].to_string(), ThreadState::Planned), "step 1 is done on k1, which now runs step 3");
         assert_eq!(rows[1], ("owned", Some(3), "k1".to_string(), ThreadState::Working));
@@ -918,7 +976,7 @@ pub(crate) mod tests {
                 .unwrap()
             })
         };
-        let leads = joined(Json::Array(chats), &steps, HashMap::new(), &idle_with_battery);
+        let leads = joined(Json::Array(chats), &steps, &idle_with_battery);
         let lead = &leads["lead"];
         assert!(lead.rows.iter().all(|r| r.chat.as_deref() != Some("try1")), "{:?}", summary(lead));
         let row = row_value(&lead.rows[0]);
@@ -945,7 +1003,7 @@ pub(crate) mod tests {
         } });
         let activity = activities(&item);
         let turn = |id: &str| (id == "k1").then(|| serde_json::from_value(json!({ "chatId": id, "deviceId": "mac", "status": "working", "startedAt": "2027-01-15T08:00:00Z", "updatedAt": chrono::Utc::now() })).unwrap());
-        let leads = join(&inputs(&chats, &steps, &HashMap::new(), &HashMap::new(), &turn, &activity));
+        let leads = join(&inputs(&chats, &steps, &HashMap::new(), &turn, &activity));
         let rows: Vec<Value> = leads["lead"].rows.iter().map(row_value).collect();
         let working = rows.iter().find(|r| r.field("chat").map(text).as_deref() == Some("k1")).unwrap();
         assert_eq!(working.field("activity").map(text).as_deref(), Some("Run npm test"));
@@ -968,7 +1026,7 @@ pub(crate) mod tests {
             s.updated_at = "2026-11-14T11:30:00Z".parse().unwrap();
         }
         steps.iter_mut().find(|s| s.id == "s2").unwrap().outcome = Some(zeron_proto::StepOutcome::Done);
-        let leads = joined(chats, &steps, HashMap::new(), &|_| None);
+        let leads = joined(chats, &steps, &|_| None);
         let lead = &leads["lead"];
         assert_eq!(summary(lead), (3..5).map(|i| ("step", Some(i - 2), TITLES[i].to_string(), ThreadState::Planned)).collect::<Vec<_>>(), "the current plan numbers from 1, and the closed plan's steps have no row in the groups");
         let value = lead_value(lead);
@@ -993,9 +1051,8 @@ pub(crate) mod tests {
 
     #[test]
     fn a_watched_peer_comes_as_a_read_only_row() {
-        let chats = json!([chat("lead", json!({})), chat("peer", json!({ "title": "Their thread", "createdByChatId": "elsewhere" })), owned("k1", "lead", "running")]);
-        let peers = HashMap::from([("lead".to_string(), vec!["peer".to_string(), "gone".to_string()])]);
-        let leads = joined(chats, &[], peers, &|_| None);
+        let chats = json!([chat("lead", json!({ "watching": ["peer", "gone"] })), chat("peer", json!({ "title": "Their thread", "createdByChatId": "elsewhere" })), owned("k1", "lead", "running")]);
+        let leads = joined(chats, &[], &|_| None);
         let lead = &leads["lead"];
         assert_eq!(summary(lead), [("owned", None, "k1".to_string(), ThreadState::Working), ("peer", None, "Their thread".to_string(), ThreadState::ReadyForReview)]);
         let read_only: Vec<bool> = lead.rows.iter().map(|r| row_value(r).field("read_only") == Some(&Value::Bool(true))).collect();
@@ -1013,7 +1070,7 @@ pub(crate) mod tests {
         let previews = HashMap::from([("lead".to_string(), (key, Some(preview)))]);
         let at = |plan: Json| {
             let chats = json!([chat("lead", json!({ "plan": plan }))]);
-            let leads = join(&inputs(&chats, &steps, &HashMap::new(), &previews, &|_| None, &HashMap::new()));
+            let leads = join(&inputs(&chats, &steps, &previews, &|_| None, &HashMap::new()));
             let row = &leads["lead"].rows[0];
             (row.harness.clone(), row.model.clone(), leads["lead"].unstarted.is_some())
         };

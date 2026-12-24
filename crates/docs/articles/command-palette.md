@@ -28,7 +28,7 @@ The commands include **New chat**, **New terminal**, **New project**, **Open set
 
 In a chat, the palette also lists **Add action…** to create a project action, and the actions the project's `zeron.json` offers, tagged **Import**; either opens the action editor. The palette does not run actions: run them from **Actions** in the [Live state](zeron://docs/live-state) column. See [Projects](zeron://docs/projects).
 
-Opening a thread switches to it. A child thread, such as a fork, a side chat or a thread an agent started, opens as a tab in its parent's right pane instead. Opening a file shows it in the right pane; a content match opens the file at that line.
+Opening a thread switches to it. A child thread, such as a fork or a thread you started from a chat, opens as a tab in its parent's right pane instead. Opening a file shows it in the right pane; a content match opens the file at that line.
 
 > Drag a thread row out of the palette to drop it where a sidebar row can go, such as a split side or a composer to mention it. If the drop misses, the palette comes back.
 

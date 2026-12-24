@@ -11,7 +11,7 @@ use std::time::Duration;
 use chrono::{TimeZone, Utc};
 use tokio_util::sync::CancellationToken;
 use zeron_doc::RegistryDoc;
-use zeron_proto::{Chat, ChatConfig, SidebarPinChange, SidebarSectionChange, SidebarSettle};
+use zeron_proto::{Chat, ChatConfig, ChatIndicator, SidebarPinChange, SidebarSectionChange, SidebarSettle, clear_out};
 
 use crate::attachments::{self, AttachmentCache};
 use crate::auth::TokenProvider;
@@ -906,6 +906,11 @@ impl Client {
         self.inner.workspace.snapshot()
     }
 
+    /// The threads of a chat, as every app lists them.
+    pub fn threads_of(&self, chat_id: &str) -> crate::ThreadList {
+        self.inner.workspace.threads_of(chat_id)
+    }
+
     pub fn connectivity(&self) -> Connectivity {
         self.inner.connectivity()
     }
@@ -1465,9 +1470,12 @@ impl Client {
             space_id,
             last_seen_at: None,
             room_gen: Some(2),
+            thread: None,
             sidechat_source_chat_id: None,
             created_by_chat_id: None,
             child_kind: None,
+            watching: Vec::new(),
+            order: None,
             forked_from_chat_id: None,
             previous_harnesses: Vec::new(),
             delegation: None,
@@ -1484,48 +1492,12 @@ impl Client {
         Ok(id)
     }
 
-    pub fn create_side_chat(&self, parent_id: &str) -> Result<String> {
-        let parent = self
-            .inner
-            .workspace
-            .chat(parent_id)
-            .ok_or_else(|| ClientError::NotFound(parent_id.to_owned()))?;
-        // One level deep: a side chat's own side chat hangs off the root.
-        let root = parent
-            .created_by_chat_id
-            .clone()
-            .filter(|_| parent.child_kind == Some(zeron_proto::ChildKind::Side))
-            .unwrap_or_else(|| parent.id.clone());
-        let mut chat = parent;
-        chat.id = crate::new_id();
-        chat.created_by_chat_id = Some(root);
-        chat.child_kind = Some(zeron_proto::ChildKind::Side);
-        chat.title = None;
-        chat.archived = false;
-        chat.created_at = Utc::now();
-        chat.last_message_at = None;
-        chat.last_message_preview = None;
-        chat.last_reply_preview = None;
-        chat.last_seen_at = None;
-        chat.harness_session_id = None;
-        chat.harness_session_cwd = None;
-        chat.harness_session_harness = None;
-        chat.room_gen = Some(2);
-        let id = chat.id.clone();
-        self.inner.registry_write(|doc| doc.upsert_chat(&chat))?;
-        Ok(id)
-    }
-
     pub async fn fork_side_chat(&self, source_id: &str) -> Result<String> {
         let source = self
             .inner
             .workspace
             .chat(source_id)
             .ok_or_else(|| ClientError::NotFound(source_id.to_owned()))?;
-        let parent = source
-            .created_by_chat_id
-            .clone()
-            .unwrap_or_else(|| source.id.clone());
         let chat_id = crate::new_id();
         let reply = self
             .inner
@@ -1535,7 +1507,7 @@ impl Client {
                 serde_json::json!({
                     "chatId": chat_id,
                     "sourceChatId": source.id,
-                    "parentChatId": parent,
+                    "parentChatId": source.id,
                 }),
             )
             .await?;
@@ -1567,7 +1539,51 @@ impl Client {
     }
 
     pub fn unarchive_session(&self, chat_id: &str) -> Result<()> {
-        self.chat_write(chat_id, |doc| doc.set_chat_archived(chat_id, false))
+        self.inner
+            .registry_write(|doc| doc.archive_chats(&[chat_id.to_owned()], &[], false))
+    }
+
+    /// What clearing the group `section_id` puts away, its main thread left standing.
+    pub fn clear_group(&self, section_id: &str) -> clear_out::ClearOut {
+        self.clearing(|chats, prefs| {
+            clear_out::group(section_id, chats, &prefs.sections, &prefs.pinned_session_ids)
+        })
+    }
+
+    /// What clearing `chat_ids` off the Settled shelf puts away.
+    pub fn clear_settled(&self, chat_ids: &[String]) -> clear_out::Load {
+        self.clearing(|chats, prefs| {
+            clear_out::settled(chat_ids, chats, &prefs.sections, &prefs.pinned_session_ids)
+        })
+    }
+
+    fn clearing<R>(
+        &self,
+        plan: impl FnOnce(&[clear_out::Standing], &zeron_proto::SidebarPreferences) -> R,
+    ) -> R {
+        let (state, prefs) = self.inner.workspace.state();
+        let rows = self.workspace();
+        let working = |id: &str| {
+            rows.session(id).is_some_and(|row| {
+                matches!(
+                    row.indicator,
+                    ChatIndicator::Working | ChatIndicator::AwaitingInput | ChatIndicator::Waiting
+                )
+            })
+        };
+        let chats: Vec<_> = state
+            .chats
+            .iter()
+            .filter(|chat| !chat.archived && !chat.is_system())
+            .map(|chat| clear_out::Standing::new(&chat.id, chat.relation(), working(&chat.id)))
+            .collect();
+        plan(&chats, &prefs.unwrap_or_default())
+    }
+
+    /// Puts a clearing away, or brings it back with its groups.
+    pub fn archive_sessions(&self, load: &clear_out::Load, archived: bool) -> Result<()> {
+        self.inner
+            .registry_write(|doc| doc.archive_chats(&load.chat_ids, &load.section_ids, archived))
     }
 
     /// Settle / Unsettle, as the desktop's `setChatSettled`; holds until the chat's next message.
@@ -1717,11 +1733,18 @@ impl Client {
     }
 
     fn pin_change(&self, change: SidebarPinChange) -> Result<()> {
+        self.pin_changes(&[change])
+    }
+
+    fn pin_changes(&self, changes: &[SidebarPinChange]) -> Result<()> {
         if !self.workspace().pins_ready {
             return Err(ClientError::Unsupported("pins are not synced yet".into()));
         }
-        self.inner
-            .registry_write(|doc| doc.change_sidebar_pin(&change))
+        self.inner.registry_write(|doc| {
+            changes
+                .iter()
+                .try_for_each(|change| doc.change_sidebar_pin(change))
+        })
     }
 
     pub fn pin_session(&self, chat_id: &str) -> Result<()> {
@@ -1745,11 +1768,26 @@ impl Client {
         after: Option<String>,
         before: Option<String>,
     ) -> Result<()> {
-        self.pin_change(SidebarPinChange::Pin {
+        let pin = SidebarPinChange::Pin {
             session_id: chat_id.to_owned(),
             after,
             before,
-        })
+        };
+        let grouped = self
+            .workspace()
+            .session(chat_id)
+            .is_some_and(|row| row.section_id.is_some());
+        if !grouped {
+            return self.pin_change(pin);
+        }
+        // A pin on a member pins its whole group, so one dropped among the pins leaves the group first.
+        let leave = SidebarSectionChange::Assign {
+            session_id: chat_id.to_owned(),
+            section_id: None,
+            after: None,
+            before: None,
+        };
+        self.pin_changes(&[SidebarPinChange::Section { change: leave }, pin])
     }
 
     pub fn unpin_session(&self, chat_id: &str) -> Result<()> {
@@ -2225,10 +2263,10 @@ impl Client {
     ) -> Result<Vec<zeron_proto::FileSearchMatch>> {
         match self.inner.backend() {
             Backend::Demo(_) => {
-                let q = query.to_lowercase();
+                let terms = crate::search::terms(query);
                 Ok(crate::demo::files::PROJECT
                     .iter()
-                    .filter(|p| q.is_empty() || p.to_lowercase().contains(&q))
+                    .filter(|p| crate::search::all_in(p, &terms))
                     .map(|p| zeron_proto::FileSearchMatch {
                         path: (*p).to_owned(),
                         is_dir: false,

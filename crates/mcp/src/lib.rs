@@ -280,6 +280,7 @@ pub(crate) const OUTSIDE_REFUSED: &[(&str, &str)] = &[
     (zeron_proto::ADVISOR_TOOL, "it reviews the calling chat's transcript, and a client's chat has none"),
     ("watch_threads", "its news wakes the calling chat, and a client's chat runs no agent: wait with wait_threads"),
     ("takeover", NO_WAKE),
+    ("merge_queue", NO_WAKE),
     ("ask_user", "the question shows in the calling chat, and the person cannot see a client's chat: ask them yourself"),
     ("move_thread", "it moves the calling chat's conversation, and a client's is not in Zeron"),
     ("request_secret", NOT_SEEN),
@@ -925,6 +926,43 @@ fn thread_tool_list() -> Value {
             }
         },
         {
+            "name": "merge_queue",
+            "description": "This project's merge queue: threads hand in finished branches, and the one chat the person picked tests the waiting ones together and merges them. To hand in: commit, run the checks of what you changed, then `submit` with `asked` (what the person asked for, in their words) and `visible` (whether they can see or feel the change); `branch` defaults to this chat's. Never merge it yourself after that. You are woken when it is merged or returned; after a fix, commit and `submit` again. `return` with your own entryId takes it back. `status` lists the queue. The rest is for the managing chat: `manage` (when the person asks this chat to run it; `target` is the branch to merge into) returns the rules, `release` gives it up, and then `batch`, `check`, `stop`, `mark_visible`, `return`, `merge`, and `ask_checks`, `ask_merge`, `ask_waive`, cards only the person answers. `checks` are the project's test commands, kept in zeron.json; Zeron runs only the copy the person allowed.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "action": { "type": "string", "enum": ["status", "submit", "return", "manage", "release", "batch", "check", "stop", "mark_visible", "ask_checks", "ask_merge", "ask_waive", "merge"] },
+                    "branch": { "type": "string" },
+                    "asked": { "type": "string" },
+                    "visible": { "type": "boolean" },
+                    "note": { "type": "string", "description": "For submit: what you checked, and which platforms' code changed." },
+                    "entryId": { "type": "string" },
+                    "reason": { "type": "string", "description": "For return: what failed and how to see it." },
+                    "target": { "type": "string" },
+                    "entryIds": { "type": "array", "items": { "type": "string" }, "description": "For batch: which waiting branches; default all." },
+                    "names": { "type": "array", "items": { "type": "string" }, "description": "For check: which checks; default those the batch still needs." },
+                    "name": { "type": "string", "description": "For ask_waive: a check that fails without the batch too." },
+                    "checks": {
+                        "type": "array",
+                        "description": "For ask_checks; default the ones in the batch's zeron.json. `paths` (gitignore patterns): needed only when those files change. `heavy`: one such check at a time on this device.",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "name": { "type": "string" },
+                                "command": { "type": "string" },
+                                "paths": { "type": "array", "items": { "type": "string" } },
+                                "heavy": { "type": "boolean" }
+                            },
+                            "required": ["name", "command"],
+                            "additionalProperties": false
+                        }
+                    }
+                },
+                "required": ["action"],
+                "additionalProperties": false
+            }
+        },
+        {
             "name": "tasks",
             "description": "Manage the person's Tasks list (the rail's Tasks page): to-dos, each assignable to a thread whose status it follows (To do, Working, Needs you) until marked done. A `[title](zeron-task:<id>)` link names a task. Before working on a task you were given, `claim` it: that returns it whole and assigns it to this chat without sending, so its status follows yours; it refuses a done task or one another thread holds. Mark it done with `update` `completed: true` once the work has landed. Use `list` with its `taskId` to read one you will not work on. `list`: open tasks in order (`includeDone` adds done ones; notes cut to 500 characters), or one whole with `taskId`, done or not, adding `context` (threads its lead was given to read); `sendError` means the last send to its thread failed; `progress` counts the done steps of the plan its thread holds. `create`: `title`, optional `notes`, `dueOn` (YYYY-MM-DD), `projectId` (default this chat's project, \"\" for none) and `dependsOn` (ids of tasks it is blocked by; `list` returns it). `update`: `title`, `notes`, `dueOn` (\"\" clears), `completed` or `dependsOn` (replaces the list; [] clears; no unknown ids, itself or cycles). `assign` to `threadId` (default this chat), sending its title and notes there unless `send: false` (the default for this chat); a task has one thread. `unassign`, `delete`.",
             "inputSchema": {
@@ -1045,7 +1083,7 @@ fn thread_tool_list() -> Value {
                     "select": { "type": "string", "description": "Selector: a role with a name, such as `Button \"Save\"`." },
                     "nth": { "type": "integer", "minimum": 0, "description": "Which match of `select`, 0-based." },
                     "steps": { "type": "array", "maxItems": html_render::MAX_PREVIEW_STEPS, "items": { "type": "object", "properties": { "action": { "type": "string", "enum": ["click", "type", "key", "wait"] } }, "required": ["action"] }, "description": "In order: {action:\"click\", select|ref, nth?}, {action:\"type\", text, select|ref?}, {action:\"key\", keys:\"enter\"}, {action:\"wait\", for:\"ms\", ms} or for:\"select\" (needs select or ref), \"text\" (needs text) or \"gone\" (any of them), each with timeoutMs?." },
-                    "width": { "type": "integer", "minimum": html_render::MIN_PREVIEW_WIDTH, "maximum": html_render::MAX_PREVIEW_WIDTH, "description": format!("CSS pixels; default {}, the reply column; about 390 for phones.", html_render::COLUMN_WIDTH) },
+                    "width": { "type": "integer", "minimum": html_render::MIN_PREVIEW_WIDTH, "maximum": html_render::MAX_PREVIEW_WIDTH, "description": format!("CSS pixels; default {}, the reply column; 360 for a phone.", html_render::COLUMN_WIDTH) },
                     "appearance": { "type": "string", "enum": ["dark", "light"] }
                 },
                 "additionalProperties": false
@@ -1653,6 +1691,7 @@ impl ThreadTools {
             "run_on_device" => self.run_on_device(args).await,
             "fetch_work" => self.fetch_work(args).await,
             "project_actions" => self.project_actions(args).await,
+            "merge_queue" => self.merge_queue(args).await,
             "tasks" => self.tasks(args).await,
             "plan" => self.plan(args).await,
             "agent_profiles" => self.manage_agent_profiles(args).await,
@@ -3852,7 +3891,7 @@ impl ThreadTools {
     /// Returns the message id and whether that device took it; its refusal is
     /// the error, and a child's task then goes.
     async fn send_to_remote(&self, chat: &Chat, text: &str) -> Result<(String, bool), String> {
-        let child = chat.is_child_of(&self.chat_id);
+        let child = self.is_mine(chat);
         if !child {
             self.reach_host(chat).await?;
             let devices: Vec<zeron_proto::Device> =
@@ -4301,6 +4340,9 @@ impl ThreadTools {
                 )
                 .await;
         };
+        if self.peers().await?.1.iter().any(|chat| chat.id == task.task.child_chat_id && taken_over(chat)) {
+            return Err(format!("no task {key:?} of this chat: the person took that thread over"));
+        }
         self.update_task(&task.task.task_id, "cancel", None).await?;
         let child = task.task.child_chat_id;
         if let Err(error) = self
@@ -4331,9 +4373,7 @@ impl ThreadTools {
             .as_ref()
             .map_or_else(|| key.to_owned(), |t| t.task.child_chat_id.clone());
         let (chat, _) = self.peer_where(&child).await?;
-        if ![chat.created_by_chat_id.as_deref(), chat.delegated_by()]
-            .contains(&Some(self.chat_id.as_str()))
-        {
+        if !self.is_mine(&chat) {
             return Err(format!("no task {key:?} of this chat"));
         }
         if task.is_some_and(|t| t.task.status == zeron_proto::DelegatedStatus::Completed) {
@@ -4390,6 +4430,11 @@ impl ThreadTools {
         Ok(takeover["holder"] == self.chat_id && listed(&takeover, "managed", thread_id))
     }
 
+    /// A thread the person took over is theirs, wherever it came from.
+    fn is_mine(&self, chat: &Chat) -> bool {
+        chat.is_child_of(&self.chat_id) && !taken_over(chat)
+    }
+
     async fn ensure_within_reach(&self, chat: &Chat, args: &Value) -> Result<(), String> {
         match self.ensure_own(chat, args).await {
             Err(_) if self.manages(&chat.id).await? => Ok(()),
@@ -4401,7 +4446,7 @@ impl ThreadTools {
         if args["peer"] == true || self.delegation == Delegation::Off {
             return Ok(());
         }
-        if chat.id == self.chat_id || chat.is_child_of(&self.chat_id) {
+        if chat.id == self.chat_id || self.is_mine(chat) {
             return Ok(());
         }
         if self.delegation == Delegation::Child {
@@ -4432,7 +4477,7 @@ impl ThreadTools {
         let (chat, remote) = self.open_peer_where(thread_id).await?;
         self.ensure_within_reach(&chat, args).await?;
         // A child's stop waits in its synced transcript for its device, as before.
-        if remote && !chat.is_child_of(&self.chat_id) {
+        if remote && !self.is_mine(&chat) {
             self.reach_host(&chat).await?;
         }
         let queued = self
@@ -4464,7 +4509,7 @@ impl ThreadTools {
         if remote && for_run {
             return Err("scope run covers a thread on this device; answer once instead".into());
         }
-        if remote && !chat.is_child_of(&self.chat_id) {
+        if remote && !self.is_mine(&chat) {
             self.reach_host(&chat).await?;
         }
         let request_id = args["requestId"].as_str();
@@ -5108,6 +5153,13 @@ impl ThreadTools {
             }
             _ => Err("action must be list, upsert or delete".into()),
         }
+    }
+
+    async fn merge_queue(&self, args: &Value) -> Result<Value, String> {
+        let mut params = args.clone();
+        params["chatId"] = json!(self.chat_id);
+        params["runSecret"] = json!(self.secret());
+        self.call_engine(methods::MERGE_QUEUE, params).await
     }
 
     pub async fn tasks(&self, args: &Value) -> Result<Value, String> {
@@ -6922,6 +6974,10 @@ fn updated_at(chat: &Chat) -> DateTime<Utc> {
     chat.last_message_at.unwrap_or(chat.created_at)
 }
 
+fn taken_over(chat: &Chat) -> bool {
+    chat.relation().is_some_and(|relation| relation.taken)
+}
+
 fn list_key(chat: &Chat) -> (std::cmp::Reverse<DateTime<Utc>>, &str) {
     (std::cmp::Reverse(updated_at(chat)), chat.id.as_str())
 }
@@ -7350,7 +7406,7 @@ mod tests {
 
     use super::*;
 
-    const THREAD_TOOLS: [&str; 69] = [
+    const THREAD_TOOLS: [&str; 70] = [
         "list_threads",
         "thread_status",
         "read_thread",
@@ -7374,6 +7430,7 @@ mod tests {
         "project_actions",
         "app_inspect",
         "app_drive",
+        "merge_queue",
         "tasks",
         "plan",
         "agent_profiles",

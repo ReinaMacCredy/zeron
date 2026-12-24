@@ -58,6 +58,7 @@ pub const BLOCKED: &[&str] = &[
     "threads.approve",
     "threads.edit",
     "threads.mark",
+    "threads.change",
     "threads.retry",
     "threads.carry",
     "takeover.release",

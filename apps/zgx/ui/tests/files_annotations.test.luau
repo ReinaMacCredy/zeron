@@ -1,5 +1,5 @@
 -- Text selected in a file's Markdown preview: the same pill (Mention, Add to
--- chat, Ask in side chat) and comment as the conversation's, the annotation
+-- chat, Ask in a thread) and comment as the conversation's, the annotation
 -- naming its file and staged on the chat the files are its, its badge on the
 -- preview's line; Mention quotes it into that chat's draft under its path.
 
@@ -74,7 +74,7 @@ test("preview annotations: a selection in a rendered file is annotated with its 
 			table.insert(names, name)
 		end
 	end
-	expect(table.concat(names, "|")).to_be("Mention|Add to chat|Ask in side chat")
+	expect(table.concat(names, "|")).to_be("Mention|Add to chat|Ask in a thread")
 	app:click("#annotation-mention")
 	app:frames(30)
 	app:set_state("fake_selection", { text = "Write it", top = line, bottom = line })

@@ -37,6 +37,7 @@ use zeron_doc::{
     SessionCommandPayload, SessionCommandStatus, SessionDoc, SessionMessageEntry,
 };
 use zeron_proto::computer::cards::{COMPUTER_DESKTOP_REVOKED_NOTE, RevokeSource};
+use zeron_proto::fold::fold;
 use zeron_proto::{Chat, FolderEntry, FolderListing, RepoRef, Session, SessionStatus};
 
 use crate::catalog::{self, HarnessInfo, ModelInfo};
@@ -306,6 +307,36 @@ impl DemoHost {
         }
         composer::seed_meta(chat_id, &doc, now_ms()).map_err(doc_err)?;
         Ok(doc)
+    }
+
+    fn search_threads(&self, params: &serde_json::Value) -> Result<serde_json::Value> {
+        let list = |key: &str| -> Vec<String> {
+            serde_json::from_value(params[key].clone()).unwrap_or_default()
+        };
+        let terms: Vec<String> = list("terms").iter().map(|term| fold(term)).collect();
+        let has = |text: &str| terms.iter().any(|term| fold(text).contains(term.as_str()));
+        let mut threads = Vec::new();
+        for chat_id in list("chatIds") {
+            let doc = self.session_doc(&chat_id)?;
+            let mut prose = zeron_doc::transcript_prose(doc.doc());
+            prose.retain(|entry| has(&entry.text));
+            let Some(last) = prose.last() else { continue };
+            let line = last.text.lines().find(|line| has(line)).unwrap_or_default();
+            let matched: Vec<&String> = terms
+                .iter()
+                .filter(|term| prose.iter().any(|entry| fold(&entry.text).contains(term.as_str())))
+                .collect();
+            threads.push(serde_json::json!({
+                "chatId": chat_id,
+                "matched": matched,
+                "hitCount": prose.len(),
+                "hits": [{
+                    "entryId": last.id, "role": last.role, "createdAt": last.created_at,
+                    "snippet": line.chars().take(240).collect::<String>(),
+                }],
+            }));
+        }
+        Ok(serde_json::json!({ "threads": threads }))
     }
 
     pub(crate) fn session_opened(self: &Arc<Self>, core: &Arc<SessionCore>) {
@@ -934,6 +965,8 @@ impl DemoHost {
         let chat = Chat {
             id: new_id.clone(),
             title: Some(format!("Fork: {seed}")),
+            watching: Vec::new(),
+            order: None,
             forked_from_chat_id: Some(source_id.to_owned()),
             created_at: Utc::now(),
             last_seen_at: None,
@@ -972,6 +1005,7 @@ impl DemoHost {
             }
             m::READ_TOOL_OUTPUT => return tools::output(device_id, &params),
             m::GET_SESSION_STATS => return Ok(tasks::session_stats(&params)),
+            m::SEARCH_THREADS => return self.search_threads(&params),
             m::LIST_WORKSPACE_DIRECTORY => {
                 return Ok(files::list(params["directory"].as_str().unwrap_or_default()));
             }
@@ -1006,9 +1040,6 @@ impl DemoHost {
         }
         if method == m::CONTINUE_IN_NEW_THREAD {
             return composer::continue_in_new_thread(&client, &params);
-        }
-        if method == m::CREATE_SIDECHAT {
-            return composer::create_sidechat(&client, &params);
         }
         if let Some(reply) = composer::instance_models(method, &params) {
             return reply;
@@ -1366,6 +1397,11 @@ impl DemoHost {
                 lock(&self.forks).insert(chat_id.clone(), source_id.to_owned());
                 chat.title = chat.title.map(|t| format!("Fork of {t}"));
                 chat.id = chat_id;
+                chat.thread = None;
+                chat.sidechat_source_chat_id = None;
+                chat.child_kind = None;
+                chat.delegation = None;
+                chat.forked_from_chat_id = Some(source_id.to_owned());
                 chat.created_by_chat_id = Some(parent);
                 chat.created_at = Utc::now();
                 chat.last_message_at = Some(Utc::now());

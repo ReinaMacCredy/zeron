@@ -1,3 +1,6 @@
+use std::collections::HashMap;
+use std::sync::{Arc, LazyLock, Mutex};
+
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -150,6 +153,23 @@ pub fn harness_label(id: &str) -> String {
 }
 
 pub fn fallback_models(harness: &str) -> Vec<ModelInfo> {
+    known_models(harness).to_vec()
+}
+
+/// Built once per harness: every row of the chat list asks for its model's label.
+fn known_models(harness: &str) -> Arc<[ModelInfo]> {
+    static KNOWN: LazyLock<Mutex<HashMap<String, Arc<[ModelInfo]>>>> =
+        LazyLock::new(Default::default);
+    let mut known = crate::lock(&KNOWN);
+    if let Some(models) = known.get(harness) {
+        return models.clone();
+    }
+    let models: Arc<[ModelInfo]> = static_models(harness).into();
+    known.insert(harness.to_owned(), models.clone());
+    models
+}
+
+fn static_models(harness: &str) -> Vec<ModelInfo> {
     match harness {
         "grok" => vec![model(
             "grok-4.5",
@@ -304,11 +324,11 @@ fn norm(id: &str) -> String {
         .to_ascii_lowercase()
 }
 
-fn curated_catalog(harness: &str) -> Vec<ModelInfo> {
+fn curated_catalog(harness: &str) -> Arc<[ModelInfo]> {
     if harness == "claude-code" || harness == "mock" {
-        fallback_models(harness)
+        known_models(harness)
     } else {
-        Vec::new()
+        Arc::default()
     }
 }
 
@@ -384,7 +404,7 @@ fn learned_label(harness: &str, model_id: &str) -> Option<String> {
 }
 
 pub fn model_label(harness: &str, model_id: &str) -> String {
-    let catalog = fallback_models(harness);
+    let catalog = known_models(harness);
     if let Some(found) = catalog
         .iter()
         .find(|m| m.id == model_id)

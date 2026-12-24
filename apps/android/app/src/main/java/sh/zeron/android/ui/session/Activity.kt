@@ -32,7 +32,7 @@ import sh.zeron.android.ui.rememberReduceMotion
 import sh.zeron.android.ui.warningColor
 import uniffi.zeron_core.AgentRunState
 
-class ActivitySummary(val asks: Int, val working: Int, val shells: Int, val terminals: Int, val sideChats: Int, val review: Boolean) {
+class ActivitySummary(val asks: Int, val working: Int, val shells: Int, val terminals: Int, val threads: Int, val review: Boolean) {
     private val parts: List<String> = listOfNotNull(
         when {
             asks > 0 -> "$asks need${if (asks == 1) "s" else ""} you"
@@ -42,7 +42,7 @@ class ActivitySummary(val asks: Int, val working: Int, val shells: Int, val term
         if (asks > 0 && working > 0) "$working working" else null,
         if (shells > 0) "$shells shell${if (shells == 1) "" else "s"}" else null,
         if (terminals > 0) "$terminals terminal${if (terminals == 1) "" else "s"}" else null,
-        if (sideChats > 0) "$sideChats side chat${if (sideChats == 1) "" else "s"}" else null,
+        if (threads > 0) "$threads thread${if (threads == 1) "" else "s"}" else null,
         if (review) "review" else null,
     )
     val isEmpty: Boolean get() = parts.isEmpty()

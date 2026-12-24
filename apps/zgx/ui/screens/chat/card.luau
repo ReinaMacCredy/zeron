@@ -26,41 +26,30 @@ local InstructionsDialog = require("@app/screens/instructions/dialog")
 local memory = require("@app/screens/memory/store")
 local MemoryDialog = require("@app/screens/memory/dialog")
 local Goal = require("@app/screens/chat/goal")
-local AgentLog = require("@ds/agent_log")
-local Segmented = require("@ds/segmented")
-local ActivityLog = require("@app/screens/chat/activity_log")
 
 local M = {}
 
 M.W = 272
--- Activity's width: affectUI's wide form, the time beside each row and the
--- task in the head. Where the chat can't give that much room it keeps M.W
--- and the log takes its narrow form.
-local WIDE = 440
 local GAP = 18
 local ROOM = 760
-local WIDE_ROOM = ROOM + WIDE - M.W
 local OPEN_MS, CLOSE_MS, SHIFT_MS = 160, 100, 200
 local EASE = "cubicBezier(.2, .8, .2, 1)"
 local WHY = "the mockup's sidecar card"
 
 M.open = ui.persist("chat_card_open", false)
 M.room = ui.shared("chat.card.room", 0)
-M.view = ui.persist("chat_card_view", "threads")
+-- The corner's toggles: how far under the page's top they end, and whether
+-- what reaches `right` points across the page meets them.
+M.TOGGLES_FOOT = 40
+function M.meets_toggles(right: number): boolean
+	return right > M.room:get() - 104 - 8
+end
 
-M.wide = ui.computed(function(): boolean
-	return M.view:get() == "activity" and M.room:get() >= WIDE_ROOM
+-- The width the open card takes from the conversation, and its way there.
+M.taken = ui.computed(function(): number
+	return if M.open:get() and route.session:get() ~= nil and M.room:get() >= ROOM then M.W + GAP else 0
 end)
-M.width = ui.computed(function(): number
-	return if M.wide:get() then WIDE else M.W
-end)
-
-M.shift = motion.tween(
-	ui.computed(function(): number
-		return if M.open:get() and route.session:get() ~= nil and M.room:get() >= ROOM then M.width:get() + GAP else 0
-	end),
-	{ duration = SHIFT_MS, ease = EASE }
-)
+M.shift = motion.tween(M.taken, { duration = SHIFT_MS, ease = EASE })
 
 local function chat_of(id: string?): sessions.Chat?
 	for _, c in sessions.now:get().chats do
@@ -256,13 +245,14 @@ local ThreadRow = ui.component(function(props: { run: any, clock: any }): Node
 	}
 end)
 
-local function heading(text: () -> string): Node
+local function heading(text: () -> string, trail: Node?): Node
 	return ui.row {
 		w_full = true,
 		h = ui.raw(28, WHY),
 		px = ui.raw(10, WHY),
 		items = "center",
-		ui.text { text, wrap = false, text_size = ui.raw(11, WHY), color = "$text.tertiary" },
+		ui.text { text, wrap = false, grow = 1, text_size = ui.raw(11, WHY), color = "$text.tertiary" },
+		trail,
 	}
 end
 
@@ -445,13 +435,8 @@ local Threads = ui.component(function(props: { session: () -> string? }): Node
 	end, { w_full = true })
 end)
 
--- Threads or Activity under the card's rows, one switch over both. Activity
--- is what this chat and the agents it started did (screens/chat/activity_log).
+-- The chat's threads under the card's rows.
 local Section = ui.component(function(props: { session: () -> string? }): Node
-	local activity = function(): boolean
-		return M.view:get() == "activity"
-	end
-	local items, pick, ready = ActivityLog.use(props.session, activity)
 	local running = ui.computed(function(): number
 		local n = 0
 		for _, r in Pills.window_runs().listed do
@@ -461,73 +446,24 @@ local Section = ui.component(function(props: { session: () -> string? }): Node
 		end
 		return n
 	end)
-	local task = function(): string
-		local c = chat_of(props.session())
-		return if c then c.title or "" else ""
-	end
 	return ui.column {
 		id = "chat-card-section",
 		w_full = true,
 		divider(),
-		ui.row {
-			id = "chat-card-section-head",
-			w_full = true,
-			px = ui.raw(10, WHY),
-			pt = ui.raw(2, WHY),
-			pb = ui.raw(2, WHY),
-			gap = ui.raw(8, WHY),
-			items = "center",
-			Segmented {
-				id = "chat-card-view",
-				label = locale.t("chat.card.view"),
-				value = M.view,
-				options = {
-					{ value = "threads", label = locale.t("chat.card.threads"), id = "chat-card-view-threads" },
-					{ value = "activity", label = locale.t("chat.card.activity"), id = "chat-card-view-activity" },
-				},
-			},
-			ui.show(function(): boolean
-				return M.wide:get() and task() ~= ""
-			end, function(): Node
-				return ui.text { task, literal = true, truncate = true, grow = 1, min_w = 0, text_size = "$font.size.md", color = "$text.tertiary" }
-			end),
-			ui.div { grow = 1 },
-			ui.switch(M.view, {
-				activity = AgentLog.Sum { items = items },
-				threads = ui.show(function(): boolean
-					return running:get() > 0
-				end, ui.text {
-					function(): string
-						return locale.s("chat.card.running", { n = running:get() })
-					end,
-					wrap = false,
-					tabular = true,
-					text_size = ui.raw(12, WHY),
-					color = "$text.tertiary",
-				}),
-			}),
-		},
-		-- Keyed by chat in Activity once its rows are loaded, so another
-		-- chat's log mounts at rest instead of drawing every row in.
-		ui.presence(function(): string
-			local view = M.view:get()
-			return if view == "activity" and ready() then `activity:{props.session() or ""}` else view
-		end, function(view: string): Node
-			if string.sub(view, 1, 8) == "activity" then
-				return AgentLog.Log {
-					items = items,
-					wide = function(): boolean
-						return M.wide:get()
-					end,
-					max_h = BODY_MAX + 128,
-					open = function(ref: string)
-						route.open_session(ref)
-					end,
-					pick = pick,
-				}
-			end
-			return Threads { session = props.session }
-		end, { w_full = true, enter = { opacity = { 0, 1 }, duration = 140 }, exit = { opacity = 0, duration = 90 }, mode = "wait" }),
+		heading(function(): string
+			return locale.s("chat.card.threads")
+		end, ui.show(function(): boolean
+			return running:get() > 0
+		end, ui.text {
+			function(): string
+				return locale.s("chat.card.running", { n = running:get() })
+			end,
+			wrap = false,
+			tabular = true,
+			text_size = ui.raw(11, WHY),
+			color = "$text.tertiary",
+		})),
+		Threads { session = props.session },
 	}
 end)
 
@@ -640,7 +576,7 @@ M.Card = ui.component(function(props: { session: () -> string? }): Node
 
 	return ui.column(glass.style({
 		id = "chat-card",
-		w = motion.tween(M.width, { duration = SHIFT_MS, ease = EASE }),
+		w = M.W,
 		p = ui.raw(6, WHY),
 		rounded = "$zeron.corner.16",
 		origin = { 1, 0 },

@@ -705,7 +705,8 @@ async fn a_chat_handed_off_to_a_project_points_at_itself_unless_read_thread_is_o
     const LINKED: &str = "chat-linked";
     const COPIED: &str = "chat-copied";
     let tmp = tempfile::tempdir().unwrap();
-    let rig = rig(tmp.path()).await;
+    let mut rig = rig(tmp.path()).await;
+    rig.cwd = "~".into();
     rig.core.sessions.set_ipc_port(1);
     let project = tmp.path().join("api");
     std::fs::create_dir(&project).unwrap();

@@ -4,6 +4,7 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use zeron_proto::threads::ThreadChange;
 use zeron_proto::{Chat, ChatConfig, Device, MAX_SIDEBAR_PINS, Session, SidebarPreferences, Space};
 
 use crate::schema::DocError;
@@ -1430,7 +1431,7 @@ impl RegistryDoc {
             Some(config) => serde_json::to_value(config)?,
             None => Value::Null,
         };
-        let set = fields([
+        let mut set = fields([
             ("id", json!(chat.id)),
             ("deviceId", json!(chat.device_id)),
             ("title", opt_str(chat.title.as_deref())),
@@ -1525,6 +1526,10 @@ impl RegistryDoc {
                     .unwrap_or(Value::Null),
             ),
         ]);
+        // (Left alone when there is none: a build that cannot read a newer record must not clear it.)
+        if let Some(thread) = &chat.thread {
+            set.insert("thread".into(), serde_json::to_value(thread)?);
+        }
         self.write(KIND_CHATS, &chat.id.clone(), OpKind::Upsert, set);
         Ok(())
     }
@@ -1655,6 +1660,55 @@ impl RegistryDoc {
         Ok(true)
     }
 
+    pub fn set_chat_watching(&mut self, chat_id: &str, watching: &[String]) -> Result<bool, DocError> {
+        if !self.row_exists(KIND_CHATS, chat_id) {
+            return Ok(false);
+        }
+        self.write(KIND_CHATS, chat_id, OpKind::Update, fields([("watching", json!(watching))]));
+        Ok(true)
+    }
+
+    /// False where there is no such chat, or another lead gave it work since.
+    pub fn set_chat_order(&mut self, chat_id: &str, order: Option<&zeron_proto::Order>, by: &str) -> Result<bool, DocError> {
+        let Some(chat) = self.chat(chat_id)? else {
+            return Ok(false);
+        };
+        let newer = |now: &zeron_proto::Order| now.by != by && order.is_none_or(|order| now.at > order.at);
+        if chat.order.as_ref().is_some_and(newer) {
+            return Ok(false);
+        }
+        let value = order.map(serde_json::to_value).transpose()?.unwrap_or(Value::Null);
+        self.write(KIND_CHATS, chat_id, OpKind::Update, fields([("order", value)]));
+        Ok(true)
+    }
+
+    /// Takes a thread over, hands it over, keeps it in the sidebar or puts it back. False where the
+    /// change does not apply. What it worked on is dropped: its host and its lead's act on the row.
+    pub fn change_thread(&mut self, chat_id: &str, change: ThreadChange) -> Result<bool, DocError> {
+        let steps = self.read_task_steps()?;
+        let Some(chat) = self.chat(chat_id)? else {
+            return Ok(false);
+        };
+        let Some(relation) = chat.relation_in(&steps) else {
+            return Ok(false);
+        };
+        let from = self.chat(relation.from)?;
+        let Some(record) = chat.changed(relation, from.as_ref(), change) else {
+            return Ok(false);
+        };
+        let links = record.links();
+        let set = fields([
+            ("thread", serde_json::to_value(&record)?),
+            ("createdByChatId", opt_str(links.created_by)),
+            ("childKind", opt_str(links.child_kind.map(zeron_proto::ChildKind::as_str))),
+            ("sidechatSourceChatId", opt_str(links.sidechat_source)),
+            ("forkedFromChatId", opt_str(links.forked_from)),
+            ("delegation", Value::Null),
+        ]);
+        self.write(KIND_CHATS, chat_id, OpKind::Update, set);
+        Ok(true)
+    }
+
     pub fn set_chat_archived(&mut self, chat_id: &str, archived: bool) -> Result<bool, DocError> {
         if !self.row_exists(KIND_CHATS, chat_id) {
             return Ok(false);
@@ -1666,6 +1720,42 @@ impl RegistryDoc {
             fields([("archived", json!(archived))]),
         );
         Ok(true)
+    }
+
+    /// Puts chats away with the groups they were cleared out of, or brings both back.
+    pub fn archive_chats(
+        &mut self,
+        chat_ids: &[String],
+        section_ids: &[String],
+        archived: bool,
+    ) -> Result<(), DocError> {
+        let mut ops = Vec::with_capacity(chat_ids.len());
+        for id in chat_ids {
+            if !self.row_exists(KIND_CHATS, id) {
+                continue;
+            }
+            let mut set = fields([("archived", json!(archived))]);
+            // Brought back: its owner's next turn must not put it away again.
+            if !archived
+                && let Some(mut delegation) = self.chat(id)?.and_then(|chat| chat.delegation)
+                && std::mem::take(&mut delegation.auto_archive)
+            {
+                set.insert("delegation".into(), serde_json::to_value(delegation)?);
+            }
+            ops.push(RowOp {
+                kind: KIND_CHATS.into(),
+                id: id.clone(),
+                op: OpKind::Update,
+                set: Some(set),
+                hlc: self.next_hlc(),
+                clocks: None,
+            });
+        }
+        self.enqueue_ops(ops);
+        for id in section_ids {
+            self.clear_sidebar_section(id, archived);
+        }
+        Ok(())
     }
 
     pub fn set_chat_settle(
@@ -2038,8 +2128,7 @@ impl RegistryDoc {
         if !authoritative {
             return Ok(false);
         }
-        let chats = self.read_chats()?;
-        self.reconcile_sidebar_pins_with(authoritative, chats.iter().map(|c| c.id.as_str()))
+        self.unpin_unknown(|doc, id| doc.row_exists(KIND_CHATS, id))
     }
 
     pub fn reconcile_sidebar_pins_with<'a>(
@@ -2050,13 +2139,17 @@ impl RegistryDoc {
         if !authoritative {
             return Ok(false);
         }
+        let known: HashSet<&str> = chat_ids.collect();
+        self.unpin_unknown(|_, id| known.contains(id))
+    }
+
+    fn unpin_unknown(&mut self, known: impl Fn(&Self, &str) -> bool) -> Result<bool, DocError> {
         let initialized = self.sidebar_pins_initialized();
         self.initialize_sidebar_pins();
-        let known: std::collections::HashSet<String> = chat_ids.map(str::to_owned).collect();
         let removed: Vec<_> = self
             .ordered_sidebar_pins()
             .into_iter()
-            .filter(|(id, _)| !known.contains(id))
+            .filter(|(id, _)| !known(self, id))
             .collect();
         for (id, _) in &removed {
             self.change_sidebar_pin(&zeron_proto::SidebarPinChange::Unpin {

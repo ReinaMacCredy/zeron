@@ -376,10 +376,7 @@ impl EngineRpc {
         if from_chat_id.is_some_and(|from| from != chat_id) {
             return Err(refused("A chat writes only its own plan"));
         }
-        let chat = self.chat_or_refuse(chat_id)?;
-        if chat.sidechat_source_chat_id.is_some() {
-            return Err(refused("A side chat cannot hold a plan"));
-        }
+        self.chat_or_refuse(chat_id)?;
         if overview
             .as_deref()
             .is_some_and(|text| too_long(text, zeron_doc::TASK_NOTES_MAX_CHARS))

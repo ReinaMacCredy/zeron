@@ -1,6 +1,6 @@
 The composer is the message box at the bottom of every chat. You type your prompt there, attach files, and decide what happens when you send while the agent is still working.
 
-Its bar carries, from left to right, the paperclip, the **Plan** switch, the access chip (**Supervised**, **Auto-accept edits**, **Auto** or **Full access**), the model chip with the model and effort, and the send button. The access chip is always there, in the same spot on New chat and in a chat; below a narrow width it shows as an icon. See [When an agent asks](zeron://docs/agent-questions) and [Models and effort](zeron://docs/models-and-effort). The **Side chat** tab on the composer's top edge opens a [side chat](zeron://docs/side-chat).
+Its bar carries, from left to right, the paperclip, the **Plan** switch, the access chip (**Supervised**, **Auto-accept edits**, **Auto** or **Full access**), the model chip with the model and effort, and the send button. The access chip is always there, in the same spot on New chat and in a chat; below a narrow width it shows as an icon. See [When an agent asks](zeron://docs/agent-questions) and [Models and effort](zeron://docs/models-and-effort). To ask on the side, see [Side questions with /btw](zeron://docs/side-chat).
 
 ## Sending
 
@@ -8,7 +8,7 @@ Press Enter to send and Shift+Enter for a new line. To send with Cmd+Enter inste
 
 Press Up on the first line to bring back your earlier prompts in this chat, and Down to return to your draft.
 
-Every composer keeps its own draft: each chat, each side chat, and New chat. Text, attachments, and Appshots you have not sent survive a restart. In the sidebar, a chat with unsent text shows an amber pen.
+Every composer keeps its own draft: each chat, each thread beside it, and New chat. Text, attachments, and Appshots you have not sent survive a restart. In the sidebar, a chat with unsent text shows an amber pen.
 
 A sent message that uses Markdown, such as a list, a heading, or a code block, shows rendered in the transcript, and your line breaks stay as typed. Plain text and messages with chips show as you typed them.
 

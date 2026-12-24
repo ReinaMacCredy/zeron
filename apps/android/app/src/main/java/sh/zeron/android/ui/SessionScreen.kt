@@ -98,7 +98,6 @@ private data class TextSheet(val title: String, val text: String, val mono: Bool
 
 private data class FindingsRequest(val taskId: String?)
 
-private data class SidechatRequest(val prompt: String?)
 
 private data class ConfigRequest(val tab: uniffi.zeron_core.ConfigTab = uniffi.zeron_core.ConfigTab.CONFIG, val query: String = "")
 
@@ -183,7 +182,6 @@ fun SessionScreen(
     var info by remember(chatId) { mutableStateOf(false) }
     var projectActions by remember(chatId) { mutableStateOf(false) }
     var limitFor by remember(chatId) { mutableStateOf<String?>(null) }
-    var sidechat by remember(chatId) { mutableStateOf<SidechatRequest?>(null) }
     var stopComputer by remember(chatId) { mutableStateOf(false) }
     var stillReceiving by remember(chatId) { mutableStateOf(false) }
     fun openSkill(name: String, path: String?) = scope.launch {
@@ -304,13 +302,17 @@ fun SessionScreen(
     val cloudOutOfCredits = isCloud && model.cloud.outOfCredits
     var nudges by remember { mutableIntStateOf(0) }
     LaunchedEffect(isCloud) { if (isCloud && model.cloud.info == null) model.cloud.refresh() }
-    val companions = rememberCompanions(model, chatId, includeSideChats = parentId == null)
+    val companions = rememberCompanions(model, chatId)
     var companionsSheet by remember { mutableStateOf<CompanionSection?>(null) }
     var showCompanions by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
     val view = androidx.compose.ui.platform.LocalView.current
     fun newSideChat() {
-        val id = model.createSideChat(parentId ?: chatId) ?: return model.toast("Couldn't start a side chat")
+        val id = model.newThread(chatId) ?: return model.toast("Couldn't start a thread")
+        onOpenSideChat(id)
+    }
+    fun openThread(prompt: String?) {
+        val id = model.openThread(chatId, prompt) ?: return model.toast("Couldn't start a thread")
         onOpenSideChat(id)
     }
     fun fork() {
@@ -346,7 +348,7 @@ fun SessionScreen(
             which == "actions" -> projectActions = true
             which == "stop" -> stopComputer = true
             which == "limit" -> limitFor = chatId
-            which == "sidechat" -> sidechat = SidechatRequest(null)
+            which == "sidechat" -> openThread(null)
             which.startsWith("side-chat:") -> onOpenSideChat(which.removePrefix("side-chat:"))
             which.startsWith("subagent:") -> {
                 val tool = which.removePrefix("subagent:")
@@ -364,12 +366,11 @@ fun SessionScreen(
     val activity = remember(roster.value, companions, composer.review) {
         val runs = roster.value?.agents.orEmpty()
         sh.zeron.android.ui.session.ActivitySummary(
-            asks = companions.askingAgents,
-            working = runs.count { it.state == uniffi.zeron_core.AgentRunState.WORKING && !it.delegated } +
-                companions.agents.count { it.isDelegated && it.state == uniffi.zeron_core.SubagentState.RUNNING && !it.asks },
+            asks = companions.asking,
+            working = runs.count { it.state == uniffi.zeron_core.AgentRunState.WORKING && !it.delegated } + companions.workingThreads,
             shells = roster.value?.shells?.size ?: 0,
             terminals = companions.terminals.size,
-            sideChats = companions.sideChats.size,
+            threads = companions.yours,
             review = composer.review?.let { it.busy || it.action == uniffi.zeron_core.ReviewChipAction.OPEN_FINDINGS } == true,
         )
     }
@@ -414,8 +415,8 @@ fun SessionScreen(
                             listOf(
                                 listOfNotNull(if (stillReceiving) sh.zeron.android.ui.session.SessionMenuItem("Stop Computer Use", ZIcons.Stop, destructive = true) { stopComputer = true } else null),
                                 listOf(
-                                    sh.zeron.android.ui.session.SessionMenuItem("New side chat", ZIcons.SideChats) { newSideChat() },
-                                    sh.zeron.android.ui.session.SessionMenuItem("Fork into side chat", ZIcons.Fork) { fork() },
+                                    sh.zeron.android.ui.session.SessionMenuItem("New thread from this chat", ZIcons.SideChats) { newSideChat() },
+                                    sh.zeron.android.ui.session.SessionMenuItem("Fork this chat", ZIcons.Fork) { fork() },
                                 ),
                                 listOfNotNull(
                                     row?.let { r -> sh.zeron.android.ui.session.SessionMenuItem(if (r.pinned) "Unpin" else "Pin", ZIcons.Pin) { model.setPinned(chatId, !r.pinned) } },
@@ -431,7 +432,6 @@ fun SessionScreen(
                                     sh.zeron.android.ui.session.SessionMenuItem("Copy Transcript", ZIcons.Copy) { transcript.frame?.let { clipboard.setText(AnnotatedString(it.plainText())) } },
                                     sh.zeron.android.ui.session.SessionMenuItem("Activity", ZIcons.Companions, subtitle = activity.line.ifEmpty { null }) { openActivity() },
                                     composer.review?.let { r -> sh.zeron.android.ui.session.SessionMenuItem(r.menuLabel, ZIcons.Check) { reviewOptions = true } },
-                                    if (row?.sidechatOf == null) sh.zeron.android.ui.session.SessionMenuItem(uniffi.zeron_core.newSidechatLabel(), ZIcons.Chat) { sidechat = SidechatRequest(null) } else null,
                                     remember { runCatching { handle.handoffBlocked() }.getOrDefault(true) }.let { blocked ->
                                         sh.zeron.android.ui.session.SessionMenuItem(uniffi.zeron_core.handoffLabels().title, ZIcons.ArrowRight, enabled = !blocked) { handoff = true }
                                     },
@@ -454,8 +454,8 @@ fun SessionScreen(
                 }
                 androidx.compose.material3.BadgedBox(
                     badge = {
-                        if (companions.askingAgents > 0) {
-                            androidx.compose.material3.Badge(containerColor = warningColor(), contentColor = MaterialTheme.colorScheme.surface) { Text("${companions.askingAgents}") }
+                        if (companions.asking > 0) {
+                            androidx.compose.material3.Badge(containerColor = warningColor(), contentColor = MaterialTheme.colorScheme.surface) { Text("${companions.asking}") }
                         } else if (activity.working > 0) {
                             androidx.compose.material3.Badge(containerColor = MaterialTheme.colorScheme.primary) { Text("${activity.working}") }
                         }
@@ -564,7 +564,7 @@ fun SessionScreen(
                         onNeedsYou = onNeedsYou,
                         onOpenRoute = onOpenRoute,
                         onCompact = { extras.compact(it) },
-                        onSidechat = { sidechat = SidechatRequest(it) },
+                        onThread = { openThread(it) },
                         onOpenFindings = { findings = FindingsRequest(null) },
                         onOpenChanges = { changes = it },
                         quotes = quotes,
@@ -632,7 +632,6 @@ fun SessionScreen(
     }
     if (projectActions) sh.zeron.android.ui.session.ProjectActionsSheet(extras) { projectActions = false }
     limitFor?.let { id -> sh.zeron.android.ui.session.LimitCardSheet(extras, id, onOpenChat = { if (it != chatId) onOpenChat(it) }) { limitFor = null } }
-    sidechat?.let { r -> sh.zeron.android.ui.session.SidechatSheet(extras, r.prompt, onOpenChat = onOpenSideChat) { sidechat = null } }
     if (showCompanions) {
         CompanionsSheet(
             model,
@@ -765,8 +764,8 @@ private fun exportChat(context: android.content.Context, handle: SessionHandle, 
     context.startActivity(Intent.createChooser(send, null))
 }
 
-/** A child chat's heading: a subagent when its parent's agent delegated to it, else a side chat. */
-internal fun childHeading(row: uniffi.zeron_core.SessionRow?): String = if (row?.delegated == true) "Subagent" else "Side chat"
+/** A child chat's heading: a subagent when its parent's agent delegated to it, else the person's thread. */
+internal fun childHeading(row: uniffi.zeron_core.SessionRow?): String = if (row?.delegated == true) "Subagent" else "Thread"
 
 private val FADE = 44.dp
 

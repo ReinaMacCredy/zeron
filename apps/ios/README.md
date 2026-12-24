@@ -43,7 +43,7 @@ Zeron/
                canvas
   Companions/  What works alongside a session: the companions panel (sheet on
                iPhone, inspector column beside the session on iPad / unfolded
-               iPhone Duo), subagent transcripts, side chats, terminals (grid
+               iPhone Duo), subagent transcripts, threads, terminals (grid
                painter + key bar over the core's emulator)
   Composer/    ComposerBar (glass capsule ⇄ card with inline context chips;
                send/queue/steer/stop), question and queue panels, attachments
@@ -61,15 +61,17 @@ ZeronShared/   Compiled into the app and the extension: the activity's
 
 ### Companions
 
-A session's subagents, side chats and terminals (`Companions/`):
+A session's subagents, threads and terminals (`Companions/`):
 
 - **Subagents** come off the transcript (`SessionHandle.subagents()`): a
   spawn's card opens its own transcript, read-only — the host's live doc
   while it runs, its uploaded copy once done (`TranscriptView.attachSubagent`).
-- **Side chats** are child chats: a fresh one shares its parent's host,
-  folder and agent (`CoreClient.createSideChat`; closed unused, it's
-  deleted), a fork copies the conversation through its latest reply
-  (`forkSideChat`, answered by the chat's host).
+- **Threads** come sorted, sectioned and worded from the core
+  (`CoreClient.threadsOf`), the list every other device draws; Swift adds
+  no grouping of its own. A new one from the chat shares its host, folder
+  and agent (`newThread`; closed unused, it's deleted), a fork copies
+  the conversation through its latest reply (`forkSideChat`, answered by
+  the chat's host).
 - **Terminals** are PTYs on the chat's host. `crates/mobile/src/terminal`
   runs the desktop's emulator and echo predictor (`crates/term`) over the
   client's resumable `TerminalLink`; Swift paints frames and sends keys.

@@ -203,7 +203,7 @@ test("message rail: a side chat has the rail however narrow its pane, as gpui's 
 	local app = mount("lanes_fixture.luau")
 	app:resize(1200, 900)
 	app:frames(30)
-	app:click('#session-lanes >> role:button "Open side chat Looking at the tests"')
+	app:click('#session-lanes >> role:button "Open thread Looking at the tests"')
 	app:frames(30)
 	app:command("side_long")
 	app:frames(30)

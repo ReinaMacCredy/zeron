@@ -65,7 +65,7 @@ pub fn with_sidechat_entry(mut commands: Vec<SlashCommand>) -> Vec<SlashCommand>
             0,
             SlashCommand {
                 name: BTW_COMMAND.into(),
-                description: "Side chat: ask about this chat without touching it".into(),
+                description: "New thread: ask about this chat without touching it".into(),
                 input_hint: Some("prompt".into()),
                 kind: SlashCommandKind::BuiltIn,
             },
@@ -807,7 +807,7 @@ mod tests {
         assert_eq!(names(&merged), vec!["btw", "compact"]);
         assert_eq!(
             merged[0].description,
-            "Side chat: ask about this chat without touching it"
+            "New thread: ask about this chat without touching it"
         );
     }
 

@@ -382,7 +382,7 @@ pub(crate) fn chats() -> Vec<DemoChat> {
                 "chat-side",
                 Some("space-zeron"),
                 MAC,
-                "Side chat: veil timing",
+                "Veil timing",
                 "α = 0.2 over inter-append gaps",
             )
         },
@@ -1136,9 +1136,12 @@ pub(crate) fn seed(
             space_id: demo.space.map(str::to_owned),
             last_seen_at: Some(ms(if demo.seen { last } else { last - MIN })),
             room_gen: Some(2),
+            thread: None,
             sidechat_source_chat_id: demo.side_of.map(str::to_owned),
             created_by_chat_id: demo.parent.map(str::to_owned),
             child_kind: demo.subagent.then_some(ChildKind::Subagent),
+            watching: Vec::new(),
+            order: None,
             forked_from_chat_id: None,
             previous_harnesses: demo.previous.to_vec(),
             delegation: demo
@@ -1154,7 +1157,7 @@ pub(crate) fn seed(
                     status,
                     cancel_requested: false,
                     delivery: None,
-                    summary: None,
+                    summary: (status == DelegationStatus::Failed).then(|| "The account hit its limit".into()),
                     started_at: ms(last - 4 * MIN),
                     completed_at: (status != DelegationStatus::Running)
                         .then(|| ms(last - 2 * MIN + 14_000)),
@@ -1168,6 +1171,7 @@ pub(crate) fn seed(
                     tandem: false,
                     auto_archive: false,
                     kept: None,
+                    handed: false,
                 }),
             settle: demo.settle.map(|(settled, ago)| SidebarSettle {
                 settled,

@@ -9,37 +9,42 @@ struct NeedsYouAsk: Equatable {
     let hostName: String
     let atMs: Int64
 
-    var symbol: String { questions.isEmpty ? "exclamationmark.circle" : "questionmark.circle" }
+    var symbol: String { questions.isEmpty || approval != nil ? "exclamationmark.circle" : "questionmark.circle" }
 
     var kindLabel: String { questions.isEmpty ? "Waiting for you" : "Question" }
 
-    var actionLabel: String { questions.isEmpty ? "Open" : "Answer" }
+    /// False: it can only be read here, and is answered in its thread.
+    var answerable: Bool { !questions.isEmpty && !destructive }
 
     func title(_ app: AppModel) -> String { app.row(chatId)?.title ?? "Thread" }
 
     var panelAsk: SessionChrome.Ask {
-        .init(id: requestId ?? "", questions: questions.map(SessionChrome.Question.init), approval: approval)
+        guard !questions.isEmpty else {
+            let words = "Open the thread to see what it needs."
+            return .init(id: requestId ?? "", questions: [.init(id: "", header: kindLabel, text: words, options: [], multiSelect: false)])
+        }
+        return .init(id: requestId ?? "", questions: questions.map(SessionChrome.Question.init), approval: approval)
     }
 
+    var age: String { relativeTimeLabel(atMs: atMs, nowMs: Int64(Date().timeIntervalSince1970 * 1000)) }
+
     func meta(_ app: AppModel) -> String {
-        var parts = [kindLabel]
-        if let project = app.row(chatId)?.project?.name { parts.append(project) }
-        parts.append(relativeTimeLabel(atMs: atMs, nowMs: Int64(Date().timeIntervalSince1970 * 1000)))
-        return parts.joined(separator: " · ")
+        [app.row(chatId)?.project?.name ?? "", hostName, age].filter { !$0.isEmpty }.joined(separator: " · ")
     }
 }
 
 enum NeedsYou {
-    static func present(app: AppModel, from host: UIViewController, excluding chatId: String?, onClose: ((NeedsYouAsk?) -> Void)? = nil) {
-        let list = NeedsYouListController(app: app, excluding: chatId)
-        let nav = NeedsYouNavigationController(rootViewController: list)
-        nav.onClose = onClose
-        if let sheet = nav.sheetPresentationController {
-            sheet.detents = [.medium(), .large()]
-            sheet.prefersGrabberVisible = true
-            sheet.prefersScrollingExpandsWhenScrolledToEdge = false
-        }
-        host.present(nav, animated: true)
+    /// What was picked and typed for a request still open, for when its card is opened again.
+    static var drafts: [String: QuestionPanel.Draft] = [:]
+
+    /// The card grows out of `source` and goes back into it; `confirm` says there what became of the last answer.
+    static func present(app: AppModel, from host: UIViewController, excluding chatId: String?, source: UIView? = nil, confirm: ((String) -> Void)? = nil, onClose: (() -> Void)? = nil) {
+        let asks = waiting(app, excluding: chatId)
+        guard !asks.isEmpty else { return }
+        drafts = drafts.filter { id, _ in app.needsYou.contains { $0.requestId == id } }
+        let card = NeedsYouCard(app: app, asks: asks, excluding: chatId, source: source, confirm: confirm)
+        card.onClose = onClose
+        host.present(card, animated: false)
     }
 
     static func waiting(_ app: AppModel, excluding chatId: String?) -> [NeedsYouAsk] {
@@ -48,187 +53,6 @@ enum NeedsYou {
 
     static func threads(_ app: AppModel) -> [SessionRowVM] {
         app.needsYou.compactMap { ask in app.row(ask.chatId).map(AppModel.vm) }
-    }
-
-    static func openThread(_ chatId: String, from vc: UIViewController) {
-        let window = vc.view.window
-        vc.presentingViewController?.dismiss(animated: true) {
-            (window?.rootViewController as? AppRouter)?.openSession(chatId)
-        }
-    }
-}
-
-final class NeedsYouNavigationController: UINavigationController {
-    var onClose: ((NeedsYouAsk?) -> Void)?
-    var sent: NeedsYouAsk?
-
-    override func viewDidLoad() {
-        super.viewDidLoad()
-        navigationBar.titleTextAttributes = [.font: Fonts.ui(.sansSemibold, 16), .foregroundColor: Palette.text]
-        navigationBar.tintColor = Palette.text
-    }
-
-    override func viewDidDisappear(_ animated: Bool) {
-        super.viewDidDisappear(animated)
-        guard isBeingDismissed || presentingViewController == nil else { return }
-        let close = onClose
-        onClose = nil
-        close?(sent)
-    }
-
-    func expand() {
-        guard let sheet = sheetPresentationController else { return }
-        sheet.animateChanges { sheet.selectedDetentIdentifier = .large }
-    }
-}
-
-final class NeedsYouListController: UITableViewController {
-    private let app: AppModel
-    private let excluding: String?
-    private var asks: [NeedsYouAsk] = []
-    private var token: AnyObject?
-
-    init(app: AppModel, excluding: String?) {
-        self.app = app
-        self.excluding = excluding
-        super.init(style: .insetGrouped)
-    }
-
-    required init?(coder: NSCoder) { fatalError() }
-
-    override func viewDidLoad() {
-        super.viewDidLoad()
-        tableView.backgroundColor = Palette.background
-        tableView.accessibilityIdentifier = "needs-you-list"
-        tableView.register(UITableViewCell.self, forCellReuseIdentifier: "row")
-        navigationItem.backButtonTitle = "Needs you"
-        token = app.observeNeedsYou { [weak self] in self?.reload() }
-        reload()
-    }
-
-    private func reload() {
-        asks = NeedsYou.waiting(app, excluding: excluding)
-        title = "Needs you · \(asks.count)"
-        tableView.reloadData()
-        if asks.isEmpty, navigationController?.topViewController === self {
-            presentingViewController?.dismiss(animated: true)
-        }
-    }
-
-    override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int { asks.count }
-
-    override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
-        let ask = asks[indexPath.row]
-        let cell = tableView.dequeueReusableCell(withIdentifier: "row", for: indexPath)
-        var c = UIListContentConfiguration.subtitleCell()
-        c.image = UIImage(systemName: ask.symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 17, weight: .semibold))
-        c.imageProperties.tintColor = Palette.ask
-        c.text = ask.title(app)
-        c.textProperties.font = Fonts.ui(.sansSemibold, 16)
-        c.textProperties.numberOfLines = 2
-        c.secondaryAttributedText = NSAttributedString(string: [ask.hostName, ask.meta(app)].filter { !$0.isEmpty }.joined(separator: " · "), attributes: [.font: Fonts.ui(.sans, 13), .foregroundColor: Palette.secondary])
-        c.secondaryTextProperties.numberOfLines = 0
-        c.textToSecondaryTextVerticalPadding = 3
-        cell.contentConfiguration = c
-        let action = UILabel()
-        action.text = ask.actionLabel
-        action.font = Fonts.ui(.sansSemibold, 14)
-        action.textColor = Palette.accent
-        action.sizeToFit()
-        cell.accessoryView = action
-        cell.accessibilityIdentifier = "needs-you-\(ask.chatId)"
-        return cell
-    }
-
-    override func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
-        tableView.deselectRow(at: indexPath, animated: true)
-        let ask = asks[indexPath.row]
-        guard !ask.questions.isEmpty else { return NeedsYou.openThread(ask.chatId, from: self) }
-        navigationController?.pushViewController(NeedsYouQuestionController(app: app, ask: ask), animated: true)
-        (navigationController as? NeedsYouNavigationController)?.expand()
-    }
-}
-
-final class NeedsYouQuestionController: UIViewController {
-    private let app: AppModel
-    private let ask: NeedsYouAsk
-    private let panel = QuestionPanel()
-    private var token: AnyObject?
-
-    init(app: AppModel, ask: NeedsYouAsk) {
-        self.app = app
-        self.ask = ask
-        super.init(nibName: nil, bundle: nil)
-        title = ask.title(app)
-    }
-
-    required init?(coder: NSCoder) { fatalError() }
-
-    override func viewDidLoad() {
-        super.viewDidLoad()
-        view.backgroundColor = Palette.background
-        let kind = UILabel()
-        kind.text = [ask.kindLabel, ask.hostName].filter { !$0.isEmpty }.joined(separator: " · ")
-        kind.font = Fonts.ui(.sansMedium, 13)
-        kind.textColor = Palette.ask
-        kind.numberOfLines = 0
-        let note = UILabel()
-        note.text = "This changes files or the remote. Review it in the thread."
-        note.font = Fonts.ui(.sans, 14)
-        note.textColor = Palette.secondary
-        note.numberOfLines = 0
-        note.isHidden = !ask.destructive
-        let stack = UIStackView(arrangedSubviews: [kind, panel, note])
-        stack.axis = .vertical
-        stack.spacing = 10
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        view.addSubview(stack)
-        NSLayoutConstraint.activate([
-            stack.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 8),
-            stack.bottomAnchor.constraint(lessThanOrEqualTo: view.keyboardLayoutGuide.topAnchor, constant: -12),
-            stack.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 16),
-            stack.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -16),
-        ])
-        let chatId = ask.chatId
-        panel.onOpenThread = { [weak self] in
-            guard let self else { return }
-            NeedsYou.openThread(chatId, from: self)
-        }
-        panel.quickAnswer = !ask.destructive
-        panel.configure(ask.panelAsk)
-        panel.onResize = { [weak self] in
-            guard let self else { return }
-            Ease.run(0.32) { self.view.layoutIfNeeded() }
-        }
-        panel.onSubmit = { [weak self] answers in self?.send(answers) ?? false }
-        token = app.observeNeedsYou { [weak self] in
-            guard let self, !self.app.needsYou.contains(where: { $0.requestId == self.ask.requestId }) else { return }
-            if (self.navigationController as? NeedsYouNavigationController)?.sent == nil {
-                self.navigationController?.popViewController(animated: true)
-            }
-        }
-    }
-
-    private func send(_ answers: QuestionPanel.Answers) -> Bool {
-        guard let nav = navigationController as? NeedsYouNavigationController else { return false }
-        nav.sent = ask
-        guard let requestId = ask.requestId, app.answer(chatId: ask.chatId, requestId: requestId, answers) else {
-            nav.sent = nil
-            Toast.show("Couldn't send. Try again.", in: view.window, atTop: true)
-            return false
-        }
-        panel.isUserInteractionEnabled = false
-        let window = view.window
-        let dest = ask.title(app)
-        if nav.viewControllers.count > 1, !app.needsYou.isEmpty {
-            nav.popToRootViewController(animated: true)
-            Toast.show("Sent to \(dest)", in: window, atTop: true)
-        } else {
-            nav.presentingViewController?.dismiss(animated: true) {
-                Toast.show("Sent to \(dest)", in: window, atTop: true)
-            }
-        }
-        return true
     }
 }
 
@@ -309,16 +133,28 @@ final class NeedsYouPill: UIControl {
 }
 
 final class NeedsYouChip: UIControl {
-    var count = 0 {
-        didSet {
-            guard count != oldValue else { return }
-            label.text = "\(count) need\(count == 1 ? "s" : "") you"
-            accessibilityLabel = label.text
-            invalidateIntrinsicContentSize()
-        }
-    }
+    var count = 0 { didSet { if count != oldValue { render() } } }
+    /// What became of the last answer, in place of the count.
+    var note: String? { didSet { if note != oldValue { render() } } }
     private let label = UILabel()
     private let dot = UIView()
+    private let check = UIImageView(image: UIImage(systemName: "checkmark", withConfiguration: UIImage.SymbolConfiguration(pointSize: 9.5, weight: .bold)))
+    private var labelLeading: NSLayoutConstraint!
+
+    private func render() {
+        let sent = note == Self.sent
+        let tint = note == nil ? Palette.ask : sent ? Palette.success : Palette.secondary
+        label.text = note ?? "\(count) need\(count == 1 ? "s" : "") you"
+        label.textColor = tint
+        backgroundColor = note != nil && !sent ? Palette.controlFillStrong : tint.withAlphaComponent(0.14)
+        dot.isHidden = note != nil
+        check.isHidden = !sent
+        labelLeading.constant = note == nil || sent ? 23 : 10
+        accessibilityLabel = label.text
+        invalidateIntrinsicContentSize()
+    }
+
+    static let sent = "Sent"
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -329,7 +165,10 @@ final class NeedsYouChip: UIControl {
         label.textColor = Palette.ask
         dot.backgroundColor = Palette.ask
         dot.layer.cornerRadius = 4
-        for v in [dot, label] {
+        check.tintColor = Palette.success
+        check.isHidden = true
+        labelLeading = label.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 23)
+        for v in [dot, check, label] {
             v.translatesAutoresizingMaskIntoConstraints = false
             v.isUserInteractionEnabled = false
             addSubview(v)
@@ -340,7 +179,9 @@ final class NeedsYouChip: UIControl {
             dot.centerYAnchor.constraint(equalTo: centerYAnchor),
             dot.widthAnchor.constraint(equalToConstant: 8),
             dot.heightAnchor.constraint(equalToConstant: 8),
-            label.leadingAnchor.constraint(equalTo: dot.trailingAnchor, constant: 6),
+            check.centerXAnchor.constraint(equalTo: dot.centerXAnchor),
+            check.centerYAnchor.constraint(equalTo: centerYAnchor),
+            labelLeading,
             label.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -10),
             label.centerYAnchor.constraint(equalTo: centerYAnchor),
         ])
@@ -352,7 +193,7 @@ final class NeedsYouChip: UIControl {
     required init?(coder: NSCoder) { fatalError() }
 
     override var intrinsicContentSize: CGSize {
-        CGSize(width: 9 + 8 + 6 + ceil(label.intrinsicContentSize.width) + 10, height: 26)
+        CGSize(width: labelLeading.constant + ceil(label.intrinsicContentSize.width) + 10, height: 26)
     }
 
     override var isHighlighted: Bool {

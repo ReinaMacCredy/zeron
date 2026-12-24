@@ -376,10 +376,10 @@ final class FixtureSessionSource: SessionSource {
             setEffort: { [weak self] e in self?.update { $0.controls.effort = reasoningLabel(level: e) } },
             toggleFast: {},
             accessMenu: { nil },
-            groups: { [weak self] in
-                [.init(title: "Claude", harness: "claude-code", rows: ["Opus 4.5", "Sonnet 4.5", "Haiku 4.5"].map { m in
+            groups: { [weak self] show in
+                show(.init(groups: [.init(title: "Claude", harness: "claude-code", rows: ["Opus 4.5", "Sonnet 4.5", "Haiku 4.5"].map { m in
                     .init(id: m, agent: "claude-code", title: m, action: .pick { [weak self] in self?.update { $0.controls.model = m } })
-                })]
+                })]))
             }
         )
         shownModel = card

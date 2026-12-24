@@ -18,6 +18,7 @@ pub(super) struct BackgroundShells {
     listed: Vec<Listed>,
     subagent_tasks: HashSet<String>,
     last_roster: Vec<Value>,
+    open_spawns: Vec<String>,
 }
 
 struct Listed {
@@ -35,6 +36,11 @@ impl BackgroundShells {
             }
             Frame::User(message) => {
                 self.remember_output_files(message);
+                self.close_spawns(message);
+                false
+            }
+            Frame::Result(_) => {
+                self.open_spawns.clear();
                 false
             }
             Frame::System(system) => self.system(system),
@@ -84,6 +90,22 @@ impl BackgroundShells {
         }
     }
 
+    fn close_spawns(&mut self, message: &MessageFrame) {
+        if self.open_spawns.is_empty() {
+            return;
+        }
+        for block in message.message.blocks() {
+            if block.kind == "tool_result" {
+                self.open_spawns.retain(|id| *id != block.tool_use_id);
+            }
+        }
+    }
+
+    /// The turn's own calls that wait on a subagent, by tool use id.
+    pub fn open_spawns(&self) -> &[String] {
+        &self.open_spawns
+    }
+
     fn system(&mut self, system: &SystemFrame) -> bool {
         match system.subtype.as_str() {
             "task_started" => {
@@ -91,6 +113,13 @@ impl BackgroundShells {
                     && let Some(task) = system.task_id.as_deref().filter(|t| !t.is_empty())
                 {
                     self.subagent_tasks.insert(task.to_owned());
+                }
+                if system.subagent_type.is_some()
+                    && system.is_backgrounded == Some(false)
+                    && system.spawn_depth.is_none_or(|depth| depth <= 1)
+                    && let Some(tool) = system.tool_use_id.as_deref().filter(|t| !t.is_empty())
+                {
+                    self.open_spawns.push(tool.to_owned());
                 }
                 if let (Some(task), Some(tool)) = (
                     system.task_id.as_deref().filter(|t| !t.is_empty()),
@@ -314,6 +343,41 @@ mod tests {
             &[r#"{"type":"system","subtype":"background_tasks_changed","tasks":[]}"#]
         ));
         assert!(shells.tasks().is_empty());
+    }
+
+    /// Frames of CLI 2.1.357. The nested agent belongs to the first one's turn,
+    /// and one started in the background is waited on by nobody.
+    #[test]
+    fn a_foreground_agent_is_open_until_its_call_returns() {
+        let started = |tool: &str, depth: u8, background: bool| {
+            format!(
+                r#"{{"type":"system","subtype":"task_started","task_id":"t_{tool}","tool_use_id":"{tool}","description":"Fetch fruit","subagent_type":"general-purpose","is_backgrounded":{background},"spawn_depth":{depth},"task_type":"local_agent"}}"#
+            )
+        };
+        let result = |tool: &str| {
+            format!(
+                r#"{{"type":"user","message":{{"role":"user","content":[{{"tool_use_id":"{tool}","type":"tool_result","content":[{{"type":"text","text":"Async agent launched successfully."}}]}}]}},"parent_tool_use_id":null}}"#
+            )
+        };
+        let mut shells = BackgroundShells::default();
+        feed(
+            &mut shells,
+            &[
+                &started("toolu_a", 1, false),
+                &started("toolu_nested", 2, false),
+                &started("toolu_b", 1, false),
+                &started("toolu_bg", 1, true),
+                LIVE[5],
+            ],
+        );
+        assert_eq!(shells.open_spawns(), ["toolu_a", "toolu_b"]);
+        feed(&mut shells, &[&result("toolu_a")]);
+        assert_eq!(shells.open_spawns(), ["toolu_b"]);
+        feed(
+            &mut shells,
+            &[r#"{"type":"result","subtype":"error_during_execution"}"#],
+        );
+        assert!(shells.open_spawns().is_empty());
     }
 
     #[test]

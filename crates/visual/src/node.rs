@@ -267,6 +267,8 @@ pub struct Series {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Canvas {
     pub height: f32,
+    /// The width it needs beside others, 0 where it takes any.
+    pub least: f32,
     pub draw: HandlerId,
     pub animate: bool,
     pub on_click: Option<HandlerId>,
@@ -484,9 +486,10 @@ impl Parser {
             "table" => NodeKind::Table(self.table(&props, depth)?),
             "chart" => NodeKind::Chart(Box::new(chart(&props)?)),
             "canvas" => {
-                props.allow(&["height", "draw", "animate", "on_click"])?;
+                props.allow(&["height", "draw", "animate", "on_click", "least"])?;
                 NodeKind::Canvas(Canvas {
                     height: props.height()?,
+                    least: props.number("least")?.unwrap_or(0.0) as f32,
                     draw: self.required_function(&props, "draw")?,
                     animate: props.bool("animate")?.unwrap_or(false),
                     on_click: props.function("on_click")?.map(|f| self.handler(f)),

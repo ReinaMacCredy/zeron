@@ -57,6 +57,13 @@
 //!   sessions.branching({ harness, device? })  whether that agent can fork
 //!                                  or rewind (`HarnessCompaction`); nil unknown
 //!   sessions.archive(id), sessions.unarchive(id)
+//!   sessions.clear_out({ group? | settled? = { id } }) (a function)
+//!                                  what clearing one of your sections, or
+//!                                  those ids off the Settled shelf, puts
+//!                                  away (crates/proto `clear_out`):
+//!                                  { main, all, idle, stop = { id } }, each
+//!                                  load { n, chats = { id }, sections = { id } }
+//!   sessions.put_away({ chats, sections, archived })  such a load, there or back
 //!   sessions.rename({ id, title })
 //!   sessions.seen(id) (an action)  its finished state seen, on every device
 //!   sessions.warm(id) (an action)  its workspace search made ready on its host
@@ -90,6 +97,7 @@ use std::{
 };
 
 use serde_json::{Value as Json, json};
+use zeron_proto::threads::{Links, WorksFor};
 use zeron_proto::{ChatIndicator, SeenMarks, Session, SleepState};
 use zgx_desktop::WindowContext;
 use zgx_script::{ScriptHost, Shared, Value};
@@ -538,15 +546,14 @@ fn place_of(chat: &Json) -> Place {
     }
 }
 
-// Mirrors crates/engine rpc.rs `chat_descendants`, not `parentChatId`, which also links opened threads.
+fn stands(chat: &Json) -> Option<(WorksFor, bool)> {
+    Links::of_row(chat).relation().map(|r| (r.works_for, r.goes_with))
+}
+
+// As crates/engine rpc.rs `chat_descendants`.
 fn deleted_with(chats: &[Json], root: &str) -> (u32, u32) {
     let on_cloud = |c: &Json| c["deviceId"].as_str().unwrap_or_default().starts_with("cloud-");
-    let marked = |c: &Json| matches!(c["childKind"].as_str(), Some("side" | "subagent"));
-    let owned_by = |c: &Json, parent: &str| {
-        c["delegation"]["delegatedByChatId"].as_str() == Some(parent)
-            || c["sidechatSourceChatId"].as_str() == Some(parent)
-            || (c["createdByChatId"].as_str() == Some(parent) && (c["forkedFromChatId"].is_string() || marked(c)))
-    };
+    let owned_by = |c: &Json, parent: &str| Links::of_row(c).relation().is_some_and(|r| r.from == parent && r.goes_with);
     let root_cloud = chats.iter().find(|c| c["id"].as_str() == Some(root)).is_some_and(on_cloud);
     let (mut subagents, mut sides) = (0, 0);
     let mut seen: HashSet<&str> = HashSet::from([root]);
@@ -555,15 +562,11 @@ fn deleted_with(chats: &[Json], root: &str) -> (u32, u32) {
         for c in chats {
             let Some(id) = c["id"].as_str() else { continue };
             let cloud = on_cloud(c);
-            let goes = if cloud {
-                parent_cloud && (owned_by(c, parent) || c["createdByChatId"].as_str() == Some(parent))
-            } else {
-                owned_by(c, parent)
-            };
+            let goes = owned_by(c, parent) && (parent_cloud || !cloud);
             if !goes || !seen.insert(id) {
                 continue;
             }
-            if c["delegation"].is_object() || c["childKind"].as_str() == Some("subagent") {
+            if Links::of_row(c).relation().is_some_and(|r| r.works_for == WorksFor::Lead) {
                 subagents += 1;
             } else {
                 sides += 1;
@@ -605,6 +608,8 @@ struct Layout {
     spaces: HashSet<String>,
     icons: u64,
     place: HashMap<String, Place>,
+    /// Whom each works for and whether it goes with the chat it came from: moves it in or out of the sidebar.
+    stands: HashMap<String, (WorksFor, bool)>,
     top: Vec<Value>,
     top_at: HashMap<String, usize>,
     gone: Vec<Value>,
@@ -642,6 +647,7 @@ impl Layout {
             spaces: known.iter().map(|s| s.to_string()).collect(),
             icons,
             place: HashMap::with_capacity(all.len()),
+            stands: HashMap::new(),
             top: Vec::new(),
             top_at: HashMap::new(),
             gone: Vec::new(),
@@ -691,6 +697,9 @@ impl Layout {
                 layout.kids[i].ids.push(id.to_owned());
             }
             layout.place.insert(id.to_owned(), place);
+            if let Some(stands) = stands(c) {
+                layout.stands.insert(id.to_owned(), stands);
+            }
         }
         for kids in &mut layout.kids {
             kids.sort(rows);
@@ -733,9 +742,10 @@ impl Layout {
         layout
     }
 
-    /// In a sidebar section: any chat but a side chat (the engine groups the chats an agent opens or delegates to).
+    /// In a sidebar section: any chat but one of the person's that goes with the chat it came from
+    /// (the engine groups the chats an agent opens or delegates to).
     fn stands_in_group(&self, c: &Json, id: &str) -> bool {
-        self.grouped.contains(id) && c["childKind"].as_str() != Some("side") && c["sidechatSourceChatId"].is_null()
+        self.grouped.contains(id) && Links::of_row(c).relation().is_none_or(|r| r.works_for == WorksFor::Lead || !r.goes_with)
     }
 
     /// The tiles of `id`'s side chats that run or ask, for its fan.
@@ -788,11 +798,7 @@ fn child_row(rows: &mut HashMap<String, Row>, c: &Json, id: &str, parent: &str, 
     let created = c["createdAt"].as_str().and_then(unix_seconds).unwrap_or(0);
     let updated = c["lastMessageAt"].as_str().and_then(unix_seconds).unwrap_or(created);
     let opt = |v: Option<&str>| v.filter(|s| !s.is_empty()).map_or(Value::Nil, Value::from);
-    let title = c["title"]
-        .as_str()
-        .filter(|t| !t.trim().is_empty())
-        .or(c["lastMessagePreview"].as_str().filter(|t| !t.trim().is_empty()))
-        .unwrap_or("New side chat");
+    let title = c["title"].as_str().filter(|t| !t.trim().is_empty()).unwrap_or("New session");
     let value = Value::record([
         ("id", Value::from(id)),
         ("parent", Value::from(parent)),
@@ -818,6 +824,7 @@ fn child_row(rows: &mut HashMap<String, Row>, c: &Json, id: &str, parent: &str, 
         ("child_kind", opt(c["childKind"].as_str().filter(|kind| *kind != "side"))),
         ("side", Value::Bool(c["childKind"].as_str() == Some("side"))),
         ("kind", Value::from(child_kind(c))),
+        ("yours", Value::Bool(Links::of_row(c).relation().is_some_and(|r| r.works_for == WorksFor::Person))),
         ("model", opt(c["config"]["model"].as_str())),
         ("reasoning", opt(c["config"]["reasoning"].as_str())),
         ("mark", brand_mark(harness, c["config"]["model"].as_str()).map_or(Value::Nil, |g| Value::from(g.as_str()))),
@@ -830,11 +837,6 @@ fn child_row(rows: &mut HashMap<String, Row>, c: &Json, id: &str, parent: &str, 
         ("preview", opt(c["lastMessagePreview"].as_str())),
         ("reply", opt(c["lastReplyPreview"].as_str())),
         ("last_message", c["lastMessageAt"].as_str().and_then(unix_seconds).map_or(Value::Nil, |at| Value::from(at as f64))),
-        ("expires", if c["sidechatSourceChatId"].is_string() {
-            Value::from((created + zeron_proto::sidechat::SIDECHAT_LIFETIME_HOURS * 3600) as f64)
-        } else {
-            Value::Nil
-        }),
         ("harness_name", opt(harness.map(crate::chat::known_harness_name))),
         // At work (or asking): since when, in Unix seconds.
         ("since", with.since.map_or(Value::Nil, |at| Value::from(at as f64))),
@@ -1339,6 +1341,19 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
         });
     }
     let a = s.clone();
+    host.function("sessions.clear_out", move |args| a.clear_out(&args));
+    let a = s.clone();
+    host.async_action("sessions.put_away", move |args| {
+        let a = a.clone();
+        let params = json!({
+            "op": "archiveChats",
+            "chatIds": ids_of(args.field("chats")),
+            "sectionIds": ids_of(args.field("sections")),
+            "archived": args.field("archived").is_some_and(Value::truthy),
+        });
+        async move { a.mutate(params).await.map_err(String::from) }
+    });
+    let a = s.clone();
     host.async_action("sessions.rename", move |args| {
         let a = a.clone();
         let id = args.field("id").map(text).unwrap_or_default();
@@ -1739,7 +1754,10 @@ impl Sessions {
             if let Some(l) = layout.as_mut() {
                 let same = entry.is_some_and(|c| {
                     let place = place_of(c);
-                    place != Place::Gone && l.place.get(*id) == Some(&place) && l.continued.get(*id).map(String::as_str) == continues_as(c)
+                    place != Place::Gone
+                        && l.place.get(*id) == Some(&place)
+                        && l.stands.get(*id).copied() == stands(c)
+                        && l.continued.get(*id).map(String::as_str) == continues_as(c)
                 });
                 if !same {
                     *layout = None;
@@ -2009,6 +2027,53 @@ impl Sessions {
         layout.values()
     }
 
+    fn clear_out(&self, args: &Value) -> Value {
+        use zeron_proto::clear_out::{self, Load, Standing};
+        let at = chrono::DateTime::from_timestamp(now_seconds(), 0).unwrap_or_default();
+        let live = self.live_rows.borrow();
+        let chats = self.chats.borrow();
+        let standing: Vec<Standing> = chats
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|c| !c["archived"].as_bool().unwrap_or(false))
+            .filter_map(|c| {
+                let id = c["id"].as_str().filter(|id| !system_chat(id))?;
+                let status = status_of(seen_marks(c), live.winner(id, at), at);
+                Some(Standing::new(id, Links::of_row(c).relation(), matches!(status, Some("working" | "waiting" | "input"))))
+            })
+            .collect();
+        let places = self.expected.borrow();
+        let sections: Vec<zeron_proto::SidebarSection> = places
+            .sections
+            .iter()
+            .map(|s| zeron_proto::SidebarSection {
+                id: s.id.clone(),
+                name: s.name.clone(),
+                session_ids: s.sessions.clone(),
+                collapsed: s.collapsed,
+                pinned: s.pinned,
+            })
+            .collect();
+        let ids = |list: &[String]| Value::List(list.iter().map(|id| Value::from(id.as_str())).collect());
+        let load = |l: &Load| {
+            Value::record([("n", Value::from(f64::from(l.threads))), ("chats", ids(&l.chat_ids)), ("sections", ids(&l.section_ids))])
+        };
+        let out = match args.field("group").map(text) {
+            Some(group) => clear_out::group(&group, &standing, &sections, &places.pinned),
+            None => {
+                let idle = clear_out::settled(&ids_of(args.field("settled")), &standing, &sections, &places.pinned);
+                clear_out::ClearOut { all: idle.clone(), idle, ..Default::default() }
+            }
+        };
+        Value::record([
+            ("main", out.main.as_deref().map_or(Value::Nil, Value::from)),
+            ("all", load(&out.all)),
+            ("idle", load(&out.idle)),
+            ("stop", ids(&out.stop)),
+        ])
+    }
+
     async fn mutate(&self, params: Json) -> Result<Value, Outcome> {
         engine::get()
             .call("Mutate", params)
@@ -2055,15 +2120,11 @@ impl Sessions {
                 None => return Err("offline"),
             }
         }
-        // A side chat where its parent is, made as the Zeron app makes it, so
-        // that app lists it as one. (One of a side chat stays under it: the
-        // engine has no side chats of side chats.)
+        // A thread from a chat, where that chat is: the engine makes it, so that it reads the chat.
         let moved = ["project", "device", "branch", "cwd"].iter().any(|key| field(key).is_some())
             || args.field("no_project").is_some_and(Value::truthy);
         let source = field("parent").filter(|parent| {
-            !moved && self.chats.borrow().as_array().into_iter().flatten().any(|c| {
-                c["id"].as_str() == Some(parent) && c["sidechatSourceChatId"].is_null()
-            })
+            !moved && self.chats.borrow().as_array().into_iter().flatten().any(|c| c["id"].as_str() == Some(parent))
         });
         match source {
             Some(source) => {
@@ -2126,7 +2187,7 @@ impl Sessions {
 
     async fn fork(&self, args: Value) -> Result<Value, String> {
         let field = |key: &str| args.field(key).map(text).filter(|s| !s.is_empty());
-        let source = field("source").ok_or("Start a conversation before creating a side chat.")?;
+        let source = field("source").ok_or("Start a conversation before forking it.")?;
         let id = field("id").filter(|id| plain_id(id)).unwrap_or_else(new_id);
         let params = fork_params(&self.chats.borrow(), &id, &source, field("parent").as_deref());
         engine::get().call("ForkSideChat", params).await?;
@@ -2566,6 +2627,10 @@ impl<'a> Openers<'a> {
         if c["archived"].as_bool().unwrap_or(false) {
             return !c["parentChatId"].is_null();
         }
+        // (One the person kept in the sidebar stands there whatever group it is in.)
+        if Links::of_row(c).record.is_some_and(|r| !r.goes_with) {
+            return false;
+        }
         // (A child of a child folds too: it is listed beside its parent, which is beside its own.)
         self.parents.get(id).is_some_and(|parent| self.listed.contains(parent))
     }
@@ -2772,10 +2837,13 @@ fn places_of_json(value: &Json) -> Places {
     }
 }
 
+fn ids_of(list: Option<&Value>) -> Vec<String> {
+    list.map(|v| v.list().iter().map(text).collect()).unwrap_or_default()
+}
+
 fn places_of_value(value: &Value) -> Places {
-    let ids = |v: Option<&Value>| -> Vec<String> { v.map(|v| v.list().iter().map(text).collect()).unwrap_or_default() };
     Places {
-        pinned: ids(value.field("pinned")),
+        pinned: ids_of(value.field("pinned")),
         sections: value
             .field("sections")
             .map(|v| v.list())
@@ -2784,7 +2852,7 @@ fn places_of_value(value: &Value) -> Places {
             .map(|s| Section {
                 id: s.field("id").map(text).unwrap_or_default(),
                 name: s.field("name").map(text).unwrap_or_default(),
-                sessions: ids(s.field("sessions")),
+                sessions: ids_of(s.field("sessions")),
                 collapsed: s.field("collapsed").is_some_and(Value::truthy),
                 pinned: s.field("pinned").is_some_and(Value::truthy),
             })
@@ -3420,9 +3488,9 @@ mod tests {
         let kids = v.field("children").unwrap().field("p").unwrap().list();
         let kid_ids: Vec<String> = kids.iter().filter_map(|c| c.field("id").map(crate::auth::text)).collect();
         assert_eq!(kid_ids, vec!["b", "a"]);
-        assert_eq!(kids[1].field("title").map(crate::auth::text).as_deref(), Some("Looking at the tests"));
+        assert_eq!(kids[1].field("title").map(crate::auth::text).as_deref(), Some("New session"));
         assert_eq!(kids[1].field("preview").map(crate::auth::text).as_deref(), Some("Looking at the tests"));
-        assert_eq!(kids[0].field("title").map(crate::auth::text).as_deref(), Some("New side chat"));
+        assert_eq!(kids[0].field("title").map(crate::auth::text).as_deref(), Some("New session"));
         assert_eq!(kids[1].field("status").map(crate::auth::text).as_deref(), Some("working"));
         assert_eq!(kids[1].field("parent").map(crate::auth::text).as_deref(), Some("p"));
         assert_eq!(kids[1].field("child_kind").map(crate::auth::text).as_deref(), Some("subagent"));
@@ -3881,7 +3949,11 @@ mod bench {
                         let mut c = at.map_or_else(|| json!({ "id": chat, "deviceId": "dev-2", "createdAt": iso(now - 100) }), |at| chats[at].clone());
                         // (Mostly what a chat's entry does while it works: a
                         // message, a look.)
-                        match rng.next(17) {
+                        match rng.next(18) {
+                            17 => {
+                                c["thread"] = json!({ "from": c["parentChatId"].as_str().unwrap_or("x"), "startedWith": "context",
+                                    "worksFor": (["person", "lead"][rng.next(2) as usize]), "goesWith": rng.next(2) == 0 })
+                            }
                             16 => {
                                 c["moved"] = if rng.next(3) == 0 {
                                     Json::Null

@@ -49,8 +49,11 @@ final class InboxFlowTests: XCTestCase {
         if (header.value as? String == "Collapsed") != collapsed { header.tap() }
     }
 
+    /// The menu's button scrolls away with the list.
     private func option(_ app: XCUIApplication, _ title: String) {
-        app.buttons["sessions-options"].tap()
+        let options = app.buttons["sessions-options"]
+        for _ in 0..<20 where !(options.exists && options.isHittable) { app.collectionViews.firstMatch.swipeDown() }
+        options.tap()
         let item = app.buttons[title]
         XCTAssertTrue(item.waitForExistence(timeout: 5))
         item.tap()
@@ -101,10 +104,7 @@ final class InboxFlowTests: XCTestCase {
         snapshot(app, "nested-lead-folded")
         app.buttons["session-children-chat-lead-shelf"].tap()
         XCTAssertTrue(step.waitForExistence(timeout: 5))
-        let btw = app.cells["session-chat-btw"]
-        scrollTo(btw, in: list)
-        XCTAssertTrue(btw.label.contains("Expired"))
-        snapshot(app, "side-chat-expired")
+        XCTAssertFalse(app.cells["session-chat-btw"].exists, "asked on the side, it stands under its chat")
     }
 
     func testLongPressShowsThePreview() {
@@ -197,13 +197,17 @@ final class InboxFlowTests: XCTestCase {
 
         option(app, "None")
         let recent = app.cells["section-recent"]
+        let lift = {
+            self.scrollTo(recent, in: list)
+            self.drag(list, from: (recent.frame.midY - list.frame.minY) / list.frame.height, to: 0.25)
+        }
         for _ in 0..<20 { list.swipeDown() }
-        scrollTo(recent, in: list)
-        drag(list, from: (recent.frame.midY - list.frame.minY) / list.frame.height, to: 0.25)
+        lift()
         let updated = rows(under: recent, in: app)
         XCTAssertGreaterThan(updated.count, 3)
         snapshot(app, "sort-last-updated")
         option(app, "Created")
+        lift()
         let resorted = NSPredicate { _, _ in self.rows(under: recent, in: app) != updated }
         expectation(for: resorted, evaluatedWith: nil)
         waitForExpectations(timeout: 10)

@@ -846,7 +846,7 @@ fun SessionItem(row: SessionRow, index: Int, count: Int, actions: RowActions, en
             Text(
                 row.title,
                 style = if (row.unseen) MaterialTheme.typography.titleMediumEmphasized else MaterialTheme.typography.titleMedium,
-                color = if (row.settled || row.sidechatExpired) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
+                color = if (row.settled) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -951,9 +951,6 @@ private fun RowStatus(row: SessionRow) {
     @Composable
     fun ringGlyph() = Box(Modifier.size(11.dp).border(BorderStroke(2.dp, MaterialTheme.colorScheme.primary), CircleShape))
     when {
-        row.sidechatExpired -> line("Expired", MaterialTheme.colorScheme.outline) {
-            Box(Modifier.size(7.dp).clip(CircleShape).background(MaterialTheme.colorScheme.outline))
-        }
         row.sendState == uniffi.zeron_core.SendState.FAILED || ring == null -> StatusLabel(row)
         row.indicator == ChatIndicator.WORKING || row.indicator == ChatIndicator.WAITING -> line(row.backgroundLabel ?: "Working", MaterialTheme.colorScheme.onSurface) { ringGlyph() }
         row.indicator == ChatIndicator.COMPLETED && row.unseen -> line("Done", successColor()) { ringGlyph() }

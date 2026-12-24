@@ -4,6 +4,7 @@ local Icon = require("@self/icon")
 local IconButton = require("@self/icon_button").IconButton
 local Lightbox = require("@self/lightbox")
 local locale = require("@self/locale")
+local CodeStrip = require("@self/code_strip")
 
 local M = {}
 
@@ -204,22 +205,9 @@ M.Diagram = ui.component(function(props: Props): Node
 			border = 1,
 			border_color = "$zeron.prose.code.edge",
 			overflow = "hidden",
-			ui.row {
-				h = 34,
-				pl = "$space.4",
-				pr = ui.raw(5, "even with Copy's room in the 34 strip"),
-				items = "center",
-				gap = "$space.1",
-				selectable = false,
-				focus_group = "horizontal",
-				ui.text {
-					lang,
-					literal = true,
-					text_size = "$font.size.xs",
-					color = "$text.tertiary",
-					grow = 1,
-					min_w = 0,
-				},
+			relative = true,
+			CodeStrip.Language(lang),
+			CodeStrip.Buttons {
 				strip_button {
 					class = "mermaid-toggle",
 					label = locale.t(if showing_source then "ds.mermaid.show_diagram" else "ds.mermaid.show_source"),

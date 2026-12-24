@@ -30,10 +30,11 @@ mutex serializes drains, explicit delivery, removal and protected edits.
 | Head has an editing or review gate | Block delivery; do not skip the head. |
 | Queue paused after Cancel or snapshot recovery | Wait for a successful explicit prompt or queue delivery. |
 
-Explicit steering never interrupts. Send-now interrupts the active turn before
-dispatching the selected row. The desktop labels both delivery paths **Steer**
-and explains their semantics in the tooltip; iOS distinguishes **Steer** and
-**Send now**. Provider metadata must explicitly resolve the available action.
+Explicit steering stops a running command so the agent reads it at once, but
+never a subagent the turn waits on, nor background work. Send-now interrupts the
+active turn before dispatching the selected row. The desktop labels both delivery
+paths **Steer** and explains their semantics in the tooltip; iOS distinguishes
+**Steer** and **Send now**. Provider metadata must explicitly resolve the available action.
 
 Dispatch retains the queue ID as the user-message ID. Failed dispatch restores
 the row. An acknowledged removal cannot subsequently be consumed by this host.

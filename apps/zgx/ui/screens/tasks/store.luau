@@ -4,6 +4,7 @@ local sessions = require("@account/sessions")
 local locale = require("@ds/locale")
 local toast = require("@ds/toast")
 local prefs = require("@app/screens/settings/prefs")
+local references = require("@ds/references")
 
 ui.theme.tokens {
 	zeron = {
@@ -486,6 +487,51 @@ end
 function M.title_of(t: Task): string
 	local s = string.match(string.gsub(M.plain(t.title or ""), "%s+", " "), "^%s*(.-)%s*$") or ""
 	return if s == "" then locale.s("tasks.untitled") else s
+end
+
+references.task_column = function(id: string): string?
+	local t = M.find(id)
+	return if t then M.state(t).column else nil
+end
+
+local COLUMN_WORDS = { todo = "tasks.column.todo", working = "tasks.column.working", needs = "tasks.column.needs", done = "tasks.column.done" }
+local COLUMN_GLYPHS = { todo = "check-circle", working = "refresh", needs = "danger-triangle", done = "check" }
+
+-- The tasks `@` offers for what's typed after it ("task " in front asks for tasks alone): open ones, `project`'s first, then done ones once anything is typed.
+function M.mentions(query: string, project: string?): { any }
+	local scoped = string.lower(string.sub(query, 1, 5)) == "task "
+	local q = string.lower(string.match(if scoped then string.sub(query, 6) else query, "^%s*(.-)%s*$") or "")
+	local p = M.parts:get()
+	local mine: { Task }, others: { Task } = {}, {}
+	local function take(list: { Task }, by_project: boolean)
+		for _, t in list do
+			if q == "" or string.find(string.lower(M.title_of(t)), q, 1, true) then
+				table.insert(if by_project and project ~= nil and t.project == project then mine else others, t)
+			end
+		end
+	end
+	take(p.open, true)
+	if query ~= "" then
+		take(p.done, false)
+	end
+	table.move(others, 1, #others, #mine + 1, mine)
+	local out: { any } = {}
+	for _, t in mine do
+		local title = M.title_of(t)
+		local column = M.state(t).column
+		local where = M.project_name(t.project) or locale.s("tasks.no_project")
+		table.insert(out, {
+			value = `task:{t.id}`,
+			key = `task-{t.id}`,
+			task = t.id,
+			label = title,
+			detail = if column == "todo" then where else `{locale.s(COLUMN_WORDS[column])} · {where}`,
+			icon = COLUMN_GLYPHS[column],
+			link = `[{(string.gsub(title, "([%[%]\\])", "\\%1"))}](zeron-task:{t.id})`,
+			searched = query ~= "",
+		})
+	end
+	return out
 end
 
 return M

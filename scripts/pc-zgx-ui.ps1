@@ -10,7 +10,7 @@ $store = 'D:\zeron-target-zgx-cli'
 . $PSScriptRoot/pc-queue.ps1
 Enter-PcQueue "$PWD Luau UI tests $Files"
 
-$ram = (Get-CimInstance Win32_OperatingSystem).FreePhysicalMemory / 1MB
+$ram = (Get-PcMemory).Ram
 (Get-Process -Id $PID).PriorityClass = 'Idle'
 
 $rev = [regex]::Match((Get-Content "$root/apps/zgx/Cargo.toml" -Raw), '(?m)^zgx = .*git = "([^"]+)", rev = "([0-9a-f]+)"')
