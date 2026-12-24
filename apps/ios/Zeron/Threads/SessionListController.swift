@@ -364,7 +364,7 @@ class SessionListController: UIViewController, UICollectionViewDelegate {
     }
 
     /// Alive as long as it moves.
-    private weak var motion: ListMotion?
+    private weak var motion: ListMotion<String, Item>?
 
     /// Reloads for a fold the person tapped, moving from the row that holds it; a crossfade without one.
     fileprivate func refold(_ head: Item?) {

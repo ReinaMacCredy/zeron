@@ -7,6 +7,7 @@ The composer sits at the bottom of every open session on the iPhone, and on the 
 The field reads "Message" followed by the agent's name. With a keyboard attached, Cmd+Return sends.
 
 - **+** opens the attach card in place of the keyboard: **Camera**, **Photos**, **Files**, and **Paste image** when your clipboard holds an image. **Photos** shows your recent photos; select several and tap **Add**, or open **All Photos**. Tap **+** again, or the text, to get the keyboard back.
+- Paste a picture into the text like words: hold the field and tap **Paste**, press Cmd+V on a keyboard, or tap the picture your keyboard suggests.
 - A long paste becomes a **Pasted text** tile instead of filling the field. After you send, tap its pill in the transcript to read the text.
 - Touch and hold text in the transcript and choose **Quote in reply** to stage it as a quote above the field.
 - Type `/` for commands and `$` for skills. Both lists open above the keyboard and match the ones on your computer for every agent, Zeron's own commands included (their descriptions start with **Zeron:**); those run on the phone. Commands that only run in Claude Code's terminal sit at the bottom with a **Terminal** tag. See [Commands and mentions](zeron://docs/commands-and-mentions).

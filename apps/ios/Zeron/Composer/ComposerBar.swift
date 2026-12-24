@@ -255,6 +255,7 @@ final class ComposerBar: UIView, UITextViewDelegate, UIGestureRecognizerDelegate
         textView.tintColor = Palette.accent
         textView.backgroundColor = .clear
         textView.delegate = self
+        textView.onPasteImages = { [weak self] in self?.addImages($0) }
         textView.isScrollEnabled = false
         textView.textContainerInset = UIEdgeInsets(top: 14, left: 0, bottom: 14, right: 0)
         textView.textContainer.lineFragmentPadding = 0
