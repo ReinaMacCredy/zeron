@@ -201,6 +201,45 @@ final class NeedsYouFlowTests: XCTestCase {
         snapshot(app, "picks-sent")
     }
 
+    /// A page another thread made is answered where it shows, and its thread has the answer.
+    func testAnotherThreadsPageIsAnsweredFromHere() {
+        let app = launch("chat:chat-hermes")
+        let input = app.textViews["composer-input"]
+        XCTAssertTrue(input.waitForExistence(timeout: 20))
+        let page = app.webViews["html-render-page"]
+        let option = page.switches["B · Checklist"]
+        XCTAssertTrue(option.waitForExistence(timeout: 20))
+        for _ in 0..<10 where page.frame.minY < 200 {
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.02, dy: 0.4))
+                .press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.02, dy: 0.55)))
+        }
+        snapshot(app, "shared-page")
+        reveal(app, option)
+        option.tap()
+        let line = app.buttons["composer-goes-to-thread"]
+        XCTAssertTrue(line.waitForExistence(timeout: 5))
+        XCTAssertTrue(line.label.contains("Agent visuals"))
+        input.tap()
+        input.typeText("smaller")
+        // (The keys land late the first time a simulator shows its keyboard.)
+        expectation(for: NSPredicate(format: "value == 'smaller'"), evaluatedWith: input)
+        waitForExpectations(timeout: 10)
+        snapshot(app, "shared-goes-to")
+        app.buttons["composer-send"].tap()
+        expectation(for: NSPredicate(format: "isHittable == false"), evaluatedWith: line)
+        waitForExpectations(timeout: 10)
+        XCTAssertNotEqual(input.value as? String, "smaller", "what went leaves the composer")
+        sleep(1)
+        snapshot(app, "shared-sent")
+        let from = app.links.matching(NSPredicate(format: "label CONTAINS 'Open chat'")).firstMatch
+        let open = from.exists ? from : app.buttons.matching(NSPredicate(format: "label CONTAINS 'Open chat'")).firstMatch
+        XCTAssertTrue(open.waitForExistence(timeout: 5))
+        open.tap()
+        sleep(3)
+        snapshot(app, "shared-in-its-thread")
+        XCTAssertTrue(app.webViews["html-render-page"].exists)
+    }
+
     func testSkippingAPageClosesIt() {
         let app = launch("chat:chat-visuals")
         let input = app.textViews["composer-input"]

@@ -8598,6 +8598,12 @@ fn system_row(entry: &Json, id: &str) -> Option<Value> {
     if part("classifier").is_some() {
         return None;
     }
+    if let Some(page) = part("page").and_then(html_block) {
+        return row("page", text, None, None).map(|r| with_fields(r, [("blocks", Value::List(vec![page].into()))]));
+    }
+    if let Some(answer) = part("pageAnswer") {
+        return row("page_answer", text, None, None).map(|r| with_fields(r, [("page_from", page_from(&answer["pageFrom"]))]));
+    }
     if let Some(compacted) = part("compaction") {
         let record = &compacted["record"];
         let sized = record["preTokens"].is_number() && record["postTokens"].is_number();
@@ -9703,9 +9709,11 @@ fn visual_block(part: &Json) -> Value {
 /// The shipping app's `html_render_row`.
 fn html_block(part: &Json) -> Option<Value> {
     let page = part.get("htmlRender").filter(|p| p.is_object())?;
-    let call: zeron_proto::ToolCall = serde_json::from_value(part["call"].clone()).ok()?;
-    if !call.is_html_render() {
-        return None;
+    if part["kind"].as_str() != Some("page") {
+        let call: zeron_proto::ToolCall = serde_json::from_value(part["call"].clone()).ok()?;
+        if !call.is_html_render() {
+            return None;
+        }
     }
     let field = |k: &str| page[k].as_str().filter(|v| !v.is_empty()).map_or(Value::Nil, Value::from);
     Some(Value::record([
@@ -9717,7 +9725,25 @@ fn html_block(part: &Json) -> Option<Value> {
         ("url", field("url")),
         ("device", part["device"].as_str().map_or(Value::Nil, Value::from)),
         ("closed", Value::Bool(page["closed"].as_bool() == Some(true))),
+        ("from", page.get("from").map_or(Value::Nil, page_from)),
     ]))
+}
+
+/// The thread a page belongs to, and what was picked on it there.
+fn page_from(from: &Json) -> Value {
+    let field = |k: &str| Value::from(from[k].as_str().unwrap_or_default());
+    let sent = from["sent"].as_array().into_iter().flatten().map(|pick| {
+        let field = |k: &str| Value::from(pick[k].as_str().unwrap_or_default());
+        Value::record([("group", field("group")), ("code", field("code")), ("label", field("label"))])
+    });
+    Value::record([
+        ("chat", field("chat")),
+        ("message", field("entry")),
+        ("part", field("part")),
+        ("title", field("title")),
+        ("name", field("name")),
+        ("sent", Value::List(sent.collect::<Vec<_>>().into())),
+    ])
 }
 
 fn without_pages(blocks: Value) -> Value {

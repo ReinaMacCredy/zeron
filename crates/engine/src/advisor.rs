@@ -176,6 +176,7 @@ fn render(entry: &SessionMessageEntry, journal: &JournaledTools) -> Vec<String> 
             }
             MessagePart::Image { name, .. } => format!("[image: {name}]"),
             MessagePart::Visual { title, .. } => format!("[visual: {title}]"),
+            MessagePart::Page { html_render, .. } => format!("[page: {}]", html_render.title),
             MessagePart::Compaction { .. } => "[the chat's context was compacted here]".into(),
             MessagePart::Switch { from, to, .. } => format!("[model switched from {from} to {to}]"),
             MessagePart::Error { message, .. } => format!("[error] {message}"),

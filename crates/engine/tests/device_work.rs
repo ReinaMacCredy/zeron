@@ -1319,6 +1319,91 @@ async fn another_devices_thread_is_read_and_searched_through_its_host() {
     assert!(blob["text"].as_str().unwrap().contains("lex()"), "{blob}");
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_page_of_another_devices_thread_shows_here_from_its_own_copy_and_closes_there() {
+    let Devices { a, b, here, _registry, _tmp } = a_project_only_one_device_has().await;
+    let (_tools, release) = a_parent_in_a_turn(&a, &here).await;
+    b.client
+        .call(methods::MUTATE, json!({ "op": "createChat", "chatId": "far", "deviceId": "dev-b", "title": "Quota" }))
+        .await
+        .expect("a chat on b");
+    let stored = _tmp.path().canonicalize().unwrap().join("data-b/orgs/dev-org/dev-user/uploads/html/far");
+    std::fs::create_dir_all(&stored).unwrap();
+    let html = "<p>round 1</p>".repeat(100_000);
+    std::fs::write(stored.join("page.html"), &html).unwrap();
+    let part = json!({
+        "kind": "tool", "id": "t1", "resolved": true, "isError": false,
+        "call": { "kind": "mcp", "server": "zeron", "tool": "html_render", "input": {} },
+        "htmlRender": { "path": stored.join("page.html"), "title": "Round 1", "height": 400, "groups": ["A", "B"] },
+    });
+    b.core
+        .doc_host
+        .open("far")
+        .unwrap()
+        .doc()
+        .push_message(&zeron_doc::SessionMessageEntry {
+            id: "m1".into(),
+            role: zeron_doc::MessageRole::Assistant,
+            parts: vec![serde_json::from_value(part).unwrap()],
+            created_at: 1,
+            device_id: "dev-b".into(),
+            status: None,
+            continuation_of: None,
+            from_chat_id: None,
+            fork_import: false,
+            answers_request_id: None,
+            duration_ms: None,
+        })
+        .unwrap();
+    wait_for(
+        || a.core.workspace.chat("far").ok().flatten().is_some() && b.core.workspace.chat("parent").ok().flatten().is_some(),
+        "each device to see the other's chat",
+    )
+    .await;
+
+    let secret = a.secrets.lock().unwrap()[0].clone();
+    let took = a
+        .client
+        .call(methods::PUBLISH_HTML_RENDER, json!({ "chatId": "parent", "runSecret": secret, "thread": "far" }))
+        .await
+        .expect("a shows b's page");
+    let copy = took["htmlRender"]["path"].as_str().unwrap().to_owned();
+    assert!(copy.contains("data-a"), "{copy}");
+    assert_eq!(std::fs::read_to_string(&copy).unwrap(), html, "read whole, piece by piece");
+    assert_eq!(took["htmlRender"]["from"]["entry"], "m1");
+    release.send(()).ok();
+
+    a.client
+        .call(methods::MUTATE, json!({ "op": "createChat", "chatId": "asked", "deviceId": "dev-a", "title": "Asked here" }))
+        .await
+        .expect("another chat on a");
+    wait_for(
+        || a.core.workspace.chat("asked").ok().flatten().is_some() && b.core.workspace.chat("asked").ok().flatten().is_some(),
+        "the other chat on both",
+    )
+    .await;
+    b.client.call(methods::SHARE_PAGE, json!({ "chatId": "far", "to": "asked" })).await.expect("b shares it");
+    b.client
+        .call(methods::QUEUE_MESSAGE, json!({ "chatId": "far", "text": "Đã chọn trong \"Round 1\":\nA = A1 (Top)" }))
+        .await
+        .expect("the person answers on b");
+    let pages = |engine: &Engine, chat: &str| -> Vec<zeron_proto::html_render::HtmlRenderRef> {
+        let entries = engine.core.doc_host.open(chat).unwrap().doc().read_entries().unwrap();
+        entries.iter().flat_map(|e| &e.parts).filter_map(|p| p.html_page().cloned()).collect()
+    };
+    let shown = || pages(&a, "asked").into_iter().next();
+    wait_for(|| shown().is_some_and(|p| !p.from.unwrap().sent.is_empty()), "the page and its answer on a").await;
+    let page = shown().unwrap();
+    assert!(std::path::Path::new(&page.path).exists() && page.path.contains("data-a"));
+    a.client
+        .call(methods::CLOSE_PICK_PAGE, json!({ "chatId": "asked", "title": "Round 1" }))
+        .await
+        .expect("closed on a");
+    wait_for(|| pages(&b, "far")[0].closed, "the close to reach b").await;
+    a.core.shutdown().await;
+    b.core.shutdown().await;
+}
+
 /// The PC as sender: a chat on b delegates to a through the stdio tool
 /// server a Windows agent reaches Zeron by (`zeron mcp`, one JSON-RPC
 /// request a line), and the work comes back to b.

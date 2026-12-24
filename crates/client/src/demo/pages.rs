@@ -1,6 +1,6 @@
 use zeron_doc::parts::MessagePart;
 use zeron_proto::ToolCall;
-use zeron_proto::html_render::HtmlRenderRef;
+use zeron_proto::html_render::{HtmlRenderRef, PageFrom};
 
 pub(crate) const PATH: &str = "/Users/dev/.zeron/html/chat-visuals/onboarding.html";
 const TITLE: &str = "Onboarding card, three treatments";
@@ -27,6 +27,39 @@ pub(crate) fn read(path: &str, large: bool) -> Option<Vec<u8>> {
     )
 }
 
+fn page() -> HtmlRenderRef {
+    HtmlRenderRef {
+        path: PATH.into(),
+        title: TITLE.into(),
+        height: HEIGHT,
+        url: None,
+        groups: zeron_proto::html_render::pick_groups(PAGE),
+        closed: false,
+        shown_in: Vec::new(),
+        from: None,
+    }
+}
+
+/// The page as another chat shows it.
+pub(crate) fn shared(chat: &str, entry: &str, name: &str) -> MessagePart {
+    MessagePart::Page {
+        id: "h1-shared".into(),
+        html_render: HtmlRenderRef {
+            from: Some(Box::new(PageFrom {
+                chat: chat.into(),
+                entry: entry.into(),
+                part: "h1".into(),
+                title: TITLE.into(),
+                name: name.into(),
+                sent: Vec::new(),
+                before: Vec::new(),
+                told: None,
+            })),
+            ..page()
+        },
+    }
+}
+
 pub(crate) fn part() -> MessagePart {
     let mut part = super::transcripts::tool(
         "h1",
@@ -39,14 +72,7 @@ pub(crate) fn part() -> MessagePart {
         Some(zeron_proto::html_render::RENDERED_MESSAGE),
     );
     if let MessagePart::Tool { html_render, .. } = &mut part {
-        *html_render = Some(HtmlRenderRef {
-            path: PATH.into(),
-            title: TITLE.into(),
-            height: HEIGHT,
-            url: None,
-            groups: zeron_proto::html_render::pick_groups(PAGE),
-            closed: false,
-        });
+        *html_render = Some(page());
     }
     part
 }

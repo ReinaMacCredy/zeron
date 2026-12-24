@@ -35,6 +35,9 @@ mod delegation;
 #[path = "doc_host_merge_queue.rs"]
 mod merge_queue_host;
 pub use merge_queue_host::{MergeQueueParams, PersonParams};
+#[path = "doc_host_pages.rs"]
+mod pages;
+pub use pages::ShownPages;
 #[path = "doc_host_post.rs"]
 mod post;
 #[path = "doc_host_steps.rs"]
@@ -317,6 +320,7 @@ struct DocHostInner {
     repos: OnceLock<crate::repos::Repos>,
     project_action_runtime: OnceLock<(ProjectActionsStore, Terminals)>,
     thread_watches: OnceLock<crate::thread_watches::ThreadWatches>,
+    shown_pages: OnceLock<ShownPages>,
     takeover: OnceLock<(crate::takeover::Takeover, SettleDays)>,
     merge_queue: OnceLock<(crate::merge_queue::MergeQueue, crate::commands::Commands)>,
     /// Cancels every worker spawned through `spawn_worker` — the loops'
@@ -2058,6 +2062,7 @@ impl DocHost {
                 repos: OnceLock::new(),
                 project_action_runtime: OnceLock::new(),
                 thread_watches: OnceLock::new(),
+                shown_pages: OnceLock::new(),
                 takeover: OnceLock::new(),
                 merge_queue: OnceLock::new(),
                 shutdown: CancellationToken::new(),
