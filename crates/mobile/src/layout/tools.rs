@@ -561,17 +561,16 @@ fn zeron_tool(call: &ToolCall) -> Option<&str> {
     }
 }
 
-fn chat_title(id: &str, workspace: Option<&WorkspaceSnapshot>) -> Option<String> {
+pub(crate) fn chat_title(id: &str, workspace: Option<&WorkspaceSnapshot>) -> Option<String> {
     let row = workspace?.session(id)?;
     Some(row.title.trim().to_owned()).filter(|title| row.has_title && !title.is_empty())
 }
 
-/// The titles of the chats a reply's Zeron calls name, for its rows' cache.
-pub(crate) fn named_chats(part: &MessagePart, workspace: Option<&WorkspaceSnapshot>) -> Option<String> {
-    let MessagePart::Tool { call, .. } = part else { return None };
-    zeron_tool(call).filter(|tool| tool_words::SAID_TOOLS.contains(tool))?;
-    let input = call_input(call)?;
-    ["threadId", "taskId", "task"].iter().find_map(|key| chat_title(input.get(*key)?.as_str()?, workspace))
+/// The chats a reply's Zeron call may show by title, for its rows' cache.
+pub(crate) fn named_chats(call: &ToolCall) -> impl Iterator<Item = &str> {
+    let said = zeron_tool(call).filter(|tool| tool_words::SAID_TOOLS.contains(tool));
+    let input = said.and_then(|_| call_input(call));
+    ["threadId", "taskId", "task"].into_iter().filter_map(move |key| input?.get(key)?.as_str())
 }
 
 /// A call the transcript leaves out: Claude looking up its tools, and one

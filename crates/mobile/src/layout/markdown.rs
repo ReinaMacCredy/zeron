@@ -356,6 +356,9 @@ pub(crate) fn prepare_runs(ctx: &mut Ctx, runs: &[InlineRun], kind: TextKind, mu
         }
         let badge = link.as_deref().and_then(|url| {
             let id = super::mentions::linked_chat(url);
+            if let Some(mentions) = &mentions {
+                ctx.drawn.kid(url, mentions);
+            }
             let (title, open, icon, end) = match mentions.as_ref().and_then(|m| m.badge(url)) {
                 Some(kid) => kid,
                 None => (content.clone(), super::strip::chat_link(id?), None, None),

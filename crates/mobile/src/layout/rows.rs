@@ -15,6 +15,7 @@ use zeron_text::WhiteSpace;
 use super::cards::{Card, consent_row, denied_row, foreground_question, foreground_row, notice_row, place_card};
 use super::display::{ColorRole, DisplayBuilder, FadeEdge, LinkHit, TextRun, WidgetKind};
 use super::file_icons::file_icon_asset;
+use super::facts::{Facts, FactsMemo};
 use super::markdown::geom::PARA_GAP;
 use super::mentions::Drawn;
 use super::markdown::{Ctx, PBlock, PText, Px, place, place_stack, place_text, prepare_block, prepare_plain};
@@ -233,6 +234,39 @@ struct EntryState {
     sig: u64,
     rows: Vec<Placed>,
     drawn: Drawn,
+    /// When `drawn` was last looked at.
+    drawn_at: u64,
+    /// Its parts in `parts` and `thoughts`.
+    keys: HashSet<String>,
+    stale: bool,
+}
+
+/// What rows read outside their messages. `rev` moves on with any of it.
+#[derive(Default)]
+struct Outside {
+    rev: u64,
+    chat_id: Option<String>,
+    workspace: Option<Arc<WorkspaceSnapshot>>,
+    chats: Arc<Chats>,
+    mentions: Arc<super::mentions::Mentions>,
+}
+
+impl Outside {
+    fn follow(&mut self, input: &TranscriptInput) {
+        let same = self.workspace.as_ref().map(Arc::as_ptr) == input.workspace.as_ref().map(Arc::as_ptr)
+            && Arc::ptr_eq(&self.chats, &input.chats)
+            && Arc::ptr_eq(&self.mentions, &input.mentions)
+            && self.chat_id == input.chat_id;
+        if !same {
+            *self = Self {
+                rev: self.rev + 1,
+                chat_id: input.chat_id.clone(),
+                workspace: input.workspace.clone(),
+                chats: input.chats.clone(),
+                mentions: input.mentions.clone(),
+            };
+        }
+    }
 }
 
 #[derive(Default)]
@@ -256,7 +290,8 @@ pub(crate) struct RowBuilder {
     /// Results its open rows need and nobody has asked the host for.
     pub(crate) wants: Vec<String>,
     pub(crate) chat_id: Option<String>,
-    named: HashMap<String, (Arc<SessionMessageEntry>, u64, bool)>,
+    pub(crate) facts: FactsMemo,
+    outside: Outside,
     chip_room: f32,
     pub(crate) known: super::files::Known,
     file_scope: Option<Arc<super::files::FileScope>>,
@@ -308,7 +343,7 @@ impl RowBuilder {
         }
         if self.harness != input.harness {
             self.harness = input.harness;
-            self.entries.clear();
+            self.entries.values_mut().for_each(|s| s.stale = true);
         }
         if self.chat_id != input.chat_id {
             self.chat_id = input.chat_id.clone();
@@ -317,66 +352,74 @@ impl RowBuilder {
         }
         self.file_scope = input.files.clone();
         let mut out: Vec<Placed> = Vec::with_capacity(self.entries.len() * 2 + 4);
-        let mut live_entries: HashSet<&str> = HashSet::with_capacity(input.entries.len());
-        let mut live_parts: HashSet<String> = HashSet::new();
         let mut prev_role: Option<MessageRole> = None;
         let mentions = (!input.mentions.is_empty()).then(|| input.mentions.clone());
         if self.chip_room != ctx.chip_room {
             self.chip_room = ctx.chip_room;
-            self.entries.clear();
+            self.entries.values_mut().for_each(|s| s.stale = true);
             self.pending.clear();
         }
-        for entry in &input.entries {
-            live_entries.insert(entry.id.as_str());
+        self.outside.follow(input);
+        let blobs_sig = self.blobs_sig();
+        let mut facts = std::mem::take(&mut self.facts);
+        for (entry, facts) in facts.follow(&input.entries, Facts::of) {
+            let entry = &*entry;
             let first = out.is_empty();
-            let named = self.names(entry, &input.mentions);
-            let sig = self.entry_sig(entry, first, prev_role, input, named);
-            let reuse = self
-                .entries
-                .get(&entry.id)
-                .filter(|s| Arc::ptr_eq(&s.entry, entry) && s.sig == sig && s.drawn.current(input.workspace.as_deref()))
-                .map(|s| s.rows.clone());
-            let rows = match reuse {
-                Some(rows) => {
-                    for part in &entry.parts {
-                        if matches!(part, MessagePart::Text { .. } | MessagePart::Reasoning { .. }) {
-                            live_parts.insert(format!("{}#{}", entry.id, part.id()));
-                        }
-                    }
-                    rows
+            let sig = self.entry_sig(entry, facts, blobs_sig, first, prev_role, input);
+            let rev = self.outside.rev;
+            let stands = self.entries.get_mut(&entry.id).filter(|s| {
+                !s.stale && Arc::ptr_eq(&s.entry, entry) && s.sig == sig && (s.drawn_at == rev || s.drawn.current(input.workspace.as_deref(), Some(&*input.mentions)))
+            });
+            let from = out.len();
+            match stands {
+                Some(state) => {
+                    state.drawn_at = rev;
+                    out.extend_from_slice(&state.rows);
                 }
                 None => {
                     ctx.mentions = mentions.clone().filter(|_| entry.role == MessageRole::Assistant);
                     ctx.named = entry.status != Some(MessageStatus::Streaming);
                     ctx.drawn = Drawn::default();
-                    let folded = ctx.mentions.as_ref().and_then(|m| m.folded(entry));
-                    let rows = self.entry_rows(ctx, folded.as_ref().unwrap_or(entry), first, prev_role, input, &mut live_parts);
+                    let folded = ctx.mentions.clone().and_then(|m| m.folded(entry, &mut ctx.drawn));
+                    let mut keys = HashSet::new();
+                    let rows = self.entry_rows(ctx, folded.as_ref().unwrap_or(entry), first, prev_role, input, &mut keys);
                     ctx.mentions = None;
+                    out.extend_from_slice(&rows);
+                    if let Some(old) = self.entries.remove(&entry.id) {
+                        self.forget(old.keys.difference(&keys));
+                    }
                     self.entries.insert(
                         entry.id.clone(),
                         EntryState {
                             entry: entry.clone(),
                             sig,
-                            rows: rows.clone(),
+                            rows,
                             drawn: std::mem::take(&mut ctx.drawn),
+                            drawn_at: rev,
+                            keys,
+                            stale: false,
                         },
                     );
-                    rows
                 }
             };
-            if !rows.is_empty() {
+            if out.len() > from {
                 prev_role = Some(entry.role);
             }
-            out.extend(rows);
         }
-        self.entries.retain(|id, _| live_entries.contains(id.as_str()));
-        self.named.retain(|id, _| live_entries.contains(id.as_str()));
-        self.parts.retain(|id, _| live_parts.contains(id));
-        self.thoughts.retain(|id, _| live_parts.contains(id));
+        self.facts = facts;
+        if self.entries.len() != input.entries.len() {
+            let live: HashSet<&str> = input.entries.iter().map(|entry| entry.id.as_str()).collect();
+            let gone: Vec<String> = self.entries.keys().filter(|id| !live.contains(id.as_str())).cloned().collect();
+            for id in gone {
+                if let Some(old) = self.entries.remove(&id) {
+                    self.forget(old.keys.iter());
+                }
+            }
+        }
 
         let mut live_pending = HashSet::new();
         for p in &input.pending {
-            if live_entries.contains(p.id.as_str()) {
+            if self.entries.contains_key(&p.id) {
                 continue;
             }
             live_pending.insert(p.id.clone());
@@ -384,7 +427,7 @@ impl RowBuilder {
             let cached = self
                 .pending
                 .get(&p.id)
-                .filter(|(text, _, drawn)| *text == p.text && drawn.current(input.workspace.as_deref()))
+                .filter(|(text, _, drawn)| *text == p.text && drawn.current(input.workspace.as_deref(), None))
                 .map(|(_, row, _)| row.clone());
             let core = cached.unwrap_or_else(|| {
                 let row = Arc::new(self.user_row(ctx, &p.id, &p.text, true, None));
@@ -451,57 +494,69 @@ impl RowBuilder {
         }
     }
 
+    fn forget<'a>(&mut self, keys: impl Iterator<Item = &'a String>) {
+        for key in keys {
+            self.parts.remove(key);
+            self.thoughts.remove(key);
+        }
+    }
+
     pub fn invalidate(&mut self, key: u64) {
-        self.entries.retain(|_, s| !s.rows.iter().any(|p| p.core.key == key));
+        for state in self.entries.values_mut() {
+            state.stale |= state.rows.iter().any(|p| p.core.key == key);
+        }
         self.pending.retain(|_, (_, row, _)| row.key != key);
+    }
+
+    /// Nothing read or laid out before counts, except the parts of the message still being written.
+    #[cfg(test)]
+    pub fn start_over(&mut self, writing: &str) {
+        self.entries.clear();
+        self.pending.clear();
+        self.working = None;
+        self.facts = Default::default();
+        self.outside = Default::default();
+        self.parts.retain(|key, _| key.split('#').next() == Some(writing));
+    }
+
+    /// What the held results are, for the entries that show them.
+    fn blobs_sig(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        self.blobs.iter().fold(0, |sig, (key, (blob, order))| {
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            (key, blob.tag(), order).hash(&mut h);
+            sig ^ h.finish()
+        })
     }
 
     /// Context outside the entry that changes its rows: gaps, answers on
     /// their way to the entry's questions, and the chats it names.
-    fn names(&mut self, entry: &Arc<SessionMessageEntry>, m: &super::mentions::Mentions) -> bool {
-        if m.is_empty() || entry.role != MessageRole::Assistant {
-            return false;
-        }
-        if let Some((seen, names, named)) = self.named.get(&entry.id)
-            && Arc::ptr_eq(seen, entry)
-            && *names == m.names_sig()
-        {
-            return *named;
-        }
-        let named = entry.parts.iter().any(|p| matches!(p, MessagePart::Text { text, .. } if m.may_name(text)));
-        self.named.insert(entry.id.clone(), (entry.clone(), m.names_sig(), named));
-        named
-    }
-
-    fn entry_sig(&self, entry: &SessionMessageEntry, first: bool, prev: Option<MessageRole>, input: &TranscriptInput, named: bool) -> u64 {
+    fn entry_sig(&self, entry: &SessionMessageEntry, facts: &mut Facts, blobs_sig: u64, first: bool, prev: Option<MessageRole>, input: &TranscriptInput) -> u64 {
+        let Facts { said, chats, blobs, named } = facts;
+        let own = input.chat_id.as_deref();
         let gaps = (first as u64) | ((prev.map_or(0, |r| r as u64 + 1)) << 1);
-        let gaps = gaps ^ agent_message_sig(entry, input.workspace.as_deref()).rotate_left(11);
-        let sig = entry
-            .parts
+        let sig = gaps ^ chats.get(self.outside.rev, || said.chats_sig(own, &input.chats, input.workspace.as_deref())).rotate_left(11);
+        let sig = said
+            .asks
             .iter()
-            .filter_map(|p| match p {
-                MessagePart::Input { request_id, .. } => input.input_answers.get(request_id),
-                _ => None,
-            })
-            .fold(gaps, |sig, answers| sig.rotate_left(7) ^ quick_hash(&format!("{answers:?}")));
-        let sig = entry
-            .parts
-            .iter()
-            .filter_map(|p| super::tools::named_chats(p, input.workspace.as_deref()))
-            .fold(sig, |sig, title| sig.rotate_left(7) ^ quick_hash(&title));
+            .filter_map(|request_id| input.input_answers.get(request_id))
+            .fold(sig, |sig, answers| sig.rotate_left(7) ^ quick_hash(&format!("{answers:?}")));
         let sig = if self.blobs.is_empty() {
             sig
         } else {
-            entry
-                .parts
-                .iter()
-                .flat_map(|p| super::tools::blob_refs(self.chat_id.as_deref(), p))
-                .flatten()
-                .filter_map(|r| self.blobs.get(&r))
-                .fold(sig, |sig, (blob, order)| sig.rotate_left(7) ^ blob.tag() ^ order << 2)
+            let held = blobs.get(blobs_sig, || {
+                entry
+                    .parts
+                    .iter()
+                    .flat_map(|p| super::tools::blob_refs(own, p))
+                    .flatten()
+                    .filter_map(|r| self.blobs.get(&r))
+                    .fold(0, |sig: u64, (blob, order)| sig.rotate_left(7) ^ blob.tag() ^ order << 2)
+            });
+            if held == 0 { sig } else { sig.rotate_left(7) ^ held }
         };
-        let sig = if entry.role == MessageRole::System && seams::user_text(entry).starts_with(zeron_proto::claude_config::COMMAND_NOTE_PREFIX) {
-            let model = input.chat_id.as_deref().and_then(|id| input.chats.get(id)).and_then(|c| c.model.as_deref());
+        let sig = if said.command_note {
+            let model = own.and_then(|id| input.chats.get(id)).and_then(|c| c.model.as_deref());
             let stale = command_payload(entry)
                 .filter(|payload| payload.contains("\"pending\":true"))
                 .and_then(|payload| zeron_proto::claude_config::CommandCard::from_note(zeron_proto::claude_config::COMMAND_NOTE_PREFIX, Some(payload)))
@@ -510,17 +565,12 @@ impl RowBuilder {
         } else {
             sig
         };
-        let sig = if named { sig.rotate_left(7) ^ input.mentions.sig() } else { sig };
-        let sig = if self.file_entries.contains(&entry.id) { sig.rotate_left(7) ^ self.known.rev } else { sig };
-        let refs = seams::entry_refs(entry);
-        let native = entry.parts.iter().any(|p| matches!(p, MessagePart::Tool { delegate_route: Some(_), .. }));
-        if refs.is_empty() && !native {
-            return sig;
-        }
-        let own = input.chat_id.as_deref();
-        let chats: Vec<_> = refs.iter().map(|id| input.chats.get(id)).collect();
-        let parent = own.and_then(|id| input.chats.get(id));
-        sig.rotate_left(7) ^ quick_hash(&format!("{own:?}{chats:?}{parent:?}"))
+        let m = &input.mentions;
+        let named = !m.is_empty()
+            && entry.role == MessageRole::Assistant
+            && named.get(m.names_sig(), || entry.parts.iter().any(|p| matches!(p, MessagePart::Text { text, .. } if m.may_name(text))));
+        let sig = if named { sig.rotate_left(7) ^ m.names_sig() } else { sig };
+        if self.file_entries.contains(&entry.id) { sig.rotate_left(7) ^ self.known.rev } else { sig }
     }
 
     fn entry_rows(
@@ -1018,9 +1068,9 @@ impl RowBuilder {
             chip_room: 0.0,
         });
         let mentions = ctx.mentions.clone().filter(|m| m.may_name(text));
-        let msig = mentions.as_ref().map_or(0, |m| m.sig() ^ (ctx.named as u64) << 1);
+        let msig = mentions.as_ref().map_or(0, |m| m.names_sig() ^ (ctx.named as u64) << 1);
         let same_room = state.chip_room == ctx.chip_room;
-        let stands = |drawn: &Drawn, ctx: &Ctx| (same_room || !drawn.chips) && drawn.current(ctx.workspace.as_deref());
+        let stands = |drawn: &Drawn, ctx: &Ctx| (same_room || !drawn.chips) && drawn.current(ctx.workspace.as_deref(), ctx.mentions.as_deref());
         let scope = self.file_scope.clone().filter(|_| !streaming);
         let files_same = scope.is_some() == state.files.is_some() && state.files.is_none_or(|rev| rev == u64::MAX || rev == self.known.rev);
         if state.source_len == text.len() && state.source_hash == hash && state.streaming == streaming && state.mentions == msig && files_same && state.drawn.iter().all(|d| stands(d, ctx)) {
@@ -1119,7 +1169,10 @@ impl RowBuilder {
                         copy_text: copy.to_owned(),
                     });
                 }
-                if let Some(core) = card.and_then(|(m, target)| super::mentions::card_row(ctx, &id, entry_id, copy, &target, &m)) {
+                if let Some((m, target)) = card
+                    && let Some(core) = super::mentions::card_row(ctx, &id, entry_id, copy, &target, &m)
+                {
+                    ctx.drawn.kid(&target, &m);
                     return Arc::new(core);
                 }
                 // Each block is its own row: its formulas share one budget.
@@ -1521,39 +1574,6 @@ fn prepare_user_text(ctx: &mut Ctx, body: &str, style: super::style::Resolved, l
     }
 }
 
-/// An agent message's sender, or the chats it messaged, as the workspace lists them (a rename, a provider).
-fn agent_message_sig(entry: &SessionMessageEntry, workspace: Option<&WorkspaceSnapshot>) -> u64 {
-    use std::hash::{Hash, Hasher};
-    if entry.role != MessageRole::User {
-        // Messages this agent sent: each recipient as the workspace lists it.
-        let mut h = None::<std::collections::hash_map::DefaultHasher>;
-        for part in &entry.parts {
-            let MessagePart::Tool { call, chats, .. } = part else { continue };
-            if zeron_proto::delegation::delegating(call).is_some() {
-                let h = h.get_or_insert_with(std::collections::hash_map::DefaultHasher::new);
-                for chat in chats {
-                    recipient_chat(chat, workspace).hash(h);
-                    delegated_state(chat, workspace).hash(h);
-                }
-            }
-            for message in zeron_proto::agent_messages::outgoing_messages(call).into_iter().flatten() {
-                let h = h.get_or_insert_with(std::collections::hash_map::DefaultHasher::new);
-                recipient_chat(&message.chat, workspace).hash(h);
-            }
-        }
-        return h.map_or(0, |h| h.finish());
-    }
-    let Some(MessagePart::Text { text, .. }) = entry.parts.iter().find(|p| matches!(p, MessagePart::Text { .. })) else {
-        return 0;
-    };
-    let Some((sender, _)) = zeron_proto::agent_messages::agent_message_sender(text) else {
-        return 0;
-    };
-    let mut h = std::collections::hash_map::DefaultHasher::new();
-    sender_chat(&sender, workspace).hash(&mut h);
-    h.finish()
-}
-
 fn is_agent_call(call: &zeron_proto::ToolCall) -> bool {
     call.is_subagent_spawn() || call.is_delegate_task()
 }
@@ -1679,7 +1699,7 @@ fn delegated_row_core(
     }
 }
 
-fn delegated_state(chat: &str, workspace: Option<&WorkspaceSnapshot>) -> Option<(&'static str, ColorRole)> {
+pub(super) fn delegated_state(chat: &str, workspace: Option<&WorkspaceSnapshot>) -> Option<(&'static str, ColorRole)> {
     let row = workspace?.session(chat)?;
     match row.indicator {
         zeron_proto::ChatIndicator::Working | zeron_proto::ChatIndicator::Waiting => Some(("Working", ColorRole::TextTertiary)),
@@ -1689,7 +1709,7 @@ fn delegated_state(chat: &str, workspace: Option<&WorkspaceSnapshot>) -> Option<
     }
 }
 
-fn sender_chat(sender: &zeron_proto::agent_messages::AgentSender, workspace: Option<&WorkspaceSnapshot>) -> (String, Option<String>, bool) {
+pub(super) fn sender_chat(sender: &zeron_proto::agent_messages::AgentSender, workspace: Option<&WorkspaceSnapshot>) -> (String, Option<String>, bool) {
     let row = workspace.and_then(|ws| ws.session(&sender.chat_id));
     let title = row
         .filter(|row| row.has_title)
@@ -1699,8 +1719,11 @@ fn sender_chat(sender: &zeron_proto::agent_messages::AgentSender, workspace: Opt
     (title, row.and_then(|row| row.harness.clone()).filter(|h| !h.is_empty()), row.is_some())
 }
 
-fn recipient_chat(key: &str, workspace: Option<&WorkspaceSnapshot>) -> (String, Option<String>, Option<String>) {
+pub(super) fn recipient_chat(key: &str, workspace: Option<&WorkspaceSnapshot>) -> (String, Option<String>, Option<String>) {
     let row = workspace.and_then(|ws| {
+        if let Some(row) = ws.session(key.trim()) {
+            return Some(row);
+        }
         let chats: Vec<(&str, Option<&str>)> = ws
             .sessions
             .values()

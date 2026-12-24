@@ -12,6 +12,7 @@ mod cards;
 mod command_cards;
 pub mod display;
 mod document;
+mod facts;
 mod markdown;
 mod file_icons;
 pub mod files;
@@ -20,11 +21,13 @@ mod mcp;
 mod mentions;
 mod rows;
 mod seams;
+mod source;
 mod strip;
 pub(crate) mod style;
 mod tools;
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -42,6 +45,7 @@ pub use html::html_render_document;
 pub(crate) use rows::draft_chips;
 pub use rows::{PendingUser, RowKind, TranscriptInput};
 use rows::{Gap, Placed, RowBuilder, RowCore, place_row};
+use source::Source;
 pub use style::{FaceRole, StyleDesc};
 use style::Typography;
 
@@ -545,6 +549,10 @@ pub struct DebugEntry {
 
 enum Msg {
     Input(TranscriptInput),
+    Follow(Source),
+    /// What the chat of this seat holds now. A view that follows another chat since is past it.
+    Snapshot(u64, Arc<zeron_client::SessionSnapshot>),
+    Workspace,
     Viewport { width: f32, scale: f32 },
     Math(MathSettings),
     Toggle(u64),
@@ -568,79 +576,9 @@ pub struct TranscriptView {
     shared: Arc<Shared>,
     watch: Mutex<Option<zeron_client::SnapshotWatch>>,
     subagent: Mutex<Option<crate::client_ffi::companions::SubagentFollow>>,
-    followed: Mutex<Option<(Arc<crate::client_ffi::CoreClient>, zeron_client::SessionHandle)>>,
+    seats: AtomicU64,
     visuals: Arc<crate::visual::VisualHub>,
     client: Arc<Mutex<Option<zeron_client::Client>>>,
-}
-
-/// A session snapshot as layout input, with the workspace as it stands (for
-/// the chats its rows name: agent messages' senders, delegated chats' state).
-fn file_scope(client: &crate::client_ffi::CoreClient, chat_id: &str, tx: &Sender<Msg>) -> Option<Arc<files::FileScope>> {
-    let cwd = client.client.chat(chat_id)?.cwd?;
-    let (client, chat, tx) = (client.client().clone(), chat_id.to_owned(), Mutex::new(tx.clone()));
-    let ask = move |ask: files::Ask| {
-        let (client, chat, tx) = (client.clone(), chat.clone(), tx.lock().unwrap().clone());
-        zeron_client::runtime::handle().spawn(async move {
-            let _ = tx.send(match ask {
-                files::Ask::Folder(dir) => {
-                    let listed = client.chat_folder(&chat, &dir).await.ok().map(|f| (f.files, f.whole));
-                    Msg::Folder(dir, listed)
-                }
-                files::Ask::Outside(path) => {
-                    let size = client.chat_file_size(&chat, &path).await.ok();
-                    Msg::Outside(path, size)
-                }
-            });
-        });
-    };
-    Some(Arc::new(files::FileScope { cwd, ask: Box::new(ask) }))
-}
-
-fn session_input(
-    snap: &zeron_client::SessionSnapshot,
-    client: &crate::client_ffi::CoreClient,
-    chat_id: &str,
-    tx: &Sender<Msg>,
-) -> TranscriptInput {
-    let harness = client.client.workspace().session(chat_id).and_then(|session| {
-        let wire = session.harness.clone()?;
-        serde_json::from_value(serde_json::Value::String(wire)).ok()
-    });
-    let entries = snap.transcript_messages();
-    let chats: seams::Chats = std::iter::once(chat_id.to_owned())
-        .chain(entries.iter().flat_map(|e| seams::entry_refs(e)))
-        .filter_map(|id| {
-            let chat = seams::ChatRef::of(&client.client.chat(&id)?);
-            Some((id.clone(), seams::ChatRef { limit: client.client.limit_resume(&id), ..chat }))
-        })
-        .collect();
-    let mentions = Arc::new(mentions::Mentions::of_session(client.client(), chat_id, harness, &entries));
-    TranscriptInput {
-        entries,
-        pending: snap
-            .pending
-            .iter()
-            .map(|p| PendingUser {
-                id: p.message_id.clone(),
-                text: p.text.clone(),
-            })
-            .collect(),
-        working: snap.working,
-        behind: snap.behind,
-        catching_up: snap.catching_up,
-        working_since_ms: snap.working_since_ms,
-        token_rate: snap.token_rate,
-        compaction: snap.compaction.clone(),
-        streaming: snap.streaming,
-        input_answers: snap.input_answers.clone(),
-        harness,
-        chat_id: Some(chat_id.to_owned()),
-        chats: Arc::new(chats),
-        workspace: Some(client.client().workspace()),
-        mentions,
-        files: file_scope(client, chat_id, tx),
-        document: None,
-    }
 }
 
 fn fetch_blob(client: Option<zeron_client::Client>, tx: Sender<Msg>, key: String) {
@@ -715,7 +653,7 @@ impl TranscriptView {
             shared,
             watch: Mutex::new(None),
             subagent: Mutex::new(None),
-            followed: Mutex::new(None),
+            seats: AtomicU64::new(0),
             visuals,
             client,
         })
@@ -749,26 +687,19 @@ impl TranscriptView {
         let Some(handle) = client.session_handle(&chat_id) else {
             return false;
         };
-        let tx = Mutex::new(self.tx.lock().unwrap().clone());
-        let weak = Arc::downgrade(&client);
+        let seat = self.seats.fetch_add(1, Ordering::Relaxed);
+        let tx = self.tx.lock().unwrap().clone();
+        *self.client.lock().unwrap() = Some(client.client().clone());
+        self.send(Msg::Follow(Source::new(seat, client, handle.clone(), tx.clone())));
         let guard = handle.watch(move |snap| {
-            if let Some(client) = weak.upgrade() {
-                let tx = tx.lock().unwrap();
-                let _ = tx.send(Msg::Input(session_input(&snap, &client, &chat_id, &tx)));
-            }
+            let _ = tx.send(Msg::Snapshot(seat, snap));
         });
         *self.watch.lock().unwrap() = Some(guard);
-        *self.client.lock().unwrap() = Some(client.client().clone());
-        *self.followed.lock().unwrap() = Some((client, handle));
         true
     }
 
     pub fn workspace_changed(&self) {
-        let Some((client, handle)) = self.followed.lock().unwrap().clone() else {
-            return;
-        };
-        let tx = self.tx.lock().unwrap().clone();
-        self.send(Msg::Input(session_input(&handle.snapshot(), &client, handle.chat_id(), &tx)));
+        self.send(Msg::Workspace);
     }
 
     pub fn attach_subagent(
@@ -827,7 +758,6 @@ impl TranscriptView {
 
     pub fn close(&self) {
         self.watch.lock().unwrap().take();
-        self.followed.lock().unwrap().take();
         self.subagent.lock().unwrap().take();
         self.visuals.shutdown();
         self.send(Msg::Shutdown);
@@ -898,6 +828,7 @@ pub(crate) struct Worker {
     typo: Typography,
     cache: WidthCache,
     builder: RowBuilder,
+    source: Option<Source>,
     input: TranscriptInput,
     width: f32,
     math: MathSettings,
@@ -920,6 +851,7 @@ impl Worker {
             typo: typography(text),
             cache: WidthCache::new(),
             builder: RowBuilder::default(),
+            source: None,
             input: TranscriptInput::default(),
             width: 0.0,
             math: MathSettings::default(),
@@ -934,14 +866,23 @@ impl Worker {
 
     fn run(mut self, rx: Receiver<Msg>) {
         while let Ok(first) = rx.recv() {
-            let mut dirty = false;
+            let (mut dirty, mut read) = (false, false);
             for msg in std::iter::once(first).chain(rx.try_iter()) {
                 match msg {
                     Msg::Shutdown => return,
                     Msg::Input(input) => {
                         self.input = input;
                         dirty = true;
+                        read = false;
                     }
+                    Msg::Follow(source) => self.source = Some(source),
+                    Msg::Snapshot(seat, snap) => {
+                        if let Some(source) = self.source.as_mut().filter(|source| source.seat == seat) {
+                            source.snap = Some(snap);
+                            read = true;
+                        }
+                    }
+                    Msg::Workspace => read |= self.source.is_some(),
                     Msg::Viewport { width, scale } => {
                         if (scale - self.typo.scale).abs() > f32::EPSILON {
                             self.typo.scale = scale;
@@ -1006,6 +947,13 @@ impl Worker {
                         dirty = true;
                     }
                 }
+            }
+            if read
+                && let Some(source) = &mut self.source
+                && let Some(input) = source.input(&mut self.builder.facts)
+            {
+                self.input = input;
+                dirty = true;
             }
             if dirty && self.width > 0.0 && self.typo.has_faces() {
                 self.pass();
