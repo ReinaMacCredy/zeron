@@ -137,11 +137,14 @@ local function holds(list: { any }, p: any): boolean
 end
 
 local function drop_marks(key: string, gone: { any })
-	local left = {}
-	for _, p in AWAY:peek()[key] or {} do
+	local marks, left = AWAY:peek()[key] or {}, {}
+	for _, p in marks do
 		if not holds(gone, p) then
 			table.insert(left, p)
 		end
+	end
+	if #left == #marks then
+		return
 	end
 	local all = table.clone(AWAY:peek())
 	all[key] = if #left > 0 then left else nil
@@ -149,16 +152,16 @@ local function drop_marks(key: string, gone: { any })
 end
 
 -- From here on the card itself says what that thread was sent, and what was taken back.
-function M.heard(messages: { any })
-	local waiting = AWAY:peek()
-	if next(waiting) == nil then
-		return
-	end
-	for _, m in messages do
-		for _, b in m.blocks or {} do
-			local key = if b.kind == "html" and b.from then away_key(b.from) else nil
-			if key and waiting[key] and #(b.from.sent or {}) > 0 then
-				drop_marks(key, b.from.sent)
+-- (Only the rows of the pages picked on: read whole, a long transcript opens every folded row at each streamed word.)
+function M.heard(messages: State<{ any }>)
+	for key, marks in AWAY:get() do
+		for _, p in marks do
+			local at = messages:index_of("id", p.message)
+			local m: any = if at then messages:at(at) else nil
+			for _, b in (if m then m.blocks else nil) or {} do
+				if b.kind == "html" and b.from and away_key(b.from) == key and #(b.from.sent or {}) > 0 then
+					drop_marks(key, b.from.sent)
+				end
 			end
 		end
 	end
@@ -232,7 +235,7 @@ local function token(key: string, p: any): string
 	return references.add(shared.refs_key(key), { kind = "pick", name = p.label, code = if (p.group or "") ~= "" then p.code else "·", link = p.code })
 end
 
-local function staged(key: string, card: string, title: string, p: any, name: string, locked: { string }, from: any?): any
+local function staged(key: string, card: string, title: string, p: any, name: string, locked: { string }, from: any?, message: string?): any
 	local group = p.group or ""
 	return {
 		id = `pick-{card}-{if group ~= "" then group else p.code}`,
@@ -247,6 +250,7 @@ local function staged(key: string, card: string, title: string, p: any, name: st
 		groups = p.groups or {},
 		locked = locked,
 		to = from,
+		message = message,
 		shown = token(key, p),
 	}
 end
@@ -312,7 +316,7 @@ function M.take_placed(key: string): boolean
 	return was
 end
 
-function M.place(key: string, card: string, title: string, p: any, sent: { list: { any }, locked: { [string]: boolean }, closed: boolean }, from: any?)
+function M.place(key: string, card: string, title: string, p: any, sent: { list: { any }, locked: { [string]: boolean }, closed: boolean }, from: any?, message: string)
 	local group = p.group or ""
 	if sent.closed or (group ~= "" and sent.locked[group]) then
 		return
@@ -367,7 +371,7 @@ function M.place(key: string, card: string, title: string, p: any, sent: { list:
 				swap_token(key, it.shown, nil)
 			end
 		else
-			local it = staged(key, card, title, p, name, locked, from)
+			local it = staged(key, card, title, p, name, locked, from, message)
 			table.insert(list, it)
 			shared.set_cargo_of(key, list)
 			shared.put_words(key, it.shown)
@@ -514,7 +518,7 @@ function M.send_away(parts: any, steer: boolean, failed: (e: any, chat: string) 
 			local key = away_key(p.to)
 			local list = table.clone(marked[key] or {})
 			if not holds(list, p) then
-				table.insert(list, { group = p.group or "", code = p.code, label = p.label })
+				table.insert(list, { group = p.group or "", code = p.code, label = p.label, message = p.message })
 			end
 			marked[key] = list
 		end
@@ -625,7 +629,7 @@ function M.pages(key: () -> string?, messages: State<{ any }>, session: () -> an
 		pick = function(card: string, title: string, message: string, p: any, focus: boolean?, from: any?)
 			local k = key()
 			if k then
-				M.place(k, card, title, p, M.sent_of(M.with_queue(k, messages:peek()), title, message), from)
+				M.place(k, card, title, p, M.sent_of(M.with_queue(k, messages:peek()), title, message), from, message)
 				if focus then
 					-- (A frame on: the window's focus sync has handed the clicked page the keys by then, so the field takes them back.)
 					ui.after(0, function()
