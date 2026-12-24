@@ -205,18 +205,14 @@ pub struct UserInputQuestion {
     pub prefill: Option<String>,
     pub multiline: bool,
     pub secret: bool,
+    /// Where a secret is entered: this phone only says it is wanted.
+    pub secret_note: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct UserInputAnswer {
     pub question_id: String,
     pub labels: Vec<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct ComputerStill {
-    pub sequence: u64,
-    pub image: Vec<u8>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
@@ -273,6 +269,10 @@ impl From<&zc::InputRequest> for InputRequest {
                     prefill: q.prefill.clone(),
                     multiline: q.multiline,
                     secret: q.is_secret(),
+                    secret_note: q.is_secret().then(|| match crate::layout::sign_in_site(q) {
+                        Some(site) => format!("Sign in to {site} on your Mac."),
+                        None => "Enter it on your Mac. It stays out of chat.".to_owned(),
+                    }),
                 })
                 .collect(),
             destructive: i.destructive,
@@ -678,18 +678,21 @@ impl SessionHandle {
             .answer_consent(&request_id, &question_id, &answer)?)
     }
 
-    pub async fn computer_still_frame(&self) -> CoreResult<Option<ComputerStill>> {
-        let inner = self.inner.clone();
-        let still = on_runtime(async move { inner.computer_still_frame().await }).await?;
-        Ok(still.map(|s| ComputerStill {
-            sequence: s.sequence,
-            image: s.image,
-        }))
+    /// What the agent did in the browser or the Mac's apps in a turn, as far as this phone knows.
+    pub fn control_run(&self, turn: String) -> Option<crate::layout::ControlRun> {
+        crate::layout::control_run(&self.inner.snapshot(), &turn)
     }
 
-    pub async fn computer_stop(&self) -> CoreResult<bool> {
+    pub async fn control_picture(&self, turn: String, seq: u32) -> CoreResult<Option<Vec<u8>>> {
         let inner = self.inner.clone();
-        Ok(on_runtime(async move { inner.computer_stop().await }).await?)
+        let picture = on_runtime(async move { inner.control_picture(&turn, seq).await }).await?;
+        Ok(picture.map(|bytes| bytes.to_vec()))
+    }
+
+    /// Ends the agent's use of the browser and the apps for this turn; the agent may still answer.
+    pub async fn stop_control(&self) -> CoreResult<()> {
+        let inner = self.inner.clone();
+        on_runtime(async move { inner.stop_control().await }).await
     }
 
     pub async fn list_terminals(&self) -> CoreResult<Vec<crate::agent_terminal::AgentTerminalTab>> {

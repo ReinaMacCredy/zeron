@@ -204,7 +204,7 @@ final class QuestionPanel: UIView, UITextFieldDelegate, UITextViewDelegate {
         header.text = items.count > 1 ? "\(name) · \(page + 1) of \(items.count)" : name
         renderDots()
         // A typed answer would cross the relay in the chat document, so a secret is entered on the Mac.
-        question.text = q.secret ? "\(q.text)\n\nEnter it on your Mac. It stays out of chat." : q.text
+        question.text = q.secretNote.map { "\(q.text)\n\n\($0)" } ?? q.text
 
         let approval = quickAnswer ? ask?.approval : nil
         let answerable = quickAnswer && !q.secret && approval == nil

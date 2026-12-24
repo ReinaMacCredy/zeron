@@ -40,6 +40,10 @@ protocol RowViewDelegate: AnyObject {
     func rowView(_ view: RowView, perform action: String)
     func rowView(_ view: RowView, pageFor id: String, deviceId: String, path: String) -> UIView?
     func rowView(_ view: RowView, expandPage title: String, id: String, deviceId: String, path: String)
+    /// The live picture of a run (kept across row reuse).
+    func rowView(_ view: RowView, pictureFor stage: ControlStage) -> UIView
+    func rowView(_ view: RowView, foldRun open: Bool, live: Bool)
+    func rowViewStopRun(_ view: RowView)
     /// A subagent card was tapped: its transcript doc, title, and whether it
     /// still runs.
     func rowView(_ view: RowView, openSubagent docId: String, title: String, running: Bool)
@@ -52,6 +56,18 @@ final class RowView: UIView {
     private var scrollers: [UIScrollView] = []
     private var widgetViews: [UIView] = []
     private var textElement: UIAccessibilityElement?
+    private lazy var stopRun: UIControl = {
+        let b = ToolToggleControl()
+        b.accessibilityTraits = .button
+        b.accessibilityLabel = "Stop"
+        b.accessibilityIdentifier = "control-stop"
+        b.addAction(UIAction { [weak self] _ in
+            guard let self else { return }
+            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+            self.delegate?.rowViewStopRun(self)
+        }, for: .touchUpInside)
+        return b
+    }()
 
     override var accessibilityElements: [Any]? {
         get {
@@ -165,6 +181,7 @@ final class RowView: UIView {
         case .card: "row-card"
         case .visual: "row-visual"
         case .html: "row-html"
+        case .control: "row-control"
         }
         element.accessibilityTraits = .staticText
         element.accessibilityFrameInContainerSpace = bounds
@@ -206,9 +223,7 @@ final class RowView: UIView {
 
     private func layoutWidgets(_ d: RowDisplay) {
         uploadRings.removeAll()
-        for v in widgetViews where v.superview === self || scrollers.contains(where: { $0 === v.superview }) {
-            v.removeFromSuperview()
-        }
+        let before = widgetViews
         widgetViews.removeAll(keepingCapacity: true)
         var reveal: (mask: CALayer, ends: CFTimeInterval)?
         for w in d.widgets {
@@ -358,6 +373,21 @@ final class RowView: UIView {
             case let .htmlRender(id, deviceId, path, scrolls):
                 view = delegate?.rowView(self, pageFor: id, deviceId: deviceId, path: path) ?? UIView()
                 (view as? HtmlPageView)?.scrolls = scrolls
+            case let .controlPicture(stage):
+                view = delegate?.rowView(self, pictureFor: stage) ?? UIView()
+            case let .controlFold(open, live):
+                let b = ToolToggleControl()
+                b.accessibilityTraits = .button
+                b.accessibilityLabel = open ? "Hide" : "Show"
+                b.accessibilityIdentifier = "control-fold"
+                b.addAction(UIAction { [weak self] _ in
+                    guard let self else { return }
+                    UISelectionFeedbackGenerator().selectionChanged()
+                    self.delegate?.rowView(self, foldRun: open, live: live)
+                }, for: .touchUpInside)
+                view = b
+            case .controlStop:
+                view = stopRun
             case let .htmlExpand(id, deviceId, path, title):
                 let b = UIButton(type: .system)
                 b.setImage(TaskGlyph.asset("tool-expand-arrows", side: 13), for: .normal)
@@ -373,6 +403,10 @@ final class RowView: UIView {
             view.frame = rect
             host.addSubview(view)
             widgetViews.append(view)
+        }
+        // A view that stays was never out of the window, so a finger on it still counts.
+        for v in before where v.superview === self || scrollers.contains(where: { $0 === v.superview }) {
+            if !widgetViews.contains(where: { $0 === v }) { v.removeFromSuperview() }
         }
         layer.mask = reveal?.mask
         if let reveal {
