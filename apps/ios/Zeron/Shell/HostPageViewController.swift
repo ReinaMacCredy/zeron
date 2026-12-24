@@ -9,6 +9,7 @@ final class HostPageViewController: UIViewController, UICollectionViewDelegate {
     private var collectionView: UICollectionView!
     private var dataSource: UICollectionViewDiffableDataSource<Int, String>!
     private let spinner = UIActivityIndicatorView(style: .medium)
+    private var skeleton: SkeletonPage?
 
     init(app: AppModel, deviceId: String, page: String, title: String) {
         self.app = app
@@ -70,19 +71,23 @@ final class HostPageViewController: UIViewController, UICollectionViewDelegate {
 
     private func load() {
         guard let client = app.client else { return }
-        if page == nil { spinner.startAnimating() }
+        if page == nil, skeleton == nil {
+            let skeleton = SkeletonPage()
+            skeleton.frame = view.bounds
+            skeleton.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+            view.addSubview(skeleton)
+            self.skeleton = skeleton
+        }
         Task { @MainActor in
             do {
                 show(try await client.hostPage(deviceId: deviceId, page: pageId))
             } catch {
-                spinner.stopAnimating()
                 if page == nil { show(HostPage(title: title ?? "", sections: [HostSection(title: nil, footer: nil, rows: [HostRow(id: "error", title: "Couldn't reach this Mac", subtitle: "\(error)", value: nil, kind: .info, actions: [])])])) }
             }
         }
     }
 
     private func show(_ page: HostPage) {
-        spinner.stopAnimating()
         self.page = page
         title = page.title
         var s = NSDiffableDataSourceSnapshot<Int, String>()
@@ -92,6 +97,11 @@ final class HostPageViewController: UIViewController, UICollectionViewDelegate {
         }
         s.reconfigureItems(s.itemIdentifiers)
         dataSource.apply(s, animatingDifferences: false)
+        guard let skeleton else { return }
+        self.skeleton = nil
+        skeleton.leave()
+        collectionView.alpha = 0
+        UIView.animate(withDuration: UIAccessibility.isReduceMotionEnabled ? 0.12 : 0.2) { self.collectionView.alpha = 1 }
     }
 
     private func section(_ ix: Int) -> HostSection? {

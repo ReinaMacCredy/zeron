@@ -5,6 +5,7 @@ final class MoreGridViewController: UIViewController {
     private let scroll = UIScrollView()
     private lazy var tasksTile = MoreTile(name: "Tasks", symbol: "checklist", tone: Palette.projectDots[2], identifier: "more-tile-tasks")
     private var token: AnyObject?
+    private weak var opened: UIViewController?
 
     init(app: AppModel) {
         self.app = app
@@ -35,18 +36,10 @@ final class MoreGridViewController: UIViewController {
         }]
         let tiles = [
             tasksTile,
-            tile("Pull requests", "arrow.triangle.pull", 5, "more-tile-pull-requests") { [weak self] in
-                guard let self else { return }
-                self.navigationController?.pushViewController(PullRequestsViewController(app: self.app), animated: true)
-            },
-            tile("Devices", "desktopcomputer", 0, "more-tile-devices") { [weak self] in
-                guard let self else { return }
-                self.navigationController?.pushViewController(DevicesViewController(app: self.app), animated: true)
-            },
-            tile("Usage", "gauge.with.dots.needle.67percent", 4, "more-tile-usage") { [weak self] in self?.openUsage() },
-            tile("Docs", "book", 7, "more-tile-docs") { [weak self] in
-                self?.navigationController?.pushViewController(DocsViewController(), animated: true)
-            },
+            tile("Pull requests", "arrow.triangle.pull", 5, "more-tile-pull-requests") { [app] in PullRequestsViewController(app: app) },
+            tile("Devices", "desktopcomputer", 0, "more-tile-devices") { [app] in DevicesViewController(app: app) },
+            tile("Usage", "gauge.with.dots.needle.67percent", 4, "more-tile-usage") { [weak self] in self?.usage() },
+            tile("Docs", "book", 7, "more-tile-docs") { DocsViewController() },
         ]
         let column = UIStackView()
         column.axis = .vertical
@@ -85,10 +78,33 @@ final class MoreGridViewController: UIViewController {
         syncTasks(animated: false)
     }
 
-    private func tile(_ name: String, _ symbol: String, _ tone: Int, _ identifier: String, open: @escaping () -> Void) -> MoreTile {
+    private func tile(_ name: String, _ symbol: String, _ tone: Int, _ identifier: String, page: @escaping () -> UIViewController?) -> MoreTile {
         let tile = MoreTile(name: name, symbol: symbol, tone: Palette.projectDots[tone], identifier: identifier)
-        tile.addAction(UIAction { _ in open() }, for: .touchUpInside)
+        tile.addAction(UIAction { [weak self, weak tile] _ in
+            if let tile, let page = page() { self?.open(page, from: tile) }
+        }, for: .touchUpInside)
         return tile
+    }
+
+    private func open(_ page: UIViewController, from tile: UIView) {
+        guard navigationController?.topViewController === self else { return }
+        TileZoom.prepare(page, from: tile)
+        opened = page
+        navigationController?.pushViewController(page, animated: true)
+    }
+
+    override func viewWillDisappear(_ animated: Bool) {
+        super.viewWillDisappear(animated)
+        if let opened, let coordinator = transitionCoordinator, coordinator.viewController(forKey: .to) === opened {
+            TileZoom.tint(opened, with: coordinator, opening: true)
+        }
+    }
+
+    override func viewWillAppear(_ animated: Bool) {
+        super.viewWillAppear(animated)
+        if let opened, let coordinator = transitionCoordinator, coordinator.viewController(forKey: .from) === opened {
+            TileZoom.tint(opened, with: coordinator, opening: false)
+        }
     }
 
     private func syncTasks(animated: Bool) {
@@ -112,15 +128,16 @@ final class MoreGridViewController: UIViewController {
     func pushTasks(animated: Bool) -> TasksViewController {
         let tasks = TasksViewController(app: app)
         tasks.navigationItem.leftItemsSupplementBackButton = true
-        navigationController?.pushViewController(tasks, animated: animated)
+        if animated { open(tasks, from: tasksTile) } else { navigationController?.pushViewController(tasks, animated: false) }
         return tasks
     }
 
-    private func openUsage() {
+    private func usage() -> UIViewController? {
         guard let host = app.hostOptions.first(where: \.online) ?? app.hostOptions.first else {
-            return Toast.show("No device in this workspace.", in: view.window)
+            Toast.show("No device in this workspace.", in: view.window)
+            return nil
         }
-        navigationController?.pushViewController(HostPageViewController(app: app, deviceId: host.id, page: "usage", title: "Usage"), animated: true)
+        return HostPageViewController(app: app, deviceId: host.id, page: "usage", title: "Usage")
     }
 }
 
