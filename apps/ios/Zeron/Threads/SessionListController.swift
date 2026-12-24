@@ -864,8 +864,6 @@ extension SessionListController: UICollectionViewDragDelegate, UICollectionViewD
 
 class SessionsViewController: SessionListController {
     weak var follower: UIScrollViewDelegate?
-    /// Search is open: only rows show.
-    var bare = false
     private var tree: SidebarTree?
     var query = "" { didSet { if query != oldValue { reload(animated: true) } } }
     var device: String? { didSet { if device != oldValue { reload(animated: true) } } }
@@ -893,7 +891,7 @@ class SessionsViewController: SessionListController {
     }
 
     override func todayPage() -> TodayPage? {
-        query.trimmingCharacters(in: .whitespaces).isEmpty && !bare ? app.today : nil
+        query.trimmingCharacters(in: .whitespaces).isEmpty ? app.today : nil
     }
 
     override func openToday() {
@@ -936,34 +934,13 @@ class SessionsViewController: SessionListController {
 
     override func treeLines(_ id: String, _ rows: [SessionRowVM]) -> (lines: [SidebarTree.Line], group: TreePlace.Group?, headless: Bool)? {
         guard let tree else { return nil }
-        if id == "needs-you" || id == "results" { return (rows.map { .row(SidebarTree.solo($0)) }, nil, false) }
+        if id == "needs-you" { return (rows.map { .row(SidebarTree.solo($0)) }, nil, false) }
         if tree.headed(id) { return (tree.headed(id, rows), nil, true) }
         guard userSection(id) != nil else { return (tree.loose(rows), nil, false) }
         return (tree.grouped(id, rows), tree.group(id, rows), false)
     }
 
-    override func reload(animated: Bool) {
-        super.reload(animated: animated)
-        guard treed else { return }
-        let asked = query.trimmingCharacters(in: .whitespaces)
-        guard !asked.isEmpty, sessions.isEmpty else {
-            collectionView.backgroundView = nil
-            return
-        }
-        let none = UILabel()
-        none.text = "No sessions match “\(asked)”"
-        none.font = Fonts.ui(.sans, TypeScale.size(15))
-        none.textColor = Palette.secondary
-        none.textAlignment = .center
-        none.numberOfLines = 2
-        none.frame = CGRect(x: 30, y: collectionView.adjustedContentInset.top + 50, width: collectionView.bounds.width - 60, height: 44)
-        none.autoresizingMask = .flexibleWidth
-        let page = UIView(frame: collectionView.bounds)
-        page.addSubview(none)
-        collectionView.backgroundView = page
-    }
-
-    override func shelvesDevices() -> Bool { treed && !bare && deviceChips?.isHidden == false }
+    override func shelvesDevices() -> Bool { treed && deviceChips?.isHidden == false }
 
     override func groupMenu(_ id: String) -> UIMenu? {
         guard let section = tree?.section(of: id), let menu = headerMenu(section) else { return nil }

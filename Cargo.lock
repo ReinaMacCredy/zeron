@@ -8680,7 +8680,6 @@ dependencies = [
  "gethostname",
  "http-body-util",
  "hyper",
- "icu_normalizer",
  "ignore",
  "image",
  "libc",
@@ -8909,6 +8908,7 @@ name = "zeron-proto"
 version = "0.3.34"
 dependencies = [
  "chrono",
+ "icu_normalizer",
  "pulldown-cmark",
  "serde",
  "serde_json",

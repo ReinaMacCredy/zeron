@@ -52,6 +52,7 @@ pub mod entities;
 pub mod error_reports;
 pub mod annotation;
 pub mod file_mentions;
+pub mod fold;
 pub mod git_graph;
 pub mod git_tab;
 pub mod handoff;

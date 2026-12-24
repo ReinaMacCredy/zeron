@@ -188,6 +188,15 @@ final class SessionFlowTests: XCTestCase {
             XCTAssertTrue(accessory.waitForExistence(timeout: 5), "accessory back after the drawer")
             XCTAssertTrue(accessory.isHittable, "accessory usable after the drawer")
         }
+        // On More the capsule is the field: a thread by its words, and the capsule back after Close.
+        app.buttons["accessory-search"].tap()
+        let field = app.searchFields["drawer-search-field"]
+        XCTAssertTrue(field.waitForExistence(timeout: 5))
+        field.typeText("cadence")
+        XCTAssertTrue(app.cells["message-chat-veil"].waitForExistence(timeout: 8), "found by what was said in it")
+        app.buttons["Close"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["more-tile-tasks"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["accessory-search"].isHittable, "the capsule is back")
     }
 
     func testTappingLinkOpensIt() {

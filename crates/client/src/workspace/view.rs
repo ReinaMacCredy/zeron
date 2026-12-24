@@ -16,6 +16,7 @@ use std::sync::Arc;
 
 use chrono::{DateTime, Local, Utc};
 use zeron_doc::WorkspaceState;
+use zeron_proto::fold::fold;
 use zeron_proto::threads::WorksFor;
 use zeron_proto::sidebar_view::{
     SidebarOrganization, SidebarSort, compare_sidebar_rows, promote_group,
@@ -284,7 +285,7 @@ impl WorkspaceSnapshot {
     }
 
     pub fn search(&self, query: &str, limit: usize) -> Vec<SearchHit> {
-        let terms: Vec<String> = query.split_whitespace().map(|t| t.to_lowercase()).collect();
+        let terms = crate::search::terms(query);
         if terms.is_empty() {
             return Vec::new();
         }
@@ -310,14 +311,10 @@ impl WorkspaceSnapshot {
 }
 
 fn score_row(row: &SessionRow, terms: &[String]) -> Option<(u32, SearchField)> {
-    let title = row.title.to_lowercase();
-    let project = row
-        .project
-        .as_ref()
-        .map(|p| p.name.to_lowercase())
-        .unwrap_or_default();
-    let branch = row.branch.as_deref().unwrap_or("").to_lowercase();
-    let preview = row.preview.as_deref().unwrap_or("").to_lowercase();
+    let title = fold(&row.title);
+    let project = row.project.as_ref().map(|p| fold(&p.name)).unwrap_or_default();
+    let branch = fold(row.branch.as_deref().unwrap_or(""));
+    let preview = fold(row.preview.as_deref().unwrap_or(""));
     let mut total = 0u32;
     let mut best: Option<(u32, SearchField)> = None;
     for term in terms {

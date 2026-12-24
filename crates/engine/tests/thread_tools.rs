@@ -1468,6 +1468,18 @@ async fn search_rpc_finds_prose_by_any_term_and_ranks_by_terms_matched() {
         found["threads"][2]["matched"],
         serde_json::json!(["testmem5"])
     );
+    // A phone asks as a peer that proves no device.
+    let phone = zeron_rpc::with_caller(
+        zeron_rpc::Caller::Peer { device: None },
+        zeron_rpc::RpcService::handle(
+            &*rig.core.rpc_service(),
+            zeron_rpc::methods::SEARCH_THREADS,
+            serde_json::json!({ "chatIds": ["peer"], "terms": ["testmem5"], "limit": 1, "hits": 1 }),
+        ),
+    )
+    .await;
+    let Ok(zeron_rpc::RpcReply::Value(phone)) = phone else { panic!("a phone is answered") };
+    assert_eq!(phone["threads"][0]["hits"][0]["entryId"], "p1");
 
     let search = |terms: &'static str, subagents: bool| {
         client.call(

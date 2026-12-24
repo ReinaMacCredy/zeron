@@ -543,17 +543,29 @@ final class TranscriptListView: UIScrollView, RowViewDelegate, UIScrollViewDeleg
         guard let frame = current, let place = quote.place, let i = frame.indexOf(key: place.key), let p = frame.placement(index: i),
               let display = frame.display(index: i), quote.stands(in: display)
         else { return }
+        go(to: p, display, still: UIAccessibility.isReduceMotionEnabled, flash: true)
+    }
+
+    /// Lands on a message a search found; false while it is not laid out.
+    func land(on place: MessagePlace, flash: Bool) -> Bool {
+        guard let frame = current, let i = frame.rowSaying(entryId: place.entry, words: place.words),
+              let p = frame.placement(index: i), let display = frame.display(index: i) else { return false }
+        go(to: p, display, still: true, flash: flash)
+        return true
+    }
+
+    private func go(to p: RowPlacement, _ display: RowDisplay, still: Bool, flash: Bool) {
         heldKey = nil
         let top = adjustedContentInset.top
         let target = max(-top, min(maxOffsetY, CGFloat(p.y) - top - 58))
         let far = target - contentOffset.y
-        let still = UIAccessibility.isReduceMotionEnabled
         if abs(far) > 1 {
             if target < maxOffsetY - 1 { releaseFollow() }
             // A long way off: start one screen short instead of racing past everything between.
             if abs(far) > bounds.height * 2, !still { contentOffset.y = target - (far > 0 ? bounds.height : -bounds.height) }
             setContentOffset(CGPoint(x: contentOffset.x, y: target), animated: !still)
         }
+        guard flash else { return }
         marks.flash(CGRect(x: 0, y: CGFloat(p.y) + QuoteMarks.lineTop(display, fonts) - 5, width: layoutWidth, height: 0).insetBy(dx: 8, dy: 0), bottom: CGFloat(p.y + p.height) + 5, in: self, after: abs(far) > 1 && !still ? 0.25 : 0)
     }
 
