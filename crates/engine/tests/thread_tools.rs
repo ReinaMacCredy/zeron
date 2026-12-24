@@ -2421,7 +2421,7 @@ async fn a_delegated_child_names_its_own_profile_never_the_owners() {
 }
 
 #[tokio::test]
-async fn a_finished_child_wakes_its_idle_owner_once_and_task_status_acknowledges() {
+async fn a_finished_child_wakes_its_idle_owner_once_and_only_its_owner_reads_it() {
     let rig = rig(Duration::from_millis(5));
     let view = rig
         .core
@@ -2454,13 +2454,13 @@ async fn a_finished_child_wakes_its_idle_owner_once_and_task_status_acknowledges
     );
     let d = delegation(&rig.core, &child);
     assert_eq!(d.status, zeron_proto::DelegationStatus::Completed);
-    assert_eq!(d.delivery, Some(zeron_proto::DelegationDelivery::Disposed));
+    let told = order(&rig.core, &child).expect("the work it was given");
+    assert_eq!(told.delivery, zeron_proto::DeliveryState::Acknowledged);
 
     let read = rig
         .core
         .doc_host
-        .task_status("lead", &child, true)
-        .await
+        .task_status("lead", &child)
         .unwrap();
     assert_eq!(read.work_state, "result_available");
     assert_eq!(read.status, "completed");
@@ -2468,8 +2468,7 @@ async fn a_finished_child_wakes_its_idle_owner_once_and_task_status_acknowledges
     assert!(
         rig.core
             .doc_host
-            .task_status("someone-else", &child, true)
-            .await
+            .task_status("someone-else", &child)
             .is_err(),
         "only the owner reads its task"
     );
@@ -2576,10 +2575,15 @@ async fn an_archived_owner_gets_no_wake_and_stays_archived() {
         "the child to finish",
     )
     .await;
-    assert_eq!(
-        delegation(&rig.core, &child).delivery,
-        Some(zeron_proto::DelegationDelivery::Disposed)
-    );
+    wait_for(
+        || {
+            order(&rig.core, &child)
+                .is_some_and(|order| order.delivery == zeron_proto::DeliveryState::Disposed)
+        },
+        "its result to be let go",
+    )
+    .await;
+    assert!(wakes(&rig.core, "lead").is_empty());
     assert!(rig.core.workspace.chat("lead").unwrap().unwrap().archived);
     assert_eq!(queue_len(&rig.core, "lead"), 0);
     rig.core.shutdown().await;
@@ -2602,23 +2606,14 @@ async fn a_never_wake_child_finishes_without_waking_its_idle_owner() {
         "the child to finish",
     )
     .await;
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    assert_eq!(
-        delegation(&rig.core, &child).delivery,
-        Some(zeron_proto::DelegationDelivery::Disposed)
-    );
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    assert_eq!(order(&rig.core, &child), None, "its owner waits for nothing");
     assert_eq!(queue_len(&rig.core, "lead"), 0);
-    assert!(
-        !entries(&rig.core, "lead")
-            .iter()
-            .any(|e| e.from_chat_id.as_deref() == Some(child.as_str())),
-        "no wake for a never-wake child"
-    );
+    assert!(entries(&rig.core, "lead").is_empty(), "no wake for a never-wake child");
     let read = rig
         .core
         .doc_host
-        .task_status("lead", &child, false)
-        .await
+        .task_status("lead", &child)
         .unwrap();
     assert_eq!(read.summary.as_deref(), Some("noted"));
     rig.core.shutdown().await;
@@ -3183,10 +3178,8 @@ fn wakes(core: &EngineCore, chat_id: &str) -> Vec<String> {
         .collect()
 }
 
-fn completed_wake(child: &str, title: &str, reply: &str) -> String {
-    format!(
-        "Delegated task {child} (\"{title}\") completed.\n\n<agent-response>\n{reply}\n</agent-response>\n\nUse task_status with taskId {child} to read the result. Zeron archives a finished child when your turn ends; to leave one for the person to look at, call set_thread with its threadId and `keep`, one line saying why."
-    )
+fn order(core: &EngineCore, chat_id: &str) -> Option<zeron_proto::Order> {
+    core.workspace.chat(chat_id).unwrap().unwrap().order
 }
 
 fn prompts_equal(rig: &Rig, text: &str) -> usize {
@@ -3256,8 +3249,7 @@ async fn a_finished_child_sent_more_work_runs_again_and_wakes_its_owner_with_onl
     let read = rig
         .core
         .doc_host
-        .task_status("lead", &child, true)
-        .await
+        .task_status("lead", &child)
         .unwrap();
     assert_eq!(
         (read.status, read.work_state, read.summary),
@@ -3350,22 +3342,17 @@ async fn a_never_wake_child_runs_again_unannounced_and_a_cancelled_one_stays_can
         "both runs to end",
     )
     .await;
-    tokio::time::sleep(Duration::from_millis(700)).await;
+    tokio::time::sleep(Duration::from_millis(1500)).await;
     let quiet_done = delegation(&rig.core, &quiet);
     assert_eq!(quiet_done.status, zeron_proto::DelegationStatus::Completed);
-    assert_eq!(
-        quiet_done.delivery,
-        Some(zeron_proto::DelegationDelivery::Disposed)
-    );
+    assert_eq!(order(&rig.core, &quiet), None);
     assert_eq!(
         delegation(&rig.core, &stopped),
         cancelled,
         "a cancelled task never re-opens"
     );
     assert!(
-        !entries(&rig.core, "lead")
-            .iter()
-            .any(|e| e.from_chat_id.as_deref() == Some(quiet.as_str())),
+        !wakes(&rig.core, "lead").iter().any(|wake| wake.contains(quiet.as_str())),
         "a never-wake child re-opens without a wake"
     );
     assert_eq!(queue_len(&rig.core, "lead"), 0);
@@ -3420,8 +3407,7 @@ async fn a_cancelled_child_resumed_by_its_owner_runs_again_and_wakes_it() {
     let read = rig
         .core
         .doc_host
-        .task_status("lead", &child, false)
-        .await
+        .task_status("lead", &child)
         .unwrap();
     assert_eq!(
         (delegation(&rig.core, &child).status, read.status),
@@ -3671,8 +3657,7 @@ async fn resolving_findings_checks_the_owner_the_review_the_ids_and_the_notes() 
     let view = serde_json::to_value(
         rig.core
             .doc_host
-            .task_status("lead", &review, false)
-            .await
+            .task_status("lead", &review)
             .unwrap(),
     )
     .unwrap();
@@ -3700,8 +3685,7 @@ async fn resolving_findings_checks_the_owner_the_review_the_ids_and_the_notes() 
     let plain_view = serde_json::to_value(
         rig.core
             .doc_host
-            .task_status("lead", &plain, false)
-            .await
+            .task_status("lead", &plain)
             .unwrap(),
     )
     .unwrap();
@@ -3804,11 +3788,21 @@ async fn an_agent_started_review_names_its_findings_on_the_wake() {
     wait_for(|| !reminders(&rig).is_empty(), "the wake with its reminder").await;
     wait_for(|| idle(&rig.core, "lead"), "the wake turn").await;
     let named = reminders(&rig);
-    assert!(named[0].starts_with(&format!(
-        "Delegated task {review} (\"review the diff\") completed.\n\n<agent-response>\n{}\n</agent-response>",
-        REVIEW_REPLY.trim()
-    )));
-    assert!(named[0].contains("to resolve: F1, F2, F3."));
+    let task = order(&rig.core, &review).expect("the lead waits for it").id;
+    let (notice, body) = zeron_proto::delegation::wake_notice(&wakes(&rig.core, "lead")[0]).unwrap();
+    assert_eq!((&notice.tasks[0].task_id, &notice.tasks[0].chat_id), (&task, &review));
+    assert!(body.contains("Unwrap panics"), "{body}");
+    assert!(named[0].contains("to resolve: F1, F2, F3."), "{}", named[0]);
+    rig.core
+        .doc_host
+        .resolve_review_findings(
+            serde_json::from_value(serde_json::json!({
+                "ownerChatId": "lead", "taskId": task, "findings": [{ "id": "F1", "outcome": "fixed" }],
+            }))
+            .unwrap(),
+        )
+        .expect("the id its wake names is the review's too");
+    assert!(delegation(&rig.core, &review).finding_outcomes.contains_key("F1"));
     queue_human_run(&rig.core, "lead", "c1", "m1");
     wait_for(
         || prompts_with(&rig, "human prompt").len() == 1,
@@ -4189,14 +4183,14 @@ async fn a_child_that_cannot_start_fails_the_delegation() {
         .read_chats()
         .unwrap()
         .into_iter()
-        .filter_map(|chat| chat.delegation)
+        .filter(|chat| chat.delegation.is_some())
         .collect();
     assert_eq!(failed.len(), 1);
-    assert_eq!(failed[0].status, zeron_proto::DelegationStatus::Failed);
     assert_eq!(
-        failed[0].delivery,
-        Some(zeron_proto::DelegationDelivery::Disposed)
+        failed[0].delegation.as_ref().unwrap().status,
+        zeron_proto::DelegationStatus::Failed
     );
+    assert_eq!(failed[0].order, None, "nobody waits for work that never started");
     rig.core.shutdown().await;
 }
 
@@ -6299,11 +6293,14 @@ async fn a_step_thread_runs_again_for_its_step_only_while_the_step_is_open() {
         "the early-marked thread to finish",
     )
     .await;
-    assert_eq!(
-        delegation(core, &early).delivery,
-        Some(zeron_proto::DelegationDelivery::Disposed),
-        "a step marked while its thread runs wakes nobody when it finishes"
-    );
+    wait_for(
+        || {
+            order(core, &early)
+                .is_some_and(|order| order.delivery == zeron_proto::DeliveryState::Disposed)
+        },
+        "the result of a step marked while its thread runs to be let go",
+    )
+    .await;
     let marked = run_step(core, &steps[0]).await;
     let open = run_step(core, &steps[1]).await;
     for thread in [&marked, &open] {

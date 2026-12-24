@@ -879,12 +879,6 @@ pub enum DelegationDelivery {
     Disposed,
 }
 
-impl DelegationDelivery {
-    pub fn is_final(self) -> bool {
-        !matches!(self, Self::Claimed)
-    }
-}
-
 pub const SUPERVISOR_CHAT_PREFIX: &str = "supervisor-";
 
 pub fn is_supervisor_chat(chat_id: &str) -> bool {

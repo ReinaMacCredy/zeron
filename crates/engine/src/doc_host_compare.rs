@@ -414,7 +414,6 @@ impl DocHost {
                 d.summary = None;
                 d.started_at = Utc::now();
                 d.completed_at = None;
-                d.delivery = None;
                 d.progress = None;
                 d.pane_facts = None;
                 if let Some(compare) = d.compare.as_mut() {

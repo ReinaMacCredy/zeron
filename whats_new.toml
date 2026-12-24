@@ -79,6 +79,9 @@ text = "A thread an agent opened for you now tells you when it finishes, asks so
 text = "On a phone, and on your other computers, the thread list now has Watching too: the chats an agent is waiting to hear from."
 
 [[entry.improvements]]
+text = "A review your chat's agent asks for now comes back like any other work it hands out: the chat reads as waiting until the review is in, and gets the findings when its turn ends. In Threads, a finished thread whose report the lead is still reading stands under Working, not under Ready for review."
+
+[[entry.improvements]]
 text = "A delegated result, or the end of a command an agent left running, no longer counts as you writing in that chat. Before, chats that watch it were not told when it finished within the next 10 minutes, and its lead could read that you had written to it."
 
 [[entry.improvements]]
