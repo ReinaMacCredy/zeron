@@ -108,6 +108,8 @@ pub struct BranchHeadContext {
     pub head_selectors: Vec<String>,
     /// The checkout's `refs/remotes`, one a line, when they could be read.
     pub remote_refs: Option<Arc<str>>,
+    /// The `remote` and `merge` settings of the checkout's branches, one a line.
+    pub tracking: Option<Arc<str>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1227,6 +1229,8 @@ impl BranchHeadContext {
     /// Whether some remote is known to hold the branch, or it can't be told.
     pub fn published(&self) -> bool {
         self.upstream_ref.is_some()
+            // A shallow or single-branch clone has the setting and no ref to resolve it to.
+            || branch_setting(self.tracking.as_deref(), &self.local_branch, "merge").is_some()
             || self.remote_refs.as_deref().is_none_or(|refs| {
                 refs.lines().any(|reference| {
                     reference
@@ -1275,8 +1279,17 @@ impl BranchHeadContext {
             head_branch,
             head_selectors,
             remote_refs: None,
+            tracking: None,
         }
     }
+}
+
+fn branch_setting<'a>(settings: Option<&'a str>, branch: &str, name: &str) -> Option<&'a str> {
+    let key = format!("branch.{branch}.{name} ");
+    settings?
+        .lines()
+        .rev()
+        .find_map(|line| line.strip_prefix(&key))
 }
 
 pub fn parse_git_remote(remote_url: &str) -> Option<GitRemote> {
@@ -1421,11 +1434,16 @@ impl GitCheckoutInspector {
                 ],
             )
             .await;
-        let branch_remote_key = format!("branch.{local_branch}.remote");
-        let mut remote_name = self
-            .git_optional(&checkout_root, &["config", "--get", &branch_remote_key])
-            .await
-            .filter(|remote| remote != ".");
+        let tracking = self
+            .git(
+                &checkout_root,
+                &["config", "--get-regexp", r"^branch\..*\.(remote|merge)$"],
+                REMOTE_REFS_LIMIT,
+            )
+            .await;
+        let mut remote_name = branch_setting(tracking.as_deref(), &local_branch, "remote")
+            .filter(|remote| *remote != ".")
+            .map(str::to_owned);
         if remote_name.is_none() {
             remote_name = upstream_ref.as_deref().and_then(remote_from_upstream);
         }
@@ -1480,6 +1498,7 @@ impl GitCheckoutInspector {
             )
             .await
             .map(Arc::from);
+        branch.tracking = tracking.map(Arc::from);
         let default_branch = if let Some(remote) = branch.remote_name.as_deref() {
             let remote_head = format!("refs/remotes/{remote}/HEAD");
             self.git_optional(
@@ -4587,7 +4606,10 @@ printf '%s\n' '[{"number":90,"title":"Host-resolved pull request","url":"https:/
             command_success("/checkout\n"),
             command_success("feature/status\n"),
             command_success("fork/published-status\n"),
-            command_success("fork\n"),
+            command_success(
+                "branch.main.remote origin\nbranch.feature/status.remote fork\n\
+                 branch.feature/status.merge refs/heads/published-status\n",
+            ),
             command_success("git@github.com:contributor/zeron.git\n"),
             command_success("refs/remotes/fork/main\nrefs/remotes/fork/published-status\n"),
             command_success("fork/main\n"),
@@ -4605,6 +4627,41 @@ printf '%s\n' '[{"number":90,"title":"Host-resolved pull request","url":"https:/
         assert_eq!(requests[0].cwd.as_deref(), Some(Path::new("/nested/path")));
         assert_eq!(requests[0].args, ["rev-parse", "--show-toplevel"]);
         assert_eq!(requests[4].args, ["remote", "get-url", "--push", "fork"]);
+    }
+
+    #[tokio::test]
+    async fn a_branch_pushed_from_a_shallow_clone_counts_as_published() {
+        let tmp = tempfile::tempdir().unwrap();
+        let git = |cwd: &Path, args: &[&str]| {
+            let output = std::process::Command::new("git")
+                .current_dir(cwd)
+                .args(["-c", "user.name=test", "-c", "user.email=test@test"])
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "git {args:?}: {output:?}");
+        };
+        let src = tmp.path().join("src");
+        std::fs::create_dir(&src).unwrap();
+        git(&src, &["init", "-q", "-b", "main"]);
+        git(&src, &["commit", "-q", "--allow-empty", "-m", "one"]);
+        git(&src, &["commit", "-q", "--allow-empty", "-m", "two"]);
+        git(tmp.path(), &["clone", "-q", "--bare", "src", "origin.git"]);
+        let bare = tmp
+            .path()
+            .join("origin.git")
+            .to_string_lossy()
+            .replace('\\', "/");
+        let url = format!("file:///{}", bare.trim_start_matches('/'));
+        git(tmp.path(), &["clone", "-q", "--depth", "1", &url, "work"]);
+        let work = tmp.path().join("work");
+        git(&work, &["switch", "-q", "-c", "feat/x"]);
+        let inspector = GitCheckoutInspector::new(Arc::new(SystemProcessRunner));
+        let source = inspector.inspect(&work).await.unwrap();
+        assert!(!source.branch.published(), "{:?}", source.branch);
+        git(&work, &["push", "-q", "-u", "origin", "feat/x"]);
+        let source = inspector.inspect(&work).await.unwrap();
+        assert!(source.branch.published(), "{:?}", source.branch);
     }
 
     #[test]
