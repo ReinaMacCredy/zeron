@@ -16,7 +16,7 @@ The drawer lists your sessions. Each row shows its project and a status: **Worki
 
 The search tab looks through **Sessions, projects, branches**.
 
-On Home, the capsule above the tab bar holds **New session** and a live count such as "2 working", with a chip when sessions need you. Tap the count for a sheet of the sessions that are working; each row opens its session.
+On Home, the capsule above the tab bar holds **New session** and a live count such as "2 working", with a chip when sessions need you. Tap the chip to answer without leaving Home: the question opens in a card, and when you send, the next one that waits takes its place. With several, **3 waiting** on the card lists them all. An approval that deletes, pushes or changes files is answered in its session, behind **Open thread**. Tap the count for a sheet of the sessions that are working; each row opens its session.
 
 Tap a session to open its transcript (see [The transcript on iPhone](zeron://docs/mobile-transcript)), and write in the composer at the bottom (see [The composer on iPhone](zeron://docs/mobile-composer)).
 

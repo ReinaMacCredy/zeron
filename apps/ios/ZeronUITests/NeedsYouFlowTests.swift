@@ -20,13 +20,7 @@ final class NeedsYouFlowTests: XCTestCase {
     }
 
     private func row(_ app: XCUIApplication, _ fragment: String) -> XCUIElement {
-        expand(app)
-        return app.cells.matching(NSPredicate(format: "identifier BEGINSWITH 'needs-you-' AND identifier CONTAINS %@", fragment)).firstMatch
-    }
-
-    private func expand(_ app: XCUIApplication) {
-        let grabber = app.buttons["Sheet Grabber"]
-        if grabber.exists, grabber.value as? String != "Full screen" { grabber.tap() }
+        app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'needs-you-chat' AND identifier CONTAINS %@", fragment)).firstMatch
     }
 
     private func scrollTo(_ element: XCUIElement, in list: XCUIElement) {
@@ -35,21 +29,30 @@ final class NeedsYouFlowTests: XCTestCase {
         }
     }
 
-    private func openSheet(_ app: XCUIApplication) -> XCUIElement {
+    private func openCard(_ app: XCUIApplication) {
         let chip = app.buttons["needs-you-chip"]
         XCTAssertTrue(chip.waitForExistence(timeout: 20))
         chip.tap()
-        let list = app.tables["needs-you-list"]
+    }
+
+    private func openList(_ app: XCUIApplication) -> XCUIElement {
+        let waiting = app.buttons["needs-you-waiting"]
+        XCTAssertTrue(waiting.waitForExistence(timeout: 5))
+        waiting.tap()
+        let list = app.scrollViews["needs-you-list"]
         XCTAssertTrue(list.waitForExistence(timeout: 5))
         return list
     }
 
-    func testAQuestionIsAnsweredFromTheChipSheet() {
+    func testAQuestionIsAnsweredFromTheChipCard() {
         let app = launch()
         XCTAssertTrue(app.buttons["needs-you-chip"].waitForExistence(timeout: 20))
         snapshot(app, "sessions-needs-you")
-        let list = openSheet(app)
-        snapshot(app, "sheet")
+        openCard(app)
+        XCTAssertTrue(app.buttons["needs-you-close"].waitForExistence(timeout: 5))
+        snapshot(app, "card")
+        let list = openList(app)
+        snapshot(app, "list")
         let picker = row(app, "chat-picker")
         scrollTo(picker, in: list)
         picker.tap()
@@ -62,14 +65,16 @@ final class NeedsYouFlowTests: XCTestCase {
         XCTAssertTrue(harness.waitForExistence(timeout: 5))
         harness.tap()
         app.buttons["question-next"].tap()
-        XCTAssertTrue(list.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["question-back"].waitForNonExistence(timeout: 5), "the next question takes its place")
+        _ = openList(app)
         XCTAssertTrue(picker.waitForNonExistence(timeout: 10))
         snapshot(app, "question-answered")
     }
 
-    func testAnApprovalIsApprovedFromTheSheet() {
+    func testAnApprovalIsApprovedFromTheCard() {
         let app = launch()
-        let list = openSheet(app)
+        openCard(app)
+        let list = openList(app)
         let approval = row(app, "chat-approve-test")
         scrollTo(approval, in: list)
         approval.tap()
@@ -77,13 +82,16 @@ final class NeedsYouFlowTests: XCTestCase {
         XCTAssertTrue(approve.waitForExistence(timeout: 5))
         snapshot(app, "approval")
         approve.tap()
+        sleep(1)
+        _ = openList(app)
         XCTAssertTrue(approval.waitForNonExistence(timeout: 10))
         snapshot(app, "approval-answered")
     }
 
     func testADestructiveApprovalIsAnsweredInItsThread() {
         let app = launch()
-        let list = openSheet(app)
+        openCard(app)
+        let list = openList(app)
         let approval = row(app, "chat-approve-push")
         scrollTo(approval, in: list)
         approval.tap()
@@ -100,9 +108,10 @@ final class NeedsYouFlowTests: XCTestCase {
         snapshot(app, "destructive-approval-answered")
     }
 
-    func testAStepQuestionIsAnsweredFromTheSheet() {
+    func testAStepQuestionIsAnsweredFromTheCard() {
         let app = launch()
-        let list = openSheet(app)
+        openCard(app)
+        let list = openList(app)
         let step = row(app, "chat-shelf-4")
         scrollTo(step, in: list)
         step.tap()
@@ -111,6 +120,8 @@ final class NeedsYouFlowTests: XCTestCase {
         snapshot(app, "step-question")
         first.tap()
         app.buttons["question-next"].tap()
+        sleep(1)
+        _ = openList(app)
         XCTAssertTrue(step.waitForNonExistence(timeout: 10))
         snapshot(app, "step-question-answered")
     }

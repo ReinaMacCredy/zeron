@@ -67,7 +67,9 @@ final class MainTabController: UITabBarController, UIGestureRecognizerDelegate, 
         applyInsets()
         accessoryContent.onNeedsYou = { [weak self] in
             guard let self else { return }
-            NeedsYou.present(app: self.app, from: self, excluding: nil)
+            NeedsYou.present(app: self.app, from: self, excluding: nil, source: self.accessoryContent.needsChip, confirm: { [weak self] word in
+                self?.accessoryContent.confirm(word)
+            })
         }
         accessoryContent.onWorking = { [weak self] in self?.showWorking() }
         accessoryContent.update(app.live)
@@ -79,7 +81,11 @@ final class MainTabController: UITabBarController, UIGestureRecognizerDelegate, 
             self.updateTasksBadge()
             self.updateDrawerBadges()
         }
-        needsYouToken = app.observeNeedsYou { [weak self] in self?.updateDrawerBadges() }
+        needsYouToken = app.observeNeedsYou { [weak self] in
+            guard let self else { return }
+            self.accessoryContent.update(self.app.live)
+            self.updateDrawerBadges()
+        }
         let voice = accessoryContent.voice
         voice.onStart = { [weak self] source in
             guard let self else { return }
@@ -679,7 +685,7 @@ final class AskAnythingAccessory: UIView {
     private let cells = StatusGlyph()
     private let mark = UIImageView(image: UIImage(systemName: "plus", withConfiguration: UIImage.SymbolConfiguration(pointSize: 15, weight: .semibold)))
     private let plate = UIView()
-    private let needsChip = NeedsYouChip()
+    let needsChip = NeedsYouChip()
     private let workingButton = UIControl()
     private var summaryEnd: NSLayoutConstraint!
     private var chipEnd: NSLayoutConstraint!
@@ -822,13 +828,31 @@ final class AskAnythingAccessory: UIView {
         fit()
     }
 
+    /// What became of the last answer stands on the chip for a moment, then the chip goes or counts on.
+    func confirm(_ word: String) {
+        needsChip.note = word
+        fit()
+        layoutIfNeeded()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
+            guard let self, self.needsChip.note != nil else { return }
+            Ease.run(0.16, Ease.soft, { self.needsChip.alpha = 0 }) {
+                self.needsChip.note = nil
+                self.needsChip.alpha = 1
+                Ease.run(UIAccessibility.isReduceMotionEnabled ? 0 : 0.32) {
+                    self.fit()
+                    self.layoutIfNeeded()
+                }
+            }
+        }
+    }
+
     /// Drops content by priority instead of overlapping: first the
     /// "New session" title, then the working count; "N needs you" is a
-    /// chip of its own that opens the Needs you sheet.
+    /// chip of its own that opens the question.
     private func fit() {
         let working = live.working > 0 && !searching ? "\(live.working) working" : ""
-        let needs = live.awaiting > 0 && !voiceLive && !searching
-        if needs { needsChip.count = live.awaiting }
+        let needs = (live.awaiting > 0 || needsChip.note != nil) && !voiceLive && !searching
+        if live.awaiting > 0 { needsChip.count = live.awaiting }
         needsChip.isHidden = !needs
         func width(_ s: String, _ f: UIFont) -> CGFloat { ceil((s as NSString).size(withAttributes: [.font: f]).width) }
         let chip = needs ? needsChip.intrinsicContentSize.width + 8 : 0
