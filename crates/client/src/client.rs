@@ -1504,41 +1504,12 @@ impl Client {
             }
         };
         let chat = Chat {
-            id,
-            device_id,
             title: new.title.filter(|t| !t.trim().is_empty()),
-            archived: false,
             cwd: Some(cwd),
             branch: new.branch,
-            checkout_id: None,
-            source_context: None,
             config: new.config,
-            last_message_preview: None,
-            last_reply_preview: None,
-            last_message_at: None,
-            created_at: now,
-            harness_session_id: None,
-            harness_session_cwd: None,
-            harness_session_harness: None,
             space_id,
-            last_seen_at: None,
-            room_gen: Some(2),
-            thread: None,
-            sidechat_source_chat_id: None,
-            created_by_chat_id: None,
-            child_kind: None,
-            watching: Vec::new(),
-            order: None,
-            forked_from_chat_id: None,
-            previous_harnesses: Vec::new(),
-            delegation: None,
-            settle: None,
-            work_tree: None,
-            unsettled_at: None,
-            sleep: None,
-            plan: None,
-            plan_pending: false,
-            moved: None,
+            ..Chat::blank(id, device_id, now)
         };
         let id = chat.id.clone();
         self.inner.registry_write(|doc| doc.upsert_chat(&chat))?;

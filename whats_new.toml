@@ -37,6 +37,9 @@ visual = "thread-change"
 text = "The sidebar is simpler. Each group is a block of its own, a chat is one line, and the chats it handed work to fold under it. Hover a finished chat, or a group, for Mark done and Archive."
 
 [[entry.improvements]]
+text = "A thread that an agent calls off on your other computer leaves the Threads list, as one on this computer does. It used to stand under Stopped, as if it waited for you. A side thread you fork from a chat marked done no longer starts out done."
+
+[[entry.improvements]]
 text = "Clear a group in one step. Archive all but main, in the menu of a chat with threads under it, archives those threads and takes the group away, and Undo brings it all back. If some still work, Zeron asks whether to keep them or stop them. It is the same on iPhone, and a group you made yourself has Archive all threads."
 
 [[entry.improvements]]

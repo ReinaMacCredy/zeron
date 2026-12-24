@@ -89,6 +89,7 @@ use tokio::sync::watch;
 
 use zeron_doc::{MessagePart, SessionCommandPayload};
 use zeron_proto::compare::methods as compare;
+use zeron_proto::threads::{ThreadChange, ThreadRecord};
 use zeron_proto::{
     AgentEvent, AgentProfileDraft, ChatConfig, CreateWorktreeOutcome, EngineInfo, HarnessId,
     HarnessUpdatePolicy, ProjectActionDraft, Space, ToolCall, WorkspaceScope,
@@ -112,7 +113,7 @@ use crate::sessions::SessionsEngine;
 use crate::source_control::{ChangeRequestError, GitHubCli};
 use crate::terminals::Terminals;
 use crate::uploads::Uploads;
-use crate::workspace_host::WorkspaceHost;
+use crate::workspace_host::{Place, WorkspaceHost};
 
 const FILE_SEARCH_RPC_TIMEOUT: Duration = Duration::from_secs(6);
 const FILE_SEARCH_FEATURED_PATHS: usize = 32;
@@ -1316,7 +1317,7 @@ enum MutateParams {
     #[serde(rename_all = "camelCase")]
     ChangeThread {
         chat_id: String,
-        change: zeron_proto::threads::ThreadChange,
+        change: ThreadChange,
     },
     #[serde(rename_all = "camelCase")]
     SetChatSettled { chat_id: String, settled: bool },
@@ -3985,16 +3986,17 @@ impl EngineRpc {
             }
             let failed = |e: crate::EngineError| RpcError::Failed(e.to_string());
             let cwd = host.cwd.clone().or_else(|| cwd.clone());
+            let place = Place {
+                space: space_id.as_deref(),
+                device: device_id.as_deref(),
+                host: Some(&host.device_id),
+                cwd: cwd.clone(),
+            };
+            let from = created_by_chat_id
+                .as_deref()
+                .map(|from| ThreadRecord::made_by(from, *child_kind));
             self.workspace
-                .create_chat_hosted(
-                    chat_id,
-                    space_id.as_deref(),
-                    device_id.as_deref(),
-                    Some(&host.device_id),
-                    config.clone(),
-                    cwd.clone(),
-                    created_by_chat_id.as_deref(),
-                )
+                .open_at(chat_id, place, config.clone(), from, None)
                 .map_err(failed)?;
             if let Some(branch) = branch.as_deref().filter(|b| !b.is_empty()) {
                 self.workspace
@@ -4101,50 +4103,34 @@ impl EngineRpc {
                 delegation,
             } => {
                 tracing::debug!(target: "first_word", chat = %chat_id, "create chat");
-                // A voice orchestrator and an outside client's chat are hidden, so the chats
-                // they create are the user's top-level sessions rather than their side chats.
-                let created_by_chat_id =
-                    created_by_chat_id.filter(|parent| !zeron_proto::opens_for_person(parent));
-                match delegation {
-                    Some(delegation) => {
-                        if created_by_chat_id.as_deref() != Some(delegation.delegated_by_chat_id.as_str()) {
-                            return Err(RpcError::BadParams(
-                                "a delegated chat is created by the chat that delegated it".into(),
-                            ));
-                        }
-                        self.workspace.create_subagent_chat(
-                            &chat_id,
-                            space_id.as_deref(),
-                            device_id.as_deref(),
-                            config,
-                            cwd,
-                            delegation,
-                        )
-                    }
-                    None => self.workspace.create_child_chat(
-                        &chat_id,
-                        space_id.as_deref(),
-                        device_id.as_deref(),
-                        config,
-                        cwd,
-                        created_by_chat_id.as_deref(),
-                        child_kind,
-                    ),
+                if delegation.as_ref().is_some_and(|given| {
+                    created_by_chat_id.as_deref() != Some(given.delegated_by_chat_id.as_str())
+                        || zeron_proto::opens_for_person(&given.delegated_by_chat_id)
+                }) {
+                    return Err(RpcError::BadParams(
+                        "a delegated chat is created by the chat that delegated it".into(),
+                    ));
                 }
-                .map_err(failed)?;
+                let kind = match delegation {
+                    Some(_) => Some(zeron_proto::ChildKind::Subagent),
+                    None => child_kind,
+                };
+                let place = Place {
+                    space: space_id.as_deref(),
+                    device: device_id.as_deref(),
+                    host: None,
+                    cwd,
+                };
+                let from = created_by_chat_id
+                    .as_deref()
+                    .map(|from| ThreadRecord::made_by(from, kind));
+                self.workspace
+                    .open_at(&chat_id, place, config, from, delegation)
+                    .map_err(failed)?;
                 if let Some(branch) = branch.as_deref().filter(|b| !b.is_empty()) {
                     self.workspace
                         .set_chat_branch(&chat_id, branch)
                         .map_err(failed)?;
-                }
-                // (A thread or child an agent opened on another device: what
-                // create_thread and delegate_task do here, for that device.)
-                if child_kind != Some(zeron_proto::ChildKind::Side)
-                    && let Some(opener) = created_by_chat_id.as_deref()
-                    && let Ok(Some(opener)) = self.workspace.chat(opener)
-                    && let Err(err) = self.workspace.group_opened(&opener, &chat_id)
-                {
-                    tracing::warn!("createChat: grouping {chat_id} with {}: {err}", opener.id);
                 }
                 Ok(())
             }

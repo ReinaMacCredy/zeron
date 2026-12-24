@@ -47,6 +47,8 @@ pub struct Relation<'a> {
 
 /// A chat's relation as the row stores it, once someone answered for it: opened from a chat by the
 /// person, taken over, handed over, kept in the sidebar. A chat without one says it with [`Links`].
+/// What an agent makes is born without: a child's would read as a thread just handed to its lead
+/// ([`Chat::awaits_its_lead`]), so only [`ThreadRecord::mirror`] writes it there.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ThreadRecord {
@@ -71,6 +73,20 @@ impl ThreadRecord {
             by_agent: false,
             taken: false,
         }
+    }
+
+    /// What the wire's `childKind` says of a chat another one makes.
+    pub fn made_by(chat: &str, kind: Option<ChildKind>) -> Self {
+        let blank = Self { started_with: StartedWith::Nothing, ..Self::opened_from(chat) };
+        match kind {
+            Some(ChildKind::Subagent) => Self { works_for: WorksFor::Lead, by_agent: true, ..blank },
+            Some(ChildKind::Side) => blank,
+            None => Self { goes_with: false, by_agent: true, ..blank },
+        }
+    }
+
+    pub fn fork_of(chat: &str) -> Self {
+        Self { goes_with: false, started_with: StartedWith::Copy, ..Self::opened_from(chat) }
     }
 
     pub fn relation(&self) -> Relation<'_> {
@@ -348,43 +364,7 @@ impl Chat {
     /// A new thread the person opens from this chat: its project, folder and agent, and nothing it said.
     pub fn thread_from(&self, id: String, now: DateTime<Utc>) -> Chat {
         let record = ThreadRecord::opened_from(&self.id);
-        let mut chat = Chat {
-            id,
-            device_id: self.device_id.clone(),
-            title: None,
-            archived: false,
-            cwd: self.cwd.clone(),
-            branch: self.branch.clone(),
-            checkout_id: self.checkout_id.clone(),
-            source_context: None,
-            config: self.config.clone().map(|config| crate::entities::ChatConfig { mission: None, tandem: None, ..config }),
-            last_message_preview: None,
-            last_reply_preview: None,
-            last_message_at: None,
-            created_at: now,
-            harness_session_id: None,
-            harness_session_cwd: None,
-            harness_session_harness: None,
-            space_id: self.space_id.clone(),
-            last_seen_at: None,
-            room_gen: Some(2),
-            thread: None,
-            sidechat_source_chat_id: None,
-            created_by_chat_id: None,
-            child_kind: None,
-            watching: Vec::new(),
-            order: None,
-            forked_from_chat_id: None,
-            previous_harnesses: Vec::new(),
-            delegation: None,
-            settle: None,
-            unsettled_at: None,
-            work_tree: None,
-            sleep: None,
-            plan: None,
-            plan_pending: false,
-            moved: None,
-        };
+        let mut chat = self.alike(id, now);
         record.mirror(&mut chat);
         chat.thread = Some(record);
         chat

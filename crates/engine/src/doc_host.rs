@@ -16,6 +16,7 @@ use zeron_doc::{
     SessionCommandPayload, SessionCommandStatus, SessionDoc, SessionMessageEntry, SubagentStatus,
     evaluate_command,
 };
+use zeron_proto::threads::ThreadRecord;
 use zeron_proto::{ConversationSourceContext, HarnessId, UserInputAnswer, UserInputQuestion};
 use zeron_sync::DocsStore;
 
@@ -25,7 +26,7 @@ use crate::project_actions::{
     ProjectActionSetupHandoff, ProjectActionsStore, launch_project_setup_action,
 };
 use crate::sessions::{SessionsEngine, SteerOutcome};
-use crate::workspace_host::WorkspaceHost;
+use crate::workspace_host::{Place, WorkspaceHost};
 use crate::{EngineError, Terminals, new_id, now_ms};
 
 #[path = "doc_host_compare.rs"]
@@ -5051,6 +5052,14 @@ impl DocHost {
         rows
     }
 
+    /// Takes back a chat just opened whose first message could not go in.
+    pub(crate) fn unopen_chat(&self, chat_id: &str) {
+        if let Some(workspace) = self.workspace() {
+            workspace.delete_chat(chat_id).ok();
+        }
+        self.purge_chat(chat_id);
+    }
+
     pub fn purge_chat(&self, chat_id: &str) {
         let removed = lock(&self.inner.handles).remove(chat_id);
         drop(removed);
@@ -5722,21 +5731,13 @@ impl DocHost {
             (Some(space_id), None) => (Some(space_id), None),
             (None, None) => (from.space_id.as_deref(), from.cwd.clone()),
         };
-        workspace.create_chat_from(
-            &chat_id,
-            space_id,
-            Some(&from.device_id),
-            config,
-            cwd,
-            Some(from_chat_id).filter(|id| !zeron_proto::opens_for_person(id)),
-        )?;
+        let place = Place { space: space_id, device: Some(&from.device_id), host: None, cwd };
+        let opened = ThreadRecord::made_by(from_chat_id, None);
+        workspace.open_at(&chat_id, place, config, Some(opened), None)?;
         let _starting = self.reserve_peer_start(&chat_id);
         drop(admitting);
         if let Some(title) = title.map(str::trim).filter(|title| !title.is_empty()) {
             workspace.rename_chat(&chat_id, title)?;
-        }
-        if let Err(err) = workspace.group_opened(&from, &chat_id) {
-            tracing::warn!("create_thread: grouping {chat_id} with {from_chat_id}: {err}");
         }
         if let Some(sessions) = self.sessions() {
             sessions.bind_delegate(from_chat_id, prompt, &chat_id);
@@ -5745,8 +5746,7 @@ impl DocHost {
             .queue_thread_message(&chat_id, Some(from_chat_id), prompt)
             .await
         {
-            workspace.delete_chat(&chat_id).ok();
-            self.purge_chat(&chat_id);
+            self.unopen_chat(&chat_id);
             return Err(err);
         }
         Ok(chat_id)
@@ -5808,13 +5808,19 @@ impl DocHost {
             source_title: Some(title.clone()),
             kind,
         };
-        self.open(chat_id)?.write_system_note_with(
-            &new_id(),
-            &format!("Continued from {title}."),
-            None,
-            Some((harness, &packet, route)),
-            now_ms(),
-        )?;
+        let noted = self.open(chat_id).and_then(|handle| {
+            Ok(handle.write_system_note_with(
+                &new_id(),
+                &format!("Continued from {title}."),
+                None,
+                Some((harness, &packet, route)),
+                now_ms(),
+            )?)
+        });
+        if let Err(err) = noted {
+            self.unopen_chat(chat_id);
+            return Err(err);
+        }
         if let Some(space) = &space {
             let note = format!(
                 "Handed off to {} › {}",
@@ -5866,8 +5872,7 @@ impl DocHost {
             )?)
         });
         if let Err(err) = noted {
-            workspace.delete_chat(chat_id).ok();
-            self.purge_chat(chat_id);
+            self.unopen_chat(chat_id);
             return Err(err);
         }
         if let Some(text) = continuation.map(str::trim).filter(|text| !text.is_empty())
@@ -9109,8 +9114,18 @@ impl DocHost {
                 if let Some(computer) = sessions.computer() {
                     computer.stop_chat(chat_id, handle.doc.computer_generation());
                 }
+                // (Only a lead on another device stops a chat for good this way.)
+                if *teardown {
+                    self.note_cancelled(chat_id)?;
+                }
                 self.interrupt_and_pause_queue(sessions, handle, *teardown)
                     .await?;
+                if *teardown {
+                    let host = self.clone();
+                    self.spawn_worker(async move {
+                        host.settle_delegations(None).await;
+                    });
+                }
                 Ok((SessionCommandStatus::Applied, None))
             }
             SessionCommandPayload::RespondInput {

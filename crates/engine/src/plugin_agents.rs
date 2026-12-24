@@ -135,16 +135,18 @@ impl AgentHost for EngineAgentHost {
             return Err("A Cloud chat is started from the composer".into());
         }
         self.workspace
-            .create_chat_hosted(
+            .create_chat(
                 &new.chat_id,
                 new.project.as_deref(),
                 new.device.as_deref(),
-                None,
                 Some(new.config.clone()),
                 new.cwd.clone(),
-                None,
             )
             .map_err(|e| e.to_string())
+    }
+
+    fn unopen_chat(&self, chat: &str) {
+        self.doc_host.unopen_chat(chat);
     }
 
     fn projects(&self) -> Result<Vec<Space>, String> {
