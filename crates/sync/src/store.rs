@@ -1432,9 +1432,9 @@ impl DocsStore {
                     |row| row.get::<_, bool>(0),
                 )?;
             if has_deltas {
-                return Ok(self
-                    .load_snapshot_with_cursor_blocking(doc_id)?
-                    .map_or(0, |(_, cursor, _)| cursor));
+                let Some(stored) = self.read_base(doc_id)? else { return Ok(0) };
+                let merged = self.merge_base(doc_id, &stored)?;
+                return Ok(merged.map_or(stored.cursor, |(_, cursor)| cursor));
             }
             Ok(self
                 .snapshot_head::<i64>(&self.conn(), "COALESCE(cursor, 0)", doc_id)?
@@ -1545,6 +1545,36 @@ impl DocsStore {
     }
 
     fn load_merged(&self, doc_id: &str) -> Result<Option<(Vec<u8>, u64, u32)>, StoreError> {
+        let Some(stored) = self.read_base(doc_id)? else { return Ok(None) };
+        if let Some((doc, cursor)) = self.merge_base(doc_id, &stored)? {
+            match doc.export(loro::ExportMode::Snapshot) {
+                Ok(bytes) => return Ok(Some((bytes, cursor, stored.epoch))),
+                Err(error) => {
+                    tracing::warn!(doc = doc_id, %error, "merged snapshot did not export; loading the base");
+                }
+            }
+        }
+        Ok(Some((stored.bytes, stored.cursor, stored.epoch)))
+    }
+
+    /// The stored document itself, built from its base and rows once.
+    pub fn load_doc(&self, doc_id: &str) -> Result<Option<StoredDoc>, StoreError> {
+        store_blocking(|| {
+            let Some(stored) = self.read_base(doc_id)? else { return Ok(None) };
+            let rows: usize = stored.deltas.iter().map(|delta| delta.bytes.len()).sum();
+            let bytes = stored.bytes.len() + rows;
+            let (doc, cursor) = match self.merge_base(doc_id, &stored)? {
+                Some((doc, cursor)) => (Ok(doc), cursor),
+                None => {
+                    let doc = loro::LoroDoc::new();
+                    (doc.import(&stored.bytes).map(|_| doc), stored.cursor)
+                }
+            };
+            Ok(Some(StoredDoc { doc, cursor, epoch: stored.epoch, bytes }))
+        })
+    }
+
+    fn read_base(&self, doc_id: &str) -> Result<Option<StoredBase>, StoreError> {
         let mut conn = self.snap_conn();
         let read = conn.transaction()?;
         let row = read
@@ -1564,34 +1594,36 @@ impl DocsStore {
         let Some((bytes, cursor, epoch, saved_at)) = row else { return Ok(None) };
         let deltas = load_deltas(&read, doc_id)?;
         read.commit()?;
-        drop(conn);
+        Ok(Some(StoredBase { bytes, cursor, epoch, saved_at, deltas }))
+    }
+
+    /// The base with its rows applied and the cursor of the last one, or `None` for the base alone.
+    fn merge_base(
+        &self,
+        doc_id: &str,
+        stored: &StoredBase,
+    ) -> Result<Option<(loro::LoroDoc, u64)>, StoreError> {
+        let StoredBase { bytes, cursor, epoch, saved_at, deltas } = stored;
         if deltas.is_empty() {
-            if let Ok(meta) = loro::LoroDoc::decode_import_blob_meta(&bytes, false) {
-                self.offer_base(doc_id, saved_at, epoch, meta.partial_end_vv, 0, 0, bytes.len());
+            if let Ok(meta) = loro::LoroDoc::decode_import_blob_meta(bytes, false) {
+                self.offer_base(doc_id, *saved_at, *epoch, meta.partial_end_vv, 0, 0, bytes.len());
             }
-            return Ok(Some((bytes, cursor, epoch)));
+            return Ok(None);
         }
         self.delta_merges
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let merge = merge_deltas(doc_id, &bytes, &deltas);
+        let merge = merge_deltas(doc_id, bytes, deltas);
         if let Some((at, kind)) = merge.stop {
             self.park_delta_tail(doc_id, &deltas[at..], kind)?;
         }
-        if merge.stop.is_none()
-            && let Some(version) = &merge.version
-            && deltas.iter().all(|delta| delta.base_saved_at == saved_at)
-        {
+        let Some(doc) = merge.doc else { return Ok(None) };
+        if merge.stop.is_none() && deltas.iter().all(|delta| delta.base_saved_at == *saved_at) {
             let delta_bytes = deltas.iter().map(|delta| delta.bytes.len()).sum();
-            self.offer_base(doc_id, saved_at, epoch, version.clone(), deltas.len(), delta_bytes, bytes.len());
+            self.offer_base(doc_id, *saved_at, *epoch, doc.oplog_vv(), deltas.len(), delta_bytes, bytes.len());
         }
-        Ok(Some(match merge.merged {
-            Some(merged) => {
-                let last = &deltas[merge.applied - 1];
-                let cursor = if last.base_saved_at == saved_at { last.cursor } else { cursor };
-                (merged, cursor, epoch)
-            }
-            None => (bytes, cursor, epoch),
-        }))
+        let last = &deltas[merge.applied - 1];
+        let cursor = if last.base_saved_at == *saved_at { last.cursor } else { *cursor };
+        Ok(Some((doc, cursor)))
     }
 
     fn offer_base(
@@ -1982,6 +2014,22 @@ pub struct PendingSidecarCorrection {
     pub body: Vec<u8>,
 }
 
+pub struct StoredDoc {
+    pub doc: Result<loro::LoroDoc, loro::LoroError>,
+    pub cursor: u64,
+    pub epoch: u32,
+    /// What it takes in the store.
+    pub bytes: usize,
+}
+
+struct StoredBase {
+    bytes: Vec<u8>,
+    cursor: u64,
+    epoch: u32,
+    saved_at: i64,
+    deltas: Vec<Delta>,
+}
+
 #[derive(Debug, Clone)]
 struct Delta {
     ordinal: i64,
@@ -2017,14 +2065,13 @@ enum MergeStop {
 }
 
 struct Merge {
-    merged: Option<Vec<u8>>,
-    version: Option<loro::VersionVector>,
+    doc: Option<loro::LoroDoc>,
     applied: usize,
     stop: Option<(usize, MergeStop)>,
 }
 
 fn merge_deltas(doc_id: &str, base: &[u8], deltas: &[Delta]) -> Merge {
-    let none = |stop| Merge { merged: None, version: None, applied: 0, stop };
+    let none = |stop| Merge { doc: None, applied: 0, stop };
     let doc = loro::LoroDoc::new();
     if let Err(error) = doc.import(base) {
         tracing::warn!(doc = doc_id, %error, "snapshot base did not decode for its deltas; loading it alone");
@@ -2075,13 +2122,7 @@ fn merge_deltas(doc_id: &str, base: &[u8], deltas: &[Delta]) -> Merge {
     } else {
         doc
     };
-    match doc.export(loro::ExportMode::Snapshot) {
-        Ok(bytes) => Merge { merged: Some(bytes), version: Some(doc.oplog_vv()), applied, stop },
-        Err(error) => {
-            tracing::warn!(doc = doc_id, %error, "merged snapshot did not export; loading the base");
-            none(stop)
-        }
-    }
+    Merge { doc: Some(doc), applied, stop }
 }
 
 fn connect(path: &Path) -> rusqlite::Result<Connection> {
@@ -2407,9 +2448,14 @@ mod tests {
     }
 
     fn loaded_text(store: &DocsStore) -> (String, u64) {
-        let (bytes, cursor, _) = store.load_snapshot_with_cursor("chat").unwrap().unwrap();
+        let (bytes, cursor, epoch) = store.load_snapshot_with_cursor("chat").unwrap().unwrap();
         let doc = loro::LoroDoc::new();
         doc.import(&bytes).unwrap();
+        let direct = store.load_doc("chat").unwrap().unwrap();
+        assert_eq!((direct.cursor, direct.epoch), (cursor, epoch));
+        let direct = direct.doc.unwrap();
+        assert_eq!(direct.get_deep_value(), doc.get_deep_value());
+        assert_eq!(direct.oplog_vv(), doc.oplog_vv());
         (doc.get_text("t").to_string(), cursor)
     }
 
@@ -2597,8 +2643,11 @@ mod tests {
         let base_bytes = doc.export(loro::ExportMode::Snapshot).unwrap();
         let base = store.save_base_snapshot("chat", &base_bytes, 10, 2).unwrap();
         assert!(store.append_snapshot_delta("chat", base, b"not a loro blob", 99).unwrap());
+        assert_eq!(loaded_text(&store), ("base".into(), 10));
         let (bytes, cursor, _) = store.load_snapshot_with_cursor("chat").unwrap().unwrap();
         assert_eq!((bytes, cursor), (base_bytes, 10));
+        store.save_snapshot("chat", b"not a loro blob").unwrap();
+        assert!(store.load_doc("chat").unwrap().unwrap().doc.is_err());
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

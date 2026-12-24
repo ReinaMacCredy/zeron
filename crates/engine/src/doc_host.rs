@@ -2734,8 +2734,8 @@ impl DocHost {
             return Ok(handle.clone());
         }
         self.inner.document_loads.fetch_add(1, Ordering::Relaxed);
-        let stored = self.inner.store.load_snapshot_with_cursor(chat_id)?;
-        let stored_epoch = stored.as_ref().map(|(_, _, e)| *e).unwrap_or(0);
+        let stored = self.inner.store.load_doc(chat_id)?;
+        let stored_epoch = stored.as_ref().map(|stored| stored.epoch).unwrap_or(0);
         let room_gen = if stored_epoch >= crate::chat2_host::CHAT2_DOC_EPOCH {
             if registry_gen < 2
                 && let Some(ws) = self.workspace()
@@ -2755,36 +2755,30 @@ impl DocHost {
         let mut snapshot_len = 0usize;
         let mut chat2_cursor = 0u64;
         let mut requeue_commands: Vec<SessionCommandEntry> = Vec::new();
+        let import_failed = |e| EngineError::Other(format!("snapshot import failed: {e}"));
         let doc = if room_gen >= 2 {
             match stored {
-                Some((bytes, cursor, epoch)) if epoch >= crate::chat2_host::CHAT2_DOC_EPOCH => {
-                    snapshot_len = bytes.len();
-                    chat2_cursor = cursor;
-                    let raw = loro::LoroDoc::new();
-                    raw.import(&bytes)
-                        .map_err(|e| EngineError::Other(format!("snapshot import failed: {e}")))?;
-                    SessionDoc::from_doc(raw)
+                Some(stored) if stored.epoch >= crate::chat2_host::CHAT2_DOC_EPOCH => {
+                    snapshot_len = stored.bytes;
+                    chat2_cursor = stored.cursor;
+                    SessionDoc::from_doc(stored.doc.map_err(import_failed)?)
                 }
-                Some((bytes, _cursor, epoch)) if self.inner.config.edge.is_none() => {
-                    tracing::info!(chat = %chat_id, old_epoch = epoch,
+                Some(stored) if self.inner.config.edge.is_none() => {
+                    tracing::info!(chat = %chat_id, old_epoch = stored.epoch,
                         "chat2 adopt deferred (no edge configured)");
-                    snapshot_len = bytes.len();
-                    let raw = loro::LoroDoc::new();
-                    raw.import(&bytes)
-                        .map_err(|e| EngineError::Other(format!("snapshot import failed: {e}")))?;
-                    SessionDoc::from_doc(raw)
+                    snapshot_len = stored.bytes;
+                    SessionDoc::from_doc(stored.doc.map_err(import_failed)?)
                 }
-                Some((bytes, _cursor, epoch)) => {
-                    tracing::info!(chat = %chat_id, old_epoch = epoch,
+                Some(stored) => {
+                    tracing::info!(chat = %chat_id, old_epoch = stored.epoch,
                         "chat2 adopt: discarding pre-chat2 local doc (rollback copy kept)");
                     let rollback_id = format!("{chat_id}.pre-chat2");
-                    if matches!(self.inner.store.load_snapshot(&rollback_id), Ok(None)) {
+                    if matches!(self.inner.store.load_snapshot(&rollback_id), Ok(None))
+                        && let Ok(Some(bytes)) = self.inner.store.load_snapshot(chat_id)
+                    {
                         let _ = self.inner.store.save_snapshot(&rollback_id, &bytes);
                     }
-                    if let Ok(raw) = {
-                        let old = loro::LoroDoc::new();
-                        old.import(&bytes).map(|_| old)
-                    } {
+                    if let Ok(raw) = stored.doc {
                         let old_doc = SessionDoc::from_doc(raw);
                         if let Ok(commands) = old_doc.read_commands() {
                             requeue_commands = commands
@@ -2813,12 +2807,9 @@ impl DocHost {
             }
         } else {
             match stored {
-                Some((bytes, _, _)) => {
-                    snapshot_len = bytes.len();
-                    let raw = loro::LoroDoc::new();
-                    raw.import(&bytes)
-                        .map_err(|e| EngineError::Other(format!("snapshot import failed: {e}")))?;
-                    SessionDoc::from_doc(raw)
+                Some(stored) => {
+                    snapshot_len = stored.bytes;
+                    SessionDoc::from_doc(stored.doc.map_err(import_failed)?)
                 }
                 None => SessionDoc::init(chat_id)?,
             }
