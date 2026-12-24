@@ -15,7 +15,7 @@ use zeron_proto::computer::{
 
 use super::approval_gate::COMPUTER_APPROVAL_TIMEOUT;
 use super::backend::{ComputerError, js_slice};
-use super::engine_seams::{
+use super::consent_cards::{
     COMPUTER_FOREGROUND_QUESTION_ID, foreground_allowed, foreground_question,
 };
 use super::manager::{COMPUTER_USER_REVOKED, ComputerConsentTarget, ComputerManager};
