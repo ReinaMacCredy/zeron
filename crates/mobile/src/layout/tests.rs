@@ -2291,7 +2291,7 @@ fn page_rows_sit_outside_the_fold_and_take_the_height_their_page_reports() {
         entries: vec![Arc::new(SessionMessageEntry {
             id: "a1".into(),
             role: MessageRole::Assistant,
-            parts: vec![tool, MessagePart::Text { id: "t1".into(), text: "Here it is.".into() }],
+            parts: vec![tool.clone(), MessagePart::Text { id: "t1".into(), text: "Here it is.".into() }],
             created_at: 0,
             device_id: "dev-mac".into(),
             status: Some(MessageStatus::Complete),
@@ -2335,6 +2335,22 @@ fn page_rows_sit_outside_the_fold_and_take_the_height_their_page_reports() {
     view.set_html_height(id.clone(), 300.0);
     assert_eq!(page_frame(600.0), (id, false), "once capped it stays at the agent's height");
     view.close();
+
+    let mut w = worker(390.0);
+    let parts = vec![computer_part("k1", "list_chats", None, false, None), tool, text_part("t1", "Here it is.")];
+    w.input = TranscriptInput { entries: vec![message("a", MessageRole::Assistant, parts)], ..Default::default() };
+    let shown = |w: &mut Worker| {
+        let frame = w.pass();
+        (0..frame.row_count()).filter_map(|i| frame.placement(i)).map(|p| (p.kind, p.key)).collect::<Vec<_>>()
+    };
+    let closed = shown(&mut w);
+    w.builder.expanded.insert(rows::row_key("a#work"));
+    w.builder.invalidate(rows::row_key("a#work"));
+    let open = shown(&mut w);
+    assert_eq!(open.len(), closed.len() + 1, "the fold shows its one group: {open:?}");
+    assert!(closed.iter().all(|row| open.contains(row)), "a row keeps its key when the fold opens: {closed:?} {open:?}");
+    let keys: std::collections::HashSet<u64> = open.iter().map(|(_, key)| *key).collect();
+    assert_eq!(keys.len(), open.len(), "each row has a key of its own: {open:?}");
 }
 
 #[test]

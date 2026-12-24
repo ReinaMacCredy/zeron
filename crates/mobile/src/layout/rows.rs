@@ -396,7 +396,7 @@ impl RowBuilder {
                     ctx.drawn = Drawn::default();
                     let folded = ctx.mentions.clone().and_then(|m| m.folded(entry, &mut ctx.drawn));
                     let mut keys = HashSet::new();
-                    let rows = self.entry_rows(ctx, folded.as_ref().unwrap_or(entry), first, prev_role, input, &mut keys);
+                    let rows = self.entry_rows(ctx, folded.as_ref().unwrap_or(entry), first, prev_role, input, &mut keys, &mut 0);
                     ctx.mentions = None;
                     out.extend_from_slice(&rows);
                     if let Some(old) = self.entries.remove(&entry.id) {
@@ -614,6 +614,7 @@ impl RowBuilder {
         if self.file_entries.contains(&entry.id) { sig.rotate_left(7) ^ self.known.rev } else { sig }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn entry_rows(
         &mut self,
         ctx: &mut Ctx,
@@ -622,6 +623,7 @@ impl RowBuilder {
         prev: Option<MessageRole>,
         input: &TranscriptInput,
         live_parts: &mut HashSet<String>,
+        groups: &mut usize,
     ) -> Vec<Placed> {
         let sent = &*input.input_answers;
         let chats = &*input.chats;
@@ -745,7 +747,7 @@ impl RowBuilder {
             }
         }
         let mut tools: Vec<&MessagePart> = Vec::new();
-        let mut group_ix = 0usize;
+        let mut group_ix = *groups;
         let flush_tools = |this: &mut Self, ctx: &mut Ctx, rows: &mut Vec<Placed>, tools: &mut Vec<&MessagePart>, group_ix: &mut usize, tail: bool| {
             if tools.is_empty() {
                 return;
@@ -1014,6 +1016,7 @@ impl RowBuilder {
             }
         }
         flush_tools(self, ctx, &mut rows, &mut tools, &mut group_ix, true);
+        *groups = group_ix;
         rows
     }
 
@@ -1049,7 +1052,10 @@ impl RowBuilder {
         let before = pick(&|ix, p| ix < first_work && !is_work(ix, p));
         let work = pick(&|ix, p| is_work(ix, p));
         let after = pick(&|ix, p| ix > first_work && !is_work(ix, p));
-        let mut rows = if before.parts.is_empty() { Vec::new() } else { self.entry_rows(ctx, &before, first, prev, input, live_parts) };
+        let mut groups = 0;
+        let mut rows = if before.parts.is_empty() { Vec::new() } else { self.entry_rows(ctx, &before, first, prev, input, live_parts, &mut groups) };
+        // One group per part at most: the groups after the fold have the same numbers open and closed.
+        let mut after_groups = groups + work.parts.len();
         let gap = match (rows.is_empty(), first, prev) {
             (false, ..) => Gap::Block,
             (true, true, _) => Gap::First,
@@ -1063,7 +1069,7 @@ impl RowBuilder {
         rows.push(Placed { core: Arc::new(header), gap });
         let settled = Some(MessageRole::Assistant);
         if open {
-            rows.extend(self.entry_rows(ctx, &work, false, settled, input, live_parts));
+            rows.extend(self.entry_rows(ctx, &work, false, settled, input, live_parts, &mut groups));
         } else {
             for id in first_denials(&work.parts) {
                 let core = denied_row(ctx, &format!("{}#{id}-denied", entry.id), &entry.id);
@@ -1071,7 +1077,7 @@ impl RowBuilder {
             }
         }
         if !after.parts.is_empty() {
-            rows.extend(self.entry_rows(ctx, &after, false, settled, input, live_parts));
+            rows.extend(self.entry_rows(ctx, &after, false, settled, input, live_parts, &mut after_groups));
         }
         Some(rows)
     }
