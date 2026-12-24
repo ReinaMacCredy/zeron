@@ -31,7 +31,7 @@ use crate::model_menu::ModelProvider;
 use crate::rpc::{FolderListing, ProgressFn, QUEUED_ATTACHMENTS_MIN, RepoRef, capability};
 use crate::session::{HostCapabilities, OutgoingAttachment, RoomState, SessionCore, SessionHandle};
 use crate::workspace::{
-    SearchHit, SidebarView, TaskDetail, TaskDraft, WorkspaceSnapshot, WorkspaceStore,
+    SearchHit, SidebarView, TaskDetail, TaskDraft, WorkspaceChange, WorkspaceSnapshot, WorkspaceStore,
 };
 use crate::{lock, now_ms, read, write};
 
@@ -995,6 +995,11 @@ impl Client {
 
     pub fn workspace(&self) -> Arc<WorkspaceSnapshot> {
         self.inner.workspace.snapshot()
+    }
+
+    /// [`Self::workspace`] for an app that keeps a copy of it: what moved since the copy's `revision`.
+    pub fn workspace_since(&self, revision: u64) -> WorkspaceChange {
+        self.inner.workspace.since(revision)
     }
 
     /// The threads of a chat, as every app lists them.
