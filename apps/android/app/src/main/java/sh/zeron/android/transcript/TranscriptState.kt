@@ -219,6 +219,7 @@ class TranscriptState {
 
     fun close() {
         closed = true
+        closePages(this)
         engine.shutdown()
         engine.close()
     }
