@@ -50,11 +50,11 @@ final class WhatsNewViewController: UIViewController {
             stack.trailingAnchor.constraint(equalTo: scroll.frameLayoutGuide.trailingAnchor, constant: -20),
         ])
         for entry in entries {
-            stack.addArrangedSubview(label("v\(entry.version) · \(entry.date)", font: Fonts.ui(.sansMedium, 13), color: Palette.secondary))
+            stack.addArrangedSubview(label("v\(entry.version) · \(entry.date)", font: Fonts.ui(.sansMedium, TypeScale.size(13)), color: Palette.secondary))
             for feature in entry.features {
                 let block = UIStackView(arrangedSubviews: [
-                    label(feature.title, font: Fonts.ui(.sansMedium, 17), color: Palette.text),
-                    label(feature.description, font: Fonts.ui(.sans, 15), color: Palette.secondary),
+                    label(feature.title, font: Fonts.ui(.sansMedium, TypeScale.size(17)), color: Palette.text),
+                    label(feature.description, font: Fonts.ui(.sans, TypeScale.size(15)), color: Palette.secondary),
                 ] + (feature.image.flatMap(picture).map { [$0] } ?? []))
                 block.axis = .vertical
                 block.spacing = 4
@@ -154,11 +154,11 @@ final class WhatsNewCardView: UIView {
         }
         let badge = UILabel()
         badge.text = "New · v\(entry.version)"
-        badge.font = Fonts.ui(.sansMedium, 12)
+        badge.font = Fonts.ui(.sansMedium, TypeScale.size(12))
         badge.textColor = Palette.accent
         let title = UILabel()
         title.text = entry.features.first?.title ?? "What's new in v\(entry.version)"
-        title.font = Fonts.ui(.sansMedium, 16)
+        title.font = Fonts.ui(.sansMedium, TypeScale.size(16))
         title.textColor = Palette.text
         title.numberOfLines = 2
         var config = UIButton.Configuration.plain()
