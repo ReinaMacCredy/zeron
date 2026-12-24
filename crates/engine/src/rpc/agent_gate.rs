@@ -75,6 +75,7 @@ fn tool_switch(method: &str, params: &Value) -> Option<&'static str> {
         methods::SEND_THREAD_MESSAGE | methods::QUEUE_MESSAGE => "send_message_to_thread",
         methods::SET_THREAD_WATCHES => "watch_threads",
         methods::SET_TAKEOVER | methods::CLOSE_TAKEOVER_TABS => "takeover",
+        methods::MERGE_QUEUE => "merge_queue",
         methods::GET_THREAD_SUMMARY | methods::READ_TOOL_OUTPUT | methods::READ_SUBAGENT_TRANSCRIPT => "read_thread",
         methods::SEARCH_THREADS => "search_threads",
         methods::DELEGATE_TASK => "create_chat",
@@ -298,6 +299,7 @@ impl EngineRpc {
                 | methods::LIST_DELEGATED_TASKS
                 | methods::REPORT_PROGRESS
                 | methods::SET_THREAD_WATCHES
+                | methods::MERGE_QUEUE
                 | methods::CONSULT_ADVISOR
                 | methods::TANDEM_HANDOFF
                 | methods::TANDEM_RETURN
@@ -515,6 +517,11 @@ impl EngineRpc {
                                 "That question isn't in this device's copy of the thread yet: try again once it has synced",
                             ));
                         };
+                        if questions.iter().any(|q| q.id.starts_with(crate::merge_queue::ASK_ID)) {
+                            return Err(refused(
+                                "That is a merge queue card: only the person can answer it, in Zeron",
+                            ));
+                        }
                         let consent = questions.iter().any(|q| q.kind.is_some());
                         if consent {
                             return Err(refused(

@@ -663,6 +663,32 @@ async fn a_steer_stops_a_driver_reported_tool_with_no_open_tool_call() {
     rig.core.sessions.shutdown().await;
 }
 
+/// Stopping the turn would end a subagent it waits on, so the steer goes to
+/// the driver as it is.
+#[tokio::test]
+async fn a_steer_never_stops_a_turn_that_waits_on_a_subagent() {
+    let rig = rig(true);
+    let turn = running_a_command(&rig).await;
+    wait_for(
+        || rig.core.sessions.steer_stops_tool(CHAT),
+        "the call to be open",
+    )
+    .await;
+    turn.set_awaits_subagent(true);
+    steer(&rig, "one more thing", "m-more");
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(rig.ledger.stops.load(Ordering::SeqCst), 0, "still working");
+    rig.ledger.release.notify_one();
+    wait_for(
+        || read(&rig).iter().any(|p| p == "one more thing"),
+        "the steer to be read in the same turn",
+    )
+    .await;
+    assert_eq!(rig.ledger.stops.load(Ordering::SeqCst), 0);
+    assert_eq!(rig.ledger.kills.load(Ordering::SeqCst), 0);
+    rig.core.sessions.shutdown().await;
+}
+
 struct UnsolicitedCancelAgent {
     got_steer_with_user_entry: Arc<std::sync::atomic::AtomicBool>,
     core_doc: Arc<Mutex<Option<zeron_engine::DocHost>>>,

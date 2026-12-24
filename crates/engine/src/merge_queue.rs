@@ -1,0 +1,1548 @@
+//! One queue of finished branches per project: they are put together in a
+//! worktree of their own, checked once as a batch and fast-forwarded into the
+//! target branch. What the engine alone decides, so no agent can talk it round:
+//! which code a check result speaks for, whether the person approved, and
+//! whether a batch may land. Nothing here pushes.
+
+use std::collections::{BTreeMap, HashMap};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use tokio::sync::Semaphore;
+use tokio_util::sync::CancellationToken;
+use zeron_proto::UserInputAnswer;
+
+use crate::commands::Commands;
+use crate::compare::git;
+use crate::project_actions::persist_json;
+use crate::work_trees::{canonical, parse_worktree_list};
+use crate::{EngineError, now_ms};
+
+const STORE_FILE: &str = "merge-queue.json";
+const STORE_VERSION: u32 = 1;
+const PROJECT_FILE: &str = "zeron.json";
+const MAX_CHECKS: usize = 20;
+const MAX_COMMAND_CHARS: usize = 2000;
+const KEPT_RESULTS: usize = 200;
+const KEPT_ENTRIES: usize = 50;
+const KEPT_ASKS: usize = 20;
+const CHECK_TIMEOUT: Duration = Duration::from_secs(2 * 60 * 60);
+const LOG_TAIL: usize = 3000;
+
+pub const ASK_ID: &str = "merge-queue:";
+pub const ALLOW: &str = "Allow";
+pub const MERGE: &str = "Merge";
+pub const LET_THROUGH: &str = "Let it through";
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Check {
+    pub name: String,
+    pub command: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub paths: Vec<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub heavy: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "is", rename_all = "camelCase")]
+pub enum EntryState {
+    Waiting,
+    Returned { reason: String },
+    Merged { commit: String },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Entry {
+    pub id: String,
+    pub branch: String,
+    pub commit: String,
+    pub chat: String,
+    pub asked: String,
+    pub visible: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+    pub at: i64,
+    pub state: EntryState,
+    /// When the person said yes to exactly this commit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approved_at: Option<i64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Batch {
+    base: String,
+    entries: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Run {
+    commit: String,
+    tree: String,
+    base: String,
+    checks: Vec<Check>,
+    done: usize,
+    started_at: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CheckResult {
+    tree: String,
+    commit: String,
+    name: String,
+    command: String,
+    passed: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    flaky: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    exit_code: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    error: Option<String>,
+    log: String,
+    duration_ms: u64,
+}
+
+impl CheckResult {
+    fn of(&self, check: &Check) -> bool {
+        self.name == check.name && self.command == check.command
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Waiver {
+    tree: String,
+    name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "for", rename_all = "camelCase")]
+pub enum AskKind {
+    Checks { checks: Vec<Check> },
+    Merge { entries: Vec<(String, String)> },
+    Waive { tree: String, name: String },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Ask {
+    chat: String,
+    request_id: String,
+    kind: AskKind,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Project {
+    root: PathBuf,
+    home: PathBuf,
+    target: String,
+    #[serde(default)]
+    manager: Option<String>,
+    /// The copy the person allowed; `zeron.json` only proposes.
+    #[serde(default)]
+    checks: Option<Vec<Check>>,
+    #[serde(default)]
+    last_id: u64,
+    #[serde(default)]
+    entries: Vec<Entry>,
+    #[serde(default)]
+    batch: Option<Batch>,
+    #[serde(default)]
+    run: Option<Run>,
+    #[serde(default)]
+    results: Vec<CheckResult>,
+    #[serde(default)]
+    waived: Vec<Waiver>,
+    #[serde(default)]
+    asks: Vec<Ask>,
+}
+
+impl Project {
+    fn entry(&self, id: &str) -> Option<&Entry> {
+        self.entries.iter().find(|entry| entry.id == id)
+    }
+
+    fn latest(&self, check: &Check, tree: &str) -> Option<&CheckResult> {
+        self.results
+            .iter()
+            .rev()
+            .find(|result| result.of(check) && result.tree == tree)
+    }
+
+    fn batch_dir(&self) -> PathBuf {
+        self.home.join("batch")
+    }
+
+    fn check_dir(&self) -> PathBuf {
+        self.home.join("check")
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct QueueFile {
+    version: u32,
+    #[serde(default)]
+    projects: BTreeMap<String, Project>,
+}
+
+struct Inner {
+    path: PathBuf,
+    logs: PathBuf,
+    state: Mutex<QueueFile>,
+    /// One batch is put together, checked for landing or landed at a time.
+    gate: tokio::sync::Mutex<()>,
+    heavy: Semaphore,
+    running: Mutex<HashMap<String, CancellationToken>>,
+}
+
+#[derive(Clone)]
+pub struct MergeQueue {
+    inner: Arc<Inner>,
+}
+
+pub struct Submission {
+    pub branch: String,
+    pub chat: String,
+    pub asked: String,
+    pub visible: bool,
+    pub note: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Landed {
+    pub commit: String,
+    pub target: String,
+    pub entries: Vec<Entry>,
+    /// Commits of the batch that belong to no branch handed in: the manager's own fixes.
+    pub fixes: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Standing {
+    Passed,
+    Waived,
+    Failed { log: String },
+    Missing,
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+pub(crate) fn short(commit: &str) -> &str {
+    commit.get(..9).unwrap_or(commit)
+}
+
+async fn rev(dir: &Path, spec: &str) -> Result<String, String> {
+    git(dir, &["rev-parse", "-q", "--verify", spec])
+        .await
+        .map_err(|_| format!("{spec} is not a commit in {}", dir.display()))
+}
+
+async fn is_ancestor(dir: &Path, old: &str, new: &str) -> bool {
+    git(dir, &["merge-base", "--is-ancestor", old, new])
+        .await
+        .is_ok()
+}
+
+async fn changed(dir: &Path, from: &str, to: &str) -> Result<Vec<String>, String> {
+    let names = git(dir, &["diff", "--no-renames", "--name-only", from, to]).await?;
+    Ok(names.lines().map(str::to_owned).collect())
+}
+
+async fn merging(dir: &Path) -> bool {
+    rev(dir, "MERGE_HEAD").await.is_ok()
+}
+
+/// Merges into the batch worktree; `Some` names the files left in conflict.
+async fn merge_in(dir: &Path, commit: &str, message: &str) -> Result<Option<Vec<String>>, String> {
+    let Err(error) = git(dir, &["merge", "--no-ff", "-m", message, commit]).await else {
+        return Ok(None);
+    };
+    if !merging(dir).await {
+        return Err(error);
+    }
+    let files = git(dir, &["diff", "--name-only", "--diff-filter=U"]).await?;
+    if files.is_empty() {
+        return Err(error);
+    }
+    Ok(Some(files.lines().map(str::to_owned).collect()))
+}
+
+/// Only a worktree this queue made for this project is ever reset.
+async fn own_worktree(root: &Path, dir: &Path) -> Result<(), String> {
+    let listing = git(root, &["worktree", "list", "--porcelain"]).await?;
+    let wanted = canonical(dir);
+    if parse_worktree_list(&listing)
+        .iter()
+        .skip(1)
+        .any(|worktree| worktree.path == wanted)
+    {
+        return Ok(());
+    }
+    Err(format!(
+        "{} exists but is not a worktree of this project: move it away, then try again",
+        dir.display()
+    ))
+}
+
+/// Puts `dir` at `commit`, making the worktree when it is missing (`true`).
+async fn check_out(root: &Path, dir: &Path, commit: &str, clean: bool) -> Result<bool, String> {
+    if dir.exists() {
+        own_worktree(root, dir).await?;
+        git(dir, &["reset", "-q", "--hard"]).await?;
+        if clean {
+            git(dir, &["clean", "-fdq"]).await?;
+        }
+        git(dir, &["checkout", "-q", "--detach", commit]).await?;
+        return Ok(false);
+    }
+    if let Some(parent) = dir.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    git(root, &["worktree", "prune"]).await?;
+    let path = dir.to_string_lossy();
+    git(root, &["worktree", "add", "-q", "--detach", &path, commit]).await?;
+    Ok(true)
+}
+
+async fn default_target(root: &Path) -> Result<String, String> {
+    if let Ok(remote) = git(
+        root,
+        &["symbolic-ref", "-q", "--short", "refs/remotes/origin/HEAD"],
+    )
+    .await
+        && let Some((_, branch)) = remote.split_once('/')
+        && rev(root, &format!("refs/heads/{branch}")).await.is_ok()
+    {
+        return Ok(branch.to_owned());
+    }
+    for branch in ["main", "master"] {
+        if rev(root, &format!("refs/heads/{branch}")).await.is_ok() {
+            return Ok(branch.to_owned());
+        }
+    }
+    git(root, &["symbolic-ref", "-q", "--short", "HEAD"])
+        .await
+        .map_err(|_| "this project has no branch to merge into: name one with target".to_owned())
+}
+
+fn patterns(paths: &[String]) -> Result<ignore::gitignore::Gitignore, String> {
+    let mut builder = ignore::gitignore::GitignoreBuilder::new("");
+    for path in paths {
+        builder
+            .add_line(None, path)
+            .map_err(|e| format!("bad path pattern {path}: {e}"))?;
+    }
+    builder.build().map_err(|e| e.to_string())
+}
+
+fn touches(check: &Check, files: &[String]) -> bool {
+    if check.paths.is_empty() {
+        return true;
+    }
+    match patterns(&check.paths) {
+        Ok(patterns) => files.iter().any(|file| {
+            patterns
+                .matched_path_or_any_parents(file, false)
+                .is_ignore()
+        }),
+        Err(_) => true,
+    }
+}
+
+pub fn normalize_checks(checks: Vec<Check>) -> Result<Vec<Check>, String> {
+    if checks.len() > MAX_CHECKS {
+        return Err(format!("a project has at most {MAX_CHECKS} checks"));
+    }
+    let mut out: Vec<Check> = Vec::with_capacity(checks.len());
+    for check in checks {
+        let check = Check {
+            name: check.name.trim().to_owned(),
+            command: check.command.trim().to_owned(),
+            paths: check
+                .paths
+                .iter()
+                .map(|path| path.trim().to_owned())
+                .filter(|path| !path.is_empty())
+                .collect(),
+            heavy: check.heavy,
+        };
+        if check.name.is_empty() || check.command.is_empty() {
+            return Err("every check has a name and a command".into());
+        }
+        if check.name.chars().count() > 80 || check.command.chars().count() > MAX_COMMAND_CHARS {
+            return Err(format!(
+                "a check's name has at most 80 characters and its command {MAX_COMMAND_CHARS}: put a longer one in a script"
+            ));
+        }
+        if out.iter().any(|other| other.name == check.name) {
+            return Err(format!("two checks are named {}", check.name));
+        }
+        patterns(&check.paths)?;
+        out.push(check);
+    }
+    Ok(out)
+}
+
+async fn file_checks(dir: &Path, commit: &str) -> Result<Option<Vec<Check>>, String> {
+    #[derive(Deserialize)]
+    struct ProjectFile {
+        #[serde(default)]
+        checks: Option<Vec<Check>>,
+    }
+    let Ok(text) = git(dir, &["show", &format!("{commit}:{PROJECT_FILE}")]).await else {
+        return Ok(None);
+    };
+    let file: ProjectFile =
+        serde_json::from_str(&text).map_err(|e| format!("invalid {PROJECT_FILE}: {e}"))?;
+    file.checks.map(normalize_checks).transpose()
+}
+
+fn tail(log: &str) -> String {
+    use std::io::{Read, Seek, SeekFrom};
+    let read = || -> std::io::Result<String> {
+        let mut file = std::fs::File::open(log)?;
+        let from = file.metadata()?.len().saturating_sub(LOG_TAIL as u64);
+        file.seek(SeekFrom::Start(from))?;
+        let mut bytes = Vec::new();
+        file.read_to_end(&mut bytes)?;
+        Ok(String::from_utf8_lossy(&bytes).trim().to_owned())
+    };
+    read().unwrap_or_default()
+}
+
+fn took(ms: u64) -> String {
+    let secs = ms / 1000;
+    if secs < 60 {
+        format!("{:.1}s", ms as f64 / 1000.0)
+    } else {
+        format!("{}m {}s", secs / 60, secs % 60)
+    }
+}
+
+impl MergeQueue {
+    pub fn open(profile_store_root: &Path) -> Result<Self, EngineError> {
+        std::fs::create_dir_all(profile_store_root)?;
+        let path = profile_store_root.join(STORE_FILE);
+        let state = match std::fs::read(&path) {
+            Ok(bytes) => match serde_json::from_slice::<QueueFile>(&bytes) {
+                Ok(file) if file.version == STORE_VERSION => file,
+                Ok(_) | Err(_) => {
+                    // Set aside, not overwritten: it holds what the person allowed.
+                    let aside = path.with_extension("json.unreadable");
+                    let _ = std::fs::rename(&path, &aside);
+                    tracing::warn!(path = %aside.display(), "unreadable merge queue; starting empty");
+                    empty_file()
+                }
+            },
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => empty_file(),
+            Err(err) => return Err(err.into()),
+        };
+        Ok(Self {
+            inner: Arc::new(Inner {
+                path,
+                logs: profile_store_root.join("merge-queue"),
+                state: Mutex::new(state),
+                gate: tokio::sync::Mutex::new(()),
+                heavy: Semaphore::new(1),
+                running: Mutex::default(),
+            }),
+        })
+    }
+
+    fn project(&self, space: &str) -> Result<Project, String> {
+        lock(&self.inner.state)
+            .projects
+            .get(space)
+            .cloned()
+            .ok_or_else(|| {
+                "this project has no merge queue yet: the chat the person picks to run it calls `manage`".to_owned()
+            })
+    }
+
+    fn update<R>(
+        &self,
+        space: &str,
+        change: impl FnOnce(&mut Project) -> Result<R, String>,
+    ) -> Result<R, String> {
+        let mut state = lock(&self.inner.state);
+        let mut next = state.clone();
+        let project = next
+            .projects
+            .get_mut(space)
+            .ok_or("this project has no merge queue")?;
+        let out = change(project)?;
+        if next != *state {
+            persist_json(&self.inner.path, &next).map_err(|e| e.to_string())?;
+            *state = next;
+        }
+        Ok(out)
+    }
+
+    /// The project's queue, made on first use. `target` changes the branch it merges into.
+    pub async fn ensure(
+        &self,
+        space: &str,
+        root: &Path,
+        home: &Path,
+        target: Option<&str>,
+    ) -> Result<(), String> {
+        if home.starts_with(root) {
+            return Err(
+                "the merge queue's worktrees would sit inside the project: choose another worktree location in Settings".into(),
+            );
+        }
+        if let Some(target) = target {
+            rev(root, &format!("refs/heads/{target}")).await?;
+        }
+        let known = lock(&self.inner.state)
+            .projects
+            .get(space)
+            .map(|project| project.root.clone());
+        match known {
+            Some(known) if known == root => {}
+            Some(known) => {
+                return Err(format!(
+                    "this project's merge queue was made for {}, and the project is now at {}",
+                    known.display(),
+                    root.display()
+                ));
+            }
+            None => {
+                let target = match target {
+                    Some(target) => target.to_owned(),
+                    None => default_target(root).await?,
+                };
+                let mut state = lock(&self.inner.state);
+                let mut next = state.clone();
+                next.projects
+                    .entry(space.to_owned())
+                    .or_insert_with(|| Project {
+                        root: root.to_owned(),
+                        home: home.to_owned(),
+                        target,
+                        manager: None,
+                        checks: None,
+                        last_id: 0,
+                        entries: Vec::new(),
+                        batch: None,
+                        run: None,
+                        results: Vec::new(),
+                        waived: Vec::new(),
+                        asks: Vec::new(),
+                    });
+                persist_json(&self.inner.path, &next).map_err(|e| e.to_string())?;
+                *state = next;
+                return Ok(());
+            }
+        }
+        if let Some(target) = target {
+            self.update(space, |project| {
+                if project.target != target {
+                    project.target = target.to_owned();
+                    project.batch = None;
+                }
+                Ok(())
+            })?;
+        }
+        Ok(())
+    }
+
+    pub fn manager(&self, space: &str) -> Option<String> {
+        lock(&self.inner.state).projects.get(space)?.manager.clone()
+    }
+
+    pub fn set_manager(&self, space: &str, chat: Option<&str>) -> Result<(), String> {
+        self.update(space, |project| {
+            project.manager = chat.map(str::to_owned);
+            Ok(())
+        })
+    }
+
+    pub async fn submit(&self, space: &str, new: Submission) -> Result<Entry, String> {
+        let project = self.project(space)?;
+        if new.branch == project.target {
+            return Err(format!(
+                "{} is the branch the queue merges into: hand in a branch of its own",
+                project.target
+            ));
+        }
+        let commit = rev(
+            &project.root,
+            &format!("refs/heads/{}^{{commit}}", new.branch),
+        )
+        .await
+        .map_err(|_| format!("no branch {} in this project", new.branch))?;
+        let target = format!("refs/heads/{}", project.target);
+        if is_ancestor(&project.root, &commit, &target).await {
+            return Err(format!(
+                "{} has nothing that {} does not already have: commit your work on it first",
+                new.branch, project.target
+            ));
+        }
+        self.update(space, |project| {
+            let waiting = project
+                .entries
+                .iter()
+                .position(|e| e.branch == new.branch && e.state == EntryState::Waiting);
+            let id = match waiting {
+                Some(at) => project.entries[at].id.clone(),
+                None => {
+                    project.last_id += 1;
+                    format!("m{}", project.last_id)
+                }
+            };
+            let approved_at = waiting
+                .map(|at| &project.entries[at])
+                .filter(|old| old.commit == commit)
+                .and_then(|old| old.approved_at);
+            let entry = Entry {
+                id,
+                branch: new.branch,
+                commit,
+                chat: new.chat,
+                asked: new.asked,
+                visible: new.visible || waiting.is_some_and(|at| project.entries[at].visible),
+                note: new.note,
+                at: now_ms(),
+                state: EntryState::Waiting,
+                approved_at,
+            };
+            match waiting {
+                Some(at) => project.entries[at] = entry.clone(),
+                None => project.entries.push(entry.clone()),
+            }
+            let settled = project
+                .entries
+                .iter()
+                .filter(|e| e.state != EntryState::Waiting)
+                .count();
+            let mut drop = settled.saturating_sub(KEPT_ENTRIES);
+            project.entries.retain(|e| {
+                let goes = drop > 0 && e.state != EntryState::Waiting;
+                drop -= usize::from(goes);
+                !goes
+            });
+            Ok(entry)
+        })
+    }
+
+    /// Takes a waiting branch out, for its owner or the manager.
+    pub fn give_back(
+        &self,
+        space: &str,
+        id: &str,
+        by: &str,
+        reason: &str,
+    ) -> Result<Entry, String> {
+        self.update(space, |project| {
+            let manages = project.manager.as_deref() == Some(by);
+            let entry = project
+                .entries
+                .iter_mut()
+                .find(|entry| entry.id == id)
+                .ok_or_else(|| format!("no entry {id}"))?;
+            if entry.chat != by && !manages {
+                return Err(
+                    "only the managing chat, or the chat that handed a branch in, takes it out"
+                        .into(),
+                );
+            }
+            if entry.state != EntryState::Waiting {
+                return Err(format!("{} is no longer waiting", entry.branch));
+            }
+            entry.state = EntryState::Returned {
+                reason: reason.to_owned(),
+            };
+            Ok(entry.clone())
+        })
+    }
+
+    /// The manager may find that a change shows after all; it can never say the opposite.
+    pub fn mark_visible(&self, space: &str, id: &str) -> Result<(), String> {
+        self.update(space, |project| {
+            let entry = project
+                .entries
+                .iter_mut()
+                .find(|entry| entry.id == id && entry.state == EntryState::Waiting)
+                .ok_or_else(|| format!("no waiting entry {id}"))?;
+            entry.visible = true;
+            Ok(())
+        })
+    }
+
+    /// Puts the waiting branches (or `ids`) together. The same batch goes on
+    /// where it stood; one that lost a branch starts again from the target.
+    pub async fn compose(&self, space: &str, ids: Option<Vec<String>>) -> Result<Value, String> {
+        let _gate = self.inner.gate.lock().await;
+        let project = self.project(space)?;
+        let waiting = |entry: &&Entry| entry.state == EntryState::Waiting;
+        let wanted: Vec<Entry> = match &ids {
+            None => project.entries.iter().filter(waiting).cloned().collect(),
+            Some(ids) => {
+                if let Some(id) = ids
+                    .iter()
+                    .find(|id| project.entry(id).filter(waiting).is_none())
+                {
+                    return Err(format!("{id} is not a waiting entry"));
+                }
+                project
+                    .entries
+                    .iter()
+                    .filter(|entry| ids.contains(&entry.id))
+                    .cloned()
+                    .collect()
+            }
+        };
+        if wanted.is_empty() {
+            return Err("no branch is waiting".into());
+        }
+        let root = &project.root;
+        let dir = project.batch_dir();
+        let target = rev(root, &format!("refs/heads/{}", project.target)).await?;
+        let mut before = project
+            .batch
+            .clone()
+            .filter(|batch| {
+                batch
+                    .entries
+                    .iter()
+                    .all(|id| wanted.iter().any(|entry| entry.id == *id))
+            })
+            .filter(|_| dir.exists());
+        let mut dropped = Vec::new();
+        if dir.exists() {
+            own_worktree(root, &dir).await?;
+            if merging(&dir).await {
+                if before.is_some() {
+                    return Err(format!(
+                        "a merge is still open in {}: resolve its conflicts there, git add and git commit, then call batch again. To leave that branch out instead, `return` it",
+                        dir.display()
+                    ));
+                }
+            } else {
+                if !git(&dir, &["status", "--porcelain", "--untracked-files=no"])
+                    .await?
+                    .is_empty()
+                {
+                    return Err(format!(
+                        "{} has uncommitted changes: commit your fix there first, or discard it",
+                        dir.display()
+                    ));
+                }
+                if before.is_none() && project.batch.is_some() {
+                    dropped = self.fixes(&project, &dir, "HEAD").await;
+                }
+            }
+        }
+        if before.is_none() {
+            check_out(root, &dir, &target, false).await?;
+        }
+        let entries = before.take().map(|batch| batch.entries).unwrap_or_default();
+        self.update(space, |project| {
+            project.batch = Some(Batch {
+                base: target.clone(),
+                entries,
+            });
+            Ok(())
+        })?;
+        let mut conflict = None;
+        if !is_ancestor(&dir, &target, "HEAD").await {
+            let message = format!("Merge branch '{}' into the batch", project.target);
+            conflict = merge_in(&dir, &target, &message)
+                .await?
+                .map(|files| json!({ "branch": project.target, "files": files }));
+        }
+        for entry in &wanted {
+            if conflict.is_some() {
+                break;
+            }
+            self.update(space, |project| {
+                if let Some(batch) = &mut project.batch
+                    && !batch.entries.contains(&entry.id)
+                {
+                    batch.entries.push(entry.id.clone());
+                }
+                Ok(())
+            })?;
+            if is_ancestor(&dir, &entry.commit, "HEAD").await {
+                continue;
+            }
+            let message = format!("Merge branch '{}'", entry.branch);
+            conflict = merge_in(&dir, &entry.commit, &message)
+                .await?
+                .map(|files| json!({ "id": entry.id, "branch": entry.branch, "files": files }));
+        }
+        let mut out = self.view(space).await?;
+        if let Some(conflict) = conflict {
+            out["conflict"] = conflict;
+        }
+        if !dropped.is_empty() {
+            out["leftOut"] = json!(dropped);
+        }
+        Ok(out)
+    }
+
+    async fn fixes(&self, project: &Project, dir: &Path, head: &str) -> Vec<String> {
+        let Some(batch) = &project.batch else {
+            return Vec::new();
+        };
+        let mut args = vec![
+            "log",
+            "--no-merges",
+            "--format=%h %s",
+            head,
+            "--not",
+            &batch.base,
+        ];
+        args.extend(
+            batch
+                .entries
+                .iter()
+                .filter_map(|id| project.entry(id))
+                .map(|entry| entry.commit.as_str()),
+        );
+        let log = git(dir, &args).await.unwrap_or_default();
+        log.lines().map(str::to_owned).collect()
+    }
+
+    async fn standing(
+        &self,
+        project: &Project,
+        dir: &Path,
+        check: &Check,
+        head: &str,
+        tree: &str,
+    ) -> Standing {
+        let waived = project
+            .waived
+            .iter()
+            .any(|waiver| waiver.tree == tree && waiver.name == check.name);
+        match project.latest(check, tree) {
+            Some(result) if result.passed => return Standing::Passed,
+            _ if waived => return Standing::Waived,
+            Some(result) => {
+                return Standing::Failed {
+                    log: result.log.clone(),
+                };
+            }
+            None => {}
+        }
+        // A check that names its paths speaks for any code that leaves them alone.
+        if !check.paths.is_empty() {
+            let mut seen = Vec::new();
+            for result in project
+                .results
+                .iter()
+                .rev()
+                .filter(|result| result.passed && result.of(check))
+            {
+                if seen.contains(&&result.tree) {
+                    continue;
+                }
+                seen.push(&result.tree);
+                if seen.len() > 5 {
+                    break;
+                }
+                if changed(dir, &result.commit, head)
+                    .await
+                    .is_ok_and(|files| !touches(check, &files))
+                {
+                    return Standing::Passed;
+                }
+            }
+        }
+        Standing::Missing
+    }
+
+    async fn needed(
+        &self,
+        project: &Project,
+        head: &str,
+    ) -> Result<Vec<(Check, Standing)>, String> {
+        let Some(batch) = &project.batch else {
+            return Ok(Vec::new());
+        };
+        let dir = project.batch_dir();
+        let tree = rev(&dir, &format!("{head}^{{tree}}")).await?;
+        let files = changed(&dir, &batch.base, head).await?;
+        let mut out = Vec::new();
+        for check in project.checks.iter().flatten() {
+            if touches(check, &files) {
+                let standing = self.standing(project, &dir, check, head, &tree).await;
+                out.push((check.clone(), standing));
+            }
+        }
+        Ok(out)
+    }
+
+    /// Everything that still keeps the batch from landing, in the order to clear it.
+    /// It judges `head` and nothing else: the manager can commit in the worktree meanwhile.
+    async fn blockers(&self, project: &Project, head: &str) -> Result<Vec<String>, String> {
+        let Some(batch) = &project.batch else {
+            return Ok(vec!["there is no batch: call batch".into()]);
+        };
+        let dir = project.batch_dir();
+        if merging(&dir).await {
+            return Ok(vec![format!(
+                "a merge is open in {}: resolve and commit it, then call batch again",
+                dir.display()
+            )]);
+        }
+        let mut out = Vec::new();
+        if !git(&dir, &["status", "--porcelain", "--untracked-files=no"])
+            .await?
+            .is_empty()
+        {
+            out.push(format!(
+                "commit or discard the changes in {}",
+                dir.display()
+            ));
+        }
+        let target = rev(&dir, &format!("refs/heads/{}", project.target)).await?;
+        let mut stale = false;
+        if !is_ancestor(&dir, &target, head).await || batch.base != target {
+            stale = true;
+            out.push(format!(
+                "{} moved on: call batch to take it in; checks whose paths it left alone stay valid",
+                project.target
+            ));
+        }
+        let mut unseen = Vec::new();
+        for id in &batch.entries {
+            match project.entry(id) {
+                Some(entry) if entry.state == EntryState::Waiting => {
+                    if !is_ancestor(&dir, &entry.commit, head).await {
+                        stale = true;
+                        out.push(format!(
+                            "{} was handed in again at {}: call batch",
+                            entry.branch,
+                            short(&entry.commit)
+                        ));
+                    }
+                    if entry.visible && entry.approved_at.is_none() {
+                        unseen.push(format!("{} ({})", entry.branch, entry.id));
+                    }
+                }
+                _ => {
+                    stale = true;
+                    out.push(format!("{id} is no longer waiting: call batch without it"));
+                }
+            }
+        }
+        if stale {
+            return Ok(out);
+        }
+        match &project.checks {
+            None => out
+                .push("the person has allowed no checks yet: propose them with ask_checks".into()),
+            Some(allowed) => {
+                if file_checks(&dir, head)
+                    .await?
+                    .is_some_and(|checks| checks != *allowed)
+                {
+                    out.push(format!(
+                        "this batch's {PROJECT_FILE} has other checks than the person allowed: call ask_checks"
+                    ));
+                }
+                for (check, standing) in self.needed(project, head).await? {
+                    match standing {
+                        Standing::Passed | Standing::Waived => {}
+                        Standing::Missing => out.push(format!(
+                            "{} has not passed on this code: call check",
+                            check.name
+                        )),
+                        Standing::Failed { log } => {
+                            out.push(format!("{} fails on this code, log {log}", check.name))
+                        }
+                    }
+                }
+            }
+        }
+        if !unseen.is_empty() {
+            out.push(format!(
+                "the person has not approved {}: show them the change, then call ask_merge. To land the others meanwhile, call batch without it",
+                unseen.join(", ")
+            ));
+        }
+        Ok(out)
+    }
+
+    pub async fn view(&self, space: &str) -> Result<Value, String> {
+        let project = self.project(space)?;
+        let mut out = json!({
+            "manager": project.manager,
+            "mergesInto": project.target,
+            "checks": project.checks,
+            "waiting": project.entries.iter().filter(|e| e.state == EntryState::Waiting).collect::<Vec<_>>(),
+            "recent": project.entries.iter().rev().filter(|e| e.state != EntryState::Waiting).take(10).collect::<Vec<_>>(),
+        });
+        if let Some(batch) = &project.batch {
+            let dir = project.batch_dir();
+            let head = rev(&dir, "HEAD").await;
+            let blockers = match &head {
+                Ok(head) => self.blockers(&project, head).await?,
+                Err(_) => vec!["the batch's worktree is gone: call batch".into()],
+            };
+            let mut view = json!({
+                "entries": batch.entries,
+                "worktree": dir,
+                "ready": blockers.is_empty(),
+                "todo": blockers,
+            });
+            if let Ok(head) = head {
+                if project.checks.is_some() {
+                    let needed = self.needed(&project, &head).await?;
+                    view["checks"] = needed
+                        .iter()
+                        .map(|(check, standing)| {
+                            let is = match standing {
+                                Standing::Passed => "passed",
+                                Standing::Waived => "let through by the person",
+                                Standing::Failed { .. } => "failed",
+                                Standing::Missing => "not run",
+                            };
+                            json!({ "name": check.name, "is": is })
+                        })
+                        .collect();
+                }
+                view["commit"] = json!(head);
+            }
+            out["batch"] = view;
+        }
+        if let Some(run) = &project.run {
+            out["running"] = json!({
+                "commit": run.commit,
+                "check": run.checks.get(run.done).map(|check| &check.name),
+                "done": run.done,
+                "of": run.checks.len(),
+                "forMs": now_ms() - run.started_at,
+            });
+        }
+        Ok(out)
+    }
+
+    pub async fn start_run(&self, space: &str, names: Option<Vec<String>>) -> Result<(), String> {
+        let _gate = self.inner.gate.lock().await;
+        let project = self.project(space)?;
+        if project.run.is_some() {
+            return Err("checks are already running: `stop` them first".into());
+        }
+        let Some(batch) = &project.batch else {
+            return Err("there is no batch: call batch".into());
+        };
+        let Some(allowed) = &project.checks else {
+            return Err(
+                "the person has allowed no checks yet: propose them with ask_checks".into(),
+            );
+        };
+        let dir = project.batch_dir();
+        if merging(&dir).await
+            || !git(&dir, &["status", "--porcelain", "--untracked-files=no"])
+                .await?
+                .is_empty()
+        {
+            return Err(format!(
+                "a check runs on a commit: commit what is open in {} first",
+                dir.display()
+            ));
+        }
+        let head = rev(&dir, "HEAD").await?;
+        let checks: Vec<Check> = match names {
+            Some(names) => names
+                .iter()
+                .map(|name| {
+                    allowed
+                        .iter()
+                        .find(|check| check.name == *name)
+                        .cloned()
+                        .ok_or_else(|| format!("no check named {name}"))
+                })
+                .collect::<Result<_, _>>()?,
+            None => self
+                .needed(&project, &head)
+                .await?
+                .into_iter()
+                .filter(|(_, standing)| {
+                    matches!(standing, Standing::Missing | Standing::Failed { .. })
+                })
+                .map(|(check, _)| check)
+                .collect(),
+        };
+        if checks.is_empty() {
+            return Err(
+                "nothing to run: every check this batch needs has passed on this code".into(),
+            );
+        }
+        let run = Run {
+            tree: rev(&dir, &format!("{head}^{{tree}}")).await?,
+            commit: head,
+            base: batch.base.clone(),
+            checks,
+            done: 0,
+            started_at: now_ms(),
+        };
+        self.update(space, |project| {
+            project.run = Some(run);
+            Ok(())
+        })
+    }
+
+    /// The projects whose checks a restart cut short.
+    pub fn unfinished(&self) -> Vec<String> {
+        lock(&self.inner.state)
+            .projects
+            .iter()
+            .filter(|(_, project)| project.run.is_some())
+            .map(|(space, _)| space.clone())
+            .collect()
+    }
+
+    pub fn stop_run(&self, space: &str) -> Result<(), String> {
+        if let Some(token) = lock(&self.inner.running).remove(space) {
+            token.cancel();
+        }
+        self.update(space, |project| match project.run.take() {
+            Some(_) => Ok(()),
+            None => Err("no check is running".into()),
+        })
+    }
+
+    pub fn end_run(&self, space: &str) {
+        lock(&self.inner.running).remove(space);
+        let _ = self.update(space, |project| {
+            // Stopped and started again meanwhile: that one is not over.
+            project.run = project.run.take().filter(|run| run.done < run.checks.len());
+            Ok(())
+        });
+    }
+
+    /// Runs what is left of the project's run and says how it ended; `None`
+    /// when it was stopped. The run stays recorded until [`Self::end_run`].
+    pub async fn drive(
+        &self,
+        space: &str,
+        commands: &Commands,
+        setup: Option<String>,
+    ) -> Option<String> {
+        let token = CancellationToken::new();
+        lock(&self.inner.running).insert(space.to_owned(), token.clone());
+        let work = async {
+            loop {
+                let project = self.project(space).ok()?;
+                let run = project.run.clone()?;
+                let Some(check) = run.checks.get(run.done).cloned() else {
+                    return Some(report(&project, &run));
+                };
+                let _heavy = if check.heavy {
+                    self.inner.heavy.acquire().await.ok()
+                } else {
+                    None
+                };
+                let setup = setup.as_deref();
+                let mut result = self
+                    .execute(
+                        space,
+                        &project,
+                        &check,
+                        &run.commit,
+                        &run.tree,
+                        commands,
+                        setup,
+                    )
+                    .await;
+                if !result.passed {
+                    self.record(space, result);
+                    result = self
+                        .execute(
+                            space,
+                            &project,
+                            &check,
+                            &run.commit,
+                            &run.tree,
+                            commands,
+                            setup,
+                        )
+                        .await;
+                    result.flaky = result.passed;
+                }
+                let failed = !result.passed;
+                self.record(space, result);
+                if failed
+                    && let Ok(tree) = rev(&project.root, &format!("{}^{{tree}}", run.base)).await
+                    && project.latest(&check, &tree).is_none()
+                {
+                    let base = self
+                        .execute(space, &project, &check, &run.base, &tree, commands, setup)
+                        .await;
+                    self.record(space, base);
+                }
+                self.update(space, |project| {
+                    if let Some(run) = &mut project.run {
+                        run.done += 1;
+                    }
+                    Ok(())
+                })
+                .ok()?;
+            }
+        };
+        tokio::select! {
+            said = work => said,
+            () = token.cancelled() => None,
+        }
+    }
+
+    fn record(&self, space: &str, result: CheckResult) {
+        let old = self.update(space, |project| {
+            project.results.push(result);
+            let extra = project.results.len().saturating_sub(KEPT_RESULTS);
+            Ok(project.results.drain(..extra).collect::<Vec<_>>())
+        });
+        for result in old.unwrap_or_default() {
+            let _ = std::fs::remove_file(result.log);
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn execute(
+        &self,
+        space: &str,
+        project: &Project,
+        check: &Check,
+        commit: &str,
+        tree: &str,
+        commands: &Commands,
+        setup: Option<&str>,
+    ) -> CheckResult {
+        let started = std::time::Instant::now();
+        let log =
+            self.inner
+                .logs
+                .join(space)
+                .join(format!("{}-{}.log", short(commit), crate::new_id()));
+        let ran = async {
+            if let Some(parent) = log.parent() {
+                std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+            }
+            let mut file = std::fs::File::create(&log).map_err(|e| e.to_string())?;
+            let dir = project.check_dir();
+            let created = check_out(&project.root, &dir, commit, true).await?;
+            let env = [
+                ("ZERON_PROJECT_ROOT", project.root.as_path()),
+                ("ZERON_WORKTREE_PATH", dir.as_path()),
+            ];
+            if created && let Some(setup) = setup {
+                commands
+                    .run_logged(&dir, setup, &env, &mut file, CHECK_TIMEOUT)
+                    .await?;
+            }
+            commands
+                .run_logged(&dir, &check.command, &env, &mut file, CHECK_TIMEOUT)
+                .await
+        }
+        .await;
+        let (exit_code, error) = match ran {
+            Ok(Some(code)) => (Some(code), None),
+            Ok(None) => (
+                None,
+                Some("it was still running after 2 hours, or was killed".to_owned()),
+            ),
+            Err(error) => (None, Some(error)),
+        };
+        CheckResult {
+            tree: tree.to_owned(),
+            commit: commit.to_owned(),
+            name: check.name.clone(),
+            command: check.command.clone(),
+            passed: exit_code == Some(0),
+            flaky: false,
+            exit_code,
+            error,
+            log: log.to_string_lossy().into_owned(),
+            duration_ms: started.elapsed().as_millis() as u64,
+        }
+    }
+
+    pub async fn land(&self, space: &str) -> Result<Landed, String> {
+        let _gate = self.inner.gate.lock().await;
+        let project = self.project(space)?;
+        let batch = project
+            .batch
+            .as_ref()
+            .ok_or("not merged: there is no batch, call batch")?;
+        let dir = project.batch_dir();
+        let head = rev(&dir, "HEAD").await?;
+        let blockers = self.blockers(&project, &head).await?;
+        if !blockers.is_empty() {
+            return Err(format!("not merged:\n- {}", blockers.join("\n- ")));
+        }
+        let fixes = self.fixes(&project, &dir, &head).await;
+        let branch = format!("refs/heads/{}", project.target);
+        let listing = git(&project.root, &["worktree", "list", "--porcelain"]).await?;
+        let holder = parse_worktree_list(&listing)
+            .into_iter()
+            .find(|worktree| worktree.branch.as_deref() == Some(project.target.as_str()));
+        match holder {
+            // Git itself refuses here when the merge would touch a file with uncommitted changes.
+            Some(holder) => {
+                git(
+                    &holder.path,
+                    &["-c", "merge.autostash=false", "merge", "--ff-only", &head],
+                )
+                .await
+                .map_err(|error| {
+                    format!(
+                        "not merged, and nothing in {} was changed: {error}",
+                        holder.path.display()
+                    )
+                })?;
+            }
+            None => {
+                git(&project.root, &["update-ref", &branch, &head, &batch.base]).await?;
+            }
+        }
+        if rev(&project.root, &branch).await? != head {
+            return Err(format!(
+                "{} did not move to {}",
+                project.target,
+                short(&head)
+            ));
+        }
+        let entries = self.update(space, |project| {
+            let ids = project
+                .batch
+                .take()
+                .map(|batch| batch.entries)
+                .unwrap_or_default();
+            let mut landed = Vec::new();
+            for entry in project.entries.iter_mut().filter(|e| ids.contains(&e.id)) {
+                entry.state = EntryState::Merged {
+                    commit: head.clone(),
+                };
+                landed.push(entry.clone());
+            }
+            project.waived.clear();
+            Ok(landed)
+        })?;
+        Ok(Landed {
+            commit: head,
+            target: project.target,
+            entries,
+            fixes,
+        })
+    }
+
+    /// The checks a card should put to the person: `proposed`, or what the batch's `zeron.json` asks for.
+    pub async fn proposed_checks(
+        &self,
+        space: &str,
+        proposed: Option<Vec<Check>>,
+    ) -> Result<Vec<Check>, String> {
+        if let Some(checks) = proposed {
+            return normalize_checks(checks);
+        }
+        let project = self.project(space)?;
+        let (dir, commit) = match &project.batch {
+            Some(_) => (project.batch_dir(), "HEAD".to_owned()),
+            None => (
+                project.root.clone(),
+                format!("refs/heads/{}", project.target),
+            ),
+        };
+        file_checks(&dir, &commit).await?.ok_or_else(|| {
+            format!("{PROJECT_FILE} has no checks: read the project and pass the ones you propose")
+        })
+    }
+
+    pub fn unapproved(&self, space: &str) -> Result<(String, Vec<Entry>), String> {
+        let project = self.project(space)?;
+        let entries = project
+            .batch
+            .iter()
+            .flat_map(|batch| &batch.entries)
+            .filter_map(|id| project.entry(id))
+            .filter(|e| e.state == EntryState::Waiting && e.visible && e.approved_at.is_none())
+            .cloned()
+            .collect();
+        Ok((project.target, entries))
+    }
+
+    /// A check the person may let through: red on the batch and on the target alike.
+    pub async fn waivable(&self, space: &str, name: &str) -> Result<(String, AskKind), String> {
+        let project = self.project(space)?;
+        let batch = project.batch.as_ref().ok_or("there is no batch")?;
+        let check = project
+            .checks
+            .iter()
+            .flatten()
+            .find(|check| check.name == name)
+            .ok_or_else(|| format!("no check named {name}"))?;
+        let dir = project.batch_dir();
+        let tree = rev(&dir, "HEAD^{tree}").await?;
+        let base = rev(&dir, &format!("{}^{{tree}}", batch.base)).await?;
+        let fails = |tree: &str| project.latest(check, tree).is_some_and(|r| !r.passed);
+        if !fails(&tree) || !fails(&base) {
+            return Err(format!(
+                "{name} is not red on both this batch and {}, so it is the batch's own fault: fix it or return the branch",
+                project.target
+            ));
+        }
+        Ok((
+            project.target.clone(),
+            AskKind::Waive {
+                tree,
+                name: name.to_owned(),
+            },
+        ))
+    }
+
+    pub fn expect_answer(
+        &self,
+        space: &str,
+        chat: &str,
+        request_id: &str,
+        kind: AskKind,
+    ) -> Result<(), String> {
+        self.update(space, |project| {
+            project.asks.push(Ask {
+                chat: chat.to_owned(),
+                request_id: request_id.to_owned(),
+                kind,
+            });
+            let extra = project.asks.len().saturating_sub(KEPT_ASKS);
+            project.asks.drain(..extra);
+            Ok(())
+        })
+    }
+
+    /// Records what the person said to one of this queue's cards, however long
+    /// ago it was asked. Any other request passes by.
+    pub fn answered(&self, chat: &str, request_id: &str, answers: &[UserInputAnswer]) {
+        if answers.is_empty() {
+            return;
+        }
+        let space = lock(&self.inner.state)
+            .projects
+            .iter()
+            .find(|(_, project)| {
+                project
+                    .asks
+                    .iter()
+                    .any(|ask| ask.request_id == request_id && ask.chat == chat)
+            })
+            .map(|(space, _)| space.clone());
+        let Some(space) = space else { return };
+        let said = |id: &str, label: &str| {
+            answers.iter().any(|answer| {
+                answer.question_id.strip_prefix(ASK_ID) == Some(id)
+                    && answer.labels.iter().any(|l| l == label)
+            })
+        };
+        let recorded = self.update(&space, |project| {
+            let Some(at) = project
+                .asks
+                .iter()
+                .position(|ask| ask.request_id == request_id)
+            else {
+                return Ok(());
+            };
+            match project.asks.remove(at).kind {
+                AskKind::Checks { checks } if said("checks", ALLOW) => {
+                    project.checks = Some(checks)
+                }
+                AskKind::Waive { tree, name } if said("waive", LET_THROUGH) => {
+                    project.waived.push(Waiver { tree, name });
+                }
+                AskKind::Merge { entries } => {
+                    for (id, commit) in entries.iter().filter(|(id, _)| said(id, MERGE)) {
+                        if let Some(entry) = project
+                            .entries
+                            .iter_mut()
+                            .find(|entry| entry.id == *id && entry.commit == *commit)
+                        {
+                            entry.approved_at = Some(now_ms());
+                        }
+                    }
+                }
+                AskKind::Checks { .. } | AskKind::Waive { .. } => {}
+            }
+            Ok(())
+        });
+        if let Err(error) = recorded {
+            tracing::warn!(%error, "merge queue: the person's answer was not kept");
+        }
+    }
+}
+
+fn report(project: &Project, run: &Run) -> String {
+    let mut text = format!(
+        "Merge queue: the checks on batch {} ended.\n",
+        short(&run.commit)
+    );
+    let base = |check: &Check| {
+        project
+            .results
+            .iter()
+            .rev()
+            .find(|result| result.of(check) && result.commit == run.base)
+    };
+    for check in &run.checks {
+        let Some(result) = project.latest(check, &run.tree) else {
+            continue;
+        };
+        if result.passed {
+            text.push_str(&format!(
+                "- {}: passed in {}{}\n",
+                check.name,
+                took(result.duration_ms),
+                if result.flaky {
+                    " on its second run; the first failed, so it is flaky"
+                } else {
+                    ""
+                }
+            ));
+            continue;
+        }
+        let why = match (&result.error, result.exit_code) {
+            (Some(error), _) => error.clone(),
+            (None, Some(code)) => format!("exit {code}"),
+            (None, None) => "no exit code".into(),
+        };
+        let blame = match base(check) {
+            Some(base) if base.passed => format!(
+                "It passes on {} without this batch, so one of these branches broke it.",
+                project.target
+            ),
+            Some(_) => format!(
+                "It fails on {} too, so no branch here is to blame: the person decides with ask_waive.",
+                project.target
+            ),
+            None => String::new(),
+        };
+        text.push_str(&format!(
+            "- {}: failed twice ({why}). {blame}\n  Log: {}\n  Its end:\n{}\n",
+            check.name,
+            result.log,
+            tail(&result.log)
+        ));
+    }
+    text
+}
+
+fn empty_file() -> QueueFile {
+    QueueFile {
+        version: STORE_VERSION,
+        projects: BTreeMap::new(),
+    }
+}

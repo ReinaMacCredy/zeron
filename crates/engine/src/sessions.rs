@@ -4129,6 +4129,7 @@ impl SessionsEngine {
                 && h.started.load(Acquire)
                 && !h.retiring.load(Acquire)
                 && (h.open_tools.load(Acquire) > 0 || h.turn.running_tool())
+                && !h.turn.awaits_subagent()
                 && lock(&h.pending_inputs).is_empty()
         })
     }
@@ -4145,8 +4146,10 @@ impl SessionsEngine {
     /// same runtime. Steers sent earlier that the stop cancelled go first,
     /// under their own ids. When the stop doesn't settle the turn may never
     /// read its mailbox, so the steer waits for the turn to end
-    /// ([`SteerOutcome::WaitsForTurnEnd`]). Otherwise it is an ordinary steer
-    /// ([`Self::steer_at`]), read at the next step boundary. Nothing here
+    /// ([`SteerOutcome::WaitsForTurnEnd`]). Otherwise, and while the turn waits
+    /// on a subagent the stop would end
+    /// ([`zeron_harness::TurnControl::awaits_subagent`]), it is an ordinary
+    /// steer ([`Self::steer_at`]), read at the next step boundary. Nothing here
     /// tears a runtime down.
     ///
     /// A message from another chat never stops the turn: Claude Code words

@@ -213,6 +213,7 @@ impl Commands {
             cwd,
             &script,
             ended_in.as_deref(),
+            &[],
         )?;
         let (sender, mut chunks) = tokio::sync::mpsc::channel::<Vec<u8>>(16);
         let readers = pumps(&mut child, sender);
@@ -259,6 +260,47 @@ impl Commands {
         })
     }
 
+    /// Runs `command` to its end with every byte of its output in `log`.
+    /// `None`: it was cut off at `timeout` or ended by a signal.
+    pub(crate) async fn run_logged(
+        &self,
+        cwd: &std::path::Path,
+        command: &str,
+        env: &[(&str, &std::path::Path)],
+        log: &mut std::fs::File,
+        timeout: Duration,
+    ) -> Result<Option<i32>, String> {
+        use std::io::Write as _;
+        let script = self.inner.kind.script(command, false);
+        let cwd = cwd.to_string_lossy();
+        let mut child = spawn(&self.inner.shell, self.inner.kind, &cwd, &script, None, env)?;
+        let (sender, mut chunks) = tokio::sync::mpsc::channel::<Vec<u8>>(16);
+        let readers = pumps(&mut child, sender);
+        let deadline = tokio::time::Instant::now() + timeout;
+        let status = loop {
+            tokio::select! {
+                exited = child.wait() => break exited.ok(),
+                Some(chunk) = chunks.recv() => log.write_all(&chunk).map_err(|e| e.to_string())?,
+                () = tokio::time::sleep_until(deadline) => {
+                    child.shutdown(GRACE).await;
+                    break None;
+                }
+            }
+        };
+        let mut written = Ok(());
+        drain(&mut chunks, |chunk| {
+            if written.is_ok() {
+                written = log.write_all(chunk);
+            }
+        })
+        .await;
+        for reader in readers {
+            reader.abort();
+        }
+        written.map_err(|e| e.to_string())?;
+        Ok(status.and_then(|status| status.code()))
+    }
+
     pub fn start(
         &self,
         cwd: &str,
@@ -276,7 +318,7 @@ impl Commands {
             ));
         }
         let script = self.inner.kind.script(command, false);
-        let mut child = spawn(&self.inner.shell, self.inner.kind, cwd, &script, None)?;
+        let mut child = spawn(&self.inner.shell, self.inner.kind, cwd, &script, None, &[])?;
         let id = format!("cmd-{}", &uuid::Uuid::new_v4().simple().to_string()[..12]);
         let background = Arc::new(Background {
             id: id.clone(),
@@ -579,6 +621,7 @@ fn spawn(
     cwd: &str,
     script: &str,
     folder_file: Option<&std::path::Path>,
+    env: &[(&str, &std::path::Path)],
 ) -> Result<owned::Child, String> {
     if !std::fs::metadata(cwd).is_ok_and(|m| m.is_dir()) {
         return Err(format!("No folder {cwd} on this device"));
@@ -592,6 +635,9 @@ fn spawn(
     }
     if let Some(file) = folder_file {
         cmd.env(FOLDER_FILE_ENV, file);
+    }
+    for (key, value) in env {
+        cmd.env(key, value);
     }
     cmd.current_dir(cwd)
         .stdin(Stdio::null())
