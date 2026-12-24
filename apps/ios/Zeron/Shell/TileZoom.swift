@@ -6,7 +6,7 @@ import UIKit
 enum TileZoom {
     static func prepare(_ page: UIViewController, from tile: UIView) {
         guard !UIAccessibility.isReduceMotionEnabled else { return page.preferredTransition = .crossDissolve }
-        page.view.backgroundColor = Palette.elevated
+        paint(page, Palette.elevated)
         let options = UIViewController.Transition.ZoomOptions()
         options.dimmingColor = Palette.dual(UIColor(white: 0, alpha: 0.175), UIColor(white: 0, alpha: 0.5))
         // Pulled down, the page scrolls or refreshes; only a swipe across carries it.
@@ -20,16 +20,20 @@ enum TileZoom {
         guard !UIAccessibility.isReduceMotionEnabled else { return }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak page] in
             guard let page, page.navigationController?.topViewController === page else { return }
-            UIView.animate(withDuration: 0.2, delay: 0, options: .allowUserInteraction) { page.view.backgroundColor = Palette.background }
+            UIView.animate(withDuration: 0.2, delay: 0, options: .allowUserInteraction) { paint(page, Palette.background) }
         }
     }
 
     static func lift(_ page: UIViewController, with coordinator: UIViewControllerTransitionCoordinator) {
         guard !UIAccessibility.isReduceMotionEnabled else { return }
         coordinator.animate { _ in
-            page.view.backgroundColor = Palette.elevated
+            paint(page, Palette.elevated)
         } completion: { _ in
-            page.view.backgroundColor = Palette.background
+            paint(page, Palette.background)
         }
+    }
+
+    private static func paint(_ page: UIViewController, _ color: UIColor) {
+        if let page = page as? SettingsListViewController { page.paint(color) } else { page.view.backgroundColor = color }
     }
 }

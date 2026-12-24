@@ -13,6 +13,9 @@ class SettingsListViewController: UIViewController, UICollectionViewDelegate {
     private(set) lazy var list = SettingsListView(frame: .zero, collectionViewLayout: makeLayout())
     private var dataSource: UICollectionViewDiffableDataSource<String, String>!
 
+    /// What its texts stand on: the page's colour, or a tile's while the page flies from it or back.
+    private var ground = Palette.background
+
     var rowPrefix: String { "settings" }
 
     func opened(_ row: SettingsRow, from cell: UICollectionViewCell?) {}
@@ -26,7 +29,7 @@ class SettingsListViewController: UIViewController, UICollectionViewDelegate {
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        view.backgroundColor = Palette.background
+        view.backgroundColor = ground
         navigationItem.largeTitleDisplayMode = .never
         navigationItem.backButtonDisplayMode = .minimal
         list.frame = view.bounds
@@ -91,14 +94,24 @@ class SettingsListViewController: UIViewController, UICollectionViewDelegate {
         rewriteTexts()
     }
 
+    func paint(_ color: UIColor) {
+        ground = color
+        view.backgroundColor = color
+        eachText { text, _, _ in text.backgroundConfiguration?.backgroundColor = color }
+    }
+
     private func rewriteTexts() {
+        eachText(write)
+        list.collectionViewLayout.invalidateLayout()
+    }
+
+    private func eachText(_ body: (UICollectionViewListCell, String, Int) -> Void) {
         for kind in [UICollectionView.elementKindSectionHeader, UICollectionView.elementKindSectionFooter] {
             for path in list.indexPathsForVisibleSupplementaryElements(ofKind: kind) {
                 guard let view = list.supplementaryView(forElementKind: kind, at: path) as? UICollectionViewListCell else { continue }
-                write(view, kind, path.section)
+                body(view, kind, path.section)
             }
         }
-        list.collectionViewLayout.invalidateLayout()
     }
 
     private func write(_ view: UICollectionViewListCell, _ kind: String, _ index: Int) {
@@ -118,9 +131,9 @@ class SettingsListViewController: UIViewController, UICollectionViewDelegate {
         )
         view.contentConfiguration = c
         // Slides over the rows that fade out or in under it; clear, its text would run through theirs.
-        var ground = UIBackgroundConfiguration.clear()
-        ground.backgroundColor = Palette.background
-        view.backgroundConfiguration = ground
+        var background = UIBackgroundConfiguration.clear()
+        background.backgroundColor = ground
+        view.backgroundConfiguration = background
     }
 
     private func gap(above index: Int) -> CGFloat {
