@@ -79,7 +79,11 @@ final class MainTabController: UITabBarController, UIGestureRecognizerDelegate, 
             self.updateTasksBadge()
             self.updateDrawerBadges()
         }
-        needsYouToken = app.observeNeedsYou { [weak self] in self?.updateDrawerBadges() }
+        needsYouToken = app.observeNeedsYou { [weak self] in
+            guard let self else { return }
+            self.accessoryContent.update(self.app.live)
+            self.updateDrawerBadges()
+        }
         let voice = accessoryContent.voice
         voice.onStart = { [weak self] source in
             guard let self else { return }

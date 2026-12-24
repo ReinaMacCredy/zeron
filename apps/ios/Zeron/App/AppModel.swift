@@ -119,7 +119,7 @@ final class AppModel {
     private(set) var frontPage = FrontPage()
     private(set) var archived: [SessionRowVM] = []
     private(set) var connectivity: Connectivity?
-    private(set) var live = LiveCounts()
+    var live: LiveCounts { LiveCounts(working: working.count, awaiting: needsYou.count) }
     private(set) var tasks = TasksPage(needsYou: [], working: [], toDo: [], done: [], board: [], needsYouCount: 0)
     private(set) var needsYou: [NeedsYouAsk] = []
     private(set) var today = TodayPage(greeting: "", summary: "", tasks: [], openTasks: 0, prompts: 0, digest: [], slots: [], usage: nil, pullRequests: nil, runsLoaded: false, updated: nil)
@@ -350,7 +350,7 @@ final class AppModel {
         rawProjects = []
         lastHosts = []
         connectivity = nil
-        live = LiveCounts()
+        needsYou = []
         workspaceRevision = 0
         lastDraft = NewSessionDraft()
         newSessionText = ""
@@ -558,22 +558,18 @@ final class AppModel {
     private func show(_ list: ListCopy) {
         workspaceRevision = list.revision
         rawProjects = list.projects
-        var counts = LiveCounts()
-        counts.working = Self.working(in: list.page).count
         let rowsChanged = list.rows.count != rows.count || list.rows.contains { rows[$0.key]?.revision != $0.value.revision }
         rows = list.rows
         let nextNeeds = waitingAsks(loading: true)
-        counts.awaiting = nextNeeds.count
         // Devices coming and going (Settings, host pickers) count as changes.
         let hosts = hostOptions
-        let changed = rowsChanged || list.page != frontPage || list.archived != archived || counts != live || hosts != lastHosts
+        let changed = rowsChanged || list.page != frontPage || list.archived != archived || hosts != lastHosts
             || list.tasks != tasks || nextNeeds != needsYou || list.today != today
         let needsChanged = nextNeeds != needsYou
         if hosts != lastHosts { refreshToday() }
         lastHosts = hosts
         today = list.today
         tasks = list.tasks
-        live = counts
         if !freshSideChats.isEmpty { sweepFreshSideChats() }
         frontPage = list.page
         archived = list.archived
@@ -701,11 +697,9 @@ final class AppModel {
         rows[id].map(Self.vm) ?? client?.sessionRow(chatId: id).map(Self.vm)
     }
 
-    var working: [SessionRowVM] { Self.working(in: frontPage) }
-
-    private static func working(in page: FrontPage) -> [SessionRowVM] {
+    var working: [SessionRowVM] {
         var seen = Set<String>()
-        return (page.sessions + page.sectionSessions.values.flatMap { $0 } + page.nested.values.flatMap { $0 })
+        return (frontPage.sessions + frontPage.sectionSessions.values.flatMap { $0 } + frontPage.nested.values.flatMap { $0 })
             .filter { $0.status == .working && seen.insert($0.id).inserted }
     }
 
