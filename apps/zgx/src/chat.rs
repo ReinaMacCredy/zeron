@@ -442,6 +442,10 @@ fn set_aside(row: Value) -> (Value, Option<Rc<Aside>>) {
     let mut kept: Vec<(&str, Value)> =
         fields.iter().filter(|f| !matches!(&*f.0, "blocks" | "tools")).map(|f| (&*f.0, f.1.clone())).collect();
     kept.push(("runs", Value::List(listed.into())));
+    let pages: Vec<Value> = blocks.iter().filter(|b| matches!(b.field("kind"), Some(Value::Str(k)) if &**k == "html")).cloned().collect();
+    if !pages.is_empty() {
+        kept.push(("pages", Value::List(pages.into())));
+    }
     ASIDE.with_borrow_mut(|held| {
         if held.len() >= 64 {
             held.retain(|_, a| a.strong_count() > 0);
@@ -14885,6 +14889,15 @@ mod tests {
         let mut closed = entry.clone();
         closed["parts"][0]["htmlRender"]["closed"] = json!(true);
         assert_eq!(blocks(&closed).list()[1].field("closed"), Some(&Value::Bool(true)), "a closed page says so");
+        let parts = closed["parts"].as_array_mut().unwrap();
+        for n in 0..30 {
+            parts.push(json!({ "kind": "tool", "id": format!("k{n}"), "resolved": true, "call": { "kind": "readFile", "path": "/repo/a.rs" } }));
+            parts.push(json!({ "kind": "text", "id": format!("w{n}"), "text": "Read it." }));
+        }
+        let (long, _aside) = built_as_shown(&closed, None);
+        let long = long.unwrap();
+        assert!(long.field("runs").is_some() && long.field("blocks").is_none(), "a long reply's blocks are the host's");
+        assert_eq!(long.field("pages").unwrap().list()[0].field("closed"), Some(&Value::Bool(true)), "its pages stay on its row");
         COMPACT_SHOWN.set(true);
         let row = message(&entry, None).unwrap();
         COMPACT_SHOWN.set(false);

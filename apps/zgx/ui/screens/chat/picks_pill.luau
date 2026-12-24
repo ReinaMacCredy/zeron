@@ -212,7 +212,7 @@ end)
 local Tray = ui.component(function(props: { chat: string, e: any, close: () -> () }): Node
 	local chat, e = props.chat, props.e
 	local picks = ui.computed(function(): any
-		local sent = Pages.sent_of(Pages.with_queue(chat, store.messages:get()), e.title, e.message)
+		local sent = Pages.sent_of(Pages.with_queue(chat, Pages.rows(store.messages)), e.title, e.message)
 		local out: { [string]: string } = {}
 		for _, s in sent.list do
 			if s.group ~= "" then
@@ -385,7 +385,7 @@ end)
 
 function M.Card(props: { chat: () -> string?, close: () -> () }): Node
 	local page = ui.computed(function(): any
-		return (Pages.waiting(props.chat(), store.messages:get()))
+		return (Pages.waiting(props.chat(), Pages.rows(store.messages)))
 	end)
 	return ui.presence(function(): string
 		local e = page:get()
@@ -403,11 +403,11 @@ end
 function M.Pill(props: { open: any, chat: () -> string?, on_press: () -> (), on_click: () -> () }): Node
 	local waiting = ui.computed(function(): any
 		local chat = props.chat()
-		-- (No page of its shown, it reads none of the transcript: read whole, a long one opens every folded row.)
+		-- (No page of its shown, it reads none of the transcript.)
 		if not chat or #(Pages.shown:get()[chat] or {}) == 0 then
 			return nil
 		end
-		local e, left = Pages.waiting(chat, store.messages:get())
+		local e, left = Pages.waiting(chat, Pages.rows(store.messages))
 		return if e then { title = e.title, left = left } else nil
 	end)
 	ui.effect(function()

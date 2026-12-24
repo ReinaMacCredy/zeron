@@ -95,7 +95,9 @@ fn long_chat(turns: usize) -> Vec<Json> {
 
 #[test]
 fn a_long_chat_streaming_with_the_card_open_hands_the_scripts_little() {
-    let entries = long_chat(400);
+    let mut entries = long_chat(400);
+    let page = json!({ "id": "pg", "kind": "tool", "resolved": true, "call": { "kind": "mcp", "server": "zeron", "tool": "html_render", "input": { "title": "Round 1" } }, "htmlRender": { "path": "/u/html/a3/ab.html", "title": "Round 1", "height": 420 } });
+    entries[3]["parts"].as_array_mut().unwrap().push(page);
     let (rows, _held) = crate::chat::rows_as_opened(&entries, Some("Opus"));
     let fixture = ui().join("memory_fixture.luau");
     let mut app = TestApp::with_spare_time(move |runtime| {
@@ -113,7 +115,16 @@ fn a_long_chat_streaming_with_the_card_open_hands_the_scripts_little() {
     app.host.set_state("chat.session", Value::record([("id", Value::from("a3")), ("state", Value::from("working")), ("harness", Value::from("claude-code"))])).unwrap();
     let messages = app.host.shared("chat.messages", Value::Nil);
     messages.set(Value::List(rows.clone().into()));
+    let group = Value::record([("code", Value::from("A")), ("name", Value::from("Layout"))]);
+    let shown = Value::record([
+        ("card", Value::from("a1-pg-html")),
+        ("title", Value::from("Round 1")),
+        ("message", Value::from("a1")),
+        ("groups", Value::List(vec![group].into())),
+    ]);
+    app.host.set_state("chat.picks.pages", Value::record([("a3", Value::List(vec![shown].into()))])).unwrap();
     app.frames(30);
+    assert!(app.find("#pills-picks").is_some(), "the page far up waits for a pick");
     let converted = zgx_script::values_converted();
     let mut last = entries.last().unwrap().clone();
     last["status"] = json!("streaming");
