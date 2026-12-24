@@ -80,6 +80,19 @@ from the main checkout; `scripts/heavy uninstall` turns all of it off.
   this Mac, in turn. Do not add `lockf` or `nice`: a check or test inside
   `lockf` is refused. Any other heavy command goes in turn as
   `scripts/heavy <command>`; `scripts/heavy status` shows who has the Mac.
+- Keep each turn on this Mac short. A script that calls `cargo` or
+  `xcodebuild` runs plain, never under `scripts/heavy`: those commands take
+  the turn themselves and give it back between steps, and a single command
+  goes ahead of a script in the line. Wrap only the one heavy command that is
+  neither. From 2026-12-22 to 12-25 script turns averaged 9.8 min against
+  2.7 min for single commands and held the Mac for 23.6 of its 36.8 busy
+  hours, while all jobs together waited 237 hours.
+- Check what a queued job needs before it queues, not inside it: free disk
+  space, the folder, the files it reads. Four scripts waited 14.8 hours in all
+  to stop in under 4 minutes on their own free-space check.
+- Before a test or build that stays on this Mac, get `cargo check` of the
+  same crates green (it runs on the PC, or here with `ZERON_MAC` for Unix-only
+  code). Five cargo jobs waited 6.7 hours to stop on a compile error.
 - The PC is Windows and never compiles `cfg(unix)` or
   `cfg(target_os = "macos")` code, so its green says nothing about such code.
   After changing some, check it here with the reason in `ZERON_MAC`:
