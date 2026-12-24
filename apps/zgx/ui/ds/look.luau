@@ -113,6 +113,16 @@ function M.code_family(): string
 	return if type(own) == "string" and own ~= "" then own else "mono"
 end
 
+-- (What `ui.measure_text` takes: a family, not a "$token".)
+function M.interface_family(): string?
+	local chosen = M.interface_font:get()
+	if chosen ~= "" then
+		return chosen
+	end
+	local own = ui.theme.get("font.sans")
+	return if type(own) == "string" and own ~= "" then own else nil
+end
+
 function M.wallpaper_theme(color: string?): { [string]: any }?
 	local c = color or M.wallpaper_tint:get()
 	if not c then

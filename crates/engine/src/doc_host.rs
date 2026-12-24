@@ -34,7 +34,7 @@ mod compare_host;
 mod delegation;
 #[path = "doc_host_merge_queue.rs"]
 mod merge_queue_host;
-pub use merge_queue_host::MergeQueueParams;
+pub use merge_queue_host::{MergeQueueParams, PersonParams};
 #[path = "doc_host_post.rs"]
 mod post;
 #[path = "doc_host_steps.rs"]

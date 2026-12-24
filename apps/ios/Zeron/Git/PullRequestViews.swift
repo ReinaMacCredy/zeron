@@ -340,14 +340,7 @@ final class PrSkeletonCell: UITableViewCell {
     func show(_ index: Int) {
         width.constant = [250, 200, 270, 210, 180][index % 5]
         accessibilityIdentifier = "pr-loading"
-        contentView.layer.removeAllAnimations()
-        guard !UIAccessibility.isReduceMotionEnabled else { return }
-        let pulse = CABasicAnimation(keyPath: "opacity")
-        pulse.toValue = 0.45
-        pulse.duration = 0.7
-        pulse.autoreverses = true
-        pulse.repeatCount = .infinity
-        contentView.layer.add(pulse, forKey: "pulse")
+        contentView.breathe()
     }
 
     override func didMoveToWindow() {

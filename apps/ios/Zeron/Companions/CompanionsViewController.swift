@@ -247,9 +247,13 @@ final class CompanionsViewController: UIViewController, UICollectionViewDelegate
         }
     }
 
-    func answer(_ id: String, _ answer: DelegatedAsk.Answer) {
-        if case .openChat = answer { return openSideChat?(id) ?? () }
-        guard let asker = askers[id], let ask = asker.ask, held[id] == nil else { return }
+    /// False: it could not be sent.
+    func answer(_ id: String, _ answer: DelegatedAsk.Answer) -> Bool {
+        if case .openChat = answer {
+            openSideChat?(id)
+            return true
+        }
+        guard let asker = askers[id], let ask = asker.ask, held[id] == nil else { return false }
         let label: String = switch answer {
         case .allow: "Yes"
         case .deny: "No"
@@ -260,7 +264,8 @@ final class CompanionsViewController: UIViewController, UICollectionViewDelegate
             try asker.handle.respondInput(requestId: ask.requestId, answers: [UserInputAnswer(questionId: ask.questionId, labels: [label])])
         } catch {
             NSLog("answer thread failed: \(error)")
-            return Toast.show("Couldn't answer it", in: view.window)
+            Toast.show("Couldn't send. Try again.", in: view.window)
+            return false
         }
         held[id] = (ask.requestId, Date())
         pane.answered.insert(id)
@@ -271,6 +276,7 @@ final class CompanionsViewController: UIViewController, UICollectionViewDelegate
             self.pane.answered.remove(id)
             self.refreshPane(animated: false)
         }
+        return true
     }
 
     /// A thread's own menu, behind its "..." and a long press.

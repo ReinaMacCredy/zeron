@@ -192,6 +192,14 @@ pub mod methods {
     pub const SET_THREAD_WATCHES: &str = "SetThreadWatches";
     pub const SET_TAKEOVER: &str = "SetTakeover";
     pub const MERGE_QUEUE: &str = "MergeQueue";
+    /// A project's merge queue as the person's Git page shows it.
+    /// `{spaceId}` → the queue, or null when the project has none. With
+    /// `seen` (a stamp it gave, or null) it waits for a change:
+    /// `{queue, stamp}`.
+    pub const GET_MERGE_QUEUE: &str = "GetMergeQueue";
+    /// The person's own decisions on the page (approve, send back, undo):
+    /// the local person only, never an agent or another device.
+    pub const ANSWER_MERGE_QUEUE: &str = "AnswerMergeQueue";
     pub const GET_TAKEOVER: &str = "GetTakeover";
     pub const WATCH_TAKEOVER: &str = "WatchTakeover";
     pub const CLOSE_TAKEOVER_TABS: &str = "CloseTakeoverTabs";
@@ -751,6 +759,8 @@ pub fn local_only(method: &str) -> bool {
             | methods::CLOSE_TAKEOVER_TABS
             // It merges into this device's checkout and runs its project's commands.
             | methods::MERGE_QUEUE
+            | methods::GET_MERGE_QUEUE
+            | methods::ANSWER_MERGE_QUEUE
             | methods::REPORT_TABS
             | methods::REPORT_PERSON_TYPING
     )

@@ -23,6 +23,8 @@ fi
 
 CARGO_DIRS="$HOME/.cargo/bin"
 if FOUND="$(command -v cargo)"; then CARGO_DIRS="$(dirname "$FOUND"):$CARGO_DIRS"; fi
+# Ahead of Homebrew's own cargo, which has no iOS target.
+CARGO_DIRS="$CARGO_DIRS:/opt/homebrew/opt/rustup/bin"
 KEEP=()
 for name in CARGO_HOME RUSTUP_HOME; do
   if [[ -n "${!name:-}" ]]; then KEEP+=("$name=${!name}"); fi
@@ -39,7 +41,7 @@ run_cargo() {
 
 cd "$ROOT"
 CORE_ENV="$LUAU_ENV" run_cargo build --locked -p zeron-mobile --lib --profile "$PROFILE" --target "$TARGET"
-run_cargo build --locked -p zeron-mobile --bin uniffi-bindgen --features bindgen --profile mobile
+run_cargo build --locked -p zeron-mobile-bindgen --profile mobile
 
 LIB="$ROOT/target/$TARGET/$PROFILE/libzeron_mobile.a"
 if [[ "$PROFILE" == "mobile-dist" ]] && LC_ALL=C grep -aqE 'VM[\\/]src[\\/]l[a-z]+\.cpp' "$LIB"; then

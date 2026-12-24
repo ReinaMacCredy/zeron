@@ -775,6 +775,10 @@ final class NewSessionViewController: UIViewController, UIGestureRecognizerDeleg
         pickCheckout(pick)
     }
 
+    func pick(project id: String) {
+        if let project = app.projectOptions.first(where: { $0.id == id }) { pickCheckout(project) }
+    }
+
     private func pickCheckout(_ p: ProjectOption) {
         if p.id != draft.projectId || draft.cloud == true { draft.branch = nil }
         draft.projectId = p.id
@@ -922,7 +926,12 @@ final class NewSessionViewController: UIViewController, UIGestureRecognizerDeleg
                 self.draft.adopt(config)
                 self.refreshControls()
             }),
-            groups: { [weak self] in self?.modelGroups() ?? [] }
+            quota: (app, { [weak self] in
+                guard let self else { return nil }
+                if self.runsOnCloud { return .init(name: "Cloud") }
+                return self.deviceId.isEmpty ? nil : .init(device: self.deviceId, name: self.app.deviceName(self.deviceId))
+            }),
+            groups: { [weak self] show in show(.init(groups: self?.modelGroups() ?? [])) }
         )
         shownModel = card
         composer.showCard(card, from: .model)

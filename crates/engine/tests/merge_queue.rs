@@ -224,6 +224,54 @@ impl Lab {
         }
     }
 
+    async fn as_caller(
+        &self,
+        caller: Caller,
+        method: &str,
+        params: Value,
+    ) -> Result<Value, String> {
+        let rpc = self.core().rpc_service();
+        match with_caller(caller, rpc.handle(method, params)).await {
+            Ok(RpcReply::Value(value)) => Ok(value),
+            Ok(RpcReply::Stream(_)) => panic!("a stream"),
+            Err(error) => Err(error.to_string()),
+        }
+    }
+
+    /// The person's Git page, as this device's app reads it.
+    async fn page(&self) -> Value {
+        self.as_caller(
+            Caller::Local,
+            methods::GET_MERGE_QUEUE,
+            json!({"spaceId": "space"}),
+        )
+        .await
+        .unwrap()
+    }
+
+    fn approved(page: &Value, id: &str) -> bool {
+        page["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| entry["id"] == id && entry["approvedAt"].is_number())
+    }
+
+    fn resolved(&self, request: &str) -> bool {
+        self.core()
+            .doc_host
+            .open("manager")
+            .unwrap()
+            .doc()
+            .read_entries()
+            .unwrap()
+            .iter()
+            .flat_map(|entry| &entry.parts)
+            .any(|part| {
+                matches!(part, MessagePart::Input { request_id, resolved: true, .. } if request_id == request)
+            })
+    }
+
     async fn manage(&self, params: Value) -> Value {
         self.call("manager", params).await.unwrap()
     }
@@ -517,6 +565,7 @@ async fn four_branches_go_through_a_restart_and_land_only_as_the_person_allowed(
         .unwrap_err();
     assert!(refused.contains("has not approved seen (m4)"), "{refused}");
     let card = lab.card(json!({"action": "ask_merge"})).await;
+    Box::pin(only_she_presses(&lab, &card)).await;
     lab.restart().await;
     lab.answer(&card, "m4", "Merge");
     until("her yes", || {
@@ -524,6 +573,10 @@ async fn four_branches_go_through_a_restart_and_land_only_as_the_person_allowed(
         kept.contains("approvedAt").then_some(())
     })
     .await;
+    assert!(
+        Lab::approved(&lab.page().await, "m4"),
+        "the page shows what the card said"
+    );
 
     // A commit slipped into the batch after its checks passed is code nobody tested.
     write(&worktree, "late.txt", "late\n");
@@ -592,7 +645,145 @@ async fn four_branches_go_through_a_restart_and_land_only_as_the_person_allowed(
         .await
         .unwrap_err();
     assert!(refused.contains("has not approved red (m5)"), "{refused}");
+
+    Box::pin(her_page_answers_her_card(&lab)).await;
+    lab.stop_manager().await;
+    Box::pin(undo_holds(&lab, &worktree)).await;
     lab.core.take().unwrap().shutdown().await;
+}
+
+/// Her page names the same card, and only she can press it: no agent, the manager included, nor another device.
+async fn only_she_presses(lab: &Lab, card: &str) {
+    let page = lab.page().await;
+    assert!(
+        page["asks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|ask| ask["requestId"] == card),
+        "{page}"
+    );
+    for caller in [
+        Caller::Agent {
+            chat: Some("other".into()),
+        },
+        Caller::Agent {
+            chat: Some("manager".into()),
+        },
+        Caller::Agent { chat: None },
+        Caller::Peer {
+            device: Some("phone".into()),
+        },
+    ] {
+        let pressed = json!({"spaceId": "space", "action": "approve", "requestId": card});
+        let refused = lab
+            .as_caller(caller.clone(), methods::ANSWER_MERGE_QUEUE, pressed)
+            .await
+            .unwrap_err();
+        assert!(refused.contains("Only the person"), "{caller:?}: {refused}");
+    }
+    assert!(!Lab::approved(&lab.page().await, "m4"));
+}
+
+/// Approved on her page, it is her card that answers, in the manager's chat.
+async fn her_page_answers_her_card(lab: &Lab) {
+    let card = lab.card(json!({"action": "ask_merge"})).await;
+    let pressed = json!({"spaceId": "space", "action": "approve", "requestId": card});
+    lab.as_caller(Caller::Local, methods::ANSWER_MERGE_QUEUE, pressed)
+        .await
+        .unwrap();
+    until("the card answered", || lab.resolved(&card).then_some(())).await;
+    let page = lab.page().await;
+    assert!(Lab::approved(&page, "m5"), "{page}");
+    assert!(
+        !page["asks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|ask| ask["requestId"] == card),
+        "{page}"
+    );
+}
+
+/// Her undo holds: no batch built before it brings the undone merge back, and
+/// its branch lands again only on a new yes, though nothing of it shows.
+async fn undo_holds(lab: &Lab, worktree: &Path) {
+    lab.call(
+        "red",
+        json!({"action": "return", "entryId": "m5", "reason": "later"}),
+    )
+    .await
+    .unwrap();
+    let plain = lab.branch("plain", |dir| write(dir, "plain.txt", "plain\n"));
+    lab.branch("after", |dir| write(dir, "after.txt", "after\n"));
+    let found = git(&lab.repo, &["rev-parse", "main"]);
+    lab.submit("plain", false).await;
+    lab.manage(json!({"action": "batch", "entryIds": ["m6"]}))
+        .await;
+    let checked = || async {
+        loop {
+            let status = lab.manage(json!({"action": "status"})).await;
+            if status["running"].is_null() && is(&status, "Tests") == "passed" {
+                return status;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    };
+    lab.manage(json!({"action": "check"})).await;
+    checked().await;
+    let undone = lab.manage(json!({"action": "merge"})).await["commit"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    lab.submit("after", false).await;
+    lab.manage(json!({"action": "batch"})).await;
+    let undo = json!({"spaceId": "space", "action": "undo", "commit": undone});
+    let refused = lab
+        .as_caller(
+            Caller::Agent {
+                chat: Some("manager".into()),
+            },
+            methods::ANSWER_MERGE_QUEUE,
+            undo.clone(),
+        )
+        .await
+        .unwrap_err();
+    assert!(refused.contains("Only the person"), "{refused}");
+    lab.as_caller(Caller::Local, methods::ANSWER_MERGE_QUEUE, undo)
+        .await
+        .unwrap();
+    assert_eq!(git(&lab.repo, &["rev-parse", "main"]), found);
+    assert_eq!(
+        std::fs::read_to_string(lab.repo.join("notes.txt")).unwrap(),
+        "not saved yet\n"
+    );
+    write(&plain, "plain.txt", "plain, again\n");
+    commit(&plain, "again");
+    lab.submit("plain", false).await;
+    let page = lab.page().await;
+    let again = page["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["id"] == "m6")
+        .unwrap();
+    assert_eq!(again["undone"], true, "{again}");
+    assert!(again["approvedAt"].is_null(), "{again}");
+    lab.manage(json!({"action": "batch"})).await;
+    let carried = std::process::Command::new("git")
+        .args(["merge-base", "--is-ancestor", &undone, "HEAD"])
+        .current_dir(worktree)
+        .status()
+        .unwrap();
+    assert!(!carried.success(), "the batch still holds the undone merge");
+    lab.manage(json!({"action": "check"})).await;
+    checked().await;
+    let refused = lab
+        .call("manager", json!({"action": "merge"}))
+        .await
+        .unwrap_err();
+    assert!(refused.contains("has not approved plain (m6)"), "{refused}");
+    assert!(!refused.contains("after (m7)"), "{refused}");
 }
 
 fn find(dir: &Path, ending: &str) -> Option<PathBuf> {

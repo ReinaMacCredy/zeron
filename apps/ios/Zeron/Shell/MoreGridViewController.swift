@@ -5,6 +5,7 @@ final class MoreGridViewController: UIViewController {
     private let scroll = UIScrollView()
     private lazy var tasksTile = MoreTile(name: "Tasks", symbol: "checklist", tone: Palette.projectDots[2], identifier: "more-tile-tasks")
     private var token: AnyObject?
+    private weak var opened: UIViewController?
 
     init(app: AppModel) {
         self.app = app
@@ -35,18 +36,10 @@ final class MoreGridViewController: UIViewController {
         }]
         let tiles = [
             tasksTile,
-            tile("Pull requests", "arrow.triangle.pull", 5, "more-tile-pull-requests") { [weak self] in
-                guard let self else { return }
-                self.navigationController?.pushViewController(PullRequestsViewController(app: self.app), animated: true)
-            },
-            tile("Devices", "desktopcomputer", 0, "more-tile-devices") { [weak self] in
-                guard let self else { return }
-                self.navigationController?.pushViewController(DevicesViewController(app: self.app), animated: true)
-            },
-            tile("Usage", "gauge.with.dots.needle.67percent", 4, "more-tile-usage") { [weak self] in self?.openUsage() },
-            tile("Docs", "book", 7, "more-tile-docs") { [weak self] in
-                self?.navigationController?.pushViewController(DocsViewController(), animated: true)
-            },
+            tile("Pull requests", "arrow.triangle.pull", 5, "more-tile-pull-requests") { [app] in PullRequestsViewController(app: app) },
+            tile("Devices", "desktopcomputer", 0, "more-tile-devices") { [app] in DevicesViewController(app: app) },
+            tile("Usage", "gauge.with.dots.needle.67percent", 4, "more-tile-usage") { [weak self] in self?.usage() },
+            tile("Docs", "book", 7, "more-tile-docs") { DocsViewController() },
         ]
         let column = UIStackView()
         column.axis = .vertical
@@ -85,10 +78,33 @@ final class MoreGridViewController: UIViewController {
         syncTasks(animated: false)
     }
 
-    private func tile(_ name: String, _ symbol: String, _ tone: Int, _ identifier: String, open: @escaping () -> Void) -> MoreTile {
+    private func tile(_ name: String, _ symbol: String, _ tone: Int, _ identifier: String, page: @escaping () -> UIViewController?) -> MoreTile {
         let tile = MoreTile(name: name, symbol: symbol, tone: Palette.projectDots[tone], identifier: identifier)
-        tile.addAction(UIAction { _ in open() }, for: .touchUpInside)
+        tile.addAction(UIAction { [weak self, weak tile] _ in
+            if let tile, let page = page() { self?.open(page, from: tile) }
+        }, for: .touchUpInside)
         return tile
+    }
+
+    private func open(_ page: UIViewController, from tile: UIView) {
+        guard navigationController?.topViewController === self else { return }
+        TileZoom.prepare(page, from: tile)
+        opened = page
+        navigationController?.pushViewController(page, animated: true)
+    }
+
+    override func viewWillDisappear(_ animated: Bool) {
+        super.viewWillDisappear(animated)
+        if let opened, let coordinator = transitionCoordinator, coordinator.viewController(forKey: .to) === opened {
+            TileZoom.tint(opened, with: coordinator, opening: true)
+        }
+    }
+
+    override func viewWillAppear(_ animated: Bool) {
+        super.viewWillAppear(animated)
+        if let opened, let coordinator = transitionCoordinator, coordinator.viewController(forKey: .from) === opened {
+            TileZoom.tint(opened, with: coordinator, opening: false)
+        }
     }
 
     private func syncTasks(animated: Bool) {
@@ -112,15 +128,16 @@ final class MoreGridViewController: UIViewController {
     func pushTasks(animated: Bool) -> TasksViewController {
         let tasks = TasksViewController(app: app)
         tasks.navigationItem.leftItemsSupplementBackButton = true
-        navigationController?.pushViewController(tasks, animated: animated)
+        if animated { open(tasks, from: tasksTile) } else { navigationController?.pushViewController(tasks, animated: false) }
         return tasks
     }
 
-    private func openUsage() {
+    private func usage() -> UIViewController? {
         guard let host = app.hostOptions.first(where: \.online) ?? app.hostOptions.first else {
-            return Toast.show("No device in this workspace.", in: view.window)
+            Toast.show("No device in this workspace.", in: view.window)
+            return nil
         }
-        navigationController?.pushViewController(HostPageViewController(app: app, deviceId: host.id, page: "usage", title: "Usage"), animated: true)
+        return HostPageViewController(app: app, deviceId: host.id, page: "usage", title: "Usage")
     }
 }
 
@@ -233,10 +250,8 @@ final class MoreTile: UIControl {
     }
 }
 
-final class DevicesViewController: UIViewController, UICollectionViewDelegate {
+final class DevicesViewController: SettingsListViewController {
     private let app: AppModel
-    private var collectionView: UICollectionView!
-    private var dataSource: UICollectionViewDiffableDataSource<Int, SettingsRow>!
     private var token: AnyObject?
 
     init(app: AppModel) {
@@ -249,34 +264,18 @@ final class DevicesViewController: UIViewController, UICollectionViewDelegate {
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        view.backgroundColor = Palette.background
-        navigationItem.largeTitleDisplayMode = .always
-        var config = UICollectionLayoutListConfiguration(appearance: .insetGrouped)
-        config.backgroundColor = .clear
-        collectionView = UICollectionView(frame: view.bounds, collectionViewLayout: UICollectionViewCompositionalLayout.list(using: config))
-        collectionView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-        collectionView.backgroundColor = .clear
-        collectionView.delegate = self
-        collectionView.accessibilityIdentifier = "devices-list"
-        view.addSubview(collectionView)
-        let cell = SettingsRow.registration { nil }
-        dataSource = UICollectionViewDiffableDataSource(collectionView: collectionView) { cv, path, row in
-            cv.dequeueConfiguredReusableCell(using: cell, for: path, item: row)
-        }
+        list.accessibilityIdentifier = "devices-list"
         token = app.observe { [weak self] in self?.reload() }
         reload()
     }
 
     private func reload() {
-        var s = NSDiffableDataSourceSnapshot<Int, SettingsRow>()
-        s.appendSections([0])
-        s.appendItems(app.hostOptions.map { SettingsRow(id: "device:\($0.id)", title: $0.name, subtitle: $0.online ? "Online" : "Offline", symbol: "desktopcomputer", accessory: .dot($0.online)) })
-        dataSource.apply(s, animatingDifferences: false)
+        show([SettingsSection(id: "devices", rows: app.hostOptions.map {
+            SettingsRow(id: "device:\($0.id)", title: $0.name, value: $0.online ? "Online" : "Offline", online: $0.online, symbol: "desktopcomputer")
+        })])
     }
 
-    func collectionView(_ collectionView: UICollectionView, didSelectItemAt path: IndexPath) {
-        collectionView.deselectItem(at: path, animated: true)
-        guard let row = dataSource.itemIdentifier(for: path) else { return }
-        navigationController?.pushViewController(HostPageViewController(app: app, deviceId: String(row.id.dropFirst(7)), page: "mac", title: row.title), animated: true)
+    override func opened(_ row: SettingsRow, from cell: UICollectionViewCell?) {
+        navigationController?.pushViewController(HostPageViewController(app: app, deviceId: String(row.id.dropFirst("device:".count)), page: "mac", title: row.title), animated: true)
     }
 }
