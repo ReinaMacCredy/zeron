@@ -1,7 +1,7 @@
 use chrono::Utc;
 use serde::Deserialize;
 use zeron_proto::{
-    AccessMode, Chat, ChatConfig, Delegation, DelegationDelivery, DelegationStatus, DelegationWake,
+    AccessMode, Chat, ChatConfig, ChildKind, Delegation, DelegationDelivery, DelegationStatus, DelegationWake,
     FindingOutcome, FindingOutcomeKind, ReasoningLevel, Session, SessionStatus, UserInputQuestion,
 };
 use zeron_proto::delegation::DeliveryState;
@@ -976,18 +976,9 @@ impl DocHost {
             .as_deref()
             .filter(|space| space_on_device(workspace, space, device_id).is_ok());
         let chat_id = new_id();
-        workspace.create_child_chat(
-            &chat_id,
-            space,
-            Some(device_id),
-            Some(config),
-            None,
-            None,
-            None,
-        )?;
+        workspace.create_chat(&chat_id, space, Some(device_id), Some(config), None)?;
         if let Err(err) = self.queue_thread_message(&chat_id, None, prompt).await {
-            workspace.delete_chat(&chat_id).ok();
-            self.purge_chat(&chat_id);
+            self.unopen_chat(&chat_id);
             return Err(err);
         }
         Ok(chat_id)
@@ -1086,29 +1077,12 @@ impl DocHost {
             DelegationWake::Always
         });
         let delegation = Delegation {
-            delegated_by_chat_id: owner.id.clone(),
-            depth,
-            anchor: anchor.clone(),
             client_request_id: key.map(str::to_string),
-            owner_turn_started_at: None,
-            wake,
-            status: DelegationStatus::Running,
-            cancel_requested: false,
-            delivery: None,
-            summary: None,
-            started_at: Utc::now(),
-            completed_at: None,
-            finding_outcomes: Default::default(),
-            findings_handed: Default::default(),
-            findings_announced: Default::default(),
-            progress: None,
-            pane_facts: None,
             compare: params.compare.clone(),
             tandem: params.tandem,
             auto_archive: wake != DelegationWake::Never && !params.tandem && params.compare.is_none(),
-            kept: None,
-            handed: false,
             route: params.route.clone(),
+            ..Delegation::given(&owner.id, depth, anchor.clone(), wake, Utc::now())
         };
         let (space_id, cwd) = match (params.space_id.as_deref(), cwd) {
             (space_id, Some(cwd)) => (space_id.or(owner.space_id.as_deref()), Some(cwd.into())),
@@ -1117,25 +1091,10 @@ impl DocHost {
         };
         let review = key.is_some_and(|key| key.starts_with(crate::review::REQUEST_PREFIX))
             || params.compare.is_some();
-        if review {
-            workspace.create_delegated_chat(
-                &chat_id,
-                space_id,
-                Some(&owner.device_id),
-                config,
-                cwd,
-                delegation,
-            )?;
-        } else {
-            workspace.create_subagent_chat(
-                &chat_id,
-                space_id,
-                Some(&owner.device_id),
-                config,
-                cwd,
-                delegation,
-            )?;
-        }
+        let place = Place { space: space_id, device: Some(&owner.device_id), host: None, cwd };
+        // (Neither is a thread of the lead's: nothing but the delegation names it.)
+        let from = (!review).then(|| ThreadRecord::made_by(&owner.id, Some(ChildKind::Subagent)));
+        workspace.open_at(&chat_id, place, config, from, Some(delegation))?;
         let bind =
             |chat_id: Option<String>, earlier: Vec<String>, turn: Option<zeron_proto::StepTurn>| {
                 zeron_proto::TaskStepPatch {
@@ -1151,8 +1110,7 @@ impl DocHost {
             let bound =
                 workspace.update_task_step(&step.id, &bind(Some(chat_id.clone()), earlier, None));
             if !matches!(bound, Ok(true)) {
-                workspace.delete_chat(&chat_id).ok();
-                self.purge_chat(&chat_id);
+                self.unopen_chat(&chat_id);
                 bound?;
                 return Err(failure(
                     "invalid_request",
@@ -1186,15 +1144,11 @@ impl DocHost {
                             )
                             .ok();
                     }
-                    workspace.delete_chat(&chat_id).ok();
-                    self.purge_chat(&chat_id);
+                    self.unopen_chat(&chat_id);
                     return Err(err);
                 }
             }
         };
-        if !review && let Err(err) = workspace.group_opened(&owner, &chat_id) {
-            tracing::warn!("delegate: grouping {chat_id} with {}: {err}", owner.id);
-        }
         let images = step
             .as_ref()
             .map(|step| step.images.clone())
@@ -1483,31 +1437,12 @@ impl DocHost {
             let Some(anchor) = anchor else {
                 continue;
             };
+            let depth = lead.delegation.as_ref().map_or(0, |d| d.depth) + 1;
             let delegation = Delegation {
-                delegated_by_chat_id: lead.id.clone(),
-                depth: lead.delegation.as_ref().map_or(0, |d| d.depth) + 1,
-                anchor,
-                client_request_id: None,
-                owner_turn_started_at: None,
-                wake: DelegationWake::Always,
-                status: DelegationStatus::Running,
-                cancel_requested: false,
-                delivery: None,
-                summary: None,
-                started_at: Utc::now(),
-                completed_at: None,
-                finding_outcomes: Default::default(),
-                findings_handed: Default::default(),
-                findings_announced: Default::default(),
-                route: None,
-                progress: None,
-                pane_facts: None,
-                compare: None,
-                tandem: false,
                 // (One the person started stays until they put it away.)
                 auto_archive: child.relation().is_some_and(|relation| relation.by_agent),
-                kept: None,
                 handed: true,
+                ..Delegation::given(&lead.id, depth, anchor, DelegationWake::Always, Utc::now())
             };
             match workspace.adopt_chat(&child.id, &delegation) {
                 Ok(done) => adopted |= done,

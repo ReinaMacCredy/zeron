@@ -162,6 +162,8 @@ pub trait AgentHost: Send + Sync + 'static {
     fn create_chat(&self, _new: &NewChat) -> Result<(), String> {
         Err("Starting chats isn't available on this device".into())
     }
+    /// Takes back a chat just made that its first message did not reach.
+    fn unopen_chat(&self, _chat: &str) {}
     /// This device's projects.
     fn projects(&self) -> Result<Vec<Space>, String> {
         Err("Listing projects isn't available on this device".into())
@@ -1161,7 +1163,10 @@ impl Agents {
         host.create_chat(&new).map_err(|why| Refused::new(reason::FAILED, why))?;
         let id = host
             .deliver(&new.chat_id, &prompt, Vec::new(), Delivery::Run)
-            .map_err(|why| Refused::new(reason::FAILED, why))?;
+            .map_err(|why| {
+                host.unopen_chat(&new.chat_id);
+                Refused::new(reason::FAILED, why)
+            })?;
         self.attribute(by, "new_chat", &new.chat_id, &id, Delivery::Run);
         tracing::info!(plugin = %by.plugin, chat = %new.chat_id, "plugins: started a chat");
         Ok(json!({ "status": "sent", "chat": new.chat_id, "id": id }))

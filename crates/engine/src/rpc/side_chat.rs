@@ -20,7 +20,7 @@ impl EngineRpc {
         let created_by_chat_id = p
             .created_by_chat_id
             .clone()
-            .filter(|id| !id.trim().is_empty())
+            .filter(|id| matches!(self.workspace.chat(id), Ok(Some(_))))
             .unwrap_or_else(|| p.source_chat_id.clone());
         let failed = |e: crate::EngineError| RpcError::Failed(e.to_string());
         let source = self
@@ -65,25 +65,15 @@ impl EngineRpc {
                 RpcError::Failed("Wait for a completed response before forking this chat".into())
             })?,
         };
-        let mut chat = source.clone();
-        chat.id = p.chat_id;
-        let record = zeron_proto::threads::ThreadRecord {
+        // (Untitled: its first turn receives its own generated title.)
+        let mut chat = source.alike(p.chat_id, chrono::Utc::now());
+        let record = ThreadRecord {
             started_with: zeron_proto::threads::StartedWith::Copy,
-            ..zeron_proto::threads::ThreadRecord::opened_from(&created_by_chat_id)
+            ..ThreadRecord::opened_from(&created_by_chat_id)
         };
         record.mirror(&mut chat);
         chat.forked_from_chat_id = Some(source.id.clone());
         chat.thread = Some(record);
-        chat.title = None; // Its first turn receives its own generated title.
-        chat.archived = false;
-        chat.created_at = chrono::Utc::now();
-        chat.last_message_at = None;
-        chat.last_message_preview = None;
-        chat.last_reply_preview = None;
-        chat.last_seen_at = None;
-        chat.harness_session_id = None;
-        chat.harness_session_cwd = None;
-        chat.room_gen = Some(2);
         let target = self.doc_host.open(&chat.id).map_err(failed)?;
         let existing = target
             .doc()
@@ -147,7 +137,7 @@ impl EngineRpc {
                 .map_err(|e| RpcError::Failed(e.to_string()))?;
         }
         self.doc_host.persist_fork(&target).map_err(failed)?;
-        self.workspace.import_chat_row(&chat).map_err(failed)?;
+        let chat = self.workspace.open_chat(chat).map_err(failed)?;
         self.doc_host.share_with_copy(&chat.id);
         RpcReply::value(&chat)
     }

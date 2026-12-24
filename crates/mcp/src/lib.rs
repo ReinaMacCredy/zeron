@@ -3751,81 +3751,91 @@ impl ThreadTools {
             .remote_row(caller, device, args, &config, Some("subagent"), Some(delegation))
             .await?;
         let chat_id = row.chat_id.clone();
-        let started: Result<RemoteStart, String> = async {
-            let title = args["title"]
-                .as_str()
-                .map(str::trim)
-                .filter(|t| !t.is_empty());
+        let title = named(args);
+        let role = args["role"]
+            .as_str()
+            .map(str::trim)
+            .filter(|r| !r.is_empty() && *r != "general");
+        let prompt = match role {
+            Some(role) => format!("Act as the {role} sub-agent for this task.\n\n{prompt}"),
+            None => prompt.to_string(),
+        };
+        let task = self
+            .call_engine(
+                methods::REGISTER_DELEGATED_TASK,
+                json!({
+                    "chatId": self.chat_id,
+                    "childChatId": chat_id,
+                    "messageId": message_id,
+                    "mode": if wait { "wait" } else { "async" },
+                    "completionWake": completion_wake,
+                    "title": title,
+                }),
+            )
+            .await
+            .and_then(|task| {
+                task["taskId"].as_str().map(str::to_string).ok_or_else(|| "engine returned no taskId".into())
+            });
+        let task_id = match task {
+            Ok(task_id) => task_id,
+            Err(error) => {
+                self.drop_remote(&row, true).await;
+                return Err(error);
+            }
+        };
+        if let Err(error) = self.start_remote(&row, title, &config, &prompt, &message_id).await {
+            let _ = self.update_task(&task_id, "discard", None).await;
+            return Err(error);
+        }
+        let mut result = json!({
+            "taskId": task_id,
+            "chatId": chat_id,
+            "deviceId": device.id,
+            "device": row.device,
+            "title": title,
+            "harness": config.harness,
+            "model": config.model,
+            "status": "queued",
+        });
+        let context_note = self.context_note(args, &result).await;
+        note_context(&mut result, context_note);
+        row.describe(&mut result, "Its work comes back as a branch of this chat's repository when it settles, named in the wake.");
+        Ok(RemoteStart { result, task_id, chat_id })
+    }
+
+    /// Names a chat made on another device and sends its first message; it goes again if that fails.
+    async fn start_remote(
+        &self,
+        row: &RemoteRow,
+        title: Option<&str>,
+        config: &zeron_proto::ChatConfig,
+        prompt: &str,
+        message_id: &str,
+    ) -> Result<(), String> {
+        let sent: Result<(), String> = async {
             if let Some(title) = title {
                 self.call_engine(
                     methods::MUTATE,
-                    json!({ "op": "renameChat", "chatId": chat_id, "title": title }),
+                    json!({ "op": "renameChat", "chatId": row.chat_id, "title": title }),
                 )
                 .await?;
             }
-            let role = args["role"]
-                .as_str()
-                .map(str::trim)
-                .filter(|r| !r.is_empty() && *r != "general");
-            let prompt = match role {
-                Some(role) => format!("Act as the {role} sub-agent for this task.\n\n{prompt}"),
-                None => prompt.to_string(),
-            };
-            let task = self
-                .call_engine(
-                    methods::REGISTER_DELEGATED_TASK,
-                    json!({
-                        "chatId": self.chat_id,
-                        "childChatId": chat_id,
-                        "messageId": message_id,
-                        "mode": if wait { "wait" } else { "async" },
-                        "completionWake": completion_wake,
-                        "title": title,
-                    }),
-                )
-                .await?;
-            let task_id = task["taskId"]
-                .as_str()
-                .ok_or("engine returned no taskId")?
-                .to_string();
-            let request = run_request(&config, &prompt, row.run_cwd.clone());
-            let sent = self
-                .call_engine(
-                    methods::QUEUE_COMMAND,
-                    json!({
-                        "chatId": chat_id,
-                        "command": { "kind": "run", "request": request, "messageId": message_id },
-                    }),
-                )
-                .await;
-            if let Err(error) = sent {
-                let _ = self.update_task(&task_id, "discard", None).await;
-                return Err(error);
-            }
-            let mut result = json!({
-                "taskId": task_id,
-                "chatId": chat_id,
-                "deviceId": device.id,
-                "device": row.device,
-                "title": title,
-                "harness": config.harness,
-                "model": config.model,
-                "status": "queued",
-            });
-            let context_note = self.context_note(args, &result).await;
-            note_context(&mut result, context_note);
-            row.describe(&mut result, "Its work comes back as a branch of this chat's repository when it settles, named in the wake.");
-            Ok(RemoteStart {
-                result,
-                task_id,
-                chat_id: chat_id.clone(),
-            })
+            let request = run_request(config, prompt, row.run_cwd.clone());
+            self.call_engine(
+                methods::QUEUE_COMMAND,
+                json!({
+                    "chatId": row.chat_id,
+                    "command": { "kind": "run", "request": request, "messageId": message_id },
+                }),
+            )
+            .await
+            .map(drop)
         }
         .await;
-        if started.is_err() {
-            self.drop_remote(&row, true).await;
+        if sent.is_err() {
+            self.drop_remote(row, true).await;
         }
-        started
+        sent
     }
 
     async fn create_remote_thread(
@@ -3837,30 +3847,9 @@ impl ThreadTools {
     ) -> Result<Value, String> {
         let config = self.remote_config(caller, args, args).await?;
         let row = self.remote_row(caller, device, args, &config, None, None).await?;
-        let started: Result<(), String> = async {
-            if let Some(title) = args["title"].as_str().map(str::trim).filter(|t| !t.is_empty()) {
-                self.call_engine(
-                    methods::MUTATE,
-                    json!({ "op": "renameChat", "chatId": row.chat_id, "title": title }),
-                )
-                .await?;
-            }
-            let request = run_request(&config, prompt, row.run_cwd.clone());
-            self.call_engine(
-                methods::QUEUE_COMMAND,
-                json!({
-                    "chatId": row.chat_id,
-                    "command": { "kind": "run", "request": request, "messageId": uuid::Uuid::new_v4().to_string() },
-                }),
-            )
+        let message_id = uuid::Uuid::new_v4().to_string();
+        self.start_remote(&row, named(args), &config, prompt, &message_id)
             .await?;
-            Ok(())
-        }
-        .await;
-        if let Err(error) = started {
-            self.drop_remote(&row, true).await;
-            return Err(error);
-        }
         let chat = self.peer(&row.chat_id).await?;
         let sessions: Vec<Session> = self.snapshot(methods::WATCH_SESSIONS, json!({})).await?;
         let mut thread = self
@@ -6394,6 +6383,10 @@ impl RemoteRow {
             self.device
         ));
     }
+}
+
+fn named(args: &Value) -> Option<&str> {
+    args["title"].as_str().map(str::trim).filter(|title| !title.is_empty())
 }
 
 fn run_request(config: &zeron_proto::ChatConfig, prompt: &str, cwd: Option<String>) -> Value {
