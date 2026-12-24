@@ -3567,6 +3567,11 @@ impl SessionsEngine {
             self.drop_goal(chat_id);
         }
         controls.hook_command = self.inner.hook_command(chat_id);
+        if harness_id == HarnessId::ClaudeCode && controls.hook_command.is_some() {
+            let (inner, chat_id) = (Arc::downgrade(&self.inner), chat_id.to_owned());
+            controls.turn.note_after_tool =
+                Some(Arc::new(move || inner.upgrade()?.mid_turn_nudge(&chat_id)));
+        }
         run.extra_mcp_key = self.inner.expected_extra_mcp_key(harness_id, &request);
         run.tools_mode = self.inner.zeron_tools_mode(harness_id, &request);
         run.runtime_config.instructions = instructions;
