@@ -18,9 +18,6 @@ if ($old) {
 }
 $repo = 'D:\zeron-pc\repo.git'
 $argv = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($Args64)).TrimEnd([char]0).Split([char]0)
-$lane = Get-PcLane $Dir $argv
-# (A checkout may have a job in each lane at once, of different files.)
-$tree = $lane ? "D:\zeron-pc\wt-$lane\$Slug" : "D:\zeron-pc\wt\$Slug"
 
 if (-not (Test-Path $repo)) {
   git init -q --bare $repo
@@ -36,6 +33,9 @@ if ($LASTEXITCODE) { exit 90 }
 git -C $repo update-ref "refs/snap/$Slug" $Snap
 git -C $repo for-each-ref --format='delete %(refname)' "refs/in/$Slug" | git -C $repo update-ref --stdin
 
+$lane = $argv[0] -eq 'ui' ? (Get-PcUiLane $repo $Snap ($argv[1] ? $argv[1] : '.')) : (Get-PcLane $Dir $argv)
+# (A checkout may have a job in each lane at once, of different files.)
+$tree = $lane ? "D:\zeron-pc\wt-$lane\$Slug" : "D:\zeron-pc\wt\$Slug"
 Enter-PcQueue "$Slug $($argv -join ' ')" $Slug $lane $Since
 if (-not (Test-Path "$tree\.git")) {
   git -C $repo worktree prune
@@ -55,7 +55,7 @@ $left = @(git -C $tree status --porcelain)
 if ($left) { "[pc] files the command changed, left on the PC in ${tree}:"; $left | Select-Object -First 10 }
 
 Set-Location D:\
-Get-ChildItem D:\zeron-pc\wt, D:\zeron-pc\wt-small -Directory -ea 0 | Where-Object LastWriteTime -lt (Get-Date).AddDays(-3) | Remove-Item -Recurse -Force
+Get-ChildItem D:\zeron-pc\wt, D:\zeron-pc\wt-small, D:\zeron-pc\wt-ui -Directory -ea 0 | Where-Object LastWriteTime -lt (Get-Date).AddDays(-3) | Remove-Item -Recurse -Force
 Get-ChildItem D:\zeron-pc\in -Directory | Where-Object LastWriteTime -lt (Get-Date).AddDays(-1) | Remove-Item -Recurse -Force
 Get-ChildItem D:\zeron-pc\came -File -ea 0 | Where-Object LastWriteTime -lt (Get-Date).AddDays(-1) | Remove-Item -Force
 Remove-Item $PSScriptRoot -Recurse -Force
