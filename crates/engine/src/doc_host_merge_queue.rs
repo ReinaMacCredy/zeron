@@ -11,8 +11,8 @@ use super::delegation::{TITLE_CHARS, one_line};
 use super::*;
 use crate::commands::Commands;
 use crate::merge_queue::{
-    ALLOW, ASK_ID, AskKind, Check, Entry, EntryState, LET_THROUGH, MERGE, MergeQueue, Submission,
-    short,
+    ALLOW, ASK_ID, AskKind, Check, Entry, EntryState, LET_THROUGH, MERGE, MergeQueue, PictureKind,
+    Shown, Submission, short,
 };
 
 const RULES: &str = "\
@@ -21,12 +21,36 @@ You run this project's merge queue: every finished branch is handed in here, and
 1. `batch` puts the waiting branches together in the batch worktree it names. On a conflict, resolve it there, git add, git commit, then call `batch` again.
 2. `check` runs what the batch needs, with a second try for a red one and a run on the target branch to see whose fault it is. You are woken with the result.
 3. A red check that passes without the batch: read its log and the changed files to find the branch. Fix a conflict, a compile error or a test that pins the old words yourself, as a commit in the batch worktree, then `check` again. A fault in the logic goes back with `return`, with what failed and how to see it; call `batch` and go on with the rest. When you cannot tell which branch it is, batch half of them.
-4. Compare the result with what each thread was asked for (`asked`). Read a branch with `git diff <target>...<branch>`, three dots: cut from an older target it is still fine, since the batch merges it and removes nothing that landed since. A change the person can see needs their yes: build and look at it yourself, show them a picture here, then `ask_merge`. If a branch says nothing shows and something does, `mark_visible`.
+4. Compare the result with what each thread was asked for (`asked`). Read a branch with `git diff <target>...<branch>`, three dots: cut from an older target it is still fine, since the batch merges it and removes nothing that landed since. A change the person can see needs their yes: build and look at it yourself, show them a picture here, then `ask_merge`. Its card on the Git page shows the `before` and `after` pictures it was handed in with; when it has none, or the batch shows it otherwise, give it yours with `pictures`. If a branch says nothing shows and something does, `mark_visible`.
 5. `merge` lands the batch once nothing is left in its `todo`. It never pushes. The threads are told by Zeron; tell the person once for the whole batch, in their language.
 6. While a branch waits for the person, do not hold up the others: `batch` with the other entryIds, and take it in later. Its approval stays valid for that commit.
 7. A project without checks: read how it is tested (its scripts, CI, docs), then propose them with `ask_checks`.
 
 Never commit to, merge into or push the target branch yourself, and never answer Zeron's own cards for the person.";
+
+/// What the person does on the Git page. Every answer is built here from the
+/// card the engine stored, so the page names a card, never what it approves.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PersonParams {
+    pub space_id: String,
+    #[serde(flatten)]
+    pub action: PersonAction,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(
+    tag = "action",
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase"
+)]
+pub enum PersonAction {
+    AllowChecks { request_id: String },
+    Approve { request_id: String },
+    Waive { request_id: String },
+    SendBack { entry_id: String, reason: String },
+    Undo { commit: String },
+}
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -58,6 +82,17 @@ pub enum MergeAction {
         visible: bool,
         #[serde(default)]
         note: Option<String>,
+        #[serde(default)]
+        before: Option<String>,
+        #[serde(default)]
+        after: Option<String>,
+    },
+    Pictures {
+        entry_id: String,
+        #[serde(default)]
+        before: Option<String>,
+        #[serde(default)]
+        after: Option<String>,
     },
     Return {
         entry_id: String,
@@ -228,6 +263,8 @@ impl DocHost {
                 asked,
                 visible,
                 note,
+                before,
+                after,
             } => {
                 let asked = asked.trim();
                 if asked.is_empty() {
@@ -256,12 +293,13 @@ impl DocHost {
                             asked: asked.to_owned(),
                             visible,
                             note: note.map(|n| n.trim().to_owned()).filter(|n| !n.is_empty()),
+                            shown: shown(&chat, before, after),
                         },
                     )
                     .await?;
                 let manager = self.live_manager(queue, space);
                 if let Some(manager) = manager.as_ref().filter(|manager| manager.id != chat.id) {
-                    self.merge_wake(&manager.id, handed_in(&entry, &chat)).await;
+                    self.wake_later(vec![(manager.id.clone(), handed_in(&entry, &chat))]);
                 }
                 let mut out = json!({
                     "entry": entry,
@@ -310,9 +348,17 @@ impl DocHost {
                         ),
                     ))
                 };
-                if let Some((to, text)) = mover.filter(|(to, _)| *to != chat.id) {
-                    self.merge_wake(&to, text).await;
+                if let Some(wake) = mover.filter(|(to, _)| *to != chat.id) {
+                    self.wake_later(vec![wake]);
                 }
+                Ok(json!({ "entry": entry }))
+            }
+            MergeAction::Pictures {
+                entry_id,
+                before,
+                after,
+            } => {
+                let entry = queue.show(space, &entry_id, &shown(&chat, before, after))?;
                 Ok(json!({ "entry": entry }))
             }
             MergeAction::MarkVisible { entry_id } => {
@@ -363,10 +409,15 @@ impl DocHost {
                             &entry.id,
                             "Merge",
                             format!(
-                                "Merge {} ({}) into {target}?\nAsked for: {}",
+                                "Merge {} ({}) into {target}?\nAsked for: {}{}",
                                 entry.branch,
                                 short(&entry.commit),
-                                entry.asked
+                                entry.asked,
+                                if entry.undone {
+                                    "\nYou undid its last merge: it lands again only on your yes."
+                                } else {
+                                    ""
+                                }
                             ),
                             [MERGE, "Not yet"],
                         )
@@ -400,6 +451,7 @@ impl DocHost {
             }
             MergeAction::Merge => {
                 let landed = queue.land(space).await?;
+                let mut wakes = Vec::new();
                 for entry in landed.entries.iter().filter(|entry| entry.chat != chat.id) {
                     let text = format!(
                         "Merge queue: {} at {} is merged into {} as {}. Not pushed. Nothing is left to do for it; its worktree and branch stay unless the person or the project says otherwise.",
@@ -408,8 +460,9 @@ impl DocHost {
                         landed.target,
                         short(&landed.commit)
                     );
-                    self.merge_wake(&entry.chat, text).await;
+                    wakes.push((entry.chat.clone(), text));
                 }
+                self.wake_later(wakes);
                 let waiting = queue.view(space).await?["waiting"].clone();
                 Ok(json!({
                     "merged": landed.entries,
@@ -472,6 +525,169 @@ impl DocHost {
         Ok(out)
     }
 
+    /// The projects on this device whose merge queue waits for the person.
+    pub fn merge_queue_waits(&self) -> Result<tokio::sync::watch::Receiver<Vec<String>>, String> {
+        Ok(self.merge_queue()?.waits())
+    }
+
+    /// A project's queue as the person's page shows it, null when it has none.
+    pub async fn merge_queue_page(&self, space: &str) -> Result<Value, String> {
+        self.merge_queue()?.page(space).await
+    }
+
+    /// The page once it differs from the one stamped `seen`, or as it is after
+    /// a while: the Git page asks again at once, so it follows every change.
+    /// While checks run it answers each second, for their growing logs.
+    pub async fn wait_merge_queue(&self, space: &str, seen: Option<&str>) -> Result<Value, String> {
+        use std::hash::{Hash, Hasher};
+        let queue = self.merge_queue()?;
+        let mut changes = queue.subscribe();
+        let give_up = tokio::time::Instant::now() + Duration::from_secs(20);
+        loop {
+            let _ = changes.borrow_and_update();
+            let page = queue.page(space).await?;
+            let mut hasher = std::collections::hash_map::DefaultHasher::new();
+            page.to_string().hash(&mut hasher);
+            let stamp = format!("{:016x}", hasher.finish());
+            let tick = if queue.running(space) {
+                Duration::from_secs(1)
+            } else {
+                Duration::from_secs(20)
+            };
+            let now = tokio::time::Instant::now();
+            if seen != Some(stamp.as_str()) || now >= give_up {
+                return Ok(json!({ "queue": page, "stamp": stamp }));
+            }
+            let _ = tokio::time::timeout(tick.min(give_up - now), changes.changed()).await;
+        }
+    }
+
+    /// What the person decides on the Git page. A card is answered exactly as
+    /// its own buttons would answer it, in the chat that shows it.
+    pub async fn merge_queue_person(&self, p: PersonParams) -> Result<Value, String> {
+        let queue = self.merge_queue()?;
+        let space = p.space_id.as_str();
+        if !queue.has(space) {
+            return Err("this project has no merge queue".into());
+        }
+        let answer = |id: &str, label: &str| zeron_proto::UserInputAnswer {
+            question_id: format!("{ASK_ID}{id}"),
+            labels: vec![label.to_owned()],
+            note: None,
+        };
+        let mut wakes: Vec<(String, String)> = Vec::new();
+        let request_id = match &p.action {
+            PersonAction::AllowChecks { request_id }
+            | PersonAction::Approve { request_id }
+            | PersonAction::Waive { request_id } => request_id.clone(),
+            PersonAction::SendBack { entry_id, reason } => {
+                let reason = reason.trim();
+                if reason.is_empty() {
+                    return Err("say what should change: its chat fixes it from that".into());
+                }
+                let entry = queue.send_back(space, entry_id, reason)?;
+                wakes.push((
+                    entry.chat.clone(),
+                    format!(
+                        "Merge queue: the person sent {} at {} back from the Git page, not merged. They wrote:\n{reason}\nFix it on the same branch, commit, and hand it in again with merge_queue `submit`.",
+                        entry.branch,
+                        short(&entry.commit)
+                    ),
+                ));
+                if let Some(manager) = self
+                    .live_manager(queue, space)
+                    .filter(|m| m.id != entry.chat)
+                {
+                    wakes.push((
+                        manager.id.clone(),
+                        format!(
+                            "Merge queue: the person sent {} ({}) back from the Git page: {reason}\nCall `batch` to go on without it.",
+                            entry.branch, entry.id
+                        ),
+                    ));
+                }
+                self.wake_later(wakes);
+                return queue.page(space).await;
+            }
+            PersonAction::Undo { commit } => {
+                let (target, entries) = queue.undo(space, commit).await?;
+                let names: Vec<String> = entries
+                    .iter()
+                    .map(|entry| format!("{} ({})", entry.branch, entry.id))
+                    .collect();
+                for entry in &entries {
+                    wakes.push((
+                        entry.chat.clone(),
+                        format!(
+                            "Merge queue: the person undid the merge of {} into {target}. It waits in the queue again at {}; nothing is needed from this chat.",
+                            entry.branch,
+                            short(&entry.commit)
+                        ),
+                    ));
+                }
+                if let Some(manager) = self.live_manager(queue, space) {
+                    wakes.push((
+                        manager.id.clone(),
+                        format!(
+                            "Merge queue: the person undid the merge {} from the Git page: {target} is back where that batch found it, and {} wait again. Each lands again only once the person says yes to it: ask_merge.",
+                            short(commit),
+                            names.join(", ")
+                        ),
+                    ));
+                }
+                self.wake_later(wakes);
+                return queue.page(space).await;
+            }
+        };
+        let (chat, kind) = queue
+            .ask(space, &request_id)
+            .ok_or("that card was answered already, or is no longer kept")?;
+        let answers = match (&p.action, &kind) {
+            (PersonAction::AllowChecks { .. }, AskKind::Checks { .. }) => {
+                vec![answer("checks", ALLOW)]
+            }
+            (PersonAction::Approve { .. }, AskKind::Merge { entries }) => {
+                entries.iter().map(|(id, _)| answer(id, MERGE)).collect()
+            }
+            (PersonAction::Waive { .. }, AskKind::Waive { .. }) => {
+                vec![answer("waive", LET_THROUGH)]
+            }
+            _ => return Err("that card asks something else".into()),
+        };
+        if self.pending_questions(&chat, &request_id).is_some() {
+            self.queue_command(
+                &chat,
+                zeron_doc::SessionCommandPayload::RespondInput {
+                    request_id,
+                    answers,
+                },
+            )
+            .map_err(|e| e.to_string())?;
+        } else {
+            // Its card closed with its turn: the answer is kept all the same, and the manager told.
+            queue.answered(&chat, &request_id, &answers);
+            wakes.push((
+                chat.clone(),
+                "Merge queue: the person answered your last card on the Git page: call `status` to see where the batch stands.".into(),
+            ));
+        }
+        self.wake_later(wakes);
+        queue.page(space).await
+    }
+
+    /// Waking a chat can start its turn: never on the caller's call, nor holding it up.
+    fn wake_later(&self, wakes: Vec<(String, String)>) {
+        if wakes.is_empty() {
+            return;
+        }
+        let host = self.clone();
+        self.spawn_worker(async move {
+            for (chat, text) in wakes {
+                host.merge_wake(&chat, text).await;
+            }
+        });
+    }
+
     fn spawn_checks(&self, space: &str) {
         let Some((queue, commands)) = self.inner.merge_queue.get().cloned() else {
             return;
@@ -530,7 +746,7 @@ impl DocHost {
         for wait in [0, 2, 10] {
             tokio::time::sleep(Duration::from_secs(wait)).await;
             match self
-                .queue_wake_note(chat_id, None, None, &[], text.clone())
+                .post(chat_id, Post { text: text.clone(), ..Post::default() })
                 .await
             {
                 Ok(()) => return,
@@ -559,7 +775,34 @@ fn handed_in(entry: &Entry, by: &Chat) -> String {
     if let Some(note) = &entry.note {
         text.push_str(&format!("\nNote: {note}"));
     }
+    if entry.visible {
+        let has = |kind| entry.pictures.iter().any(|p| p.kind == kind);
+        text.push_str(match (has(PictureKind::Before), has(PictureKind::After)) {
+            (true, true) => "\nPictures: before and after",
+            (false, true) => "\nPictures: after only",
+            (true, false) => "\nPictures: before only",
+            (false, false) => "\nPictures: none",
+        });
+    }
     text
+}
+
+/// Paths an agent gave, a relative one from its chat's folder.
+fn shown(chat: &Chat, before: Option<String>, after: Option<String>) -> Shown {
+    let path = |given: Option<String>| {
+        let given = given
+            .map(|p| p.trim().to_owned())
+            .filter(|p| !p.is_empty())?;
+        let path = PathBuf::from(given);
+        Some(match chat.work_path() {
+            Some(folder) if path.is_relative() => std::path::Path::new(folder).join(path),
+            _ => path,
+        })
+    };
+    Shown {
+        before: path(before),
+        after: path(after),
+    }
 }
 
 fn checks_question(checks: &[Check]) -> String {

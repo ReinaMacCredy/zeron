@@ -45,6 +45,7 @@ mod math;
 mod mcp;
 mod menu_bar;
 mod migration;
+mod merge_queue;
 mod mermaid;
 #[cfg(target_os = "macos")]
 mod pdf;
@@ -780,6 +781,7 @@ fn script_host_at(cx: &mut WindowContext, path: PathBuf, entry: &str) -> ScriptH
         // The sessions behind the main window (src/sessions.rs).
         sessions::install(cx, &host);
         takeover::install(cx, &host);
+        merge_queue::install(cx, &host);
         // What there is to update, on every device (src/updates.rs).
         updates::install(&host);
         projects::install(&host);

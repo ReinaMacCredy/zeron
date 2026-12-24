@@ -956,6 +956,7 @@ mod tests {
             json!({"op":"deleteChat", "chatId":"careful"}),
             json!({"op":"changeSidebarPin", "change":{"action":"section", "change":{"action":"delete", "id":"s1"}}}),
             json!({"op":"changeSidebarPin", "change":{"action":"pin", "sessionId":"careful"}}),
+            json!({"op":"archiveChats", "chatIds":["careful"], "archived":true}),
         ] {
             let refused = with_caller(agent("careful"), rpc.handle(methods::MUTATE, op.clone())).await;
             assert!(refused.is_err(), "{op}");

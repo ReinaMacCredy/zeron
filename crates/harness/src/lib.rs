@@ -126,6 +126,8 @@ pub struct TurnControl {
     /// `open_tools` drops to 0 between inner `host-row` calls).
     running_tool: std::sync::Arc<std::sync::atomic::AtomicBool>,
     awaits_subagent: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// Host: what the agent should read after the tool call it just made, if anything. May block.
+    pub note_after_tool: Option<std::sync::Arc<dyn Fn() -> Option<String> + Send + Sync>>,
 }
 
 #[derive(Default)]

@@ -541,11 +541,12 @@ pub enum QueueEditFinish {
 #[derive(uniffi::Object)]
 pub struct SessionHandle {
     pub(crate) inner: zc::SessionHandle,
+    pages: std::sync::Mutex<crate::picks::Pages>,
 }
 
 impl SessionHandle {
     pub(crate) fn new(inner: zc::SessionHandle) -> Arc<Self> {
-        Arc::new(Self { inner })
+        Arc::new(Self { inner, pages: Default::default() })
     }
 
     #[allow(dead_code)]
@@ -623,7 +624,8 @@ impl SessionHandle {
     pub fn pick_pages(&self) -> Vec<crate::picks::PickPage> {
         let snap = self.inner.snapshot();
         let composer = self.inner.composer();
-        crate::picks::pick_pages(snap.entries.iter().map(|e| &*e.message), composer.queue.iter().map(|q| q.text.as_str()))
+        let entries = snap.entries.iter().map(|e| &e.message);
+        self.pages.lock().unwrap().after(entries, composer.queue.iter().map(|q| q.text.as_str()))
     }
 
     /// Closes an agent page for the agent, as its own html_render `close` would.
@@ -634,6 +636,11 @@ impl SessionHandle {
 
     pub fn send(&self, request: SendRequest) -> CoreResult<SendOutcome> {
         Ok(self.inner.send(request.into())?.into())
+    }
+
+    /// A message the person wrote in another chat for this one (`page_answers`): what is staged here stays.
+    pub fn send_from_elsewhere(&self, request: SendRequest) -> CoreResult<SendOutcome> {
+        Ok(self.inner.send_alone(request.into())?.into())
     }
 
     /// Sends only this: comments staged for the person's own message stay staged.

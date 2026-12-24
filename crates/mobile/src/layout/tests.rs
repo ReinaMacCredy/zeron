@@ -38,7 +38,7 @@ pub(crate) fn text_system() -> Arc<TextSystem> {
     TextSystem::new(faces, Some(Arc::new(FixedFallback)))
 }
 
-fn worker(width: f32) -> Worker {
+pub(super) fn worker(width: f32) -> Worker {
     let ts = text_system();
     let mut w = Worker::new(&ts, Arc::new(Shared { frame: Mutex::new(Arc::new(LayoutFrame::empty())) }), Arc::new(Quiet), None);
     w.width = width;
@@ -1273,28 +1273,30 @@ fn a_stats_only_change_offers_its_full_diff_and_shows_it_once_fetched() {
 #[test]
 fn an_advisor_call_names_the_wait_until_it_answers() {
     use zeron_doc::schema::MessageRole::Assistant;
-    let frame = |resolved: bool| {
+    let frame = |resolved: bool, behind: bool| {
         let mut entry = (*message("a", Assistant, vec![computer_part("t1", "x", None, false, None)])).clone();
         entry.status = Some(MessageStatus::Streaming);
         let MessagePart::Tool { call, resolved: done, .. } = &mut entry.parts[0] else { unreachable!() };
         *call = zeron_proto::ToolCall::Unknown { name: zeron_proto::ADVISOR_TOOL_NAME.into(), input: None };
         *done = resolved;
         let mut w = worker(390.0);
-        w.input = TranscriptInput { entries: vec![Arc::new(entry)], working: true, streaming: true, ..Default::default() };
+        w.input = TranscriptInput { entries: vec![Arc::new(entry)], working: true, streaming: true, behind, working_since_ms: Some(1_000), ..Default::default() };
         w.pass()
     };
-    let word = |f: &LayoutFrame| {
+    let row = |f: &LayoutFrame| {
         (0..f.row_count())
             .find_map(|i| f.display(i).unwrap().widgets.iter().find_map(|w| match &w.kind {
-                display::WidgetKind::Working { word, .. } => Some(word.clone()),
+                display::WidgetKind::Working { word, since_ms, .. } => Some((word.clone(), *since_ms)),
                 _ => None,
             }))
             .unwrap()
     };
-    let out = frame(false);
+    let word = |f: &LayoutFrame| row(f).0;
+    let out = frame(false, false);
     assert_eq!(word(&out), "Consulting advisor");
     assert!(out.display(0).unwrap().text.contains("onsulting advisor"), "{}", out.display(0).unwrap().text);
-    let answered = frame(true);
+    assert_eq!(row(&frame(false, true)), ("Syncing".into(), None), "old text names no wait and runs no clock");
+    let answered = frame(true, false);
     assert_eq!(word(&answered), "Writing");
     assert!(answered.display(0).unwrap().text.contains("onsulted advisor"), "{}", answered.display(0).unwrap().text);
 }
@@ -1555,6 +1557,28 @@ fn capability_denial_adds_one_card_per_tool_after_its_chip() {
     let cards: Vec<u32> = (0u32..).zip(kinds(&frame)).filter(|(_, k)| *k == RowKind::Card).map(|(i, _)| i).collect();
     assert_eq!(cards.len(), 2, "the denied cards stay outside a closed fold, as on the desktop");
     assert_eq!(actions(&frame, cards[0]), [display::CardAction::EnableComputer]);
+}
+
+#[test]
+fn a_search_lands_on_the_closed_fold_its_words_are_behind() {
+    use zeron_doc::schema::MessageRole::Assistant;
+    let work = rows::row_key("m#work");
+    let parts = vec![
+        text_part("t1", "The cadence comes first."),
+        computer_part("c1", "computer_click", None, false, None),
+        text_part("t2", "Done, the cadence holds."),
+    ];
+    let mut w = worker(390.0);
+    w.input = TranscriptInput { entries: vec![message("m", Assistant, parts)], ..Default::default() };
+    let at = |frame: &LayoutFrame, words: &str| frame.placement(frame.row_saying("m".into(), words.into()).unwrap()).unwrap();
+    let says = |frame: &LayoutFrame, words: &str| frame.display(at(frame, words).index).unwrap().copy_text;
+    let closed = w.pass();
+    assert_eq!(at(&closed, "cadence").key, work);
+    assert_eq!(says(&closed, "done"), "Done, the cadence holds.");
+    w.builder.expanded.insert(work);
+    w.builder.invalidate(work);
+    let open = w.pass();
+    assert_eq!(says(&open, "cadence"), "The cadence comes first.");
 }
 
 #[test]
@@ -2436,7 +2460,7 @@ fn page_rows_sit_outside_the_fold_and_take_the_height_their_page_reports() {
         script: None,
         subagent_status: None,
         subagent_tail: None,
-        html_render: Some(zeron_proto::html_render::HtmlRenderRef { path: "html/a1/page.html".into(), title: "Mockup".into(), height: 600, url: None, groups: Vec::new(), closed: false }),
+        html_render: Some(zeron_proto::html_render::HtmlRenderRef { path: "html/a1/page.html".into(), title: "Mockup".into(), height: 600, url: None, groups: Vec::new(), closed: false, shown_in: Vec::new(), from: None }),
         delegate_route: None,
         exit_code: None,
         output_lines: None,
@@ -2451,7 +2475,7 @@ fn page_rows_sit_outside_the_fold_and_take_the_height_their_page_reports() {
         entries: vec![Arc::new(SessionMessageEntry {
             id: "a1".into(),
             role: MessageRole::Assistant,
-            parts: vec![tool, MessagePart::Text { id: "t1".into(), text: "Here it is.".into() }],
+            parts: vec![tool.clone(), MessagePart::Text { id: "t1".into(), text: "Here it is.".into() }],
             created_at: 0,
             device_id: "dev-mac".into(),
             status: Some(MessageStatus::Complete),
@@ -2489,10 +2513,28 @@ fn page_rows_sit_outside_the_fold_and_take_the_height_their_page_reports() {
     view.set_html_height(id.clone(), 420.0);
     assert_eq!(page_frame(420.0), (id.clone(), false), "a shorter page shrinks its frame");
     view.set_html_height(id.clone(), 900.0);
+    assert_eq!(page_frame(900.0), (id.clone(), false), "a page taller in this narrower column is shown whole");
+    view.set_html_height(id.clone(), 2400.0);
     assert_eq!(page_frame(600.0), (id.clone(), true), "an overflowing page keeps the agent's height and scrolls");
     view.set_html_height(id.clone(), 300.0);
     assert_eq!(page_frame(600.0), (id, false), "once capped it stays at the agent's height");
     view.close();
+
+    let mut w = worker(390.0);
+    let parts = vec![computer_part("k1", "list_chats", None, false, None), tool, text_part("t1", "Here it is.")];
+    w.input = TranscriptInput { entries: vec![message("a", MessageRole::Assistant, parts)], ..Default::default() };
+    let shown = |w: &mut Worker| {
+        let frame = w.pass();
+        (0..frame.row_count()).filter_map(|i| frame.placement(i)).map(|p| (p.kind, p.key)).collect::<Vec<_>>()
+    };
+    let closed = shown(&mut w);
+    w.builder.expanded.insert(rows::row_key("a#work"));
+    w.builder.invalidate(rows::row_key("a#work"));
+    let open = shown(&mut w);
+    assert_eq!(open.len(), closed.len() + 1, "the fold shows its one group: {open:?}");
+    assert!(closed.iter().all(|row| open.contains(row)), "a row keeps its key when the fold opens: {closed:?} {open:?}");
+    let keys: std::collections::HashSet<u64> = open.iter().map(|(_, key)| *key).collect();
+    assert_eq!(keys.len(), open.len(), "each row has a key of its own: {open:?}");
 }
 
 #[test]

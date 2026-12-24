@@ -53,6 +53,7 @@ local dock = require("@self/composer_dock")
 local deck = require("@self/composer_deck")
 local Compaction = require("@self/compaction")
 local limit_notice = require("@self/composer_limit")
+local HtmlCard = require("@self/html_card")
 local composer_surface = require("@self/composer_surface")
 local ask = require("@self/composer_ask")
 local ControlAsk = require("@self/control_ask")
@@ -304,6 +305,8 @@ export type Props = {
 	-- "full"); nil while it isn't known: every one.
 	access_modes: (() -> { string }?)?,
 	limit: (() -> any)?,
+	-- The other threads what is typed goes to: the draft picks on pages of theirs.
+	away: HtmlCard.Away?,
 	side_tab: any?,
 	pills: Node?,
 	panel: Node?,
@@ -1509,8 +1512,9 @@ return ui.component(function(props: Props): Node
 	local function has_cargo(): boolean
 		return #strip_cargo:get() > 0
 	end
-	local function has_limit(): boolean
-		return props.limit ~= nil and props.limit() ~= nil
+	-- (One local for both: this function is at Luau's limit of 200.)
+	local function has_notice(): boolean
+		return (props.limit ~= nil and props.limit() ~= nil) or HtmlCard.goes_away(props.away)
 	end
 	local function picked(): number
 		local n = 0
@@ -1782,7 +1786,7 @@ return ui.component(function(props: Props): Node
 	local was_open = expanded()
 	local open = ui.computed(function(): boolean
 		-- Dictating, the words land in the draft over the track.
-		if expanded() or has_cargo() or asking() or dictating() or has_limit() then
+		if expanded() or has_cargo() or asking() or dictating() or has_notice() then
 			return true
 		end
 		local text = value:get()
@@ -1807,7 +1811,7 @@ return ui.component(function(props: Props): Node
 
 	-- What is over the draft: nothing, or its measured height.
 	local head_h = ui.computed(function(): number
-		if not has_cargo() and not asking() and not has_limit() then
+		if not has_cargo() and not asking() and not has_notice() then
 			return 0
 		end
 		return head_h_seen:get()
@@ -3109,11 +3113,14 @@ return ui.component(function(props: Props): Node
 		pr = function(): number
 			return if long:get() then TOGGLE_CLEAR else 0
 		end :: any,
-		ui.show(has_limit, limit_notice.Notice {
+		ui.show(function(): boolean
+			return props.limit ~= nil and props.limit() ~= nil
+		end, limit_notice.Notice {
 			limit = function(): any
 				return if props.limit then props.limit() else nil
 			end,
 		}),
+		HtmlCard.GoesTo(props.away),
 		ui.presence(function(): string?
 			local q = question()
 			if q and q.inline then
@@ -3224,6 +3231,9 @@ return ui.component(function(props: Props): Node
 			return locale.s(if picked() > 0 then "ds.composer.placeholder.answer_picked" else "ds.composer.placeholder.answer")
 		elseif approval() then
 			return locale.s("ds.composer.placeholder.instead")
+		end
+		if HtmlCard.goes_away(props.away) then
+			return locale.s("ds.html_card.reply_there")
 		end
 		if shown_prediction() then
 			return ""

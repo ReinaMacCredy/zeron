@@ -14,6 +14,8 @@ use crate::types::{RoomStatsSnapshot, StaticUrl, SyncError, UrlProvider};
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
 const HELLO_DEADLINE: Duration = Duration::from_secs(15);
+/// How long HTTPS may bring nothing of the whole list before the socket asks for it.
+const PULL_SILENCE: Duration = Duration::from_secs(3);
 const PROBE_DEADLINE: Duration = Duration::from_secs(10);
 const PRESENCE_TTL: Duration = Duration::from_secs(30);
 const BACKOFF_BASE: Duration = Duration::from_millis(250);
@@ -110,6 +112,7 @@ enum ServerFrame {
 pub(crate) struct TextPipe {
     pub(crate) tx: mpsc::Sender<String>,
     pub(crate) rx: mpsc::Receiver<String>,
+    pub(crate) progress: crate::socket::Progress,
 }
 
 pub(crate) trait TextConnector: Send + Sync + 'static {
@@ -118,7 +121,23 @@ pub(crate) trait TextConnector: Send + Sync + 'static {
 
 pub trait RegistryTransport: Send + Sync + 'static {
     fn fetch(&self, since: u64) -> BoxFuture<'static, Result<String, SyncError>>;
+    /// `fetch`, calling `moved` for each piece of the answer as it arrives.
+    fn fetch_moving(&self, since: u64, _moved: Moved) -> BoxFuture<'static, Result<String, SyncError>> {
+        self.fetch(since)
+    }
     fn push(&self, body: String) -> BoxFuture<'static, Result<String, SyncError>>;
+}
+
+pub type Moved = Box<dyn Fn() + Send + Sync>;
+
+pub async fn read_moving(mut response: reqwest::Response, moved: Moved) -> Result<String, reqwest::Error> {
+    moved();
+    let mut body = Vec::new();
+    while let Some(piece) = response.chunk().await? {
+        moved();
+        body.extend_from_slice(&piece);
+    }
+    Ok(String::from_utf8_lossy(&body).into_owned())
 }
 
 struct WsTextConnector {
@@ -135,6 +154,7 @@ impl TextConnector for WsTextConnector {
                 .map_err(|e| SyncError::WebSocket(e.to_string()))?;
             let (out_tx, out_rx) = mpsc::channel(64);
             let (in_tx, in_rx) = mpsc::channel(64);
+            let progress = ws.progress.clone();
             tokio::spawn(crate::socket::pump(
                 ws,
                 out_rx,
@@ -148,6 +168,7 @@ impl TextConnector for WsTextConnector {
             Ok(TextPipe {
                 tx: out_tx,
                 rx: in_rx,
+                progress,
             })
         })
     }
@@ -293,6 +314,7 @@ impl RegistryClient {
             stats: stats.clone(),
             transport,
             sync_busy: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            pull: None,
         };
         let task = tokio::spawn(actor.run(ready_tx));
 
@@ -413,6 +435,8 @@ struct Actor {
     stats: Arc<Stats>,
     transport: Option<Arc<dyn RegistryTransport>>,
     sync_busy: Arc<std::sync::atomic::AtomicBool>,
+    /// When the last HTTPS sync brought something of its pull (at first, when it began). Closed once it is over.
+    pull: Option<watch::Receiver<tokio::time::Instant>>,
 }
 
 enum SessionEnd {
@@ -438,7 +462,9 @@ impl Actor {
         }
         let mut wake = crate::wake::subscribe();
         let mut online = crate::wake::subscribe_online();
+        let mut restored = crate::wake::subscribe_path_restored();
         loop {
+            self.until_pull_rests(&mut wake, &mut restored).await;
             if *self.shutdown.borrow() || self.shutdown.has_changed().is_err() {
                 return;
             }
@@ -446,6 +472,9 @@ impl Actor {
                 tokio::select! {
                     _ = crate::wake::until_awake() => {}
                     _ = self.shutdown.changed() => return,
+                }
+                if self.has_no_list() {
+                    self.spawn_offline_sync();
                 }
                 continue;
             }
@@ -489,6 +518,8 @@ impl Actor {
                 }
             };
 
+            // On a slow line the pull may have come to life during the dial.
+            self.until_pull_rests(&mut wake, &mut restored).await;
             let session_started = tokio::time::Instant::now();
             let end = tokio::select! {
                 _ = crate::wake::until_resting() => SessionEnd::Reconnect,
@@ -524,6 +555,41 @@ impl Actor {
                         Waited::Elapsed => backoff = (backoff * 2).min(BACKOFF_CAP),
                     }
                 }
+            }
+        }
+    }
+
+    /// (An account that holds nothing stays at 0.)
+    fn has_no_list(&self) -> bool {
+        lock(&self.doc).cursor() == 0 && !self.stats.synced.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Waits while HTTPS is bringing the whole list, which a hello without a cursor would bring a second time.
+    async fn until_pull_rests(
+        &mut self,
+        wake: &mut broadcast::Receiver<()>,
+        restored: &mut broadcast::Receiver<()>,
+    ) {
+        if !self.has_no_list() {
+            return;
+        }
+        let Some(pull) = self.pull.as_mut().filter(|pull| pull.has_changed().unwrap_or(false)) else {
+            return;
+        };
+        while wake.try_recv().is_ok() {}
+        while restored.try_recv().is_ok() {}
+        let mut shutdown = self.shutdown.clone();
+        let mut ends = *pull.borrow_and_update() + PULL_SILENCE;
+        loop {
+            tokio::select! {
+                moved = pull.changed() => match moved {
+                    Ok(()) => ends = *pull.borrow_and_update() + PULL_SILENCE,
+                    Err(_) => return,
+                },
+                _ = tokio::time::sleep_until(ends) => return,
+                _ = wake.recv() => return,
+                _ = restored.recv() => return,
+                _ = shutdown.changed() => return,
             }
         }
     }
@@ -583,9 +649,10 @@ impl Actor {
         if pipe.tx.send(hello).await.is_err() {
             return SessionEnd::Reconnect;
         }
-        let state = tokio::time::timeout(HELLO_DEADLINE, async {
+        let rx = &mut pipe.rx;
+        let state = async {
             loop {
-                match pipe.rx.recv().await {
+                match rx.recv().await {
                     Some(text) => match serde_json::from_str::<ServerFrame>(&text) {
                         Ok(frame @ ServerFrame::State { .. }) => return Some(frame),
                         Ok(_) => continue,
@@ -597,9 +664,14 @@ impl Actor {
                     None => None?,
                 }
             }
-        })
-        .await;
-        let Ok(Some(ServerFrame::State {
+        };
+        let state = if cursor.unwrap_or(0) == 0 {
+            // The whole list takes as long as the line needs. (Pongs, 15 s apart, don't pass for it.)
+            pipe.progress.while_progressing(PROBE_DEADLINE, false, state).await.ok()
+        } else {
+            tokio::time::timeout(HELLO_DEADLINE, state).await.ok()
+        };
+        let Some(Some(ServerFrame::State {
             seq,
             full,
             gc_floor,
@@ -741,7 +813,7 @@ impl Actor {
         true
     }
 
-    fn spawn_offline_sync(&self) {
+    fn spawn_offline_sync(&mut self) {
         use std::sync::atomic::Ordering::Relaxed;
         if crate::wake::is_resting() {
             return;
@@ -761,6 +833,9 @@ impl Actor {
         let shutdown = self.shutdown.clone();
         // A dropped client aborts only the actor, so a closed channel means stop too.
         let stopping = move || *shutdown.borrow() || shutdown.has_changed().is_err();
+        let (moved, mut pull) = watch::channel(tokio::time::Instant::now());
+        pull.mark_changed();
+        self.pull = Some(pull);
         tokio::spawn(async move {
             if stopping() {
                 busy.store(false, Relaxed);
@@ -879,7 +954,11 @@ impl Actor {
             }
             let _ = nudge.try_send(());
             let since = lock(&doc).cursor();
-            match transport.fetch(since).await {
+            let piece = moved.clone();
+            let moving = Box::new(move || {
+                piece.send_replace(tokio::time::Instant::now());
+            });
+            match transport.fetch_moving(since, moving).await {
                 Ok(body) => {
                     #[derive(serde::Deserialize)]
                     #[serde(rename_all = "camelCase")]
@@ -925,6 +1004,7 @@ impl Actor {
                 }
             }
             busy.store(false, Relaxed);
+            drop(moved);
         });
     }
 
@@ -1022,3 +1102,6 @@ impl Actor {
 
 #[cfg(any(test, feature = "mock-server"))]
 pub mod mock_server;
+
+#[cfg(test)]
+mod tests;

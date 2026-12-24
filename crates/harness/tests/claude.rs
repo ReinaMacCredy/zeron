@@ -2756,6 +2756,15 @@ async fn unknown_control_requests_are_answered() {
 }
 
 #[tokio::test]
+async fn the_note_after_a_tool_call_goes_to_the_chats_own_agent_over_the_open_pipe() {
+    let (mut controls, _steer, _token) = controls("A");
+    let notes = Mutex::new(vec![None, Some("time to compact".to_owned())]);
+    controls.turn.note_after_tool = Some(Arc::new(move || notes.lock().unwrap().pop().unwrap()));
+    let events = run_to_end(&harness(), request("scenario:after-tool"), controls).await;
+    assert_eq!(done(&events).1.as_deref(), Some(" none note none"));
+}
+
+#[tokio::test]
 async fn a_refused_model_switch_is_shown_and_retried() {
     let (controls, steer, _token) = controls("A");
     let mut launch = request("scenario:set-model-fails");

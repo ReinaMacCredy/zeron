@@ -282,6 +282,11 @@ impl<'de> Deserialize<'de> for ChatConfig {
 }
 
 impl ChatConfig {
+    /// Orchestrate and Tandem belong to the chat they were turned on in.
+    pub fn without_mission(self) -> Self {
+        Self { mission: None, tandem: None, ..self }
+    }
+
     pub fn sandbox_wire(&self) -> String {
         match &self.unrecognized_sandbox {
             Some(raw) => raw.clone(),
@@ -454,6 +459,11 @@ pub struct Chat {
     /// then the four fields below only repeat it, for older builds. Read [`Chat::relation`].
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "lenient_option")]
     pub thread: Option<crate::threads::ThreadRecord>,
+    /// The other threads this one is woken for, as its device keeps them: only that device writes it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub watching: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "lenient_option")]
+    pub order: Option<crate::delegation::Order>,
     /// The chat this one reads as background; `None` for an ordinary chat.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sidechat_source_chat_id: Option<String>,
@@ -814,6 +824,35 @@ pub struct DelegationProgress {
 }
 
 impl Delegation {
+    /// Work just given, under way.
+    pub fn given(by: &str, depth: u32, anchor: String, wake: DelegationWake, now: DateTime<Utc>) -> Self {
+        Self {
+            delegated_by_chat_id: by.to_owned(),
+            depth,
+            anchor,
+            client_request_id: None,
+            owner_turn_started_at: None,
+            wake,
+            status: DelegationStatus::Running,
+            cancel_requested: false,
+            delivery: None,
+            summary: None,
+            started_at: now,
+            completed_at: None,
+            finding_outcomes: Default::default(),
+            findings_handed: Default::default(),
+            findings_announced: Default::default(),
+            route: None,
+            progress: None,
+            pane_facts: None,
+            compare: None,
+            tandem: false,
+            auto_archive: false,
+            kept: None,
+            handed: false,
+        }
+    }
+
     pub fn is_running(&self) -> bool {
         self.status == DelegationStatus::Running
     }
@@ -874,12 +913,6 @@ pub enum DelegationDelivery {
     Disposed,
 }
 
-impl DelegationDelivery {
-    pub fn is_final(self) -> bool {
-        !matches!(self, Self::Claimed)
-    }
-}
-
 pub const SUPERVISOR_CHAT_PREFIX: &str = "supervisor-";
 
 pub fn is_supervisor_chat(chat_id: &str) -> bool {
@@ -899,6 +932,59 @@ pub fn opens_for_person(chat_id: &str) -> bool {
 }
 
 impl Chat {
+    /// A chat nothing was said in, that came from no other: every new row starts here.
+    pub fn blank(id: String, device_id: String, now: DateTime<Utc>) -> Self {
+        Self {
+            id,
+            device_id,
+            title: None,
+            archived: false,
+            cwd: None,
+            branch: None,
+            checkout_id: None,
+            source_context: None,
+            config: None,
+            last_message_preview: None,
+            last_reply_preview: None,
+            last_message_at: None,
+            created_at: now,
+            harness_session_id: None,
+            harness_session_cwd: None,
+            harness_session_harness: None,
+            space_id: None,
+            last_seen_at: None,
+            room_gen: Some(2),
+            thread: None,
+            watching: Vec::new(),
+            order: None,
+            sidechat_source_chat_id: None,
+            created_by_chat_id: None,
+            child_kind: None,
+            forked_from_chat_id: None,
+            previous_harnesses: Vec::new(),
+            delegation: None,
+            settle: None,
+            unsettled_at: None,
+            work_tree: None,
+            sleep: None,
+            plan: None,
+            plan_pending: false,
+            moved: None,
+        }
+    }
+
+    /// A new chat in this one's project and folder, on its agent, with nothing of what it said or stands at.
+    pub fn alike(&self, id: String, now: DateTime<Utc>) -> Self {
+        Self {
+            cwd: self.cwd.clone(),
+            branch: self.branch.clone(),
+            checkout_id: self.checkout_id.clone(),
+            config: self.config.clone().map(ChatConfig::without_mission),
+            space_id: self.space_id.clone(),
+            ..Self::blank(id, self.device_id.clone(), now)
+        }
+    }
+
     pub fn live_work_tree(&self) -> Option<&ChatWorkTree> {
         self.work_tree
             .as_ref()
@@ -2408,6 +2494,12 @@ pub struct ReadWorkspaceImageRequest {
     pub expected_checkout_id: String,
     pub offset: usize,
     pub expected_content_hash: Option<String>,
+    /// The most bytes to answer with; who names none gets the largest piece.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<usize>,
+    /// The width and height in pixels a picture is wanted to fit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fit: Option<[u32; 2]>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -2420,6 +2512,9 @@ pub struct WorkspaceImageChunk {
     pub next_offset: usize,
     pub size: usize,
     pub done: bool,
+    /// A lighter copy that fits what was asked for, and not the file itself.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub reduced: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

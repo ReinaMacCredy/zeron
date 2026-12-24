@@ -4,8 +4,11 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use chrono::Utc;
 use tokio::sync::watch;
 
-use zeron_doc::{DeletedSpace, REGISTRY_DOC_ID, RegistryDoc, WorkspaceDoc};
+#[cfg(test)]
+use zeron_doc::REGISTRY_DOC_ID;
+use zeron_doc::{DeletedSpace, RegistryDoc, WorkspaceDoc};
 use zeron_proto::projectless;
+use zeron_proto::threads::{ThreadRecord, WorksFor};
 use zeron_proto::{
     Chat, ChatConfig, ChatPlan, Device, HarnessId, Session, SidebarPreferencesState, Space, Task,
     TaskPatch, TaskStep, TaskStepPatch,
@@ -143,7 +146,7 @@ struct WorkspaceHostInner {
     presence_watch: Mutex<PresenceWatch>,
     room_joined_at: std::sync::atomic::AtomicI64,
     local_unsaved: AtomicBool,
-    registry_base: Mutex<Option<RegistryBase>>,
+    saver: zeron_sync::RegistrySaver,
     published: Mutex<Option<PublishedVersions>>,
     #[cfg(test)]
     snapshot_saves: std::sync::atomic::AtomicUsize,
@@ -151,19 +154,11 @@ struct WorkspaceHostInner {
     whole_saves: std::sync::atomic::AtomicUsize,
 }
 
-struct RegistryBase {
-    token: u64,
-    base_bytes: usize,
-    delta_bytes: usize,
-    delta_rows: usize,
-}
-
-const REGISTRY_DELTA_MIN_BUDGET: usize = 1024 * 1024;
-const REGISTRY_DELTA_ROWS: usize = 512;
+// Longer than the 30 s that can pass between two heartbeats, or one working chat has the whole list written at every beat.
 const REGISTRY_COMPACT_WHEN_QUIET: std::time::Duration =
-    std::time::Duration::from_secs(if cfg!(test) { 2 } else { 30 });
+    std::time::Duration::from_secs(if cfg!(test) { 2 } else { 60 });
 const REGISTRY_COMPACT_AT_MOST_EVERY: std::time::Duration =
-    std::time::Duration::from_secs(if cfg!(test) { 5 } else { 300 });
+    std::time::Duration::from_secs(if cfg!(test) { 5 } else { 3600 });
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct PublishedVersions {
@@ -177,29 +172,24 @@ struct PublishedVersions {
 }
 
 pub(crate) fn load_registry(store: &DocsStore, device_id: &str) -> Result<Option<RegistryDoc>, EngineError> {
-    let Some((base, chain, tail)) = store.load_row_deltas(REGISTRY_DOC_ID)? else {
-        return Ok(None);
-    };
-    let (doc, clean) = RegistryDoc::from_saved(&base, &chain, &tail, device_id)
-        .map_err(|e| EngineError::Other(format!("registry snapshot load failed: {e}")))?;
-    if !clean {
-        tracing::warn!("registry deltas stop early; the next save is whole");
-    }
-    Ok(Some(doc))
+    zeron_sync::load_registry(store, device_id)
+        .map_err(|e| EngineError::Other(format!("registry snapshot load failed: {e}")))
 }
 
 pub type PeerAliveHook = Arc<dyn Fn(&str) + Send + Sync>;
 
-fn without_mission(config: Option<ChatConfig>) -> Option<ChatConfig> {
-    config.map(|config| ChatConfig {
-        mission: None,
-        tandem: None,
-        ..config
-    })
-}
-
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Where a new chat runs. A project names its device and folder; `host` stands over both, for a
+/// chat on Cloud: its session's machine runs it, not the device that has the project or that asked.
+#[derive(Debug, Clone, Default)]
+pub struct Place<'a> {
+    pub space: Option<&'a str>,
+    pub device: Option<&'a str>,
+    pub host: Option<&'a str>,
+    pub cwd: Option<String>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -357,7 +347,7 @@ impl WorkspaceHost {
                 presence_watch: Mutex::new(PresenceWatch::default()),
                 room_joined_at: std::sync::atomic::AtomicI64::new(0),
                 local_unsaved: AtomicBool::new(false),
-                registry_base: Mutex::new(None),
+                saver: zeron_sync::RegistrySaver::default(),
                 published: Mutex::new(None),
                 #[cfg(test)]
                 snapshot_saves: std::sync::atomic::AtomicUsize::new(0),
@@ -956,19 +946,110 @@ impl WorkspaceHost {
         }
     }
 
-    pub fn touch_session(&self, session: &Session) {
-        if let Err(err) = self.mutate_lazy(|doc| doc.upsert_session(session)) {
-            tracing::warn!(chat = %session.chat_id, error = %err, "registry session touch failed");
+    #[cfg(test)]
+    pub(crate) fn snapshot_saves_for_tests(&self) -> usize {
+        self.inner.snapshot_saves.load(Ordering::Relaxed)
+    }
+
+    /// The chats whose session says nothing new but that it still runs.
+    pub fn touch_sessions(&self, sessions: &[Session]) {
+        if let Err(err) = self.mutate_lazy(|doc| doc.touch_sessions(sessions)) {
+            tracing::warn!(chats = sessions.len(), error = %err, "registry session touch failed");
         }
     }
 
     // ── Mutate surface (LWW writes accepted from any device) ────────────────
 
-    /// Create a chat, usually *in a project*: the project fixes the host device
-    /// and base cwd (`cwd` override = an isolated-worktree path). With no
-    /// `space_id` the chat is project-less: `device_id` picks the host and the
-    /// cwd defaults to the chat's own scratch folder (expanded and created
-    /// host-side when the run spawns).
+    /// The one way a chat comes to be: its id is free (else that chat is the answer, so a client's
+    /// retry never makes a second), the chat it came from is there, and it stands in that chat's group.
+    pub fn open_chat(&self, mut chat: Chat) -> Result<Chat, EngineError> {
+        if let Some(existing) = self.chat(&chat.id)? {
+            return Ok(existing);
+        }
+        if zeron_proto::is_supervisor_chat(&chat.id) {
+            return Err(EngineError::Other(format!(
+                "chat ids starting with {} are the Supervisor's",
+                zeron_proto::SUPERVISOR_CHAT_PREFIX
+            )));
+        }
+        let from = match chat.relation().map(|relation| relation.from.to_owned()) {
+            Some(from) => Some(
+                self.chat(&from)?
+                    .ok_or_else(|| EngineError::Other(format!("no such chat: {from}")))?,
+            ),
+            None => None,
+        };
+        if from.is_some() {
+            chat.config = chat.config.map(ChatConfig::without_mission);
+        }
+        self.mutate(|doc| doc.upsert_chat(&chat))?;
+        // (A review and a Compare answer name their lead in the delegation alone: they stand in no group.)
+        let named = chat.created_by_chat_id.is_some() || chat.forked_from_chat_id.is_some();
+        let stands = chat
+            .relation()
+            .is_some_and(|relation| relation.works_for == WorksFor::Lead || !relation.goes_with);
+        if let Some(from) = from.filter(|_| named && stands)
+            && let Err(err) = self.group_opened(&from, &chat.id)
+        {
+            tracing::warn!("grouping {} with {}: {err}", chat.id, from.id);
+        }
+        Ok(chat)
+    }
+
+    /// [`Self::open_chat`] for a chat told by where it runs, on which agent, and what it is to the
+    /// chat it came from.
+    pub fn open_at(
+        &self,
+        chat_id: &str,
+        place: Place<'_>,
+        config: Option<ChatConfig>,
+        from: Option<ThreadRecord>,
+        delegation: Option<zeron_proto::Delegation>,
+    ) -> Result<Chat, EngineError> {
+        if let Some(existing) = self.chat(chat_id)? {
+            return Ok(existing);
+        }
+        let now = Utc::now();
+        let space = match place.space {
+            Some(space_id) => Some(
+                self.space(space_id)?
+                    .ok_or_else(|| EngineError::Other(format!("no such space: {space_id}")))?,
+            ),
+            None => None,
+        };
+        let host = place
+            .host
+            .or(space.as_ref().map(|space| space.device_id.as_str()))
+            .or(place.device)
+            .ok_or_else(|| EngineError::Other("createChat needs a spaceId or a deviceId".into()))?
+            .to_string();
+        let cwd = match &space {
+            Some(space) => place.cwd.unwrap_or_else(|| space.path.clone()),
+            None if projectless::is_projectless_cwd(place.cwd.as_deref()) => {
+                if self.hosts_scratch_folders(&host)? {
+                    new_projectless_cwd(chat_id, place.cwd.as_deref(), now)
+                } else {
+                    "~".to_string()
+                }
+            }
+            None => place.cwd.unwrap_or_default(),
+        };
+        let mut chat = Chat {
+            cwd: Some(cwd),
+            space_id: space.map(|space| space.id),
+            config,
+            delegation,
+            ..Chat::blank(chat_id.to_string(), host, now)
+        };
+        // (What a hidden chat opens for the person is the person's own, unless it does that chat's work.)
+        if let Some(from) =
+            from.filter(|from| chat.delegation.is_some() || !zeron_proto::opens_for_person(&from.from))
+        {
+            from.mirror(&mut chat);
+        }
+        self.open_chat(chat)
+    }
+
     pub fn create_chat(
         &self,
         chat_id: &str,
@@ -977,14 +1058,9 @@ impl WorkspaceHost {
         config: Option<ChatConfig>,
         cwd: Option<String>,
     ) -> Result<(), EngineError> {
-        self.insert_chat(
-            chat_id, space_id, device_id, None, config, cwd, None, None, None,
-        )
+        self.create_child_chat(chat_id, space_id, device_id, config, cwd, None, None)
     }
 
-    /// [`Self::create_chat`] stamped with the chat whose agent is opening it
-    /// (thread tools). The creator must exist; the stamp is sidebar grouping
-    /// only and grants it nothing.
     pub fn create_chat_from(
         &self,
         chat_id: &str,
@@ -994,15 +1070,7 @@ impl WorkspaceHost {
         cwd: Option<String>,
         created_by_chat_id: Option<&str>,
     ) -> Result<(), EngineError> {
-        self.create_child_chat(
-            chat_id,
-            space_id,
-            device_id,
-            config,
-            cwd,
-            created_by_chat_id,
-            None,
-        )
+        self.create_child_chat(chat_id, space_id, device_id, config, cwd, created_by_chat_id, None)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1016,26 +1084,11 @@ impl WorkspaceHost {
         created_by_chat_id: Option<&str>,
         child_kind: Option<zeron_proto::ChildKind>,
     ) -> Result<(), EngineError> {
-        if zeron_proto::is_supervisor_chat(chat_id) {
-            return Err(EngineError::Other(format!(
-                "chat ids starting with {} are the Supervisor's",
-                zeron_proto::SUPERVISOR_CHAT_PREFIX
-            )));
-        }
-        self.insert_chat(
-            chat_id,
-            space_id,
-            device_id,
-            None,
-            config,
-            cwd,
-            created_by_chat_id,
-            child_kind.filter(|_| created_by_chat_id.is_some()),
-            None,
-        )
+        let place = Place { space: space_id, device: device_id, host: None, cwd };
+        let from = created_by_chat_id.map(|from| ThreadRecord::made_by(from, child_kind));
+        self.open_at(chat_id, place, config, from, None).map(drop)
     }
 
-    /// Born with its delegation so no reader ever sees it as an ordinary chat.
     pub fn create_delegated_chat(
         &self,
         chat_id: &str,
@@ -1045,56 +1098,10 @@ impl WorkspaceHost {
         cwd: Option<String>,
         delegation: zeron_proto::Delegation,
     ) -> Result<(), EngineError> {
-        if self
-            .read(|doc| doc.chat(&delegation.delegated_by_chat_id))?
-            .is_none()
-        {
-            return Err(EngineError::Other(format!(
-                "no such chat: {}",
-                delegation.delegated_by_chat_id
-            )));
-        }
-        self.insert_chat(
-            chat_id,
-            space_id,
-            device_id,
-            None,
-            config,
-            cwd,
-            None,
-            None,
-            Some(delegation),
-        )
+        let place = Place { space: space_id, device: device_id, host: None, cwd };
+        self.open_at(chat_id, place, config, None, Some(delegation)).map(drop)
     }
 
-    pub fn create_subagent_chat(
-        &self,
-        chat_id: &str,
-        space_id: Option<&str>,
-        device_id: Option<&str>,
-        config: Option<ChatConfig>,
-        cwd: Option<String>,
-        delegation: zeron_proto::Delegation,
-    ) -> Result<(), EngineError> {
-        let parent = delegation.delegated_by_chat_id.clone();
-        self.insert_chat(
-            chat_id,
-            space_id,
-            device_id,
-            None,
-            config,
-            cwd,
-            Some(&parent),
-            Some(zeron_proto::ChildKind::Subagent),
-            Some(delegation),
-        )
-    }
-
-    /// [`Self::create_chat_from`] with an explicit host: a chat run on Cloud
-    /// is hosted by its session device, not the device owning the project's
-    /// folder, nor (for a side chat of a Cloud chat with no project) the
-    /// device that asked. `host: None` keeps the project's owner, or the
-    /// named device.
     #[allow(clippy::too_many_arguments)]
     pub fn create_chat_hosted(
         &self,
@@ -1106,127 +1113,44 @@ impl WorkspaceHost {
         cwd: Option<String>,
         created_by_chat_id: Option<&str>,
     ) -> Result<(), EngineError> {
-        self.insert_chat(
-            chat_id,
-            space_id,
-            device_id,
-            host,
-            config,
-            cwd,
-            created_by_chat_id,
-            None,
-            None,
-        )
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn insert_chat(
-        &self,
-        chat_id: &str,
-        space_id: Option<&str>,
-        device_id: Option<&str>,
-        host: Option<&str>,
-        config: Option<ChatConfig>,
-        cwd: Option<String>,
-        created_by_chat_id: Option<&str>,
-        child_kind: Option<zeron_proto::ChildKind>,
-        delegation: Option<zeron_proto::Delegation>,
-    ) -> Result<(), EngineError> {
-        if self.read(|doc| doc.chat(chat_id))?.is_some() {
-            return Ok(());
-        }
-        if let Some(creator) = created_by_chat_id
-            && self.read(|doc| doc.chat(creator))?.is_none()
-        {
-            return Err(EngineError::Other(format!("no such chat: {creator}")));
-        }
-        let space = match space_id {
-            Some(space_id) => match self.read(|doc| doc.space(space_id))? {
-                Some(space) => Some(space),
-                None => return Err(EngineError::Other(format!("no such space: {space_id}"))),
-            },
-            None => None,
-        };
-        let host_device = match (&space, device_id, host) {
-            (_, _, Some(host)) => host.to_string(),
-            (Some(space), _, None) => space.device_id.clone(),
-            (None, Some(device_id), _) => device_id.to_string(),
-            (None, None, _) => {
-                return Err(EngineError::Other(
-                    "createChat needs a spaceId or a deviceId".into(),
-                ));
-            }
-        };
-        let created_at = Utc::now();
-        let cwd = match &space {
-            Some(space) => cwd.unwrap_or_else(|| space.path.clone()),
-            None if projectless::is_projectless_cwd(cwd.as_deref()) => {
-                if self.hosts_scratch_folders(&host_device)? {
-                    new_projectless_cwd(chat_id, cwd.as_deref(), created_at)
-                } else {
-                    "~".to_string()
-                }
-            }
-            None => cwd.unwrap_or_default(),
-        };
-        let config = if created_by_chat_id.is_some() || delegation.is_some() {
-            without_mission(config)
-        } else {
-            config
-        };
-        self.mutate(|doc| {
-            doc.upsert_chat(&Chat {
-                id: chat_id.to_string(),
-                device_id: host_device.clone(),
-                title: None,
-                archived: false,
-                cwd: Some(cwd),
-                branch: None,
-                checkout_id: None,
-                source_context: None,
-                config,
-                last_message_preview: None,
-                last_reply_preview: None,
-                last_message_at: None,
-                created_at: Utc::now(),
-                harness_session_id: None,
-                room_gen: Some(2),
-                harness_session_cwd: None,
-                harness_session_harness: None,
-                space_id: space.as_ref().map(|s| s.id.clone()),
-                last_seen_at: None,
-                thread: None,
-                sidechat_source_chat_id: None,
-                created_by_chat_id: created_by_chat_id.map(str::to_string),
-                child_kind,
-                forked_from_chat_id: None,
-                previous_harnesses: Vec::new(),
-                delegation,
-                settle: None,
-                work_tree: None,
-                unsettled_at: None,
-                sleep: None,
-                plan: None,
-                plan_pending: false,
-                moved: None,
-            })
-        })?;
-        Ok(())
+        let place = Place { space: space_id, device: device_id, host, cwd };
+        let from = created_by_chat_id.map(|from| ThreadRecord::made_by(from, None));
+        self.open_at(chat_id, place, config, from, None).map(drop)
     }
 
     /// A thread the person opens from `source_chat_id`, which it reads as background: its space,
     /// folder and run configuration under a new id. Its harness session is its own, or it would
     /// resume (and append to) the source's.
     pub fn open_thread(&self, source_chat_id: &str, new_chat_id: &str) -> Result<Chat, EngineError> {
-        if let Some(existing) = self.read(|doc| doc.chat(new_chat_id))? {
-            return Ok(existing); // idempotent: optimistic client retries never duplicate
+        if let Some(existing) = self.chat(new_chat_id)? {
+            return Ok(existing);
         }
         let source = self
-            .read(|doc| doc.chat(source_chat_id))?
+            .chat(source_chat_id)?
             .ok_or_else(|| EngineError::Other(format!("no such chat: {source_chat_id}")))?;
-        let chat = source.thread_from(new_chat_id.to_string(), Utc::now());
-        self.mutate(|doc| doc.upsert_chat(&chat))?;
-        Ok(chat)
+        self.open_chat(source.thread_from(new_chat_id.to_string(), Utc::now()))
+    }
+
+    /// Which of these landed on their chat's row, on disk before this returns. Each entry: the chat,
+    /// the lead that writes, and its order (none takes it back).
+    pub(crate) fn set_chat_orders(&self, changed: &[(String, String, Option<zeron_proto::Order>)]) -> Vec<bool> {
+        let landed = self.mutate(|doc| {
+            changed
+                .iter()
+                .map(|(chat, by, order)| doc.set_chat_order(chat, order.as_ref(), by).unwrap_or_default())
+                .collect::<Vec<bool>>()
+        });
+        match self.inner.persist(false) {
+            Ok(_) => landed,
+            Err(error) => {
+                tracing::warn!(%error, "delegated tasks weren't saved on their chats");
+                vec![false; changed.len()]
+            }
+        }
+    }
+
+    pub fn set_chat_watching(&self, chat_id: &str, watching: &[String]) -> Result<bool, EngineError> {
+        Ok(self.mutate(|doc| doc.set_chat_watching(chat_id, watching))?)
     }
 
     /// False where the change does not apply to the thread as it is now.
@@ -1259,11 +1183,11 @@ impl WorkspaceHost {
         source_chat_id: &str,
         new_chat_id: &str,
     ) -> Result<Chat, EngineError> {
-        if let Some(existing) = self.read(|doc| doc.chat(new_chat_id))? {
+        if let Some(existing) = self.chat(new_chat_id)? {
             return Ok(existing);
         }
         let source = self
-            .read(|doc| doc.chat(source_chat_id))?
+            .chat(source_chat_id)?
             .ok_or_else(|| EngineError::Other(format!("no such chat: {source_chat_id}")))?;
         let seed = source
             .title
@@ -1278,46 +1202,12 @@ impl WorkspaceHost {
             })
             .filter(|title| !title.is_empty())
             .unwrap_or("chat");
-        let chat = Chat {
-            id: new_chat_id.to_string(),
-            device_id: source.device_id.clone(),
+        let mut chat = Chat {
             title: Some(format!("Fork: {seed}")),
-            archived: false,
-            cwd: source.cwd.clone(),
-            branch: source.branch.clone(),
-            checkout_id: source.checkout_id.clone(),
-            source_context: None,
-            config: without_mission(source.config.clone()),
-            last_message_preview: None,
-            last_reply_preview: None,
-            last_message_at: None,
-            created_at: Utc::now(),
-            harness_session_id: None,
-            harness_session_cwd: None,
-            room_gen: Some(2),
-            space_id: source.space_id.clone(),
-            last_seen_at: None,
-            thread: None,
-            sidechat_source_chat_id: None,
-            created_by_chat_id: None,
-            child_kind: None,
-            forked_from_chat_id: Some(source.id.clone()),
-            previous_harnesses: Vec::new(),
-            delegation: None,
-            settle: None,
-            work_tree: None,
-            unsettled_at: None,
-            harness_session_harness: Default::default(),
-            sleep: None,
-            plan: None,
-            plan_pending: false,
-            moved: None,
+            ..source.alike(new_chat_id.to_string(), Utc::now())
         };
-        self.mutate(|doc| doc.upsert_chat(&chat))?;
-        if let Err(err) = self.group_opened(&source, new_chat_id) {
-            tracing::warn!("fork: grouping {new_chat_id} with {source_chat_id}: {err}");
-        }
-        Ok(chat)
+        ThreadRecord::fork_of(&source.id).mirror(&mut chat);
+        self.open_chat(chat)
     }
 
     /// The session starts tombstoned so the first turn sends the handoff packet.
@@ -1395,43 +1285,18 @@ impl WorkspaceHost {
             checkout_id,
             space_id,
         } = place;
-        let chat = Chat {
-            id: new_chat_id.to_string(),
-            device_id: device_id.to_string(),
+        self.open_chat(Chat {
             title: Some(format!("{seed} (cont.)")),
-            archived: false,
             cwd: cwd.clone(),
             branch,
             checkout_id,
-            source_context: None,
+            space_id,
             config,
-            last_message_preview: None,
-            last_reply_preview: None,
-            last_message_at: None,
-            created_at: Utc::now(),
             harness_session_id: Some(String::new()),
             harness_session_cwd: cwd,
-            room_gen: Some(2),
-            space_id,
-            last_seen_at: None,
-            thread: None,
-            sidechat_source_chat_id: None,
-            created_by_chat_id: None,
-            child_kind: None,
-            forked_from_chat_id: None,
             previous_harnesses,
-            delegation: None,
-            settle: None,
-            work_tree: None,
-            unsettled_at: None,
-            harness_session_harness: Default::default(),
-            sleep: None,
-            plan: None,
-            plan_pending: false,
-            moved: None,
-        };
-        self.mutate(|doc| doc.upsert_chat(&chat))?;
-        Ok(chat)
+            ..Chat::blank(new_chat_id.to_string(), device_id.to_string(), Utc::now())
+        })
     }
 
     /// Whether `device_id` creates scratch folders for projectless chats: this
@@ -1831,8 +1696,25 @@ impl WorkspaceHost {
         Ok(self.mutate(|doc| doc.set_chat_archived(chat_id, archived))?)
     }
 
+    pub fn archive_chats(
+        &self,
+        chat_ids: &[String],
+        section_ids: &[String],
+        archived: bool,
+    ) -> Result<(), EngineError> {
+        Ok(self.mutate(|doc| doc.archive_chats(chat_ids, section_ids, archived))?)
+    }
+
     /// Leaves a finished child in the person's lists, with its owner's reason.
     pub fn keep_chat(&self, chat_id: &str, reason: &str) -> Result<bool, EngineError> {
+        // Its device is writing how the work goes: a copy of that sent back from here would undo it.
+        if self.chat(chat_id)?.is_some_and(|chat| {
+            chat.device_id != self.inner.config.device_id && chat.delegation.is_some_and(|d| d.is_running())
+        }) {
+            return Err(EngineError::Other(format!(
+                "thread {chat_id} still works on another device: keep it once it is done"
+            )));
+        }
         let kept = self.update_chat_delegation(chat_id, |d| {
             d.kept = Some(reason.to_owned());
             true
@@ -2258,10 +2140,6 @@ impl WorkspaceHostInner {
         }
     }
 
-    fn row_deltas_outstanding(&self) -> bool {
-        lock(&self.registry_base).as_ref().is_some_and(|base| base.delta_rows > 0)
-    }
-
     fn save_compacted(&self) {
         if let Err(error) = self.persist(true) {
             tracing::warn!(%error, "registry snapshot save failed");
@@ -2269,54 +2147,25 @@ impl WorkspaceHostInner {
     }
 
     fn persist(&self, compact: bool) -> Result<usize, EngineError> {
-        let mut doc = lock(&self.reg);
         let had_local = self.local_unsaved.swap(false, Ordering::AcqRel);
-        let mut base = lock(&self.registry_base);
-        let failed = |error: zeron_sync::StoreError| {
-            EngineError::Other(format!("registry snapshot save failed: {error}"))
-        };
-        let saved = (|| -> Result<usize, EngineError> {
-            if !compact
-                && let Some(state) = base.as_mut()
-                && state.delta_bytes < state.base_bytes.max(REGISTRY_DELTA_MIN_BUDGET)
-                && state.delta_rows < REGISTRY_DELTA_ROWS
-                && let Some(delta) = doc.delta_bytes()?
-            {
-                if self
-                    .store
-                    .append_row_delta(REGISTRY_DOC_ID, state.token, &delta)
-                    .map_err(failed)?
-                {
-                    state.delta_bytes += delta.len();
-                    state.delta_rows += 1;
-                    doc.mark_saved();
-                    return Ok(delta.len());
+        let saved = match self.saver.save(&self.store, &self.reg, compact) {
+            Ok(saved) => saved,
+            Err(error) => {
+                if had_local {
+                    self.local_unsaved.store(true, Ordering::Release);
                 }
+                return Err(EngineError::Other(format!(
+                    "registry snapshot save failed: {error}"
+                )));
             }
-            let bytes = doc.to_bytes()?;
-            let token = self
-                .store
-                .save_snapshot_base(REGISTRY_DOC_ID, &bytes)
-                .map_err(failed)?;
-            *base = Some(RegistryBase {
-                token,
-                base_bytes: bytes.len(),
-                delta_bytes: 0,
-                delta_rows: 0,
-            });
-            doc.mark_saved();
-            #[cfg(test)]
-            self.whole_saves.fetch_add(1, Ordering::Relaxed);
-            Ok(bytes.len())
-        })();
-        if saved.is_err() && had_local {
-            self.local_unsaved.store(true, Ordering::Release);
-        }
+        };
         #[cfg(test)]
-        if saved.is_ok() {
+        {
             self.snapshot_saves.fetch_add(1, Ordering::Relaxed);
+            self.whole_saves
+                .fetch_add(usize::from(saved.whole), Ordering::Relaxed);
         }
-        saved
+        Ok(saved.bytes)
     }
 
     fn presence_tick(&self) {
@@ -2487,7 +2336,7 @@ async fn workspace_task(weak: Weak<WorkspaceHostInner>, mut changed_rx: watch::R
                 let Some(inner) = weak.upgrade() else { break };
                 inner.publish();
                 let local = inner.local_unsaved.load(Ordering::Acquire)
-                    || lock(&inner.reg).pending_len() > 0;
+                    || lock(&inner.reg).urgent_pending_len() > 0;
                 let delay = if local { SNAPSHOT_DEBOUNCE_MS } else { REMOTE_SNAPSHOT_DEBOUNCE_MS };
                 let wanted = tokio::time::Instant::now() + std::time::Duration::from_millis(delay);
                 save_deadline = Some(save_deadline.map_or(wanted, |due| due.min(wanted)));
@@ -2499,7 +2348,7 @@ async fn workspace_task(weak: Weak<WorkspaceHostInner>, mut changed_rx: watch::R
                 if let Err(error) = tokio::task::spawn_blocking(move || saving.save_snapshot()).await {
                     tracing::warn!(%error, "registry snapshot worker failed");
                 }
-                oldest_delta = match (oldest_delta, inner.row_deltas_outstanding()) {
+                oldest_delta = match (oldest_delta, inner.saver.deltas_outstanding()) {
                     (_, false) => None,
                     (Some(oldest), true) => Some(oldest),
                     (None, true) => Some(tokio::time::Instant::now()),
@@ -2511,7 +2360,7 @@ async fn workspace_task(weak: Weak<WorkspaceHostInner>, mut changed_rx: watch::R
                 if let Err(error) = tokio::task::spawn_blocking(move || saving.save_compacted()).await {
                     tracing::warn!(%error, "registry compaction failed");
                 }
-                if !inner.row_deltas_outstanding() {
+                if !inner.saver.deltas_outstanding() {
                     oldest_delta = None;
                 }
             }
@@ -2554,7 +2403,12 @@ impl WsDerivedRegistryTransport {
     fn new(url: Arc<dyn zeron_sync::UrlProvider>) -> Self {
         Self {
             url,
-            client: reqwest::Client::new(),
+            // Without a limit a request cut off by sleep keeps the HTTPS fallback busy until Zeron restarts.
+            client: reqwest::Client::builder()
+                .connect_timeout(std::time::Duration::from_secs(10))
+                .timeout(std::time::Duration::from_secs(180))
+                .build()
+                .unwrap_or_default(),
         }
     }
 
@@ -2597,6 +2451,14 @@ impl zeron_sync::RegistryTransport for WsDerivedRegistryTransport {
         &self,
         since: u64,
     ) -> futures::future::BoxFuture<'static, Result<String, zeron_sync::SyncError>> {
+        self.fetch_moving(since, Box::new(|| {}))
+    }
+
+    fn fetch_moving(
+        &self,
+        since: u64,
+        moved: zeron_sync::Moved,
+    ) -> futures::future::BoxFuture<'static, Result<String, zeron_sync::SyncError>> {
         let provider = self.url.clone();
         let client = self.client.clone();
         Box::pin(async move {
@@ -2618,7 +2480,7 @@ impl zeron_sync::RegistryTransport for WsDerivedRegistryTransport {
                     resp.status()
                 )));
             }
-            resp.text()
+            zeron_sync::read_moving(resp, moved)
                 .await
                 .map_err(|e| zeron_sync::SyncError::WebSocket(describe_http_error(e)))
         })
@@ -3327,7 +3189,7 @@ mod tests {
         settle(1_500).await;
         assert_eq!(saved_at(), Some(start.timestamp_millis()));
 
-        host.touch_session(&running_session(touched));
+        host.touch_sessions(&[running_session(touched)]);
         settle(5_000).await;
         assert_eq!(saved_at(), Some(start.timestamp_millis()));
         settle(REMOTE_SNAPSHOT_DEBOUNCE_MS).await;

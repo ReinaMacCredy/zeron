@@ -87,6 +87,7 @@ import uniffi.zeron_core.SessionHandle
 import uniffi.zeron_core.SessionRow
 import uniffi.zeron_core.UserInputAnswer
 import uniffi.zeron_core.fallbackModels
+import uniffi.zeron_core.harnessLabel
 import uniffi.zeron_core.reasoningLabel
 import androidx.compose.foundation.background
 import androidx.compose.runtime.Stable
@@ -98,7 +99,7 @@ import sh.zeron.android.core.ComposerExtras
 import uniffi.zeron_core.AccessMode
 import uniffi.zeron_core.ModelSwitchPrompt
 import uniffi.zeron_core.ProfileRow
-import uniffi.zeron_core.ProviderInstanceRow
+import uniffi.zeron_core.ModelProvider
 import uniffi.zeron_core.QueuePrimaryAction
 import uniffi.zeron_core.WorkspaceCommand
 import uniffi.zeron_core.accessModes
@@ -156,7 +157,7 @@ fun Composer(
     val switches = remember(c.chatId) { ConfigSwitches(client, c.chatId) }
     switches.Prompt()
     val harness = row?.harness ?: "claude-code"
-    var models by remember(c.host.deviceId, harness) { mutableStateOf<List<ModelInfo>?>(null) }
+    var models by remember(c.host.deviceId, harness) { mutableStateOf<List<ModelInfo>?>(client.knownModels(c.host.deviceId, harness).ifEmpty { null }) }
     LaunchedEffect(c.host.deviceId, harness) {
         models = runCatching { client.listModels(c.host.deviceId, harness) }.getOrNull()?.takeIf { it.isNotEmpty() } ?: fallbackModels(harness)
     }
@@ -165,14 +166,6 @@ fun Composer(
         if (config?.profileId != null || switches.profiles.isNotEmpty()) switches.loadProfiles()
     }
     val currentModel = models?.let { list -> list.firstOrNull { it.id == row?.model } ?: list.firstOrNull() }
-    var hostHarnesses by remember(c.host.deviceId) { mutableStateOf<List<uniffi.zeron_core.HarnessInfo>>(emptyList()) }
-    var instances by remember(c.host.deviceId) { mutableStateOf<List<ProviderInstanceRow>>(emptyList()) }
-    val cloudChat = row?.isCloud == true
-    LaunchedEffect(c.host.deviceId, cloudChat) {
-        if (cloudChat) return@LaunchedEffect
-        hostHarnesses = runCatching { client.listHarnesses(c.host.deviceId) }.getOrNull().orEmpty()
-        instances = runCatching { client.listProviderInstances(c.host.deviceId) }.getOrNull().orEmpty()
-    }
     val focus = remember { FocusRequester() }
     var error by remember { mutableStateOf<String?>(null) }
     val steerDefault by model.steerByDefault.collectAsState()
@@ -431,7 +424,7 @@ fun Composer(
                 review = if (reviewChip) ({ c.review?.let { review -> ReviewChip(review, handle, onOpenFindings) } }) else null,
             )
         }
-        if (picker) SessionModelCard(client, c, row, switches, currentModel, config, hostHarnesses, instances, onDismiss = { picker = false })
+        if (picker) SessionModelCard(client, c, row, switches, currentModel, config, onDismiss = { picker = false })
         if (contextCardOpen) {
             val tokens = c.contextUsage?.tokens
             val window = c.contextUsage?.window
@@ -542,10 +535,6 @@ class ConfigSwitches(private val client: CoreClient, private val chatId: String)
     suspend fun detachProfile() {
         runCatching { client.detachAgentProfile(chatId) }.onFailure { failure = it.message }
         loadProfiles()
-    }
-
-    fun fail(message: String) {
-        failure = message
     }
 
     @Composable
@@ -811,11 +800,8 @@ private fun SessionModelCard(
     switches: ConfigSwitches,
     model: ModelInfo?,
     config: ChatConfig?,
-    hostHarnesses: List<uniffi.zeron_core.HarnessInfo>,
-    instances: List<ProviderInstanceRow>,
     onDismiss: () -> Unit,
 ) {
-    val scope = rememberCoroutineScope()
     val harness = row?.harness ?: "claude-code"
     // Another provider only between turns, on a host that can switch (and not while a send is on its way).
     val sendPending = c.sendState == uniffi.zeron_core.SendState.SENDING || c.sendState == uniffi.zeron_core.SendState.QUEUED
@@ -826,33 +812,19 @@ private fun SessionModelCard(
     // No model of its own: it runs the provider's default, so that's the one named and ticked.
     val fallback = remember(harness) { fallbackModels(harness).firstOrNull() }
     val currentModel = row?.model ?: fallback?.id
-    val currentInstance = config?.instanceId
-    suspend fun rowsFor(h: String): List<ModelPickerRow> {
-        // A host that doesn't answer gets the built-in catalog, as one that errors does.
-        val listed = within(5_000) {
-            if (cloud) runCatching { client.cloudModels(h) }.getOrNull() else runCatching { client.listModels(c.host.deviceId, h) }.getOrNull()
-        }
-        return (listed?.takeIf { it.isNotEmpty() } ?: fallbackModels(h)).map { ModelPickerRow(it.id, it.label, it.description) }
+    val current = ModelProvider(harness, config?.instanceId)
+    val menu = remember(c.host.deviceId, canSwitch) {
+        // A computer offers what it reports; Cloud runs the agents it has accounts for.
+        val others = if (cloud && canSwitch) sh.zeron.android.core.CloudStore.agents.map { ModelProvider(it.harness, null) } else emptyList()
+        ModelMenuState(client, c.host.deviceId, listOf(current) + others, agents = canSwitch && !cloud, accounts = !cloud)
     }
-    suspend fun rowsFor(instance: ProviderInstanceRow, force: Boolean): List<ModelPickerRow> {
-        val catalog = client.listInstanceModels(c.host.deviceId, instance.harness, instance.id, force)
-        catalog.error?.let { return listOf(ModelPickerRow(RETRY + instance.id, profileMenuLabels().retry, it)) }
-        return catalog.models.map { ModelPickerRow(it.id, it.label, it.description) }
+    val label = menu.groups.firstOrNull { it.provider == current }?.account ?: row?.harnessLabel ?: uniffi.zeron_core.agentLoginRules(harness).name.ifEmpty { harness }
+    val groups = menu.groups.filter { canSwitch || it.provider == current }.sortedByDescending { it.provider == current }
+    val tabs = groups.map { group ->
+        if (group.provider == current) return@map menu.tab(group, label)
+        val name = group.account ?: menu.harnesses.firstOrNull { it.id == group.provider.harness }?.label ?: harnessLabel(group.provider.harness)
+        menu.tab(group, name, "Your next message continues this chat with $name.")
     }
-    val label = instances.firstOrNull { it.id == currentInstance }?.label ?: row?.harnessLabel ?: uniffi.zeron_core.agentLoginRules(harness).name.ifEmpty { harness }
-    val currentKey = currentInstance?.let { INSTANCE + it } ?: harness
-    // A computer offers what it reports; Cloud runs the agents it has accounts for.
-    val others = if (!canSwitch) emptyList() else if (cloud) {
-        sh.zeron.android.core.CloudStore.agents.map { it.harness to it.name }
-    } else {
-        hostHarnesses.filter { it.offered }.map { it.id to it.label }
-    }
-    val current = instances.firstOrNull { it.id == currentInstance }
-    val tabs = listOf(ModelPickerTab(currentKey, label) { if (current != null) rowsFor(current, false) else rowsFor(harness) }) +
-        others.filter { it.first != currentKey }.map { (h, l) -> ModelPickerTab(h, l, "Your next message continues this chat with $l.") { rowsFor(h) } } +
-        (if (canSwitch) instances.filter { it.id != currentInstance } else emptyList()).map { inst ->
-            ModelPickerTab(INSTANCE + inst.id, inst.label, "Your next message continues this chat with ${inst.label}.") { rowsFor(inst, false) }
-        }
     val note = when {
         canSwitch -> null
         c.live.turnRunning -> "You can switch provider when this turn ends."
@@ -874,7 +846,7 @@ private fun SessionModelCard(
             plan = plan,
         ),
         tabs,
-        currentKey to currentModel,
+        current.key to currentModel,
         note = note,
         profiles = if (switches.profiles.isEmpty()) null else ({ ProfilesRow(switches.profiles, switches::applyProfile, switches::saveProfile, switches::detachProfile) }),
         onEffort = { level -> switches.set(harness) { it.copy(reasoning = level) } },
@@ -882,31 +854,22 @@ private fun SessionModelCard(
         onAccess = { mode -> switches.set(harness) { it.copy(access = mode) } },
         onPlan = { on -> switches.set(harness) { it.copy(plan = on) } },
         onPick = pick@{ key, picked ->
-            if (picked.id.startsWith(RETRY)) {
-                val inst = instances.firstOrNull { it.id == picked.id.removePrefix(RETRY) } ?: return@pick
-                scope.launch { rowsFor(inst, true).singleOrNull { it.id.startsWith(RETRY) }?.let { switches.fail("${inst.label}: ${it.detail}") } }
-                return@pick
-            }
-            if (key == currentKey) {
+            if (key == current.key) {
                 return@pick switches.pickModel(harness, picked.id, fromModel, picked.label)
             }
             // Re-checked at the pick: a turn may have started since the sheet opened.
             if (!canSwitch) return@pick
-            val inst = instances.firstOrNull { INSTANCE + it.id == key }
-            val toHarness = inst?.harness ?: key
-            val toLabel = inst?.label ?: tabs.firstOrNull { it.harness == key }?.label ?: key
+            val to = groups.firstOrNull { it.provider.key == key }?.provider ?: return@pick
+            val toLabel = tabs.firstOrNull { it.harness == key }?.label ?: key
             switches.confirm(client.providerSwitchPrompt(c.chatId, label, toLabel, fromModel, picked.label), harness) {
                 // The old provider's effort and options don't carry over.
-                val switched = if (toHarness != it.harness) it.copy(harness = toHarness, reasoning = null, modelOptions = emptyMap()) else it
-                switched.copy(model = picked.id, instanceId = inst?.id)
+                val switched = if (to.harness != it.harness) it.copy(harness = to.harness, reasoning = null, modelOptions = emptyMap()) else it
+                switched.copy(model = picked.id, instanceId = to.instanceId)
             }
         },
         onDismiss = onDismiss,
     )
 }
-
-private const val INSTANCE = "instance:"
-private const val RETRY = "retry:"
 
 @Composable
 fun ProfilesRow(profiles: List<ProfileRow>, onApply: suspend (String) -> Unit, onSave: suspend (String) -> Unit, onDetach: suspend () -> Unit) {

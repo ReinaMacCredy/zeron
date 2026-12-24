@@ -1,5 +1,5 @@
-use std::collections::{HashMap, HashSet};
-use std::sync::{Arc, Mutex, Weak};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::Duration;
 
 use futures::StreamExt;
@@ -7,9 +7,11 @@ use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 use zeron_proto::{CheckoutChangeRequestStatus, LimitResumes, Session, SidebarSettings};
 use zeron_rpc::{LinkCache, LinkCacheConfig, PeerLiveness, RpcError, methods};
+use zeron_term_link::files::{DirectDevices, left_for_the_relay};
 
 use super::direct_upload::DirectUpload;
 use super::{Bearer, b64};
+use crate::attachments::{HostFile, Revision, may_ask, named_by_content};
 use crate::client::ClientInner;
 use crate::error::{ClientError, Result};
 use crate::rpc::ProgressFn;
@@ -37,7 +39,10 @@ pub(crate) fn deadline(method: &str) -> Duration {
             Duration::from_secs(100)
         }
         // A link that is dead says so by its silence; a slice that is only slow is on its way.
-        methods::UPLOAD_CHUNK => Duration::from_secs(120),
+        methods::UPLOAD_CHUNK
+        | methods::READ_ATTACHMENT_CHUNK
+        | methods::READ_WORKSPACE_IMAGE
+        | methods::READ_WORKSPACE_FILE => Duration::from_secs(120),
         methods::UPLOAD_COMMIT => Duration::from_secs(150),
         methods::CHECK_HARNESS_UPDATES => Duration::from_secs(4 * 60),
         methods::PREPARE_ACP_AGENT | methods::MOVE_CHAT => Duration::from_secs(15 * 60),
@@ -203,97 +208,248 @@ where
     ))
 }
 
-/// Waits before asking a failed chunk again. A host whose relay socket stalls
-/// is only replaced after its 45 s write lease, past one 30 s call deadline.
+/// Waits before asking again on a link that was lost. A host whose relay socket stalls is only replaced after its
+/// 45 s write lease.
 const READ_RETRY_BACKOFF: [Duration; 3] = [
     Duration::from_secs(1),
     Duration::from_secs(2),
     Duration::from_secs(4),
 ];
 
-/// Chunks asked before the earlier ones arrive: each chunk is a relay round
-/// trip, so a page of N chunks waits about N / READ_WINDOW of them.
+/// Small enough that a cut costs little and that what a chat says does not wait behind it; a multiple of 3, as
+/// hosts cut. A host of an older age sends its own size.
+pub(crate) const READ_PIECE_BYTES: u64 = 48 * 1024;
+/// Of a file nobody waits for yet: what a person asks for meanwhile waits behind one of these.
+const READ_AHEAD_BYTES: u64 = 24 * 1024;
+/// The most a host sends in one answer. One answer is of one state of the file, however often it is written.
+const READ_ANSWER_BYTES: u64 = 384 * 1024;
+/// Pieces on their way at once: two keep a slow link busy, and more join while they come quickly. Then they grow, or
+/// each of them would wait for a host far away.
+const READ_START: usize = 2;
 const READ_WINDOW: usize = 4;
+const READ_QUICK: Duration = Duration::from_secs(1);
+/// How often a file may change while it is read.
+const READ_RESTARTS: usize = 3;
+const READ_MAX_PIECES: usize = 1000;
 
-struct Chunk {
-    data: Vec<u8>,
-    next: u64,
-    done: bool,
+fn revision(reply: &Value) -> Revision {
+    let revision = reply["revision"].as_str().or(reply["contentHash"].as_str());
+    revision.map_or(Revision::Unsaid, |r| Revision::At(r.to_owned()))
 }
 
-async fn read_chunk<F, Fut>(call: &F, offset: u64) -> Result<Chunk>
+/// What has come of one file. It outlives a lost link, and a reader that gave up.
+#[derive(Default)]
+pub(crate) struct Arrived(Mutex<Pieces>);
+
+#[derive(Default)]
+struct Pieces {
+    /// Nobody waits for it yet.
+    ahead: bool,
+    by_offset: BTreeMap<u64, Vec<u8>>,
+    /// How much the host sends at a time, if that is not what it is asked for.
+    stride: Option<u64>,
+    size: Option<u64>,
+    revision: Option<Revision>,
+    reduced: bool,
+}
+
+impl Pieces {
+    /// Where the first byte is that neither came nor is on its way: `asked` holds where each piece starts and ends.
+    fn missing(&self, asked: &[(u64, u64)]) -> Option<u64> {
+        let mut at = 0;
+        loop {
+            if self.size.is_some_and(|size| at >= size) {
+                return None;
+            }
+            if self.by_offset.is_empty() {
+                return asked.is_empty().then_some(at);
+            }
+            let here = self.by_offset.range(..=at).next_back();
+            let here = here.map(|(from, data)| from + data.len() as u64);
+            let coming = asked.iter().filter(|(from, _)| *from <= at);
+            match here.max(coming.map(|(_, to)| *to).max()) {
+                Some(next) if next > at => at = next,
+                _ => return Some(at),
+            }
+        }
+    }
+}
+
+impl Arrived {
+    /// What came, for a download that begins again: the one that was stopped may still be about to end, and knows
+    /// that it is no longer the one that runs by this not being its own.
+    pub(crate) fn take(&self) -> Self {
+        Self(Mutex::new(std::mem::take(&mut *lock(&self.0))))
+    }
+
+    fn add(&self, offset: u64, limit: u64, reply: &Value) -> Result<()> {
+        let refused = |why: &str| Err(ClientError::HostError(why.into()));
+        let Some(data) = b64::decode(reply["data"].as_str().unwrap_or_default()) else {
+            return refused("bad attachment chunk");
+        };
+        let done = reply["done"].as_bool().unwrap_or(true);
+        if data.is_empty() && !done {
+            return refused("attachment read made no progress");
+        }
+        let mut pieces = lock(&self.0);
+        let revision = revision(reply);
+        // (A copy made anew can differ from the one the first pieces are of.)
+        let size = reply["size"].as_u64().or(pieces.size);
+        if pieces.revision.as_ref().is_some_and(|at| *at != revision)
+            || pieces.size.is_some_and(|known| Some(known) != size)
+        {
+            return refused("the file keeps changing");
+        }
+        if pieces.by_offset.len() >= READ_MAX_PIECES {
+            return refused("attachment too large");
+        }
+        if done {
+            pieces.size = reply["nextOffset"]
+                .as_u64()
+                .or(Some(offset + data.len() as u64));
+        } else {
+            pieces.stride = Some(data.len() as u64).filter(|len| *len != limit);
+            pieces.size = size;
+        }
+        pieces.reduced = reply["reduced"].as_bool().unwrap_or_default();
+        pieces.revision = Some(revision);
+        pieces.by_offset.insert(offset, data);
+        Ok(())
+    }
+
+    fn is_empty(&self) -> bool {
+        lock(&self.0).by_offset.is_empty()
+    }
+
+    pub(crate) fn set_ahead(&self, ahead: bool) {
+        lock(&self.0).ahead = ahead;
+    }
+
+    pub(crate) fn is_ahead(&self) -> bool {
+        lock(&self.0).ahead
+    }
+
+    fn clear(&self) {
+        let mut pieces = lock(&self.0);
+        *pieces = Pieces {
+            ahead: pieces.ahead,
+            ..Pieces::default()
+        };
+    }
+
+    /// Once every piece is there.
+    fn whole(&self) -> Option<HostFile> {
+        let mut pieces = lock(&self.0);
+        if pieces.missing(&[]).is_some() {
+            return None;
+        }
+        let pieces = std::mem::take(&mut *pieces);
+        let mut bytes: Vec<u8> = Vec::with_capacity(pieces.size.unwrap_or_default() as usize);
+        for (from, data) in pieces.by_offset {
+            let known = bytes.len().checked_sub(from as usize);
+            bytes.extend(
+                known
+                    .and_then(|known| data.get(known..))
+                    .unwrap_or_default(),
+            );
+        }
+        Some(HostFile {
+            bytes: bytes.into(),
+            revision: pieces.revision.unwrap_or(Revision::Unsaid),
+            reduced: pieces.reduced,
+        })
+    }
+
+    pub(crate) fn revision(&self) -> Option<String> {
+        match &lock(&self.0).revision {
+            Some(Revision::At(revision)) => Some(revision.clone()),
+            _ => None,
+        }
+    }
+
+    /// A host that says no revision could have another file there by now.
+    pub(crate) fn can_wait(&self) -> bool {
+        self.revision().is_some()
+    }
+
+    pub(crate) fn fraction(&self) -> Option<f64> {
+        let pieces = lock(&self.0);
+        let size = pieces.size.filter(|size| *size > 0)?;
+        let held: usize = pieces.by_offset.values().map(Vec::len).sum();
+        Some((held as f64 / size as f64).min(1.0))
+    }
+}
+
+/// The first piece alone, to learn how large the file is and how much the host sends at a time; then what is
+/// missing, a few pieces at once.
+pub(crate) async fn read_chunks<F, Fut>(have: &Arrived, call: F) -> Result<HostFile>
 where
-    F: Fn(u64) -> Fut,
+    F: Fn(u64, u64) -> Fut,
     Fut: std::future::Future<Output = Result<Value>>,
 {
-    let mut failures = 0;
-    let reply = loop {
-        match call(offset).await {
-            Ok(reply) => break reply,
-            Err(ClientError::HostUnavailable(_)) if failures < READ_RETRY_BACKOFF.len() => {
-                tokio::time::sleep(READ_RETRY_BACKOFF[failures]).await;
+    let mut flying = futures::stream::FuturesUnordered::new();
+    let mut asked = Vec::new();
+    let mut window = READ_START;
+    let (mut least, mut size) = (READ_PIECE_BYTES, READ_PIECE_BYTES);
+    let (mut failures, mut restarts) = (0, 0);
+    let mut trouble = None;
+    loop {
+        if let Some(file) = have.whole() {
+            return Ok(file);
+        }
+        let (most, limit) = match have.is_ahead() {
+            true => (1, READ_AHEAD_BYTES),
+            false => (window, size),
+        };
+        while trouble.is_none() && flying.len() < most {
+            let pieces = lock(&have.0);
+            let Some(offset) = pieces.missing(&asked) else {
+                break;
+            };
+            asked.push((offset, offset + pieces.stride.unwrap_or(limit)));
+            drop(pieces);
+            let (began, reply) = (tokio::time::Instant::now(), call(offset, limit));
+            flying.push(async move { (offset, limit, reply.await, began.elapsed()) });
+        }
+        if let Some((offset, limit, reply, took)) = flying.next().await {
+            asked.retain(|(from, _)| *from != offset);
+            match reply.and_then(|reply| have.add(offset, limit, &reply)) {
+                Ok(()) if took <= READ_QUICK => {
+                    failures = 0;
+                    if window < READ_WINDOW {
+                        window += 1;
+                    } else if limit == size && took <= READ_QUICK / 2 {
+                        size = (size * 2).min(READ_ANSWER_BYTES);
+                    }
+                }
+                Ok(()) => {
+                    failures = 0;
+                    (window, size) = (READ_START, least);
+                }
+                Err(err @ ClientError::HostUnavailable(_)) => trouble = Some(err),
+                Err(err @ ClientError::HostError(_)) if !have.is_empty() => trouble = Some(err),
+                Err(err) => return Err(err),
+            }
+            continue;
+        }
+        (window, size) = (READ_START, least);
+        match trouble.take() {
+            Some(err @ ClientError::HostUnavailable(_)) => {
+                let Some(wait) = READ_RETRY_BACKOFF.get(failures) else {
+                    return Err(err);
+                };
+                tokio::time::sleep(*wait).await;
                 failures += 1;
             }
-            Err(err) => return Err(err),
-        }
-    };
-    let data = reply
-        .get("data")
-        .and_then(Value::as_str)
-        .unwrap_or_default();
-    Ok(Chunk {
-        data: b64::decode(data)
-            .ok_or_else(|| ClientError::HostError("bad attachment chunk".into()))?,
-        next: reply
-            .get("nextOffset")
-            .and_then(Value::as_u64)
-            .unwrap_or(offset),
-        done: reply.get("done").and_then(Value::as_bool).unwrap_or(true),
-    })
-}
-
-/// Hosts cut a file into fixed-size chunks, so once the first reply shows the
-/// size the rest are asked `READ_WINDOW` at a time; past the end a host
-/// answers empty and done. A reply that breaks the stride drops the window
-/// and asks again from where it really ended.
-async fn read_chunks<F, Fut>(call: F) -> Result<Vec<u8>>
-where
-    F: Fn(u64) -> Fut,
-    Fut: std::future::Future<Output = Result<Value>>,
-{
-    let call = &call;
-    let mut out = Vec::new();
-    let mut at: u64 = 0;
-    let mut stride: u64 = 0;
-    let mut chunks = 0;
-    loop {
-        let window = if stride == 0 { 1 } else { READ_WINDOW };
-        let mut ahead = futures::stream::iter(0u64..)
-            .map(move |k| {
-                let offset = at + k * stride;
-                async move { (offset, read_chunk(call, offset).await) }
-            })
-            .buffered(window);
-        while let Some((offset, chunk)) = ahead.next().await {
-            let chunk = chunk?;
-            out.extend(chunk.data);
-            if chunk.done {
-                return Ok(out);
+            Some(err) => {
+                have.clear();
+                (least, size) = (READ_ANSWER_BYTES, READ_ANSWER_BYTES);
+                restarts += 1;
+                if restarts > READ_RESTARTS {
+                    return Err(err);
+                }
             }
-            if chunk.next <= offset {
-                return Err(ClientError::HostError(
-                    "attachment read made no progress".into(),
-                ));
-            }
-            chunks += 1;
-            if chunks >= 1000 {
-                return Err(ClientError::HostError("attachment too large".into()));
-            }
-            at = chunk.next;
-            if chunk.next != offset + stride {
-                stride = chunk.next - offset;
-                break;
-            }
+            None => {}
         }
     }
 }
@@ -316,7 +472,11 @@ pub(crate) struct Relay {
     /// Bumped whenever presence says a device came back: wakes parked watches.
     alive: tokio::sync::watch::Sender<u64>,
     unsupported: Mutex<HashSet<String>>,
+    /// Folders their host no longer has.
+    gone: Mutex<HashSet<WatchKey>>,
     host_sessions: Mutex<HashMap<String, CancellationToken>>,
+    inner: Weak<ClientInner>,
+    pub(super) direct: OnceLock<DirectDevices>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -324,6 +484,18 @@ pub(crate) struct WatchKey {
     pub device_id: String,
     pub cwd: String,
     pub branch: String,
+}
+
+impl WatchKey {
+    pub(crate) fn of(chat: &zeron_proto::Chat) -> Option<Self> {
+        let source = chat.source_context.as_ref()?;
+        let branch = source.branch.trim();
+        (!branch.is_empty() && !source.repo_root.is_empty()).then(|| Self {
+            device_id: chat.device_id.clone(),
+            cwd: source.repo_root.clone(),
+            branch: branch.to_owned(),
+        })
+    }
 }
 
 impl Relay {
@@ -370,6 +542,11 @@ impl Relay {
                 }
             }
         }));
+        let prover = Arc::downgrade(inner);
+        config.caller_proof = Some(Arc::new(move |target: &str, conn_id: &str, ts: i64| {
+            let inner = prover.upgrade()?;
+            inner.device_keys.proof(&inner.config.device_id, target, conn_id, ts)
+        }));
         let links = {
             let _runtime = crate::runtime::handle().enter();
             LinkCache::new(config)
@@ -380,7 +557,10 @@ impl Relay {
             limit_watches: Mutex::new(HashMap::new()),
             alive: tokio::sync::watch::Sender::new(0),
             unsupported: Mutex::new(HashSet::new()),
+            gone: Mutex::new(HashSet::new()),
             host_sessions: Mutex::new(HashMap::new()),
+            inner: Arc::downgrade(inner),
+            direct: OnceLock::new(),
         }
     }
 
@@ -412,8 +592,36 @@ impl Relay {
         self.alive.send_modify(|beats| *beats = beats.wrapping_add(1));
     }
 
+    /// Past the edge, once the two devices reach each other. The first call has them try, so a file that starts
+    /// on the relay moves over.
+    async fn call_direct(
+        &self,
+        device_id: &str,
+        method: &str,
+        params: &Value,
+    ) -> Option<std::result::Result<Value, RpcError>> {
+        let direct = match self.direct.get() {
+            Some(direct) => direct,
+            None => {
+                let peers = self.inner.upgrade()?.live()?.direct()?.clone();
+                self.direct.get_or_init(|| DirectDevices::new(Arc::new(peers)))
+            }
+        };
+        direct.call(device_id, method, params).await
+    }
+
     pub(crate) async fn call(&self, device_id: &str, method: &str, params: Value) -> Result<Value> {
-        let timeout = deadline(method);
+        let asked = tokio::time::Instant::now();
+        if matches!(
+            method,
+            methods::READ_ATTACHMENT_CHUNK
+                | methods::READ_WORKSPACE_FILE
+                | methods::READ_WORKSPACE_IMAGE
+        ) && let Some(answer) = self.call_direct(device_id, method, &params).await
+        {
+            return answer.map_err(|e| map_rpc(device_id, method, e));
+        }
+        let timeout = left_for_the_relay(deadline(method), asked);
         for attempt in 0..2 {
             let client = self
                 .links
@@ -549,33 +757,84 @@ impl Relay {
         Ok(path)
     }
 
-    pub(crate) async fn read_attachment(&self, device_id: &str, path: &str) -> Result<Vec<u8>> {
-        read_chunks(|offset| {
-            self.call(
-                device_id,
-                methods::READ_ATTACHMENT_CHUNK,
-                json!({ "path": path, "offset": offset }),
-            )
+    pub(crate) async fn read_attachment(
+        &self,
+        inner: &ClientInner,
+        device_id: &str,
+        path: &str,
+        fit: Option<[u32; 2]>,
+        have: &Arrived,
+    ) -> Result<HostFile> {
+        let mut file = read_chunks(have, |offset, limit| async move {
+            may_ask(inner, have).await;
+            self.read_piece(device_id, path, offset, limit, fit).await
         })
+        .await?;
+        if named_by_content(path, &file.bytes) {
+            file.revision = Revision::Final;
+        }
+        Ok(file)
+    }
+
+    async fn read_piece(
+        &self,
+        device_id: &str,
+        path: &str,
+        offset: u64,
+        limit: u64,
+        fit: Option<[u32; 2]>,
+    ) -> Result<Value> {
+        self.call(
+            device_id,
+            methods::READ_ATTACHMENT_CHUNK,
+            json!({ "path": path, "offset": offset, "limit": limit, "fit": fit }),
+        )
         .await
+    }
+
+    /// Asks for what follows any file's last byte: nothing, and the revision it has now.
+    pub(crate) async fn attachment_revision(
+        &self,
+        device_id: &str,
+        path: &str,
+    ) -> Result<Revision> {
+        let reply = self
+            .read_piece(device_id, path, u64::MAX, READ_PIECE_BYTES, None)
+            .await?;
+        Ok(revision(&reply))
     }
 
     pub(crate) fn clear_unsupported(&self) {
         lock(&self.unsupported).clear();
     }
 
+    /// Folders said to be gone that may be back: the next reconcile watches them anew.
+    pub(crate) fn watch_again(&self, back: impl Fn(&WatchKey) -> bool) {
+        let mut watches = lock(&self.watches);
+        lock(&self.gone).retain(|key| {
+            let back = back(key);
+            if back && let Some(ended) = watches.remove(key) {
+                ended.cancel();
+            }
+            !back
+        });
+    }
+
     pub(crate) fn reconcile_watches(&self, inner: &Arc<ClientInner>, targets: HashSet<WatchKey>) {
         let unsupported = lock(&self.unsupported).clone();
         let mut watches = lock(&self.watches);
+        let mut gone = lock(&self.gone);
+        gone.retain(|key| targets.contains(key));
+        let ended = |key: &WatchKey| unsupported.contains(&key.device_id) || gone.contains(key);
         watches.retain(|key, token| {
-            let keep = targets.contains(key) && !unsupported.contains(&key.device_id);
+            let keep = targets.contains(key) && !ended(key);
             if !keep {
                 token.cancel();
             }
             keep
         });
         for key in targets {
-            if watches.contains_key(&key) || unsupported.contains(&key.device_id) {
+            if watches.contains_key(&key) || ended(&key) {
                 continue;
             }
             let token = CancellationToken::new();
@@ -621,7 +880,7 @@ impl Relay {
                     inner.limits_changed(&id, limits);
                     true
                 },
-                || {},
+                |err| matches!(err, RpcError::UnknownMethod(_)),
             );
         }
     }
@@ -796,8 +1055,7 @@ fn spawn_watch(weak: Weak<ClientInner>, key: WatchKey, cancel: CancellationToken
     let Some(live) = inner.live() else { return };
     let links = live.relay.links.clone();
     let params = json!({ "cwd": key.cwd, "branch": key.branch });
-    let unsupported = weak.clone();
-    let device_id = key.device_id.clone();
+    let (refused, watched) = (weak.clone(), key.clone());
     let alive = live.relay.alive.subscribe();
     let fresh = {
         let weak = weak.clone();
@@ -826,12 +1084,22 @@ fn spawn_watch(weak: Weak<ClientInner>, key: WatchKey, cancel: CancellationToken
             inner.recompute_workspace();
             true
         },
-        move || {
-            if let Some(inner) = unsupported.upgrade()
-                && let Some(live) = inner.live()
-            {
-                lock(&live.relay.unsupported).insert(device_id);
+        move |err| {
+            let Some(inner) = refused.upgrade() else { return true };
+            let Some(live) = inner.live() else { return true };
+            match err {
+                RpcError::UnknownMethod(_) => {
+                    lock(&live.relay.unsupported).insert(watched.device_id.clone());
+                }
+                RpcError::Failed(why)
+                    if why.contains("not a known checkout")
+                        && !inner.folders_at_work().contains(&watched) =>
+                {
+                    lock(&live.relay.gone).insert(watched.clone());
+                }
+                _ => return false,
             }
+            true
         },
     );
 }
@@ -846,7 +1114,7 @@ impl Relay {
         params: Value,
         cancel: CancellationToken,
         on_item: impl FnMut(Value) -> bool + Send + 'static,
-        on_unsupported: impl FnOnce() + Send + 'static,
+        ends: impl Fn(&RpcError) -> bool + Send + 'static,
     ) {
         let fresh = {
             let weak = Arc::downgrade(inner);
@@ -862,7 +1130,7 @@ impl Relay {
             params,
             cancel,
             on_item,
-            on_unsupported,
+            ends,
         );
     }
 }
@@ -879,7 +1147,7 @@ fn follow(
     params: Value,
     cancel: CancellationToken,
     mut on_item: impl FnMut(Value) -> bool + Send + 'static,
-    on_unsupported: impl FnOnce() + Send + 'static,
+    ends: impl Fn(&RpcError) -> bool + Send + 'static,
 ) {
     crate::runtime::shared().spawn(async move {
         let mut backoff = WATCH_RETRY_MIN;
@@ -915,11 +1183,8 @@ fn follow(
                         return;
                     }
                 },
-                Err(RpcError::UnknownMethod(_)) => {
-                    on_unsupported();
-                    return;
-                }
                 Err(RpcError::Closed | RpcError::Transport(_)) => links.invalidate(&device_id),
+                Err(err) if ends(&err) => return,
                 Err(_) => {}
             }
             tokio::select! {
@@ -1162,7 +1427,7 @@ mod tests {
         let page = page(300);
         let drops = Cell::new(3);
         let retried = Cell::new(0);
-        let read = read_chunks(|offset| {
+        let read = read_chunks(&Arrived::default(), |offset, _| {
             let reply = if offset == 100 && drops.get() > 0 {
                 drops.set(drops.get() - 1);
                 Err(ClientError::HostUnavailable("timed out".into()))
@@ -1175,11 +1440,11 @@ mod tests {
             std::future::ready(reply)
         })
         .await;
-        assert_eq!(read.unwrap(), page);
+        assert_eq!(*read.unwrap().bytes, page);
         assert_eq!(retried.get(), 4);
 
         let calls = Cell::new(0);
-        let read = read_chunks(|_| {
+        let read = read_chunks(&Arrived::default(), |_, _| {
             calls.set(calls.get() + 1);
             std::future::ready(Err(ClientError::HostUnavailable("asleep".into())))
         })
@@ -1191,33 +1456,117 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn chunks_after_the_first_are_asked_a_window_at_a_time() {
         let page = page(1000);
-        let in_flight = Cell::new(0);
-        let most = Cell::new(0);
+        // (While nobody waits for the file, one at a time.)
+        for (ahead, window, longest) in [(false, READ_WINDOW, 2), (true, 1, 5)] {
+            let have = Arrived::default();
+            have.set_ahead(ahead);
+            let in_flight = Cell::new(0);
+            let most = Cell::new(0);
+            let started = tokio::time::Instant::now();
+            let read = read_chunks(&have, |offset, _| {
+                let (page, in_flight, most) = (&page, &in_flight, &most);
+                async move {
+                    in_flight.set(in_flight.get() + 1);
+                    most.set(most.get().max(in_flight.get()));
+                    tokio::time::sleep(Duration::from_millis(500)).await;
+                    in_flight.set(in_flight.get() - 1);
+                    serve(page, offset, 100)
+                }
+            })
+            .await;
+            assert_eq!(*read.unwrap().bytes, page);
+            assert_eq!(most.get(), window);
+            assert!(started.elapsed() <= Duration::from_secs(longest));
+        }
+
+        // Far away each round costs time: larger ones as long as they come quickly.
+        let large = self::page(3_000_000);
         let started = tokio::time::Instant::now();
-        let read = read_chunks(|offset| {
-            let (page, in_flight, most) = (&page, &in_flight, &most);
+        let read = read_chunks(&Arrived::default(), |offset, limit| {
+            let reply = serve(&large, offset, limit as usize);
             async move {
-                in_flight.set(in_flight.get() + 1);
-                most.set(most.get().max(in_flight.get()));
-                tokio::time::sleep(Duration::from_millis(500)).await;
-                in_flight.set(in_flight.get() - 1);
-                serve(page, offset, 100)
+                tokio::time::sleep(Duration::from_millis(250)).await;
+                reply
             }
         })
         .await;
-        assert_eq!(read.unwrap(), page);
-        assert_eq!(most.get(), READ_WINDOW);
+        assert_eq!(*read.unwrap().bytes, large);
         assert!(started.elapsed() <= Duration::from_secs(2));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_reader_that_gave_up_leaves_what_came_to_the_next() {
+        let page = page(1000);
+        let gone = Cell::new(false);
+        let asked = RefCell::new(Vec::new());
+        let (page, gone, asked) = (&page, &gone, &asked);
+        let call = |offset, _| {
+            let reply = if gone.get() && offset >= 300 {
+                Err(ClientError::HostUnavailable("asleep".into()))
+            } else {
+                asked.borrow_mut().push(offset);
+                serve(page, offset, 100).map(|mut reply| {
+                    reply["size"] = json!(page.len());
+                    reply["revision"] = json!("1");
+                    reply
+                })
+            };
+            std::future::ready(reply)
+        };
+        let have = Arrived::default();
+        gone.set(true);
+        assert!(read_chunks(&have, call).await.is_err());
+        assert!(have.can_wait());
+        gone.set(false);
+        assert_eq!(*read_chunks(&have, call).await.unwrap().bytes, *page);
+        asked.borrow_mut().sort();
+        assert_eq!(
+            *asked.borrow(),
+            (0..10).map(|k| k * 100).collect::<Vec<u64>>()
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_file_that_changes_is_read_from_its_start() {
+        let (old, new) = (page(1000), page(900));
+        let calls = Cell::new(0);
+        let read = read_chunks(&Arrived::default(), |offset, _| {
+            calls.set(calls.get() + 1);
+            let now = if calls.get() < 5 { &old } else { &new };
+            let reply = serve(now, offset, 100).map(|mut reply| {
+                reply["revision"] = json!(now.len().to_string());
+                reply
+            });
+            std::future::ready(reply)
+        })
+        .await
+        .unwrap();
+        assert_eq!(*read.bytes, new);
+        assert_eq!(read.revision, Revision::At("900".into()));
+
+        // Written anew before every answer, it is whole only in one.
+        let read = read_chunks(&Arrived::default(), |offset, limit| {
+            calls.set(calls.get() + 1);
+            let now = page(300_000 + calls.get());
+            let reply = serve(&now, offset, limit as usize).map(|mut reply| {
+                reply["revision"] = json!(calls.get().to_string());
+                reply
+            });
+            std::future::ready(reply)
+        })
+        .await
+        .unwrap();
+        assert_eq!(*read.bytes, page(300_000 + calls.get()));
     }
 
     #[tokio::test(start_paused = true)]
     async fn uneven_chunks_still_join_in_order() {
         let page = page(1000);
-        let read = read_chunks(|offset| {
+        let read = read_chunks(&Arrived::default(), |offset, _| {
             std::future::ready(serve(&page, offset, 60 + (offset as usize % 7) * 10))
         })
         .await;
-        assert_eq!(read.unwrap(), page);
+        assert_eq!(*read.unwrap().bytes, page);
     }
 }
 

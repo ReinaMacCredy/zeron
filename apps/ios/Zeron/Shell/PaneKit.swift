@@ -6,34 +6,6 @@ enum PaneFont {
     }
 }
 
-/// The light that falls on the pane from its outer edge.
-final class PaneWash: UIView {
-    override class var layerClass: AnyClass { CAGradientLayer.self }
-
-    override init(frame: CGRect) {
-        super.init(frame: frame)
-        isUserInteractionEnabled = false
-        let gradient = layer as! CAGradientLayer
-        gradient.startPoint = CGPoint(x: 1, y: 0.5)
-        gradient.endPoint = CGPoint(x: 0, y: 0.5)
-        gradient.locations = [0, 0.62]
-        restyle()
-        registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (self: PaneWash, _) in self.restyle() }
-    }
-
-    required init?(coder: NSCoder) { fatalError() }
-
-    override func didMoveToWindow() {
-        super.didMoveToWindow()
-        restyle()
-    }
-
-    private func restyle() {
-        let tint = Palette.controlFill.resolvedColor(with: traitCollection)
-        (layer as! CAGradientLayer).colors = [tint.cgColor, tint.withAlphaComponent(0).cgColor]
-    }
-}
-
 class PaneChip: UIButton {
     static let fill = Palette.dynamic(0x27272C, 0xE8E8EA, alpha: 0.125)
 

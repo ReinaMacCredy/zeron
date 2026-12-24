@@ -10,6 +10,8 @@ pub mod config;
 pub mod connectivity;
 mod crash;
 mod demo;
+pub mod device_key;
+pub mod plugins;
 pub mod error;
 pub mod handoff;
 pub mod events;
@@ -24,6 +26,7 @@ pub mod model_menu;
 pub mod model_switch;
 pub mod rpc;
 pub mod runtime;
+mod search;
 pub mod session;
 mod open_thread;
 pub mod thread_mentions;
@@ -43,6 +46,7 @@ pub use connectivity::{Connectivity, ConnectivityState, SendState};
 pub use error::ClientError;
 pub use events::{ClientEvent, ClientListener};
 pub use provider_login::{LoginProvider, ProviderLoginStart};
+pub use search::{FileHit, MessageHit, MessagePage, MessageSearch};
 pub use session::{
     AppendHint, BusyPolicy, ComposerState, ControlSessions, Entry, HostCapabilities, HostInfo,
     InputRequest, LiveStatus, LocalEcho, OutgoingAttachment, PendingKind, PendingSend, QueueEditAction,

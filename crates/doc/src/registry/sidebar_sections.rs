@@ -80,7 +80,7 @@ impl RegistryDoc {
         let section = match self.sidebar_section_of(opener) {
             Some(id) if id == own || !id.starts_with(OPENED_PREFIX) => id,
             at => {
-                if self.overlay_row(SECTIONS, &own).is_none() {
+                if self.may_create_section(&own) {
                     let name: String = name.trim().chars().take(120).collect();
                     self.change_sidebar_section(&Create {
                         id: own.clone(),
@@ -298,6 +298,36 @@ impl RegistryDoc {
             .is_some_and(|r| r.fields.get("deleted").and_then(Value::as_bool) != Some(true))
     }
 
+    fn cleared_sidebar_section(&self, id: &str) -> bool {
+        !self.live_sidebar_section(id)
+            && self
+                .overlay_row(SECTIONS, id)
+                .is_some_and(|r| r.fields.get("cleared").and_then(Value::as_bool) == Some(true))
+    }
+
+    /// A group cleared out may be made again; one the person deleted stays gone.
+    fn may_create_section(&self, id: &str) -> bool {
+        self.overlay_row(SECTIONS, id).is_none() || self.cleared_sidebar_section(id)
+    }
+
+    /// Takes a group away with the chats cleared out of it, or brings it back with them.
+    pub(super) fn clear_sidebar_section(&mut self, id: &str, gone: bool) {
+        let applies = if gone {
+            self.live_sidebar_section(id)
+        } else {
+            self.cleared_sidebar_section(id)
+        };
+        if applies {
+            self.observe_sidebar_row(SECTIONS, id);
+            self.write(
+                SECTIONS,
+                id,
+                OpKind::Upsert,
+                fields([("deleted", json!(gone)), ("cleared", json!(gone))]),
+            );
+        }
+    }
+
     pub(super) fn change_sidebar_section(
         &mut self,
         change: &SidebarSectionChange,
@@ -351,7 +381,8 @@ impl RegistryDoc {
         self.initialize_sidebar_pins();
         match change {
             Create { id, name } => {
-                if self.overlay_row(SECTIONS, id).is_none() {
+                if self.may_create_section(id) {
+                    self.observe_sidebar_row(SECTIONS, id);
                     let created = self.next_hlc();
                     self.write(
                         SECTIONS,
@@ -361,6 +392,7 @@ impl RegistryDoc {
                             ("name", json!(name)),
                             ("collapsed", json!(false)),
                             ("deleted", json!(false)),
+                            ("cleared", json!(false)),
                             ("createdAt", json!(created)),
                         ]),
                     );
@@ -395,7 +427,7 @@ impl RegistryDoc {
                     SECTIONS,
                     id,
                     OpKind::Upsert,
-                    fields([("deleted", json!(true))]),
+                    fields([("deleted", json!(true)), ("cleared", json!(false))]),
                 );
             }
             Assign {

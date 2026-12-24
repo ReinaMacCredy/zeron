@@ -676,6 +676,8 @@ M.Live = ui.component(function(props: LiveProps): Node
 				pointer_events = "none",
 				border = 2,
 				border_color = "$accent",
+				rounded_tl = "$zeron.corner.13",
+				rounded_tr = "$zeron.corner.13",
 				opacity = motion.tween(ui.computed(function(): boolean
 					return state:get() == "running"
 				end), { from = 0, to = 0.75, duration = FOLD_MS, ease = "linear" }),

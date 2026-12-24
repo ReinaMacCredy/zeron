@@ -13,6 +13,7 @@ mod command_cards;
 mod control;
 pub mod display;
 mod document;
+mod facts;
 mod markdown;
 mod file_icons;
 pub mod files;
@@ -21,19 +22,22 @@ mod mcp;
 mod mentions;
 mod rows;
 mod seams;
+mod source;
 mod strip;
 pub(crate) mod style;
 mod tools;
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Instant;
 
 use zeron_doc::parts::MessagePart;
 use zeron_doc::parts::MessageStatus;
 use zeron_doc::schema::{MessageRole, SessionMessageEntry};
+use zeron_proto::fold::fold;
 use zeron_text::WidthCache;
 
 use display::{DisplayBuilder, MathFace, RowDisplay};
@@ -45,6 +49,7 @@ pub use html::html_render_document;
 pub(crate) use rows::draft_chips;
 pub use rows::{PendingUser, RowKind, TranscriptInput};
 use rows::{Gap, Placed, RowBuilder, RowCore, place_row};
+use source::Source;
 pub use style::{FaceRole, StyleDesc};
 use style::Typography;
 
@@ -279,15 +284,20 @@ pub struct LayoutFrame {
     rows: Vec<FrameRow>,
     total: f32,
     styles: Arc<Vec<StyleDesc>>,
-    index: OnceLock<HashMap<u64, u32>>,
+    index: Arc<HashMap<u64, u32>>,
     build_micros: u64,
     entries: Vec<Arc<SessionMessageEntry>>,
+    catching_up: bool,
 }
 
 #[uniffi::export]
 impl LayoutFrame {
     pub fn revision(&self) -> u64 {
         self.revision
+    }
+    /// Rows that come with this frame were said before the person looked: shown at once, not played in.
+    pub fn catching_up(&self) -> bool {
+        self.catching_up
     }
     pub fn width(&self) -> f32 {
         self.width
@@ -326,11 +336,32 @@ impl LayoutFrame {
         self.rows.get(index as usize).map(|r| self.placement_of(index as usize, r))
     }
 
+    /// The row of a message that holds one of these words, or its first row. Words first said in
+    /// work that is folded away are behind the closed fold: its row.
+    pub fn row_saying(&self, entry_id: String, words: String) -> Option<u32> {
+        let terms: Vec<String> = words.split_whitespace().map(fold).collect();
+        let says = |text: &str| {
+            let text = fold(text);
+            terms.iter().any(|term| text.contains(term.as_str()))
+        };
+        if let Some(header) = self.index_of(rows::row_key(&rows::work_key(&entry_id)))
+            && matches!(&self.rows[header as usize].core.content, rows::Content::Tools(work) if !work.expanded)
+            && self.entries.iter().any(|entry| entry.id == entry_id && rows::said_at_work(&entry.parts, says))
+        {
+            return Some(header);
+        }
+        let mut first = None;
+        for (i, r) in self.rows.iter().enumerate().filter(|(_, r)| *r.core.entry_id == *entry_id) {
+            if says(&r.core.copy_text) {
+                return Some(i as u32);
+            }
+            first.get_or_insert(i as u32);
+        }
+        first
+    }
+
     pub fn index_of(&self, key: u64) -> Option<u32> {
-        self.index
-            .get_or_init(|| self.rows.iter().enumerate().map(|(i, r)| (r.core.key, i as u32)).collect())
-            .get(&key)
-            .copied()
+        self.index.get(&key).copied()
     }
 
     pub fn index_at(&self, y: f32) -> Option<u32> {
@@ -475,9 +506,10 @@ impl LayoutFrame {
             rows: Vec::new(),
             total: 0.0,
             styles: Arc::new(Vec::new()),
-            index: OnceLock::new(),
+            index: Arc::default(),
             build_micros: 0,
             entries: Vec::new(),
+            catching_up: false,
         }
     }
 }
@@ -531,11 +563,15 @@ pub struct DebugEntry {
 
 enum Msg {
     Input(TranscriptInput),
+    Follow(Source),
+    /// What the chat of this seat holds now. A view that follows another chat since is past it.
+    Snapshot(u64, Arc<zeron_client::SessionSnapshot>),
+    Workspace,
     Viewport { width: f32, scale: f32 },
     Math(MathSettings),
     Toggle(u64),
     ToggleDetail { row: u64, detail: u64, open: bool },
-    Visual(Option<u64>),
+    Visual,
     FetchBlob(String),
     Blob(String, rows::Blob),
     Folder(String, Option<(Vec<(String, Option<u64>)>, bool)>),
@@ -549,86 +585,15 @@ struct Shared {
     frame: Mutex<Arc<LayoutFrame>>,
 }
 
-type Followed = Arc<Mutex<Option<(Arc<crate::client_ffi::CoreClient>, zeron_client::SessionHandle)>>>;
-
 #[derive(uniffi::Object)]
 pub struct TranscriptView {
     tx: Mutex<Sender<Msg>>,
     shared: Arc<Shared>,
     watch: Mutex<Option<zeron_client::SnapshotWatch>>,
     subagent: Mutex<Option<crate::client_ffi::companions::SubagentFollow>>,
-    followed: Followed,
+    seats: AtomicU64,
     visuals: Arc<crate::visual::VisualHub>,
     client: Arc<Mutex<Option<zeron_client::Client>>>,
-}
-
-/// A session snapshot as layout input, with the workspace as it stands (for
-/// the chats its rows name: agent messages' senders, delegated chats' state).
-fn file_scope(client: &crate::client_ffi::CoreClient, chat_id: &str, tx: &Sender<Msg>) -> Option<Arc<files::FileScope>> {
-    let cwd = client.client.chat(chat_id)?.cwd?;
-    let (client, chat, tx) = (client.client().clone(), chat_id.to_owned(), Mutex::new(tx.clone()));
-    let ask = move |ask: files::Ask| {
-        let (client, chat, tx) = (client.clone(), chat.clone(), tx.lock().unwrap().clone());
-        zeron_client::runtime::handle().spawn(async move {
-            let _ = tx.send(match ask {
-                files::Ask::Folder(dir) => {
-                    let listed = client.chat_folder(&chat, &dir).await.ok().map(|f| (f.files, f.whole));
-                    Msg::Folder(dir, listed)
-                }
-                files::Ask::Outside(path) => {
-                    let size = client.chat_file_size(&chat, &path).await.ok();
-                    Msg::Outside(path, size)
-                }
-            });
-        });
-    };
-    Some(Arc::new(files::FileScope { cwd, ask: Box::new(ask) }))
-}
-
-fn session_input(
-    snap: &zeron_client::SessionSnapshot,
-    client: &crate::client_ffi::CoreClient,
-    chat_id: &str,
-    tx: &Sender<Msg>,
-) -> TranscriptInput {
-    let harness = client.client.workspace().session(chat_id).and_then(|session| {
-        let wire = session.harness.clone()?;
-        serde_json::from_value(serde_json::Value::String(wire)).ok()
-    });
-    let entries = snap.transcript_messages();
-    let chats: seams::Chats = std::iter::once(chat_id.to_owned())
-        .chain(entries.iter().flat_map(|e| seams::entry_refs(e)))
-        .filter_map(|id| {
-            let chat = seams::ChatRef::of(&client.client.chat(&id)?);
-            Some((id.clone(), seams::ChatRef { limit: client.client.limit_resume(&id), ..chat }))
-        })
-        .collect();
-    let mentions = Arc::new(mentions::Mentions::of_session(client.client(), chat_id, harness, &entries));
-    TranscriptInput {
-        entries,
-        pending: snap
-            .pending
-            .iter()
-            .map(|p| PendingUser {
-                id: p.message_id.clone(),
-                text: p.text.clone(),
-            })
-            .collect(),
-        working: snap.working,
-        working_since_ms: snap.working_since_ms,
-        token_rate: snap.token_rate,
-        controls: snap.controls.clone(),
-        compaction: snap.compaction.clone(),
-        streaming: snap.streaming,
-        input_answers: snap.input_answers.clone(),
-        harness,
-        chat_id: Some(chat_id.to_owned()),
-        chats: Arc::new(chats),
-        workspace: Some(client.client().workspace()),
-        mentions,
-        files: file_scope(client, chat_id, tx),
-        document: None,
-    }
 }
 
 fn fetch_blob(client: Option<zeron_client::Client>, tx: Sender<Msg>, key: String) {
@@ -680,19 +645,12 @@ impl TranscriptView {
         let remeasure = Mutex::new(tx.clone());
         let visuals = Arc::new(crate::visual::VisualHub::new(
             text.clone(),
-            Arc::new(move |key| {
-                let _ = remeasure.lock().unwrap().send(Msg::Visual(Some(key)));
+            Arc::new(move |_| {
+                let _ = remeasure.lock().unwrap().send(Msg::Visual);
             }),
         ));
         let client = Arc::new(Mutex::new(None));
         let (fetch_client, fetch_tx) = (client.clone(), tx.clone());
-        let followed: Followed = Arc::default();
-        let asked = followed.clone();
-        let ask_run = move |turn: String| {
-            if let Some((_, handle)) = &*asked.lock().unwrap() {
-                handle.want_control(&turn);
-            }
-        };
         let fetch = move |key: String| fetch_blob(fetch_client.lock().unwrap().clone(), fetch_tx.clone(), key);
         let worker_shared = shared.clone();
         let worker_visuals = visuals.clone();
@@ -702,7 +660,6 @@ impl TranscriptView {
             .spawn(move || {
                 let mut worker = Worker::new(&text, worker_shared, listener, Some(worker_visuals));
                 worker.fetch = Some(Box::new(fetch));
-                worker.ask_run = Some(Box::new(ask_run));
                 worker.run(rx)
             })
             .expect("spawn layout thread");
@@ -711,7 +668,7 @@ impl TranscriptView {
             shared,
             watch: Mutex::new(None),
             subagent: Mutex::new(None),
-            followed,
+            seats: AtomicU64::new(0),
             visuals,
             client,
         })
@@ -722,7 +679,7 @@ impl TranscriptView {
             return;
         }
         self.visuals.set_source(client.client().clone(), device_id, pixel_scale);
-        self.send(Msg::Visual(None));
+        self.send(Msg::Visual);
     }
 
     /// The app opens a native menu over a visual's select. Without one, long tabs stay a row of tabs.
@@ -750,26 +707,19 @@ impl TranscriptView {
         let Some(handle) = client.session_handle(&chat_id) else {
             return false;
         };
-        let tx = Mutex::new(self.tx.lock().unwrap().clone());
-        let weak = Arc::downgrade(&client);
+        let seat = self.seats.fetch_add(1, Ordering::Relaxed);
+        let tx = self.tx.lock().unwrap().clone();
+        *self.client.lock().unwrap() = Some(client.client().clone());
+        self.send(Msg::Follow(Source::new(seat, client, handle.clone(), tx.clone())));
         let guard = handle.watch(move |snap| {
-            if let Some(client) = weak.upgrade() {
-                let tx = tx.lock().unwrap();
-                let _ = tx.send(Msg::Input(session_input(&snap, &client, &chat_id, &tx)));
-            }
+            let _ = tx.send(Msg::Snapshot(seat, snap));
         });
         *self.watch.lock().unwrap() = Some(guard);
-        *self.client.lock().unwrap() = Some(client.client().clone());
-        *self.followed.lock().unwrap() = Some((client, handle));
         true
     }
 
     pub fn workspace_changed(&self) {
-        let Some((client, handle)) = self.followed.lock().unwrap().clone() else {
-            return;
-        };
-        let tx = self.tx.lock().unwrap().clone();
-        self.send(Msg::Input(session_input(&handle.snapshot(), &client, handle.chat_id(), &tx)));
+        self.send(Msg::Workspace);
     }
 
     pub fn attach_subagent(
@@ -828,7 +778,6 @@ impl TranscriptView {
 
     pub fn close(&self) {
         self.watch.lock().unwrap().take();
-        self.followed.lock().unwrap().take();
         self.subagent.lock().unwrap().take();
         self.visuals.shutdown();
         self.send(Msg::Shutdown);
@@ -878,6 +827,8 @@ pub(crate) fn debug_input(entries: Vec<DebugEntry>, working: bool) -> Transcript
             .collect(),
         pending: Vec::new(),
         working,
+        behind: false,
+        catching_up: false,
         working_since_ms: None,
         token_rate: None,
         controls: Default::default(),
@@ -894,18 +845,11 @@ pub(crate) fn debug_input(entries: Vec<DebugEntry>, working: bool) -> Transcript
     }
 }
 
-struct HeightMemo {
-    core: Arc<RowCore>,
-    gap: Gap,
-    width: f32,
-    height: f32,
-}
-
 pub(crate) struct Worker {
     typo: Typography,
     cache: WidthCache,
     builder: RowBuilder,
-    heights: HashMap<u64, HeightMemo>,
+    source: Option<Source>,
     input: TranscriptInput,
     width: f32,
     math: MathSettings,
@@ -929,7 +873,7 @@ impl Worker {
             typo: typography(text),
             cache: WidthCache::new(),
             builder: RowBuilder::default(),
-            heights: HashMap::new(),
+            source: None,
             input: TranscriptInput::default(),
             width: 0.0,
             math: MathSettings::default(),
@@ -950,6 +894,7 @@ impl Worker {
                 None => rx.recv().map_err(|_| RecvTimeoutError::Disconnected),
             };
             let mut dirty = matches!(first, Err(RecvTimeoutError::Timeout)) && self.fold_run();
+            let mut read = false;
             let first = match first {
                 Err(RecvTimeoutError::Disconnected) => return,
                 first => first.ok(),
@@ -960,7 +905,20 @@ impl Worker {
                     Msg::Input(input) => {
                         self.input = input;
                         dirty = true;
+                        read = false;
                     }
+                    Msg::Follow(source) => {
+                        let handle = source.handle.clone();
+                        self.ask_run = Some(Box::new(move |turn| handle.want_control(&turn)));
+                        self.source = Some(source);
+                    }
+                    Msg::Snapshot(seat, snap) => {
+                        if let Some(source) = self.source.as_mut().filter(|source| source.seat == seat) {
+                            source.snap = Some(snap);
+                            read = true;
+                        }
+                    }
+                    Msg::Workspace => read |= self.source.is_some(),
                     Msg::Viewport { width, scale } => {
                         if (scale - self.typo.scale).abs() > f32::EPSILON {
                             self.typo.scale = scale;
@@ -977,12 +935,7 @@ impl Worker {
                         self.builder.invalidate(row);
                         dirty = true;
                     }
-                    Msg::Visual(key) => {
-                        if let Some(key) = key {
-                            self.heights.remove(&key);
-                        }
-                        dirty = true;
-                    }
+                    Msg::Visual => dirty = true,
                     Msg::FetchBlob(blob_ref) => {
                         let b = &mut self.builder;
                         b.blob_clock += 1;
@@ -1015,7 +968,6 @@ impl Worker {
                         if let Some(slot) = self.builder.html_slots.get(&id)
                             && slot.set_content(height)
                         {
-                            self.heights.remove(&slot.row_key);
                             dirty = true;
                         }
                     }
@@ -1027,6 +979,13 @@ impl Worker {
                         dirty = true;
                     }
                 }
+            }
+            if read
+                && let Some(source) = &mut self.source
+                && let Some(input) = source.input(&mut self.builder.facts)
+            {
+                self.input = input;
+                dirty = true;
             }
             if dirty && self.width > 0.0 && self.typo.has_faces() {
                 self.pass();
@@ -1074,7 +1033,6 @@ impl Worker {
         self.builder.runs = old.runs;
         self.builder.runs.restyle();
         self.builder.known = old.known;
-        self.heights.clear();
     }
 
     fn is_open(&self, key: u64) -> bool {
@@ -1104,6 +1062,7 @@ impl Worker {
                 math_area: 0.0,
                 mentions: None,
                 named: false,
+                shells: Default::default(),
                 workspace: self.input.workspace.clone(),
                 chip_room,
                 drawn: Default::default(),
@@ -1121,7 +1080,10 @@ impl Worker {
         let px = Px(self.typo.scale);
         let mut rows = Vec::with_capacity(placed.len());
         let mut y = 0.0f32;
-        let mut live = HashMap::with_capacity(placed.len());
+        let before = self.shared.frame.lock().unwrap().clone();
+        let measured = before.width == self.width && before.scale == self.typo.scale;
+        let mut same_order = before.rows.len() == placed.len();
+        let mut next = 0;
         for p in placed {
             let (epoch, visual) = match &p.core.content {
                 rows::Content::Visual(slot) => {
@@ -1131,28 +1093,22 @@ impl Worker {
                     slot.snapshot()
                 }
                 rows::Content::Html(row) => {
-                    let (epoch, frame) = row.slot.snapshot();
+                    let (epoch, frame) = row.slot.snapshot(rows::column_width(px, self.width));
                     (epoch, Some(frame))
                 }
                 _ => (0, None),
             };
-            let height = match self.heights.remove(&p.core.key) {
-                Some(m)
-                    if Arc::ptr_eq(&m.core, &p.core) && m.gap == p.gap && m.width == self.width && visual.is_none() =>
-                {
-                    m.height
-                }
-                _ => place_row(&p.core, p.gap, px, self.width, visual, None),
+            let at = if before.rows.get(next).is_some_and(|r| r.core.key == p.core.key) {
+                Some(next)
+            } else {
+                same_order = false;
+                before.index_of(p.core.key).map(|i| i as usize)
             };
-            live.insert(
-                p.core.key,
-                HeightMemo {
-                    core: p.core.clone(),
-                    gap: p.gap,
-                    width: self.width,
-                    height,
-                },
-            );
+            next = at.map_or(next, |at| at + 1);
+            let height = at
+                .map(|at| &before.rows[at])
+                .filter(|r| measured && Arc::ptr_eq(&r.core, &p.core) && r.gap == p.gap && r.epoch == epoch && r.visual == visual)
+                .map_or_else(|| place_row(&p.core, p.gap, px, self.width, visual, None), |r| r.height);
             rows.push(FrameRow {
                 core: p.core,
                 gap: p.gap,
@@ -1163,7 +1119,11 @@ impl Worker {
             });
             y += height;
         }
-        self.heights = live;
+        let index = if same_order {
+            before.index.clone()
+        } else {
+            Arc::new(rows.iter().enumerate().map(|(i, r)| (r.core.key, i as u32)).collect())
+        };
         let total = y + px.v(16.0);
         self.revision += 1;
         let frame = Arc::new(LayoutFrame {
@@ -1173,9 +1133,10 @@ impl Worker {
             rows,
             total,
             styles: Arc::new(self.typo.table().to_vec()),
-            index: OnceLock::new(),
+            index,
             build_micros: started.elapsed().as_micros() as u64,
             entries: self.input.entries.clone(),
+            catching_up: self.input.catching_up,
         });
         *self.shared.frame.lock().unwrap() = frame.clone();
         if let Some(l) = &self.listener {
@@ -1185,6 +1146,8 @@ impl Worker {
     }
 }
 
+#[cfg(test)]
+mod long_chat_tests;
 #[cfg(test)]
 pub(crate) mod tests;
 

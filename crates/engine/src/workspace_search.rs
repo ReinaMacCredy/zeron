@@ -1,7 +1,7 @@
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, Weak};
 use std::time::{Duration, Instant};
 
@@ -23,8 +23,8 @@ pub const CONTENT_TIME_BUDGET: Duration = Duration::from_secs(2);
 const REAPER_INTERVAL: Duration = Duration::from_secs(60);
 const HOME_REFRESH: Duration = Duration::from_secs(60);
 const SCAN_LOG_WAIT: Duration = Duration::from_secs(10 * 60);
-const OVERFLOW_RESCAN_THRESHOLD: usize = 512;
-const OVERFLOW_RESCAN_COOLDOWN: Duration = Duration::from_secs(15);
+const RESCAN_SOONEST: Duration = Duration::from_millis(250);
+const RESCAN_LATEST: Duration = Duration::from_secs(5);
 
 pub(crate) fn normalize_name_query(query: &str) -> Cow<'_, str> {
     #[cfg(windows)]
@@ -91,12 +91,10 @@ pub struct WorkspaceSearch {
 
 struct Inner {
     entries: Mutex<HashMap<PathBuf, Entry>>,
-    next_entry_id: AtomicU64,
     home: Option<PathBuf>,
     home_index: Mutex<HomeEntry>,
     home_built: Condvar,
     clock: Clock,
-    watch: bool,
     reaper_started: std::sync::Once,
     reaper_wake: Arc<(Mutex<bool>, Condvar)>,
 }
@@ -107,11 +105,6 @@ impl Drop for Inner {
         for (_, entry) in entries {
             entry.released.store(true, Ordering::Release);
             entry.picker.cancel();
-            if let Ok(mut guard) = entry.picker.write()
-                && let Some(fff) = guard.as_mut()
-            {
-                fff.stop_background_monitor();
-            }
         }
         let (woken, wake) = &*self.reaper_wake;
         *lock(woken) = true;
@@ -120,13 +113,40 @@ impl Drop for Inner {
 }
 
 struct Entry {
-    id: u64,
     picker: SharedFilePicker,
     released: Arc<AtomicBool>,
     last_used: Instant,
-    last_rescan: Option<Instant>,
-    handled_throttled: usize,
+    scanned_at: Instant,
+    /// Whether the scan is a later one, with the list of the last to search meanwhile.
+    rescanned: bool,
     warmed: bool,
+}
+
+impl Entry {
+    /// A quarter of a millisecond for each file: a scan of a small folder costs nothing.
+    fn rest(&self) -> Duration {
+        let files = self
+            .picker
+            .read()
+            .ok()
+            .and_then(|fff| fff.as_ref().map(FilePicker::live_file_count))
+            .unwrap_or(usize::MAX);
+        Duration::from_millis(files as u64 / 4).clamp(RESCAN_SOONEST, RESCAN_LATEST)
+    }
+
+    fn rescan(&mut self, now: Instant, rest: Duration) -> bool {
+        let started = now.saturating_duration_since(self.scanned_at) >= rest
+            && self.picker.wait_for_indexing_complete(Duration::ZERO)
+            && self
+                .picker
+                .trigger_full_rescan_async(&SharedFrecency::noop())
+                .is_ok();
+        if started {
+            self.scanned_at = now;
+            self.rescanned = true;
+        }
+        started
+    }
 }
 
 #[derive(Default)]
@@ -149,19 +169,17 @@ impl WorkspaceSearch {
         let home = crate::repos::session_home_dir()
             .ok()
             .and_then(|home| std::fs::canonicalize(home).ok());
-        Self::with_clock(Arc::new(Instant::now), true, home)
+        Self::with_clock(Arc::new(Instant::now), home)
     }
 
-    fn with_clock(clock: Clock, watch: bool, home: Option<PathBuf>) -> Self {
+    fn with_clock(clock: Clock, home: Option<PathBuf>) -> Self {
         Self {
             inner: Arc::new(Inner {
                 entries: Mutex::new(HashMap::new()),
-                next_entry_id: AtomicU64::new(1),
                 home,
                 home_index: Mutex::new(HomeEntry::default()),
                 home_built: Condvar::new(),
                 clock,
-                watch,
                 reaper_started: std::sync::Once::new(),
                 reaper_wake: Arc::default(),
             }),
@@ -175,7 +193,7 @@ impl WorkspaceSearch {
                 None => IndexState::Building,
             });
         }
-        let picker = self.acquire(root, true)?;
+        let (picker, _) = self.acquire(root, true)?;
         Ok(if picker.wait_for_scan(Duration::ZERO) {
             IndexState::Ready
         } else {
@@ -201,6 +219,33 @@ impl WorkspaceSearch {
         kinds: NameKinds,
         wait: Duration,
     ) -> Result<NameSearch, WorkspaceSearchError> {
+        let found = self.names_once(root, query, limit, kinds, wait)?;
+        if found.matches.is_empty() && limit > 0 && self.may_know_more(root, query) {
+            return self.names_once(root, query, limit, kinds, wait);
+        }
+        Ok(found)
+    }
+
+    /// For a search that found nothing: whether a scan runs that can change that.
+    fn may_know_more(&self, root: &Path, query: &str) -> bool {
+        let now = (self.inner.clock)();
+        !query.trim().is_empty()
+            && lock(&self.inner.entries)
+                .get_mut(root)
+                .is_some_and(|entry| {
+                    entry.rescan(now, RESCAN_SOONEST)
+                        || entry.rescanned && !entry.picker.wait_for_scan(Duration::ZERO)
+                })
+    }
+
+    fn names_once(
+        &self,
+        root: &Path,
+        query: &str,
+        limit: usize,
+        kinds: NameKinds,
+        wait: Duration,
+    ) -> Result<NameSearch, WorkspaceSearchError> {
         if self.is_home(root) {
             let protected = !query.trim().is_empty();
             let index = self.home_index(root, false, wait, protected);
@@ -216,7 +261,8 @@ impl WorkspaceSearch {
         }
         let query = normalize_name_query(query);
         let query = query.as_ref();
-        let picker = self.acquire(root, false)?;
+        let (picker, rescanned) = self.acquire(root, false)?;
+        let wait = if rescanned { wait.min(SCAN_WAIT) } else { wait };
         let indexing = !picker.wait_for_scan(wait);
         if limit == 0 {
             return Ok(NameSearch {
@@ -295,10 +341,24 @@ impl WorkspaceSearch {
         limit: usize,
         per_file: usize,
     ) -> Result<ContentSearch, WorkspaceSearchError> {
+        let found = self.content_once(root, query, limit, per_file)?;
+        if found.matches.is_empty() && limit > 0 && self.may_know_more(root, query) {
+            return self.content_once(root, query, limit, per_file);
+        }
+        Ok(found)
+    }
+
+    fn content_once(
+        &self,
+        root: &Path,
+        query: &str,
+        limit: usize,
+        per_file: usize,
+    ) -> Result<ContentSearch, WorkspaceSearchError> {
         if self.is_home(root) {
             return Ok(ContentSearch::default());
         }
-        let picker = self.acquire(root, false)?;
+        let (picker, _) = self.acquire(root, false)?;
         let indexing = !picker.wait_for_scan(SCAN_WAIT);
         if limit == 0 || per_file == 0 || query.trim().is_empty() {
             return Ok(ContentSearch {
@@ -408,88 +468,10 @@ impl WorkspaceSearch {
         for (root, entry) in expired {
             release(&root, entry, "idle");
         }
-        self.compact_overflowing_entries();
         self.release_home(|home| {
             home.last_used
                 .is_some_and(|used| now.saturating_duration_since(used) >= IDLE_EVICT)
         });
-    }
-
-    fn submit_compaction_rescan(&self, root: &Path, entry_id: u64, now: Instant) -> bool {
-        let mut entries = lock(&self.inner.entries);
-        let Some(entry) = entries.get_mut(root) else {
-            return false;
-        };
-        if entry.id != entry_id || entry.released.load(Ordering::Acquire) {
-            return false;
-        }
-        if entry
-            .last_rescan
-            .is_some_and(|at| now.saturating_duration_since(at) < OVERFLOW_RESCAN_COOLDOWN)
-        {
-            return false;
-        }
-        let observed_throttled = entry.picker.rescan_stats().throttled;
-        if entry
-            .picker
-            .trigger_full_rescan_async(&SharedFrecency::noop())
-            .is_ok()
-        {
-            entry.handled_throttled = entry.handled_throttled.max(observed_throttled);
-            entry.last_rescan = Some(now);
-            drop(entries);
-            tracing::info!(
-                root = %root.display(),
-                "workspace search triggered proactive overflow compaction rescan"
-            );
-            return true;
-        }
-        false
-    }
-
-    fn maybe_compact_picker(
-        &self,
-        root: &Path,
-        entry_id: u64,
-        picker: &SharedFilePicker,
-        released: &AtomicBool,
-        handled_throttled: usize,
-        now: Instant,
-    ) {
-        if released.load(Ordering::Acquire) || !needs_overflow_rescan(picker, handled_throttled) {
-            return;
-        }
-        let _ = self.submit_compaction_rescan(root, entry_id, now);
-    }
-
-    pub(crate) fn compact_overflowing_entries(&self) {
-        let now = (self.inner.clock)();
-        let candidates: Vec<(PathBuf, u64, SharedFilePicker, Arc<AtomicBool>, usize)> = {
-            let entries = lock(&self.inner.entries);
-            if entries.is_empty() {
-                return;
-            }
-            entries
-                .iter()
-                .filter(|(_, entry)| {
-                    entry
-                        .last_rescan
-                        .is_none_or(|at| now.saturating_duration_since(at) >= OVERFLOW_RESCAN_COOLDOWN)
-                })
-                .map(|(root, entry)| {
-                    (
-                        root.clone(),
-                        entry.id,
-                        entry.picker.clone(),
-                        entry.released.clone(),
-                        entry.handled_throttled,
-                    )
-                })
-                .collect()
-        };
-        for (root, entry_id, picker, released, handled_throttled) in candidates {
-            self.maybe_compact_picker(&root, entry_id, &picker, &released, handled_throttled, now);
-        }
     }
 
     fn is_home(&self, root: &Path) -> bool {
@@ -563,53 +545,47 @@ impl WorkspaceSearch {
         true
     }
 
-    fn acquire(&self, root: &Path, warm: bool) -> Result<SharedFilePicker, WorkspaceSearchError> {
+    fn acquire(
+        &self,
+        root: &Path,
+        warm: bool,
+    ) -> Result<(SharedFilePicker, bool), WorkspaceSearchError> {
         self.start_reaper();
         let now = (self.inner.clock)();
         let mut evicted = None;
-        let mut rescan_candidate: Option<(u64, Arc<AtomicBool>, usize)> = None;
-        let picker = {
+        let found = {
             let mut entries = lock(&self.inner.entries);
             if let Some(entry) = entries.get_mut(root) {
                 entry.last_used = now;
                 entry.warmed |= warm;
-                if entry
-                    .last_rescan
-                    .is_none_or(|at| now.saturating_duration_since(at) >= OVERFLOW_RESCAN_COOLDOWN)
-                {
-                    rescan_candidate =
-                        Some((entry.id, entry.released.clone(), entry.handled_throttled));
+                if !warm {
+                    entry.rescan(now, entry.rest());
                 }
-                entry.picker.clone()
+                (entry.picker.clone(), entry.rescanned)
             } else {
-                let (picker, released) = create_picker(root, self.inner.watch)?;
+                let (picker, released) = create_picker(root)?;
                 if entries.len() >= MAX_LIVE {
                     evicted = lru_victim(&entries)
                         .and_then(|victim| entries.remove(&victim).map(|entry| (victim, entry)));
                 }
-                let id = self.inner.next_entry_id.fetch_add(1, Ordering::Relaxed);
                 entries.insert(
                     root.to_path_buf(),
                     Entry {
-                        id,
                         picker: picker.clone(),
                         released,
                         last_used: now,
-                        last_rescan: None,
-                        handled_throttled: 0,
+                        scanned_at: now,
+                        rescanned: false,
                         warmed: warm,
                     },
                 );
-                picker
+                (picker, false)
             }
         };
         if let Some((victim, entry)) = evicted {
             release(&victim, entry, "capacity");
         }
-        if let Some((entry_id, released, handled_throttled)) = rescan_candidate {
-            self.maybe_compact_picker(root, entry_id, &picker, &released, handled_throttled, now);
-        }
-        Ok(picker)
+        Ok(found)
     }
 
     fn start_reaper(&self) {
@@ -698,51 +674,7 @@ fn lru_victim(entries: &HashMap<PathBuf, Entry>) -> Option<PathBuf> {
         .map(|(root, _)| root.clone())
 }
 
-fn overflow_counts(fff: &FilePicker) -> (usize, usize) {
-    let overflow_files = fff.get_overflow_files().len();
-    let overflow_dirs = fff
-        .get_dirs()
-        .iter()
-        .rev()
-        .take_while(|dir| dir.is_overflow())
-        .count();
-    (overflow_files, overflow_dirs)
-}
-
-fn has_pending_rescan(
-    overflow_files: usize,
-    overflow_dirs: usize,
-    throttled: usize,
-    handled_throttled: usize,
-) -> bool {
-    overflow_files >= OVERFLOW_RESCAN_THRESHOLD
-        || overflow_dirs >= OVERFLOW_RESCAN_THRESHOLD
-        || throttled > handled_throttled
-}
-
-fn needs_overflow_rescan(picker: &SharedFilePicker, handled_throttled: usize) -> bool {
-    let Ok(guard) = picker.read() else {
-        return false;
-    };
-    let Some(fff) = guard.as_ref() else {
-        return false;
-    };
-    if fff.is_scan_active() || fff.is_post_scan_active() {
-        return false;
-    }
-    let (overflow_files, overflow_dirs) = overflow_counts(fff);
-    has_pending_rescan(
-        overflow_files,
-        overflow_dirs,
-        picker.rescan_stats().throttled,
-        handled_throttled,
-    )
-}
-
-fn create_picker(
-    root: &Path,
-    watch: bool,
-) -> Result<(SharedFilePicker, Arc<AtomicBool>), WorkspaceSearchError> {
+fn create_picker(root: &Path) -> Result<(SharedFilePicker, Arc<AtomicBool>), WorkspaceSearchError> {
     let picker = SharedFilePicker::default();
     let released = Arc::new(AtomicBool::new(false));
     let started = Instant::now();
@@ -755,7 +687,7 @@ fn create_picker(
             enable_content_indexing: false,
             mode: FFFMode::Neovim,
             cache_budget: ContentCacheBudget::from_overrides(0, CACHE_BUDGET_BYTES, 0),
-            watch,
+            watch: false,
             follow_symlinks: false,
             enable_fs_root_scanning: false,
             enable_home_dir_scanning: false,
@@ -797,13 +729,10 @@ fn release(root: &Path, entry: Entry, reason: &'static str) {
     let _ = std::thread::Builder::new()
         .name("workspace-search-release".into())
         .spawn(move || {
-            let stats = picker.write().ok().and_then(|mut guard| {
-                guard.as_mut().map(|fff| {
-                    let files = fff.live_file_count();
-                    let arena_bytes = fff.arena_bytes().0;
-                    fff.stop_background_monitor();
-                    (files, arena_bytes)
-                })
+            let stats = picker.read().ok().and_then(|guard| {
+                guard
+                    .as_ref()
+                    .map(|fff| (fff.live_file_count(), fff.arena_bytes().0))
             });
             drop(picker);
             if let Some((files, arena_bytes)) = stats {
@@ -870,7 +799,7 @@ mod tests {
         let clock = Arc::new(ManualClock(Mutex::new(Instant::now())));
         let reader = clock.clone();
         (
-            WorkspaceSearch::with_clock(Arc::new(move || *lock(&reader.0)), false, None),
+            WorkspaceSearch::with_clock(Arc::new(move || *lock(&reader.0)), None),
             clock,
         )
     }
@@ -1014,17 +943,17 @@ mod tests {
     }
 
     #[test]
-    fn the_watcher_picks_up_new_files() {
+    fn a_search_finds_files_made_since_the_last_scan() {
         let (_dir, root) = folder(&[("alpha.rs", b"")]);
-        let search = WorkspaceSearch::new();
-        let picker = ready(&search, &root);
-        assert!(picker.wait_for_watcher(Duration::from_secs(20)));
+        let (search, clock) = manual();
+        ready(&search, &root);
+        std::fs::write(root.join("beta.rs"), b"").unwrap();
         assert!(!names(&search, &root, "beta").contains(&"beta.rs".to_owned()));
 
-        std::fs::write(root.join("beta.rs"), b"").unwrap();
+        clock.advance(RESCAN_SOONEST);
         let deadline = Instant::now() + Duration::from_secs(10);
         while !names(&search, &root, "beta").contains(&"beta.rs".to_owned()) {
-            assert!(Instant::now() < deadline, "watcher never indexed beta.rs");
+            assert!(Instant::now() < deadline, "beta.rs was never indexed");
             std::thread::sleep(Duration::from_millis(50));
         }
     }
@@ -1101,7 +1030,7 @@ mod tests {
     #[test]
     fn home_is_walked_for_names_and_never_indexed_by_fff() {
         let (_dir, home) = folder(&[("dev/plan.md", b"needle"), ("OneDrive/plan.md", b"needle")]);
-        let search = WorkspaceSearch::with_clock(Arc::new(Instant::now), false, Some(home.clone()));
+        let search = WorkspaceSearch::with_clock(Arc::new(Instant::now), Some(home.clone()));
         let found = search
             .search_names_within(&home, "plan", 20, NameKinds::Files, NAME_SCAN_WAIT)
             .unwrap();
@@ -1132,7 +1061,7 @@ mod tests {
             ("Documents/proj/plan.md", b""),
             ("Music/plan.md", b""),
         ]);
-        let search = WorkspaceSearch::with_clock(Arc::new(Instant::now), false, Some(home.clone()));
+        let search = WorkspaceSearch::with_clock(Arc::new(Instant::now), Some(home.clone()));
         let paths = |found: &NameSearch| -> Vec<String> {
             found.matches.iter().map(|m| m.path.clone()).collect()
         };
@@ -1186,114 +1115,13 @@ mod tests {
         let (_dir, root) = folder(&[("src/main.rs", b"fn main() {}")]);
         let search = WorkspaceSearch::new();
         let in_flight = ready(&search, &root);
-        assert!(in_flight.wait_for_watcher(Duration::from_secs(20)));
 
         search.release_all();
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while in_flight
-            .read()
-            .unwrap()
-            .as_ref()
-            .is_some_and(|fff| fff.is_watcher_ready())
-        {
-            assert!(
-                Instant::now() < deadline,
-                "release did not stop background watcher in time"
-            );
-            std::thread::sleep(Duration::from_millis(10));
-        }
 
         assert!(
             in_flight.refresh_git_status(&SharedFrecency::noop()).is_ok(),
             "in-flight worker holding SharedFilePicker must never observe FilePickerMissing"
         );
-    }
-
-    #[test]
-    fn overflow_pressure_triggers_proactive_compaction_rescan() {
-        let (_dir, root) = folder(&[("base.rs", b"")]);
-        let (search, _clock) = manual();
-        let picker = ready(&search, &root);
-
-        for i in 0..OVERFLOW_RESCAN_THRESHOLD {
-            let dir = root.join(format!("d{i:04}"));
-            std::fs::create_dir(&dir).unwrap();
-            let file = dir.join("f.rs");
-            std::fs::write(&file, b"").unwrap();
-            let mut guard = picker.write().unwrap();
-            let fff = guard.as_mut().unwrap();
-            assert!(fff.handle_create_or_modify(&file).is_some());
-        }
-        assert!(needs_overflow_rescan(&picker, 0));
-
-        search.compact_overflowing_entries();
-        let deadline = Instant::now() + Duration::from_secs(20);
-        loop {
-            let _ = picker.wait_for_indexing_complete(Duration::from_millis(100));
-            let (overflow_files, overflow_dirs) = {
-                let guard = picker.read().unwrap();
-                overflow_counts(guard.as_ref().unwrap())
-            };
-            if overflow_files == 0 && overflow_dirs == 0 {
-                break;
-            }
-            assert!(
-                Instant::now() < deadline,
-                "proactive rescan did not compact overflow ({overflow_files} files, {overflow_dirs} dirs)"
-            );
-            std::thread::sleep(Duration::from_millis(50));
-        }
-    }
-
-    #[test]
-    fn submit_compaction_rescan_serializes_with_cooldown_and_eviction() {
-        let (_dir, root) = folder(&[("base.rs", b"")]);
-        let (search, clock) = manual();
-        let first = ready(&search, &root);
-        let first_id = lock(&search.inner.entries).get(&root).unwrap().id;
-        let t0 = (search.inner.clock)();
-
-        assert!(search.submit_compaction_rescan(&root, first_id, t0));
-        assert!(
-            !search.submit_compaction_rescan(&root, first_id, t0),
-            "second caller inside cooldown must not admit another rescan"
-        );
-        let _ = first.wait_for_indexing_complete(Duration::from_secs(10));
-
-        search.release_all();
-        assert!(
-            !search.submit_compaction_rescan(&root, first_id, t0 + OVERFLOW_RESCAN_COOLDOWN),
-            "evicted picker id must never submit a rescan after release"
-        );
-
-        let replacement = ready(&search, &root);
-        let replacement_id = lock(&search.inner.entries).get(&root).unwrap().id;
-        assert_ne!(first_id, replacement_id);
-
-        clock.advance(OVERFLOW_RESCAN_COOLDOWN);
-        let t1 = (search.inner.clock)();
-        assert!(
-            !search.submit_compaction_rescan(&root, first_id, t1),
-            "stale picker id must never trigger or stamp cooldown on replacement picker"
-        );
-        assert!(
-            lock(&search.inner.entries)
-                .get(&root)
-                .unwrap()
-                .last_rescan
-                .is_none()
-        );
-
-        assert!(search.submit_compaction_rescan(&root, replacement_id, t1));
-        assert_eq!(
-            lock(&search.inner.entries).get(&root).unwrap().last_rescan,
-            Some(t1)
-        );
-        let _ = replacement.wait_for_indexing_complete(Duration::from_secs(10));
-        assert!(has_pending_rescan(0, 0, 2, 1));
-        assert!(!has_pending_rescan(0, 0, 2, 2));
-        assert!(has_pending_rescan(OVERFLOW_RESCAN_THRESHOLD, 0, 0, 0));
-        assert!(has_pending_rescan(0, OVERFLOW_RESCAN_THRESHOLD, 0, 0));
     }
 }
 

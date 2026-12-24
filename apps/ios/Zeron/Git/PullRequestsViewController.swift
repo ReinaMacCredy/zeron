@@ -159,7 +159,8 @@ final class PullRequestsViewController: UIViewController, UITableViewDataSource,
     private func settle() {
         loadingMore = false
         table.refreshControl?.endRefreshing()
-        paint()
+        guard table.window != nil, table.visibleCells.contains(where: { $0 is PrSkeletonCell }) else { return paint() }
+        UIView.transition(with: table, duration: UIAccessibility.isReduceMotionEnabled ? 0.12 : 0.2, options: [.transitionCrossDissolve, .allowUserInteraction]) { self.paint() }
     }
 
     private func apply(_ change: (PullRequestBoard) -> PrBoardView) {

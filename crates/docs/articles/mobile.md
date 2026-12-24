@@ -14,9 +14,19 @@ Open the app and tap **Sign In**, then sign in in the browser sheet with the sam
 
 The drawer lists your sessions. Each row shows its project and a status: **Working**, **Input** (the agent is waiting on you), **Failed**, or **Done** for a finished run you have not opened yet. **Pinned** sessions and your own sections appear as folders at the top. To organize, sort and nest the list, see [The sessions list on iPhone](zeron://docs/mobile-inbox).
 
-The search tab looks through **Sessions, projects, branches**.
+## Search
 
-On Home, the capsule above the tab bar holds **New session** and a live count such as "2 working", with a chip when sessions need you. Tap the count for a sheet of the sessions that are working; each row opens its session.
+Tap the magnifying glass at the bottom of the drawer, or **Search** on **More**. It is the same search in both places, and what it finds comes in groups:
+
+- **Threads** by name, project, branch and last message, with your **Projects**, **Tasks** and **Docs**: at once, from the phone.
+- **In messages**: words anywhere in a thread, yours or the agent's, newest thread first. Tap one to open the thread at that message.
+- **Files** by name, in the six projects you used last.
+
+Your computers look through the messages and the files, so one that is offline is left out, and a line at the end names it. Threads on [Cloud](zeron://docs/devices) machines are found by name only. Accents do not matter: `tim lai` finds `tìm lại`. When you write several words, all of them have to be there.
+
+**Search** on the keyboard, or a pull down on the results, puts the keyboard away and keeps the results. The **X** closes the search.
+
+On Home, the capsule above the tab bar holds **New session** and a live count such as "2 working", with a chip when sessions need you. Tap the chip to answer without leaving Home: the question opens in a card, and when you send, the next one that waits takes its place. With several, **3 waiting** on the card lists them all. An approval that deletes, pushes or changes files is answered in its session, behind **Open thread**. Tap the count for a sheet of the sessions that are working; each row opens its session.
 
 Tap a session to open its transcript (see [The transcript on iPhone](zeron://docs/mobile-transcript)), and write in the composer at the bottom (see [The composer on iPhone](zeron://docs/mobile-composer)).
 
@@ -40,7 +50,7 @@ If Zeron cannot tell where to run it, it says **Couldn't start the session**: ch
 
 The phone can notify you when a run finishes (**Run finished**), when a session waits on you (**Waiting on your input**), and when a run fails (**Run failed**). Tap a notification to open that session. They stay quiet while the app is open.
 
-Turn them on or off in the phone's **Settings**, in **More**, under **Notifications**, with a switch for each kind. If iOS has notifications turned off for Zeron, the row says "Turned off in iOS Settings"; turning the switch on then shows **Notifications are off**, where **Open Settings** takes you to iOS Settings.
+Turn them on or off in the phone's **Settings** > **Notifications**, with a switch for each kind. If iOS has notifications turned off for Zeron, the note under the switch says "Turned off in iOS Settings."; turning the switch on then shows **Notifications are off**, where **Open Settings** takes you to iOS Settings.
 
 ## Voice
 

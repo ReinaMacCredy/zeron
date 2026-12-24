@@ -104,6 +104,8 @@ pub struct StartFlowOptions {
     pub client_id: Option<String>,
     pub client_secret: Option<String>,
     pub scopes: Vec<String>,
+    /// The device the person signs in on when it isn't this one: its callback is relayed here.
+    pub requester: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -624,6 +626,8 @@ struct ActiveFlow {
     error: Option<String>,
     cancel: CancellationToken,
     updated_at: Instant,
+    requester: Option<String>,
+    callback_port: u16,
 }
 
 #[derive(Clone, Default)]
@@ -677,6 +681,19 @@ impl OAuthFlowManager {
             status: flow.status,
             error: flow.error.clone(),
         })
+    }
+
+    /// The listener a sign-in that `requester` started waits on, for its callback relayed from there.
+    pub fn relay_port(&self, flow_id: &str, requester: &str) -> Result<u16, String> {
+        let flows = lock(&self.flows);
+        let flow = flows
+            .get(flow_id)
+            .filter(|flow| flow.status == McpAuthFlowStatus::Pending)
+            .ok_or_else(|| "That sign-in isn't waiting any more. Start it again.".to_owned())?;
+        if flow.requester.as_deref() != Some(requester) {
+            return Err("That sign-in was started on another device.".into());
+        }
+        Ok(flow.callback_port)
     }
 
     pub fn cancel(&self, flow_id: &str) -> bool {
@@ -795,6 +812,8 @@ impl OAuthFlowManager {
                     error: None,
                     cancel: cancel.clone(),
                     updated_at: Instant::now(),
+                    requester: opts.requester.clone(),
+                    callback_port,
                 },
             );
         }
@@ -1519,6 +1538,7 @@ mod tests {
                     client_id: None,
                     client_secret: None,
                     scopes: Vec::new(),
+                    requester: Some("ios-phone-1".into()),
                 },
                 Arc::new(move |tokens| {
                     let saved = saved_clone.clone();
@@ -1550,12 +1570,18 @@ mod tests {
             Some(format!("{base}/mcp").as_str())
         );
 
-        let cb_url = format!(
-            "http://127.0.0.1:{}/callback?code=auth-code-xyz&state={state}",
-            started.callback_port
-        );
-        let cb_resp = http.get(&cb_url).send().await.unwrap();
-        assert_eq!(cb_resp.status(), 200);
+        assert!(manager.relay_port(&started.flow_id, "ios-other").is_err(), "only the device that started it relays");
+        let port = manager.relay_port(&started.flow_id, "ios-phone-1").unwrap();
+        assert_eq!(port, started.callback_port);
+        let forged = crate::agent_accounts::replay_callback(port, "/callback?code=auth-code-xyz&state=wrong")
+            .await
+            .unwrap();
+        assert_eq!(forged.status, 400, "a wrong state is refused");
+        assert_eq!(manager.poll(&started.flow_id).unwrap().status, McpAuthFlowStatus::Pending);
+        let relayed = crate::agent_accounts::replay_callback(port, &format!("/callback?code=auth-code-xyz&state={state}"))
+            .await
+            .unwrap();
+        assert_eq!(relayed.status, 200);
 
         for _ in 0..50 {
             let poll = manager.poll(&started.flow_id).unwrap();

@@ -618,10 +618,6 @@ impl ClaudeHarness {
             settings.insert(
                 "hooks".into(),
                 serde_json::json!({
-                    "PostToolUse": [{
-                        "matcher": "*",
-                        "hooks": [{ "type": "command", "command": command }],
-                    }],
                     "PreCompact": [{
                         "hooks": [{ "type": "command", "command": command }],
                     }],
@@ -1318,7 +1314,11 @@ impl ClaudeHarness {
 
         let lock_dir = refresh_lock::config_dir_for(&launcher.env(&request));
         if !title_only {
-            stdin.line(wire::initialize_request_line("zeron_initialize"));
+            let after_tool = controls.turn.note_after_tool.is_some();
+            stdin.line(wire::initialize_request_line(
+                "zeron_initialize",
+                after_tool,
+            ));
         }
 
         let images = load_image_blocks(&request.attachments).await;
@@ -1811,7 +1811,7 @@ async fn run_session(session: Session) {
         launcher,
         launched,
         mut child,
-        mut stdout_lines,
+        stdout_lines,
         first_command,
         clear_goal_first,
         mut stdin,
@@ -1835,6 +1835,7 @@ async fn run_session(session: Session) {
         stop_tasks,
         ..
     } = controls;
+    let mut stdout_lines = read_stdout(stdout_lines, &turn, &stdin.tx);
     let request_input = Arc::new(request_input);
     let mut stop_tasks = stop_tasks;
     let mut stop_seq: u64 = 0;
@@ -1908,8 +1909,8 @@ async fn run_session(session: Session) {
             match launcher.launch(&fresh) {
                 Ok(runtime) => {
                     child = runtime.child;
-                    stdout_lines = runtime.stdout_lines;
                     stdin = runtime.stdin;
+                    stdout_lines = read_stdout(runtime.stdout_lines, &turn, &stdin.tx);
                     stderr_tail = runtime.stderr_tail;
                     _mcp_config = runtime.mcp_config;
                     turn.set_agent_pid(child.id());
@@ -1944,8 +1945,8 @@ async fn run_session(session: Session) {
         }
         let tail_at = tail.as_ref().and_then(ForkTail::next_read);
         tokio::select! {
-            line = stdout_lines.next_line() => match line {
-                Ok(Some(line)) => {
+            line = stdout_lines.recv() => match line {
+                Some(Ok((line, _held))) => {
                     let line = line.trim();
                     if line.is_empty() {
                         continue;
@@ -2307,7 +2308,7 @@ async fn run_session(session: Session) {
                         }
                     }
                 }
-                Ok(None) => {
+                None => {
                     if restore_fallback && !interrupted && !norm.started() {
                         stderr_tail.wait_closed().await;
                         if stderr_tail.snapshot().is_some_and(|tail| no_conversation(&tail)) {
@@ -2318,7 +2319,7 @@ async fn run_session(session: Session) {
                     }
                     break 'main;
                 }
-                Err(e) => {
+                Some(Err(e)) => {
                     let _ = event_tx.send(Err(HarnessError::Io(e))).await;
                     break 'main;
                 }
@@ -2534,6 +2535,10 @@ async fn run_session(session: Session) {
                     torn_down = crate::process::descendants(pid).await;
                 }
                 stdin.line(wire::interrupt_request_line("int_1"));
+                // Between turns nothing answers the interrupt: the CLI ends when its input does.
+                if !turn_open {
+                    stdin.send(StdinMsg::Close);
+                }
                 if let Some(pid) = crate::process::signal_target(&child) {
                     let lock_dir = lock_dir.clone();
                     escalation = Some(tokio::spawn(async move {
@@ -2736,6 +2741,85 @@ type RequestInputFn = Box<
         + Send
         + Sync,
 >;
+
+/// How much the CLI may write ahead of the loop.
+const BYTES_AHEAD: usize = 16 * 1024 * 1024;
+
+/// The CLI's lines for the loop, in order, without its callbacks after a tool call: the loop waits
+/// for whoever reads the run, and the CLI holds the tool's result until its callback is answered.
+fn read_stdout<R: tokio::io::AsyncRead + Unpin + Send + 'static>(
+    mut stdout: crate::lossy_lines::LossyLines<R>,
+    turn: &crate::TurnControl,
+    stdin_tx: &mpsc::UnboundedSender<StdinMsg>,
+) -> mpsc::UnboundedReceiver<std::io::Result<(String, tokio::sync::OwnedSemaphorePermit)>> {
+    let (tx, rx) = mpsc::unbounded_channel();
+    let room = Arc::new(tokio::sync::Semaphore::new(BYTES_AHEAD));
+    let turn = turn.clone();
+    let stdin_tx = stdin_tx.clone();
+    tokio::spawn(async move {
+        loop {
+            let read = tokio::select! {
+                read = stdout.next_line() => read,
+                () = tx.closed() => return,
+            };
+            let line = match read {
+                Ok(Some(line)) => line,
+                Ok(None) => return,
+                Err(err) => {
+                    let _ = tx.send(Err(err));
+                    return;
+                }
+            };
+            if line.contains(wire::AFTER_TOOL_HOOK)
+                && let Ok(Frame::ControlRequest(req)) = wire::parse_frame(&line)
+                && req.request.callback_id == wire::AFTER_TOOL_HOOK
+            {
+                answer_after_tool(req, &turn, &stdin_tx);
+                continue;
+            }
+            let bytes = line.len().min(BYTES_AHEAD) as u32;
+            let Ok(held) = room.clone().acquire_many_owned(bytes).await else {
+                return;
+            };
+            if tx.send(Ok((line, held))).is_err() {
+                return;
+            }
+        }
+    });
+    rx
+}
+
+/// Serve the `PostToolUse` hook a run registers in its `initialize`. The CLI holds the tool's result
+/// until this answer.
+fn answer_after_tool(
+    req: ControlRequestFrame,
+    turn: &crate::TurnControl,
+    stdin_tx: &mpsc::UnboundedSender<StdinMsg>,
+) {
+    // A subagent's tool call carries its id; the note is for the agent of the chat it runs under.
+    let in_subagent = req.request.input["agent_id"]
+        .as_str()
+        .is_some_and(|id| !id.is_empty());
+    let note = turn.note_after_tool.clone().filter(|_| !in_subagent);
+    let stdin_tx = stdin_tx.clone();
+    tokio::spawn(async move {
+        let text = match note {
+            Some(note) => tokio::task::spawn_blocking(move || note())
+                .await
+                .ok()
+                .flatten(),
+            None => None,
+        };
+        let response = match text {
+            Some(text) => serde_json::json!({
+                "hookSpecificOutput": { "hookEventName": "PostToolUse", "additionalContext": text }
+            }),
+            None => serde_json::json!({}),
+        };
+        let line = control_response_line(&req.request_id, response);
+        let _ = stdin_tx.send(StdinMsg::Line(line));
+    });
+}
 
 /// Serve one `can_use_tool` control request. The CLI blocks until SOME
 /// response arrives, so every request must be answered. Under Full every
@@ -3257,6 +3341,44 @@ mod tests {
         let full = args(AccessMode::FullAccess);
         assert_eq!(mode_of(&full).as_deref(), Some("default"));
         assert!(!full.iter().any(|a| a == "--dangerously-skip-permissions"));
+    }
+
+    #[tokio::test]
+    async fn a_tool_callback_is_answered_past_lines_nobody_has_taken() {
+        use tokio::io::AsyncWriteExt as _;
+        let (mut cli, stdout) = tokio::io::duplex(64);
+        let (stdin_tx, mut stdin_rx) = mpsc::unbounded_channel();
+        let mut lines = read_stdout(
+            crate::lossy_lines::lossy_lines(stdout),
+            &crate::TurnControl::default(),
+            &stdin_tx,
+        );
+        let word = |n: usize| json!({ "type": "stream_event", "word": n }).to_string();
+        let callback = json!({
+            "type": "control_request",
+            "request_id": "after-tool",
+            "request": { "subtype": "hook_callback", "callback_id": wire::AFTER_TOOL_HOOK },
+        });
+        let answered = async {
+            for n in 0..1000 {
+                cli.write_all(format!("{}\n", word(n)).as_bytes())
+                    .await
+                    .unwrap();
+            }
+            cli.write_all(format!("{callback}\n{}", word(1000)).as_bytes())
+                .await
+                .unwrap();
+            stdin_rx.recv().await
+        };
+        match tokio::time::timeout(Duration::from_secs(10), answered).await {
+            Ok(Some(StdinMsg::Line(line))) => assert!(line.contains("after-tool"), "{line}"),
+            _ => panic!("no answer"),
+        }
+        drop(cli);
+        for n in 0..=1000 {
+            assert_eq!(lines.recv().await.unwrap().unwrap().0, word(n));
+        }
+        assert!(lines.recv().await.is_none());
     }
 
     #[tokio::test]
@@ -3800,13 +3922,17 @@ mod tests {
                 .collect();
             let at = args.iter().position(|a| a == "--settings").unwrap();
             let settings: Value = serde_json::from_str(&args[at + 1]).unwrap();
-            for event in ["PostToolUse", "PreCompact", "SessionStart"] {
+            for event in ["PreCompact", "SessionStart"] {
                 assert_eq!(
                     settings["hooks"][event][0]["hooks"][0]["command"], hook,
                     "{event} with mcp {:?}",
                     request.mcp.is_some()
                 );
             }
+            assert!(
+                settings["hooks"].get("PostToolUse").is_none(),
+                "no process per tool call"
+            );
         }
     }
 }

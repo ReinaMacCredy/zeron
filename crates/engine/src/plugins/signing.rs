@@ -3,14 +3,14 @@ use std::path::Path;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64URL;
-use ring::signature::{ED25519, Ed25519KeyPair, KeyPair, UnparsedPublicKey};
+use ring::signature::{ED25519, UnparsedPublicKey};
 use sha2::Digest as _;
 
 use super::manifest::Manifest;
 
 pub const PAYLOAD_PREFIX: &str = "zeron-plugin:v1\n";
 pub const TEMPLATE_PAYLOAD_PREFIX: &str = "zeron-template:v1\n";
-pub const KEY_PROOF_PREFIX: &str = "zeron-plugin-key:v1:";
+pub use zeron_rpc::KEY_PROOF_PREFIX;
 pub const KEY_FILE: &str = "plugin-signing-key";
 
 pub type FileHashes = BTreeMap<String, String>;
@@ -194,35 +194,23 @@ fn verify(prefix: &str, manifest: &serde_json::Value, key: &str, sig: &str, file
     }
 }
 
-pub struct SigningKey {
-    pair: Ed25519KeyPair,
+pub struct SigningKey(zeron_rpc::DeviceKey);
+
+impl std::ops::Deref for SigningKey {
+    type Target = zeron_rpc::DeviceKey;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
 }
 
 impl SigningKey {
     pub fn from_pkcs8(der: &[u8]) -> Option<Self> {
-        Ed25519KeyPair::from_pkcs8(der)
-            .ok()
-            .map(|pair| Self { pair })
+        zeron_rpc::DeviceKey::from_pkcs8(der).map(Self)
     }
 
     pub fn generate() -> Result<(Self, Vec<u8>), String> {
-        let rng = ring::rand::SystemRandom::new();
-        let der = Ed25519KeyPair::generate_pkcs8(&rng)
-            .map_err(|_| "Couldn't make a signing key".to_string())?;
-        let key = Self::from_pkcs8(der.as_ref()).ok_or("Couldn't make a signing key")?;
-        Ok((key, der.as_ref().to_vec()))
-    }
-
-    pub fn public(&self) -> String {
-        B64URL.encode(self.pair.public_key().as_ref())
-    }
-
-    pub fn sign(&self, message: &[u8]) -> String {
-        B64URL.encode(self.pair.sign(message).as_ref())
-    }
-
-    pub fn proof(&self) -> String {
-        self.sign(format!("{KEY_PROOF_PREFIX}{}", self.public()).as_bytes())
+        zeron_rpc::DeviceKey::generate().map(|(key, der)| (Self(key), der))
     }
 
     pub fn sign_manifest(

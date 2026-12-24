@@ -12,6 +12,8 @@
 mod background;
 mod compaction;
 mod control;
+mod freshness;
+mod memo;
 mod prediction;
 mod review;
 mod snapshot;
@@ -38,6 +40,7 @@ use zeron_proto::{
 
 pub use background::BackgroundRoster;
 pub use control::ControlSessions;
+pub use memo::Memo;
 pub use review::{NextReviewer, ReviewChip, ReviewSnapshot, model_levels};
 pub use snapshot::{
     AppendHint, ComposerState, Entry, HostCapabilities, HostInfo, InputRequest, LiveStatus,
@@ -196,6 +199,8 @@ struct CoreState {
     review: review::ReviewState,
     walks: HashMap<String, background::AgentWalk>,
     widen: Option<bool>,
+    doubt: Option<freshness::Doubt>,
+    heard_ms: i64,
 }
 
 pub(crate) struct SessionCore {
@@ -220,6 +225,8 @@ pub(crate) struct SessionCore {
     control_watch: Mutex<Option<tokio_util::sync::CancellationToken>>,
     prediction_watch: Mutex<Option<tokio_util::sync::CancellationToken>>,
     output_watch: Mutex<Option<tokio_util::sync::CancellationToken>>,
+    freshness_watch: Mutex<Option<tokio_util::sync::CancellationToken>>,
+    pages_watch: Mutex<Option<tokio_util::sync::CancellationToken>>,
     /// Last open/attach/detach (warm-set eviction order).
     touched_ms: std::sync::atomic::AtomicI64,
 }
@@ -301,6 +308,8 @@ impl SessionCore {
                 review: review::ReviewState::default(),
                 walks: HashMap::new(),
                 widen: None,
+                doubt: None,
+                heard_ms: 0,
             }),
             transcript_tx,
             composer: RwLock::new(composer),
@@ -310,6 +319,8 @@ impl SessionCore {
             control_watch: Mutex::new(None),
             prediction_watch: Mutex::new(None),
             output_watch: Mutex::new(None),
+            freshness_watch: Mutex::new(None),
+            pages_watch: Mutex::new(None),
             touched_ms: std::sync::atomic::AtomicI64::new(now_ms()),
         });
         let weak = Arc::downgrade(&core);
@@ -343,13 +354,15 @@ impl SessionCore {
 
     pub(crate) fn ensure_room(self: &Arc<Self>, client: &Arc<ClientInner>) {
         let Some(live) = client.live() else { return };
-        if lock(&self.room).is_some() {
+        let mut slot = lock(&self.room);
+        if slot.is_some() {
             return;
         }
         let Some(chat) = client.workspace.chat(&self.chat_id) else {
             return;
         };
         if chat.room_gen.unwrap_or(1) < 2 {
+            drop(slot);
             let newly = !std::mem::replace(&mut lock(&self.state).hydrated, true);
             if newly {
                 self.schedule_refresh();
@@ -384,7 +397,7 @@ impl SessionCore {
                 }
             }
         });
-        let room = crate::live::room::Room::start(
+        *slot = Some(crate::live::room::Room::start(
             &self.doc,
             &self.chat_id,
             self.initial_cursor,
@@ -401,11 +414,7 @@ impl SessionCore {
                 journaled: self.journaled.load(Ordering::Acquire),
                 path: client.path_gate(),
             },
-        );
-        let mut slot = lock(&self.room);
-        if slot.is_none() {
-            *slot = Some(room);
-        }
+        ));
     }
 
     pub(crate) fn set_journaled(&self, ordinal: i64) {
@@ -554,6 +563,7 @@ impl SessionCore {
             .filter(|row| zeron_proto::is_cloud_device(&row.device_id, ""))
             .and_then(|row| client.cloud_store_restored(&row.device_id, now));
         drop(workspace);
+        let room = self.room();
         let mut transcript_event = None;
         let ask_before = self.ask();
         let send_before;
@@ -563,6 +573,9 @@ impl SessionCore {
             let mut st = lock(&self.state);
             send_before = oldest_state(&st.pending);
             let change = st.tracker.refresh(self.doc.doc(), &dirty);
+            if change.is_some() {
+                st.heard_ms = now;
+            }
             if dirty.queue {
                 st.queue = self.doc.read_queue().unwrap_or_default();
                 follow_wishes(&mut st);
@@ -609,6 +622,8 @@ impl SessionCore {
             };
             let live = LiveFlags {
                 working,
+                behind: working && st.doubt.as_ref().is_some_and(|doubt| doubt.shows(room.as_deref(), now)),
+                catching_up: st.doubt.as_ref().is_some_and(|doubt| doubt.catches_up(room.as_deref(), now)),
                 working_since_ms,
                 cloud_booting,
                 token_rate: st.token_rate.filter(|_| working),
@@ -619,6 +634,8 @@ impl SessionCore {
             };
             let placeholder_changed = refresh_setup_placeholder(&mut st, machine);
             let live_changed = previous.working != live.working
+                || previous.behind != live.behind
+                || previous.catching_up != live.catching_up
                 || previous.compaction != live.compaction
                 || previous.working_since_ms != live.working_since_ms
                 || previous.token_rate != live.token_rate
@@ -672,6 +689,8 @@ impl SessionCore {
         let degraded = client.chat_delivery_degraded(&self.chat_id);
         let room = client.room_state(&self.chat_id);
         let mut st = lock(&self.state);
+        let asking: Vec<Arc<Entry>> =
+            st.tracker.briefs().iter().filter(|(_, brief)| brief.asks).map(|(entry, _)| entry.clone()).collect();
         let host_id = row
             .as_ref()
             .map(|r| r.device_id.clone())
@@ -763,7 +782,7 @@ impl SessionCore {
             delivery_degraded: degraded,
             room,
             transfer_progress: st.transfer_progress,
-            open_input: open_input(st.tracker.entries(), &st.commands, now_ms()),
+            open_input: open_input(&asking, &st.commands, now_ms()),
             transfer_stalled: st.transfer_progress.is_some()
                 && now_ms() - st.upload_moved >= TRANSFER_STALLED_MS,
             queue_error: st.queue_error.clone(),
@@ -988,7 +1007,7 @@ impl SessionCore {
                 core.set_token_rate(rate);
                 true
             },
-            || {},
+            |err| matches!(err, zeron_rpc::RpcError::UnknownMethod(_)),
         );
     }
 }
@@ -1209,6 +1228,11 @@ fn upload_label(item: &QueuedMessage) -> String {
     format!("{doing} {what}")
 }
 
+fn unanswered(part: &MessagePart) -> bool {
+    matches!(part, MessagePart::Input { questions, resolved: false, .. }
+        if !questions.is_empty() && !questions.iter().any(UserInputQuestion::is_consent))
+}
+
 fn open_input(
     entries: &[Arc<Entry>],
     commands: &[SessionCommandEntry],
@@ -1219,11 +1243,9 @@ fn open_input(
             if let MessagePart::Input {
                 request_id,
                 questions,
-                resolved: false,
                 ..
             } = part
-                && !questions.is_empty()
-                && !questions.iter().any(UserInputQuestion::is_consent)
+                && unanswered(part)
             {
                 return Some(InputRequest {
                     entry_id: entry.id.clone(),
@@ -1444,6 +1466,8 @@ enum MachineWait {
 #[derive(Clone)]
 struct LiveFlags {
     working: bool,
+    behind: bool,
+    catching_up: bool,
     working_since_ms: Option<i64>,
     #[allow(dead_code)]
     cloud_booting: bool,
@@ -1583,11 +1607,13 @@ fn build_snapshot(
     if let Some(placeholder) = &st.setup_placeholder {
         entries.push(placeholder.clone());
     }
-    let index: HashMap<String, usize> = entries
-        .iter()
-        .enumerate()
-        .map(|(i, e)| (e.id.clone(), i))
-        .collect();
+    let same_places = previous.entries.len() == entries.len()
+        && previous.entries.iter().zip(&entries).all(|(old, new)| Arc::ptr_eq(old, new) || old.id == new.id);
+    let index = if same_places {
+        previous.index.clone()
+    } else {
+        Arc::new(entries.iter().enumerate().map(|(i, e)| (e.id.clone(), i)).collect())
+    };
     let streaming = transcript.last().is_some_and(|e| e.is_streaming());
     let mut snapshot = SessionSnapshot {
         chat_id: chat_id.to_owned(),
@@ -1596,6 +1622,8 @@ fn build_snapshot(
         transcript_len,
         streaming,
         working: live.working,
+        behind: live.behind,
+        catching_up: live.catching_up,
         working_since_ms: live.working_since_ms,
         token_rate: live.token_rate,
         controls: live.controls,
@@ -1606,7 +1634,7 @@ fn build_snapshot(
         hydrated: st.hydrated,
         restored_at_ms: live.restored_at_ms,
         delta: SnapshotDelta::default(),
-        index: Arc::new(index),
+        index,
         input_answers,
     };
     snapshot.delta = match change {
@@ -1659,6 +1687,14 @@ impl SessionHandle {
 
     pub fn snapshot(&self) -> Arc<SessionSnapshot> {
         self.core.snapshot()
+    }
+
+    /// Every chat as the registry holds it, and a count that moves on with their waits for a limit.
+    /// While both stay the same, so do the chats.
+    pub fn workspace_state(&self) -> Option<(Arc<zeron_doc::workspace::WorkspaceState>, u64)> {
+        let client = self.core.client().ok()?;
+        let limits_rev = client.workspace.limits_rev();
+        Some((client.workspace.state().0, limits_rev))
     }
 
     pub fn export_markdown(&self) -> (String, String) {
@@ -1750,14 +1786,19 @@ impl SessionHandle {
                 self.core.sync_review(&client);
             }
             *lock(&self.core.prediction_watch) = prediction::start(&self.core);
+            self.core.doubt_the_text();
             if let Ok(client) = self.core.client() {
                 self.core.hear_host_session(&client);
+                *lock(&self.core.pages_watch) =
+                    crate::attachments::follow_pages(&client, &self.core);
             }
         }
         if !attached && was {
             for watch in [
                 &self.core.prediction_watch,
                 &self.core.output_watch,
+                &self.core.freshness_watch,
+                &self.core.pages_watch,
             ] {
                 if let Some(watch) = lock(watch).take() {
                     watch.cancel();
@@ -1767,6 +1808,7 @@ impl SessionHandle {
                 st.prediction = None;
                 st.session = None;
                 st.shell_output = None;
+                st.doubt = None;
             });
         }
         if attached != was {
@@ -1933,6 +1975,7 @@ impl SessionHandle {
         self.core.take_staged_comments(&staged);
         self.core.update_state(|st| st.prediction = None);
         client.after_command(&self.core, !refs.is_empty());
+        self.core.ask_again();
         Ok(outcome)
     }
 
@@ -2776,6 +2819,8 @@ mod setup_placeholder_tests {
             review: review::ReviewState::default(),
             walks: HashMap::new(),
             widen: None,
+            doubt: None,
+            heard_ms: 0,
         };
         let pending = PendingSend {
             message_id: "m1".into(),

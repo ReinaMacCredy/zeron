@@ -61,6 +61,7 @@ pub fn handles(method: &str) -> bool {
             | methods::REQUEST_MCP_CHANGE
             | methods::GET_MCP_REQUEST
             | methods::RESOLVE_MCP_REQUEST
+            | methods::RELAY_MCP_AUTH_CALLBACK
     )
 }
 
@@ -1096,27 +1097,33 @@ impl McpServers {
             }
             methods::UPSERT_MCP_SERVER => {
                 let req: UpsertMcpServerRequest = parse_params(params)?;
+                let caller = zeron_rpc::caller();
+                if !caller.is_local() {
+                    self.peer_may_add(&req).map_err(RpcError::Failed)?;
+                }
                 let snap = self
                     .upsert_server(req)
                     .await
                     .map_err(RpcError::Failed)?;
-                to_unary(&snap)
+                to_unary(&shown_to(&caller, snap))
             }
             methods::SET_MCP_SERVER_ENABLED => {
                 let req: SetMcpServerEnabledRequest = parse_params(params)?;
+                let caller = zeron_rpc::caller();
                 let snap = self
                     .set_server_enabled(&req.id, req.enabled)
                     .await
                     .map_err(RpcError::Failed)?;
-                to_unary(&snap)
+                to_unary(&shown_to(&caller, snap))
             }
             methods::DELETE_MCP_SERVER => {
                 let req: DeleteMcpServerRequest = parse_params(params)?;
+                let caller = zeron_rpc::caller();
                 let snap = self
                     .delete_server(&req.id)
                     .await
                     .map_err(RpcError::Failed)?;
-                to_unary(&snap)
+                to_unary(&shown_to(&caller, snap))
             }
             methods::REQUEST_MCP_CHANGE => {
                 let req: zeron_proto::RequestMcpChangeParams = parse_params(params)?;
@@ -1138,11 +1145,37 @@ impl McpServers {
             }
             methods::START_MCP_AUTH => {
                 let req: StartMcpAuthRequest = parse_params(params)?;
+                let requester = match zeron_rpc::caller() {
+                    zeron_rpc::Caller::Peer { device } => device,
+                    _ => None,
+                };
                 let resp = self
-                    .start_auth(req)
+                    .start_auth(req, requester)
                     .await
                     .map_err(RpcError::Failed)?;
                 to_unary(&resp)
+            }
+            methods::RELAY_MCP_AUTH_CALLBACK => {
+                #[derive(serde::Deserialize)]
+                #[serde(rename_all = "camelCase")]
+                struct Params {
+                    flow_id: String,
+                    path: String,
+                }
+                let p: Params = parse_params(params)?;
+                let zeron_rpc::Caller::Peer { device: Some(requester) } = zeron_rpc::caller() else {
+                    return Err(RpcError::Failed(
+                        "A sign-in's callback is relayed only from the device that started it".into(),
+                    ));
+                };
+                let port = self
+                    .oauth_flows
+                    .relay_port(&p.flow_id, &requester)
+                    .map_err(RpcError::Failed)?;
+                let relayed = crate::agent_accounts::replay_callback(port, &p.path)
+                    .await
+                    .map_err(|e| RpcError::Failed(e.to_string()))?;
+                RpcReply::value(&relayed)
             }
             methods::POLL_MCP_AUTH => {
                 let req: PollMcpAuthRequest = parse_params(params)?;
@@ -1162,11 +1195,12 @@ impl McpServers {
             }
             methods::DISCONNECT_MCP_AUTH => {
                 let req: DisconnectMcpAuthRequest = parse_params(params)?;
+                let caller = zeron_rpc::caller();
                 let snap = self
                     .disconnect_auth(&req.id)
                     .await
                     .map_err(RpcError::Failed)?;
-                to_unary(&snap)
+                to_unary(&shown_to(&caller, snap))
             }
             _ => Err(RpcError::UnknownMethod(method.to_owned())),
         }
@@ -1531,6 +1565,28 @@ impl McpServers {
         Ok(())
     }
 
+    /// What another of the person's devices may add from its screen: a server at an https address,
+    /// never one that runs a command on this computer.
+    fn peer_may_add(&self, req: &UpsertMcpServerRequest) -> Result<(), String> {
+        let https = req
+            .url
+            .as_deref()
+            .and_then(|url| reqwest::Url::parse(url.trim()).ok())
+            .is_some_and(|url| url.scheme() == "https");
+        let command = req.command.as_deref().is_some_and(|c| !c.trim().is_empty());
+        if req.transport == McpTransport::Stdio || command || !https {
+            return Err("Another device adds an MCP server by its https address. One that runs a command is added on the computer itself.".into());
+        }
+        if !req.args.is_empty() || !req.env.is_empty() {
+            return Err("Another device can't set an MCP server's arguments or environment. Change them on the computer itself.".into());
+        }
+        let id = self.resolve_server_id(req, req.name.trim())?;
+        if let Some(existing) = self.local_store.get(&id).filter(|s| s.transport == McpTransport::Stdio) {
+            return Err(format!("{} runs a command on the computer, so it's changed on the computer itself.", existing.name));
+        }
+        Ok(())
+    }
+
     fn resolve_server_id(&self, req: &UpsertMcpServerRequest, name: &str) -> Result<String, String> {
         if let Some(raw_id) = req.id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
             let id = strip_mcp_prefix(raw_id);
@@ -1647,6 +1703,7 @@ impl McpServers {
     pub async fn start_auth(
         self: &Arc<Self>,
         req: StartMcpAuthRequest,
+        requester: Option<String>,
     ) -> Result<zeron_proto::StartMcpAuthResponse, String> {
         let id = strip_mcp_prefix(req.id.trim()).to_owned();
         let (is_vault, server_name, server_url, stored_client_id, stored_client_secret, stored_scopes) =
@@ -1723,6 +1780,7 @@ impl McpServers {
                     client_id,
                     client_secret,
                     scopes,
+                    requester,
                 },
                 on_complete,
                 on_change,
@@ -2111,6 +2169,7 @@ mod tests {
         ] {
             assert!(handles(m), "expected handles({m}) == true");
         }
+        assert!(handles(methods::RELAY_MCP_AUTH_CALLBACK));
         assert!(!handles(methods::LIST_PLUGINS));
     }
 
@@ -2197,6 +2256,56 @@ mod tests {
             )
             .await;
         assert!(err.is_err());
+    }
+
+    #[tokio::test]
+    async fn a_phone_adds_https_servers_only_and_sees_what_a_peer_sees() {
+        let (_dir, mgr) = local_manager();
+        mgr.upsert_server(UpsertMcpServerRequest {
+            id: Some("shop-db".into()),
+            name: "Shop database".into(),
+            transport: McpTransport::Stdio,
+            command: Some("shop-mcp".into()),
+            args: vec!["--secret-dsn".into()],
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+        let phone = zeron_rpc::Caller::Peer { device: Some("ios-phone-1".into()) };
+        let as_phone = |params: Value| zeron_rpc::with_caller(phone.clone(), mgr.handle_rpc(methods::UPSERT_MCP_SERVER, params));
+        let https = |extra: Value| {
+            let mut params = serde_json::json!({ "name": "Tools", "transport": "http", "url": "https://tools.example/mcp", "authKind": "none" });
+            params.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            params
+        };
+        for refused in [
+            serde_json::json!({ "name": "Run", "transport": "stdio", "command": "sh", "authKind": "none" }),
+            https(serde_json::json!({ "command": "sh" })),
+            https(serde_json::json!({ "url": "http://tools.example/mcp" })),
+            https(serde_json::json!({ "env": { "TOKEN": "x" } })),
+            https(serde_json::json!({ "args": ["--x"] })),
+            https(serde_json::json!({ "id": "shop-db" })),
+        ] {
+            assert!(as_phone(refused.clone()).await.is_err(), "a phone added {refused}");
+        }
+        let shop = mgr.snapshot().servers.into_iter().find(|s| s.id == "shop-db").unwrap();
+        assert_eq!((shop.transport, shop.args), (McpTransport::Stdio, vec!["--secret-dsn".to_owned()]));
+
+        let RpcReply::Value(added) = as_phone(https(serde_json::json!({}))).await.unwrap() else { panic!("unary") };
+        let added: McpServersSnapshot = serde_json::from_value(added).unwrap();
+        let tools = added.servers.iter().find(|s| s.name == "Tools").unwrap();
+        assert_eq!(tools.url.as_deref(), Some("https://tools.example"), "a peer sees the origin alone");
+        for method in [methods::SET_MCP_SERVER_ENABLED, methods::DELETE_MCP_SERVER] {
+            let reply = zeron_rpc::with_caller(
+                phone.clone(),
+                mgr.handle_rpc(method, serde_json::json!({ "id": "shop-db", "enabled": false })),
+            )
+            .await
+            .unwrap();
+            let RpcReply::Value(reply) = reply else { panic!("unary") };
+            assert!(!reply.to_string().contains("--secret-dsn"), "{method} showed a peer the args: {reply}");
+        }
+        assert!(mgr.snapshot().servers.iter().all(|s| s.id != "shop-db"), "a phone removes a command server");
     }
 
     #[tokio::test]

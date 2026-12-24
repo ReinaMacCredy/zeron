@@ -62,6 +62,10 @@ pub struct SessionSnapshot {
     pub transcript_len: usize,
     pub streaming: bool,
     pub working: bool,
+    /// The turn runs, and its host has not yet said that this is all of its text.
+    pub behind: bool,
+    /// The text that arrives now was said before the person looked: it is shown, not played.
+    pub catching_up: bool,
     pub working_since_ms: Option<i64>,
     pub token_rate: Option<u32>,
     pub controls: Arc<super::ControlSessions>,
@@ -103,6 +107,14 @@ impl SessionSnapshot {
             return SnapshotDelta {
                 reset: true,
                 changed: self.entries.iter().map(|e| e.id.clone()).collect(),
+                removed: Vec::new(),
+            };
+        }
+        if Arc::ptr_eq(&older.index, &self.index) {
+            let changed = self.entries.iter().zip(&older.entries).filter(|(new, old)| !Arc::ptr_eq(new, old));
+            return SnapshotDelta {
+                reset: false,
+                changed: changed.map(|(new, _)| new.id.clone()).collect(),
                 removed: Vec::new(),
             };
         }

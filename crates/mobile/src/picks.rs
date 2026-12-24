@@ -2,6 +2,8 @@
 //! ds/html_picks.luau and screens/chat/pages.luau have them: the page's script, what a
 //! tap sends, what was sent on each page, and the blocks a prompt carries to the agent.
 
+use std::sync::Arc;
+
 use serde_json::Value;
 use zeron_doc::{MessagePart, MessageRole, SessionMessageEntry};
 use zeron_proto::html_render::{self as shared, Pick, PickGroup};
@@ -46,10 +48,21 @@ pub struct SentPick {
     pub label: String,
 }
 
+/// The thread a page belongs to when this chat only shows it: its picks go there.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct PickThread {
+    pub chat_id: String,
+    /// Its name when the page was shown.
+    pub name: String,
+    /// The page's title over there.
+    pub page_title: String,
+}
+
 /// A page in the transcript as its picks stand. `card` is its row's id; `sent` counts queued
 /// and not yet adopted sends, and `closed` a page a later one of the same title replaced.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct PickPage {
+    pub thread: Option<PickThread>,
     pub card: String,
     pub title: String,
     pub groups: Vec<String>,
@@ -65,6 +78,15 @@ pub struct DraftPick {
     pub group: String,
     pub code: String,
     pub label: String,
+}
+
+/// What the draft says to one other thread: the words, its pages' picks and nothing else.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct PageAnswer {
+    pub chat_id: String,
+    pub name: String,
+    pub text: String,
+    pub cards: Vec<String>,
 }
 
 /// The groups a loaded page reported (names and options), by card.
@@ -182,70 +204,92 @@ pub fn page_message(body: String) -> Option<PageMessage> {
     })
 }
 
-fn take_sent(pages: &mut [(String, PickPage)], text: &str) {
-    for (card, picks) in shared::sent_picks(text) {
-        let key = shared::title_key(&card);
-        let Some((_, page)) = pages.iter_mut().rev().find(|(k, _)| *k == key) else {
-            continue;
-        };
-        for pick in picks {
-            let group = pick.group.unwrap_or_default();
-            if !group.is_empty() && !page.locked.contains(&group) {
-                page.locked.push(group.clone());
+fn sent_pick(pick: &Pick) -> SentPick {
+    SentPick {
+        group: pick.group.clone().unwrap_or_default(),
+        code: pick.code.clone(),
+        label: pick.label.clone(),
+    }
+}
+
+/// A page with picks this device sent to its thread, until that thread's word on them arrives.
+#[uniffi::export]
+pub fn page_answered(page: PickPage, picks: Vec<DraftPick>) -> PickPage {
+    let mut page = page;
+    for pick in picks {
+        if !page
+            .sent
+            .iter()
+            .any(|s| s.group == pick.group && s.code == pick.code)
+        {
+            if !pick.group.is_empty() && !page.locked.contains(&pick.group) {
+                page.locked.push(pick.group.clone());
             }
             page.sent.push(SentPick {
-                group,
+                group: pick.group,
                 code: pick.code,
                 label: pick.label,
             });
         }
     }
+    page
 }
 
-/// The pages of a transcript and what each user message, then each queued one, sent on them.
-pub(crate) fn pick_pages<'a>(
-    entries: impl IntoIterator<Item = &'a SessionMessageEntry>,
-    queued: impl IntoIterator<Item = &'a str>,
-) -> Vec<PickPage> {
-    let mut pages: Vec<(String, PickPage)> = Vec::new();
-    let mut replaced = Vec::new();
-    for entry in entries {
+/// What one message does to the pages of its chat: it shows some, or tells what the person sent on those before it.
+#[derive(Default)]
+struct PageStep {
+    shown: Vec<(String, PickPage)>,
+    sent: Vec<(String, Vec<Pick>)>,
+}
+
+impl PageStep {
+    fn of(entry: &SessionMessageEntry) -> Self {
+        let mut step = Self::default();
         match entry.role {
-            MessageRole::Assistant => {
+            MessageRole::Assistant | MessageRole::System => {
                 for part in &entry.parts {
-                    let MessagePart::Tool {
-                        id,
-                        call,
-                        html_render: Some(page),
-                        ..
-                    } = part
-                    else {
-                        continue;
+                    let (id, page) = match part {
+                        MessagePart::Tool {
+                            id,
+                            call,
+                            html_render: Some(page),
+                            ..
+                        } if call.is_html_render() => (id, page),
+                        MessagePart::Page { id, html_render } => (id, html_render),
+                        _ => continue,
                     };
-                    if !call.is_html_render() || page.url.is_some() {
+                    if page.url.is_some() {
                         continue;
                     }
-                    let key = shared::title_key(&page.title);
-                    // (Desktop `sent_of`: a later page of the same title takes what is sent from then.)
-                    if let Some(at) = pages.iter().position(|(k, _)| *k == key) {
-                        let (_, mut earlier) = pages.remove(at);
-                        earlier.closed = true;
-                        replaced.push(earlier);
-                    }
-                    pages.push((
-                        key,
+                    let sent: Vec<SentPick> = page
+                        .from
+                        .iter()
+                        .flat_map(|from| &from.sent)
+                        .map(sent_pick)
+                        .collect();
+                    step.shown.push((
+                        shared::title_key(&page.title),
                         PickPage {
+                            thread: page.from.as_ref().map(|from| PickThread {
+                                chat_id: from.chat.clone(),
+                                name: from.name.clone(),
+                                page_title: from.title.clone(),
+                            }),
                             card: format!("{}#html-{id}", entry.id),
                             title: page.title.clone(),
                             groups: page.groups.clone(),
                             closed: page.closed,
-                            sent: Vec::new(),
-                            locked: Vec::new(),
+                            locked: sent
+                                .iter()
+                                .map(|s| s.group.clone())
+                                .filter(|g| !g.is_empty())
+                                .collect(),
+                            sent,
                         },
                     ));
                 }
             }
-            MessageRole::User if !pages.is_empty() => {
+            MessageRole::User => {
                 let text: Vec<&str> = entry
                     .parts
                     .iter()
@@ -254,16 +298,78 @@ pub(crate) fn pick_pages<'a>(
                         _ => None,
                     })
                     .collect();
-                take_sent(&mut pages, &text.join("\n\n"));
+                step.sent = shared::sent_picks(&text.join("\n\n"));
             }
             _ => {}
         }
+        step
+    }
+}
+
+fn take_sent(pages: &mut [(String, PickPage)], sent: &[(String, Vec<Pick>)]) {
+    for (card, picks) in sent {
+        let key = shared::title_key(card);
+        let Some((_, page)) = pages.iter_mut().rev().find(|(k, _)| *k == key) else {
+            continue;
+        };
+        for pick in picks {
+            let group = pick.group.clone().unwrap_or_default();
+            if !group.is_empty() && !page.locked.contains(&group) {
+                page.locked.push(group);
+            }
+            page.sent.push(sent_pick(pick));
+        }
+    }
+}
+
+/// The pages of a chat, which reads a message once for as long as it stands.
+#[derive(Default)]
+pub(crate) struct Pages(zeron_client::session::Memo<SessionMessageEntry, PageStep>);
+
+impl Pages {
+    pub fn after<'a>(
+        &mut self,
+        entries: impl IntoIterator<Item = &'a Arc<SessionMessageEntry>>,
+        queued: impl IntoIterator<Item = &'a str>,
+    ) -> Vec<PickPage> {
+        let steps = self.0.follow(entries, |entry, _| PageStep::of(entry));
+        pages_after(steps.iter().map(|(_, step)| step), queued)
+    }
+}
+
+/// The pages of a transcript and what each user message, then each queued one, sent on them.
+fn pages_after<'s, 'q>(
+    steps: impl IntoIterator<Item = &'s PageStep>,
+    queued: impl IntoIterator<Item = &'q str>,
+) -> Vec<PickPage> {
+    let mut pages: Vec<(String, PickPage)> = Vec::new();
+    let mut replaced = Vec::new();
+    for step in steps {
+        for (key, page) in &step.shown {
+            // (Desktop `sent_of`: a later page of the same title takes what is sent from then.)
+            if let Some(at) = pages.iter().position(|(k, _)| k == key) {
+                let (_, mut earlier) = pages.remove(at);
+                earlier.closed = true;
+                replaced.push(earlier);
+            }
+            pages.push((key.clone(), page.clone()));
+        }
+        take_sent(&mut pages, &step.sent);
     }
     for text in queued {
-        take_sent(&mut pages, text);
+        take_sent(&mut pages, &shared::sent_picks(text));
     }
     replaced.extend(pages.into_iter().map(|(_, page)| page));
     replaced
+}
+
+#[cfg(test)]
+pub(crate) fn pick_pages<'a>(
+    entries: impl IntoIterator<Item = &'a SessionMessageEntry>,
+    queued: impl IntoIterator<Item = &'a str>,
+) -> Vec<PickPage> {
+    let steps: Vec<PageStep> = entries.into_iter().map(PageStep::of).collect();
+    pages_after(&steps, queued)
 }
 
 fn groups_of(page: Option<&PickPage>, card: &str, menus: &[PageMenu]) -> Vec<PickGroup> {
@@ -419,17 +525,14 @@ pub fn waiting_page(
     best.map(|(it, _)| it)
 }
 
-/// The prompt with the draft's picks and the open pages' note, as the desktop sends them
-/// (`with_picks`, then `with_open_pages`; quotes and the rest go after).
-#[uniffi::export]
-pub fn with_page_picks(
-    words: String,
-    pages: Vec<PickPage>,
-    draft: Vec<DraftPick>,
-    menus: Vec<PageMenu>,
-) -> String {
+/// Each card the draft picks on, in the order picked: its picks and the groups it left.
+fn picked_cards(
+    pages: &[PickPage],
+    draft: &[DraftPick],
+    menus: &[PageMenu],
+) -> Vec<(String, Vec<Pick>, Vec<PickGroup>)> {
     let mut order: Vec<&str> = Vec::new();
-    for d in &draft {
+    for d in draft {
         if !order.contains(&d.card.as_str()) {
             order.push(&d.card);
         }
@@ -439,12 +542,12 @@ pub fn with_page_picks(
         code: d.code.clone(),
         label: d.label.clone(),
     };
-    let cards: Vec<(String, Vec<Pick>, Vec<PickGroup>)> = order
+    order
         .into_iter()
         .map(|card| {
             let list: Vec<&DraftPick> = draft.iter().filter(|d| d.card == card).collect();
             let page = pages.iter().find(|p| p.card == card);
-            let groups = groups_of(page, card, &menus);
+            let groups = groups_of(page, card, menus);
             let locked = |g: &str| page.is_some_and(|p| p.locked.iter().any(|l| l == g));
             let mut picks = Vec::new();
             let mut missing = Vec::new();
@@ -461,12 +564,40 @@ pub fn with_page_picks(
                     .map(|d| pick(d)),
             );
             picks.extend(list.iter().filter(|d| d.group.is_empty()).map(|d| pick(d)));
-            (list[0].title.clone(), picks, missing)
+            (card.to_owned(), picks, missing)
+        })
+        .collect()
+}
+
+/// The prompt with the draft's picks and the open pages' note, as the desktop sends them
+/// (`with_picks`, then `with_open_pages`; quotes and the rest go after). Pages of other threads
+/// are theirs to hear of ([`page_answers`]).
+#[uniffi::export]
+pub fn with_page_picks(
+    words: String,
+    pages: Vec<PickPage>,
+    draft: Vec<DraftPick>,
+    menus: Vec<PageMenu>,
+) -> String {
+    let own: Vec<PickPage> = pages.into_iter().filter(|p| p.thread.is_none()).collect();
+    let draft: Vec<DraftPick> = draft
+        .into_iter()
+        .filter(|d| own.iter().any(|p| p.card == d.card))
+        .collect();
+    let cards: Vec<(String, Vec<Pick>, Vec<PickGroup>)> = picked_cards(&own, &draft, &menus)
+        .into_iter()
+        .map(|(card, picks, missing)| {
+            let title = draft
+                .iter()
+                .find(|d| d.card == card)
+                .map(|d| d.title.clone())
+                .unwrap_or_default();
+            (title, picks, missing)
         })
         .collect();
     let text = shared::with_picks(&words, &cards);
     let mut open: Vec<(String, Vec<PickGroup>)> = Vec::new();
-    for page in pages.iter().filter(|p| !p.closed) {
+    for page in own.iter().filter(|p| !p.closed) {
         let left: Vec<PickGroup> = groups_of(Some(page), &page.card, &menus)
             .into_iter()
             .filter(|g| !page.locked.contains(&g.code))
@@ -480,6 +611,53 @@ pub fn with_page_picks(
         }
     }
     shared::with_open_pages(&text, &open)
+}
+
+/// The messages the draft's picks on other threads' pages are, one to each thread: what was typed
+/// goes with them, as an answer given over there would.
+#[uniffi::export]
+pub fn page_answers(
+    words: String,
+    pages: Vec<PickPage>,
+    draft: Vec<DraftPick>,
+    menus: Vec<PageMenu>,
+) -> Vec<PageAnswer> {
+    let mut answers: Vec<(PageAnswer, Vec<(String, Vec<Pick>, Vec<PickGroup>)>)> = Vec::new();
+    for (card, picks, missing) in picked_cards(&pages, &draft, &menus) {
+        let Some(thread) = pages
+            .iter()
+            .find(|p| p.card == card)
+            .and_then(|p| p.thread.as_ref())
+        else {
+            continue;
+        };
+        let block = (thread.page_title.clone(), picks, missing);
+        match answers
+            .iter_mut()
+            .find(|(a, _)| a.chat_id == thread.chat_id)
+        {
+            Some((answer, blocks)) => {
+                answer.cards.push(card);
+                blocks.push(block);
+            }
+            None => answers.push((
+                PageAnswer {
+                    chat_id: thread.chat_id.clone(),
+                    name: thread.name.clone(),
+                    text: String::new(),
+                    cards: vec![card],
+                },
+                vec![block],
+            )),
+        }
+    }
+    answers
+        .into_iter()
+        .map(|(answer, blocks)| PageAnswer {
+            text: shared::with_picks(&words, &blocks),
+            ..answer
+        })
+        .collect()
 }
 
 /// A prompt's own words, without the pick blocks and the open pages' note written for the agent.
@@ -557,12 +735,25 @@ mod tests {
             "go\n\nĐã chọn trong \"Tray\":\nA = A2 (Docked)\nChưa chọn: B (Motion)"
         );
         assert_eq!(prompt_words(&sent), "go");
-        assert_eq!(queued_words(&with_page_picks(String::new(), pages.clone(), picks.clone(), menus.clone())), "Picked options");
-        let quoted = zeron_proto::quotes::with_quotes(&sent, &[zeron_proto::quotes::Quote::new("agents")]);
+        assert_eq!(
+            queued_words(&with_page_picks(
+                String::new(),
+                pages.clone(),
+                picks.clone(),
+                menus.clone()
+            )),
+            "Picked options"
+        );
+        let quoted =
+            zeron_proto::quotes::with_quotes(&sent, &[zeron_proto::quotes::Quote::new("agents")]);
         let (rest, badges) = zeron_proto::badges::split(&quoted);
         assert_eq!(badges.len(), 1, "the quote reads as its badge");
         let (words, cards) = shared::extract_picks(&rest);
-        assert_eq!((words.as_str(), cards.len()), ("go", 1), "and the picks under it still read back");
+        assert_eq!(
+            (words.as_str(), cards.len()),
+            ("go", 1),
+            "and the picks under it still read back"
+        );
         let queued = pick_pages(entries.iter(), [sent.as_str()]);
         assert_eq!(
             queued[0].locked,
@@ -587,6 +778,47 @@ mod tests {
         assert_eq!(
             (waiting.left, waiting.total, waiting.left_label.as_str()),
             (1, 2, "1 group left")
+        );
+        let mut theirs = page_part("h2", "Tray (Quota)", &["A", "B"], false);
+        theirs["htmlRender"]["from"] = serde_json::json!({ "chat": "t1", "entry": "e9", "part": "p9", "title": "Tray", "name": "Quota", "sent": [{ "group": "B", "code": "B2", "label": "Slow" }] });
+        let shown = entry(
+            "s1",
+            "system",
+            vec![
+                serde_json::json!({ "kind": "text", "id": "t0", "text": "Quota showed a page: Tray" }),
+                {
+                    let mut part = serde_json::json!({ "kind": "page", "id": "h2" });
+                    part["htmlRender"] = theirs["htmlRender"].clone();
+                    part
+                },
+            ],
+        );
+        let both = pick_pages([&entries[0], &shown], []);
+        assert_eq!(
+            both[1].locked,
+            ["B"],
+            "what its own thread was sent is locked here too"
+        );
+        let mut picks = place_pick(
+            vec![],
+            both[0].clone(),
+            draft("a1#html-h1", "Tray", "A", "A2", "Docked"),
+        );
+        picks = place_pick(
+            picks,
+            both[1].clone(),
+            draft("s1#html-h2", "Tray (Quota)", "A", "A1", "Floating"),
+        );
+        let answers = page_answers("go".into(), both.clone(), picks.clone(), vec![]);
+        assert_eq!(answers.len(), 1);
+        assert_eq!(
+            (answers[0].chat_id.as_str(), answers[0].text.as_str()),
+            ("t1", "go\n\nĐã chọn trong \"Tray\":\nA = A1 (Floating)")
+        );
+        assert_eq!(
+            with_page_picks("go".into(), both, picks, vec![]),
+            "go\n\nĐã chọn trong \"Tray\":\nA = A2 (Docked)\nChưa chọn: B (B)",
+            "this chat hears of its own page alone"
         );
     }
 

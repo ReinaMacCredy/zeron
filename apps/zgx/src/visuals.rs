@@ -973,6 +973,7 @@ fn node_value(node: &zv::Node, path: &str) -> Value {
             f.push(("h", num(c.height)));
             f.push(("draw", handler(c.draw)));
             f.push(("animate", Value::Bool(c.animate)));
+            f.push(("least", num(c.least)));
             if let Some(click) = c.on_click {
                 f.push(("click", handler(click)));
             }

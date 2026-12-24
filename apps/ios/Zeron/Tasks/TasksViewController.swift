@@ -227,15 +227,7 @@ final class TasksViewController: UIViewController, UICollectionViewDelegate {
     }
 
     func presentTask(_ taskId: String) {
-        let sheet = TaskSheetViewController(app: app, taskId: taskId) { [weak self] chatId in
-            self?.dismiss(animated: true) { self?.openThread(chatId) }
-        }
-        let nav = UINavigationController(rootViewController: sheet)
-        if let presentation = nav.sheetPresentationController {
-            presentation.detents = [.medium(), .large()]
-            presentation.prefersGrabberVisible = true
-        }
-        present(nav, animated: true)
+        TaskSheetViewController.present(app: app, taskId: taskId, from: self) { [weak self] in self?.openThread($0) }
     }
 
     func presentNewTask() {
@@ -255,10 +247,6 @@ final class TasksViewController: UIViewController, UICollectionViewDelegate {
     }
 
     static func push(thread chatId: String, app: AppModel, from nav: UINavigationController?) {
-        guard let session = SessionViewController(app: app, chatId: chatId) else {
-            Toast.show("Couldn't open that thread.", in: nav?.view.window)
-            return
-        }
-        nav?.pushViewController(session, animated: true)
+        nav?.pushViewController(SessionViewController(app: app, chatId: chatId), animated: true)
     }
 }

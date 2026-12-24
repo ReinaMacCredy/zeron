@@ -14,6 +14,15 @@ use zeron_rpc::methods;
 use super::Client;
 use crate::error::{ClientError, Result};
 
+const CHECKOUTS_FRESH_MS: i64 = 10 * 60_000;
+
+/// The repositories found in a device's projects: which folders were asked, when, and what they said.
+pub(super) struct Checkouts {
+    projects: Vec<(String, String)>,
+    at: i64,
+    found: Vec<(String, String)>,
+}
+
 impl Client {
     pub(crate) async fn host_call<T: DeserializeOwned>(
         &self,
@@ -94,13 +103,7 @@ impl Client {
         &self,
         device_id: &str,
     ) -> Result<Vec<(String, String)>> {
-        let projects: Vec<(String, String)> = self
-            .workspace()
-            .projects
-            .iter()
-            .filter(|p| p.device_id == device_id && p.git_detected)
-            .map(|p| (p.id.clone(), p.path.clone()))
-            .collect();
+        let projects = self.git_projects(device_id);
         let asked = futures::future::join_all(
             projects
                 .iter()
@@ -109,7 +112,7 @@ impl Client {
         .await;
         let mut found: Vec<(String, String)> = Vec::new();
         let mut unasked = None;
-        for ((project_id, _), reply) in projects.into_iter().zip(asked) {
+        for ((project_id, _), reply) in projects.iter().cloned().zip(asked) {
             match reply {
                 Ok(Some(repository))
                     if !found
@@ -124,28 +127,69 @@ impl Client {
         }
         match unasked {
             Some(error) if found.is_empty() => Err(error),
-            _ => Ok(found),
+            Some(_) => Ok(found),
+            None => {
+                let checkouts = Checkouts {
+                    projects,
+                    at: crate::now_ms(),
+                    found: found.clone(),
+                };
+                crate::lock(&self.inner.checkouts).insert(device_id.to_owned(), checkouts);
+                Ok(found)
+            }
         }
+    }
+
+    fn git_projects(&self, device_id: &str) -> Vec<(String, String)> {
+        self.workspace()
+            .projects
+            .iter()
+            .filter(|p| p.device_id == device_id && p.git_detected)
+            .map(|p| (p.id.clone(), p.path.clone()))
+            .collect()
+    }
+
+    fn known_repositories(&self, device_id: &str) -> Option<Vec<(String, String)>> {
+        let projects = self.git_projects(device_id);
+        let checkouts = crate::lock(&self.inner.checkouts);
+        let known = checkouts.get(device_id)?;
+        (known.projects == projects && super::fresh(known.at, CHECKOUTS_FRESH_MS))
+            .then(|| known.found.clone())
     }
 
     pub(crate) async fn attention_candidates(
         &self,
         device_id: &str,
     ) -> Option<Vec<ChangeRequestListItem>> {
+        let repositories = match self.known_repositories(device_id) {
+            Some(known) => known,
+            None => self.pull_request_repositories(device_id).await.ok()?,
+        };
         let mut items = Vec::new();
-        for (repository, _) in self.pull_request_repositories(device_id).await.ok()? {
+        let (mut answered, mut refused) = (false, false);
+        for (repository, _) in repositories {
             for filter in [
                 ChangeRequestFilter::Authored,
                 ChangeRequestFilter::Reviewing,
             ] {
-                let page = self
+                match self
                     .pull_request_page(device_id, &repository, filter, None, false)
                     .await
-                    .ok()?;
-                items.extend(page.items);
+                {
+                    Ok(page) => {
+                        answered = true;
+                        items.extend(page.items);
+                    }
+                    // One repository the account can't read does not hide the others.
+                    Err(ClientError::HostError(_)) => {
+                        refused = true;
+                        break;
+                    }
+                    Err(_) => return None,
+                }
             }
         }
-        Some(items)
+        (answered || !refused).then_some(items)
     }
 
     pub async fn pull_request(

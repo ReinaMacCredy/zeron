@@ -679,13 +679,17 @@ impl Drop for Watch {
     }
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 impl Rpc {
-    pub(crate) fn recording() -> (Rpc, mpsc::Receiver<String>, OwnedFd) {
+    pub(crate) fn recording() -> (Rpc, mpsc::Receiver<String>, impl Sized) {
+        #[cfg(unix)]
         let (heard, bell) = pipe().unwrap();
+        #[cfg(not(unix))]
+        let heard = ();
         let (tx, rx) = mpsc::channel::<String>();
         let rpc = Rpc(Rc::new(Inner {
             tx,
+            #[cfg(unix)]
             bell: Arc::new(bell),
             frames: Frames(Arc::default()),
             next_id: Cell::new(1),
@@ -695,6 +699,7 @@ impl Rpc {
         (rpc, rx, heard)
     }
 
+    #[cfg(unix)]
     pub(crate) fn heard(&self, frame: Value) {
         self.route(frame);
     }

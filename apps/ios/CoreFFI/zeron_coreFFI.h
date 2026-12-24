@@ -257,6 +257,62 @@ typedef void (*UniffiCallbackInterfaceUploadProgressMethod0)(uint64_t, double, v
     );
 
 #endif
+#ifndef UNIFFI_FFIDEF_CALLBACK_INTERFACE_MODEL_MENU_LISTENER_METHOD0
+#define UNIFFI_FFIDEF_CALLBACK_INTERFACE_MODEL_MENU_LISTENER_METHOD0
+typedef void (*UniffiCallbackInterfaceModelMenuListenerMethod0)(uint64_t, void* _Nonnull, 
+        RustCallStatus *_Nonnull uniffiCallStatus
+    );
+
+#endif
+#ifndef UNIFFI_FFIDEF_CALLBACK_INTERFACE_DEVICE_KEY_STORE_METHOD0
+#define UNIFFI_FFIDEF_CALLBACK_INTERFACE_DEVICE_KEY_STORE_METHOD0
+typedef void (*UniffiCallbackInterfaceDeviceKeyStoreMethod0)(uint64_t, RustBuffer, RustBuffer* _Nonnull, 
+        RustCallStatus *_Nonnull uniffiCallStatus
+    );
+
+#endif
+#ifndef UNIFFI_FFIDEF_CALLBACK_INTERFACE_DEVICE_KEY_STORE_METHOD1
+#define UNIFFI_FFIDEF_CALLBACK_INTERFACE_DEVICE_KEY_STORE_METHOD1
+typedef void (*UniffiCallbackInterfaceDeviceKeyStoreMethod1)(uint64_t, RustBuffer, RustBuffer, int8_t* _Nonnull, 
+        RustCallStatus *_Nonnull uniffiCallStatus
+    );
+
+#endif
+#ifndef UNIFFI_FFIDEF_CALLBACK_INTERFACE_DEVICE_KEY_STORE_METHOD2
+#define UNIFFI_FFIDEF_CALLBACK_INTERFACE_DEVICE_KEY_STORE_METHOD2
+typedef void (*UniffiCallbackInterfaceDeviceKeyStoreMethod2)(uint64_t, RustBuffer, void* _Nonnull, 
+        RustCallStatus *_Nonnull uniffiCallStatus
+    );
+
+#endif
+#ifndef UNIFFI_FFIDEF_CALLBACK_INTERFACE_MCP_SERVERS_LISTENER_METHOD0
+#define UNIFFI_FFIDEF_CALLBACK_INTERFACE_MCP_SERVERS_LISTENER_METHOD0
+typedef void (*UniffiCallbackInterfaceMcpServersListenerMethod0)(uint64_t, RustBuffer, void* _Nonnull, 
+        RustCallStatus *_Nonnull uniffiCallStatus
+    );
+
+#endif
+#ifndef UNIFFI_FFIDEF_CALLBACK_INTERFACE_MCP_SERVERS_LISTENER_METHOD1
+#define UNIFFI_FFIDEF_CALLBACK_INTERFACE_MCP_SERVERS_LISTENER_METHOD1
+typedef void (*UniffiCallbackInterfaceMcpServersListenerMethod1)(uint64_t, RustBuffer, void* _Nonnull, 
+        RustCallStatus *_Nonnull uniffiCallStatus
+    );
+
+#endif
+#ifndef UNIFFI_FFIDEF_CALLBACK_INTERFACE_PLUGINS_LISTENER_METHOD0
+#define UNIFFI_FFIDEF_CALLBACK_INTERFACE_PLUGINS_LISTENER_METHOD0
+typedef void (*UniffiCallbackInterfacePluginsListenerMethod0)(uint64_t, RustBuffer, void* _Nonnull, 
+        RustCallStatus *_Nonnull uniffiCallStatus
+    );
+
+#endif
+#ifndef UNIFFI_FFIDEF_CALLBACK_INTERFACE_PLUGINS_LISTENER_METHOD1
+#define UNIFFI_FFIDEF_CALLBACK_INTERFACE_PLUGINS_LISTENER_METHOD1
+typedef void (*UniffiCallbackInterfacePluginsListenerMethod1)(uint64_t, RustBuffer, void* _Nonnull, 
+        RustCallStatus *_Nonnull uniffiCallStatus
+    );
+
+#endif
 #ifndef UNIFFI_FFIDEF_CALLBACK_INTERFACE_VOICE_MEDIA_LISTENER_METHOD0
 #define UNIFFI_FFIDEF_CALLBACK_INTERFACE_VOICE_MEDIA_LISTENER_METHOD0
 typedef void (*UniffiCallbackInterfaceVoiceMediaListenerMethod0)(uint64_t, RustBuffer, void* _Nonnull, 
@@ -350,6 +406,46 @@ typedef struct UniffiVTableCallbackInterfaceUploadProgress {
     UniffiCallbackInterfaceClone _Nonnull uniffiClone;
     UniffiCallbackInterfaceUploadProgressMethod0 _Nonnull onProgress;
 } UniffiVTableCallbackInterfaceUploadProgress;
+
+#endif
+#ifndef UNIFFI_FFIDEF_V_TABLE_CALLBACK_INTERFACE_MODEL_MENU_LISTENER
+#define UNIFFI_FFIDEF_V_TABLE_CALLBACK_INTERFACE_MODEL_MENU_LISTENER
+typedef struct UniffiVTableCallbackInterfaceModelMenuListener {
+    UniffiCallbackInterfaceFree _Nonnull uniffiFree;
+    UniffiCallbackInterfaceClone _Nonnull uniffiClone;
+    UniffiCallbackInterfaceModelMenuListenerMethod0 _Nonnull onChange;
+} UniffiVTableCallbackInterfaceModelMenuListener;
+
+#endif
+#ifndef UNIFFI_FFIDEF_V_TABLE_CALLBACK_INTERFACE_DEVICE_KEY_STORE
+#define UNIFFI_FFIDEF_V_TABLE_CALLBACK_INTERFACE_DEVICE_KEY_STORE
+typedef struct UniffiVTableCallbackInterfaceDeviceKeyStore {
+    UniffiCallbackInterfaceFree _Nonnull uniffiFree;
+    UniffiCallbackInterfaceClone _Nonnull uniffiClone;
+    UniffiCallbackInterfaceDeviceKeyStoreMethod0 _Nonnull load;
+    UniffiCallbackInterfaceDeviceKeyStoreMethod1 _Nonnull save;
+    UniffiCallbackInterfaceDeviceKeyStoreMethod2 _Nonnull clear;
+} UniffiVTableCallbackInterfaceDeviceKeyStore;
+
+#endif
+#ifndef UNIFFI_FFIDEF_V_TABLE_CALLBACK_INTERFACE_MCP_SERVERS_LISTENER
+#define UNIFFI_FFIDEF_V_TABLE_CALLBACK_INTERFACE_MCP_SERVERS_LISTENER
+typedef struct UniffiVTableCallbackInterfaceMcpServersListener {
+    UniffiCallbackInterfaceFree _Nonnull uniffiFree;
+    UniffiCallbackInterfaceClone _Nonnull uniffiClone;
+    UniffiCallbackInterfaceMcpServersListenerMethod0 _Nonnull servers;
+    UniffiCallbackInterfaceMcpServersListenerMethod1 _Nonnull failed;
+} UniffiVTableCallbackInterfaceMcpServersListener;
+
+#endif
+#ifndef UNIFFI_FFIDEF_V_TABLE_CALLBACK_INTERFACE_PLUGINS_LISTENER
+#define UNIFFI_FFIDEF_V_TABLE_CALLBACK_INTERFACE_PLUGINS_LISTENER
+typedef struct UniffiVTableCallbackInterfacePluginsListener {
+    UniffiCallbackInterfaceFree _Nonnull uniffiFree;
+    UniffiCallbackInterfaceClone _Nonnull uniffiClone;
+    UniffiCallbackInterfacePluginsListenerMethod0 _Nonnull plugins;
+    UniffiCallbackInterfacePluginsListenerMethod1 _Nonnull failed;
+} UniffiVTableCallbackInterfacePluginsListener;
 
 #endif
 #ifndef UNIFFI_FFIDEF_V_TABLE_CALLBACK_INTERFACE_VOICE_MEDIA_LISTENER
@@ -471,6 +567,11 @@ uint64_t uniffi_zeron_mobile_fn_constructor_coreclient_new(RustBuffer config, Ru
 void uniffi_zeron_mobile_fn_method_coreclient_archive_session(uint64_t ptr, RustBuffer chat_id, RustCallStatus *_Nonnull out_status
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_ARCHIVE_SESSIONS
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_ARCHIVE_SESSIONS
+void uniffi_zeron_mobile_fn_method_coreclient_archive_sessions(uint64_t ptr, RustBuffer load, int8_t archived, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_ARCHIVED_SESSIONS
 #define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_ARCHIVED_SESSIONS
 RustBuffer uniffi_zeron_mobile_fn_method_coreclient_archived_sessions(uint64_t ptr, RustCallStatus *_Nonnull out_status
@@ -491,14 +592,19 @@ uint64_t uniffi_zeron_mobile_fn_method_coreclient_chat_usage(uint64_t ptr, RustB
 RustBuffer uniffi_zeron_mobile_fn_method_coreclient_child_sessions(uint64_t ptr, RustBuffer parent_id, RustCallStatus *_Nonnull out_status
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_CLEAR_GROUP
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_CLEAR_GROUP
+RustBuffer uniffi_zeron_mobile_fn_method_coreclient_clear_group(uint64_t ptr, RustBuffer section_id, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_CLEAR_SETTLED
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_CLEAR_SETTLED
+RustBuffer uniffi_zeron_mobile_fn_method_coreclient_clear_settled(uint64_t ptr, RustBuffer chat_ids, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_CLOSE_SESSION
 #define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_CLOSE_SESSION
 void uniffi_zeron_mobile_fn_method_coreclient_close_session(uint64_t ptr, RustBuffer chat_id, RustCallStatus *_Nonnull out_status
-);
-#endif
-#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_CLOUD_MODELS
-#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_CLOUD_MODELS
-uint64_t uniffi_zeron_mobile_fn_method_coreclient_cloud_models(uint64_t ptr, RustBuffer harness
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_CONNECTIVITY
@@ -684,16 +790,6 @@ RustBuffer uniffi_zeron_mobile_fn_method_coreclient_pull_requests(uint64_t ptr, 
 #ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_READ_ATTACHMENT
 #define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_READ_ATTACHMENT
 uint64_t uniffi_zeron_mobile_fn_method_coreclient_read_attachment(uint64_t ptr, RustBuffer device_id, RustBuffer path
-);
-#endif
-#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_READ_CHAT_FILE
-#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_READ_CHAT_FILE
-uint64_t uniffi_zeron_mobile_fn_method_coreclient_read_chat_file(uint64_t ptr, RustBuffer chat_id, RustBuffer path
-);
-#endif
-#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_READ_PROJECT_FILE
-#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_READ_PROJECT_FILE
-uint64_t uniffi_zeron_mobile_fn_method_coreclient_read_project_file(uint64_t ptr, RustBuffer device_id, RustBuffer space_id, RustBuffer path
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_REGISTER_PUSH_TARGET
@@ -1046,9 +1142,9 @@ uint64_t uniffi_zeron_mobile_fn_method_coreclient_handoff_targets(uint64_t ptr, 
 uint64_t uniffi_zeron_mobile_fn_method_coreclient_invocation_catalog(uint64_t ptr, RustBuffer device_id, RustBuffer harness, RustBuffer chat_id, RustBuffer space_id, int8_t skill
 );
 #endif
-#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_LIST_INSTANCE_MODELS
-#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_LIST_INSTANCE_MODELS
-uint64_t uniffi_zeron_mobile_fn_method_coreclient_list_instance_models(uint64_t ptr, RustBuffer device_id, RustBuffer harness, RustBuffer instance_id, int8_t force
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_KNOWN_MODELS
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_KNOWN_MODELS
+RustBuffer uniffi_zeron_mobile_fn_method_coreclient_known_models(uint64_t ptr, RustBuffer device_id, RustBuffer harness, RustCallStatus *_Nonnull out_status
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_LIST_PROVIDER_INSTANCES
@@ -1069,6 +1165,11 @@ uint64_t uniffi_zeron_mobile_fn_method_coreclient_move_chat(uint64_t ptr, RustBu
 #ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_MOVE_TARGETS
 #define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_MOVE_TARGETS
 uint64_t uniffi_zeron_mobile_fn_method_coreclient_move_targets(uint64_t ptr, RustBuffer chat_id
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_OPEN_MODEL_MENU
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_OPEN_MODEL_MENU
+uint64_t uniffi_zeron_mobile_fn_method_coreclient_open_model_menu(uint64_t ptr, RustBuffer device_id, RustBuffer first, int8_t agents, int8_t accounts, uint64_t listener, RustCallStatus *_Nonnull out_status
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_PROFILE_ROWS
@@ -1106,6 +1207,21 @@ uint64_t uniffi_zeron_mobile_fn_method_coreclient_set_session_config_noted(uint6
 RustBuffer uniffi_zeron_mobile_fn_method_coreclient_thread_mentions(uint64_t ptr, RustBuffer device_id, RustBuffer space_id, RustBuffer exclude, RustBuffer query, RustCallStatus *_Nonnull out_status
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_OPEN_ATTACHMENT
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_OPEN_ATTACHMENT
+uint64_t uniffi_zeron_mobile_fn_method_coreclient_open_attachment(uint64_t ptr, RustBuffer device_id, RustBuffer path, int8_t viewer, RustBuffer fit, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_OPEN_CHAT_FILE
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_OPEN_CHAT_FILE
+uint64_t uniffi_zeron_mobile_fn_method_coreclient_open_chat_file(uint64_t ptr, RustBuffer chat_id, RustBuffer path, RustBuffer fit, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_OPEN_PROJECT_FILE
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_OPEN_PROJECT_FILE
+uint64_t uniffi_zeron_mobile_fn_method_coreclient_open_project_file(uint64_t ptr, RustBuffer device_id, RustBuffer space_id, RustBuffer path, RustBuffer fit, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_GIT_CHECKOUT
 #define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_GIT_CHECKOUT
 uint64_t uniffi_zeron_mobile_fn_method_coreclient_git_checkout(uint64_t ptr, RustBuffer project_id, RustBuffer checkout_path, RustCallStatus *_Nonnull out_status
@@ -1141,14 +1257,144 @@ uint64_t uniffi_zeron_mobile_fn_method_coreclient_pull_request_page(uint64_t ptr
 uint64_t uniffi_zeron_mobile_fn_method_coreclient_pull_request_repositories(uint64_t ptr, RustBuffer device_id
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_ADD_MCP_PRESET
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_ADD_MCP_PRESET
+uint64_t uniffi_zeron_mobile_fn_method_coreclient_add_mcp_preset(uint64_t ptr, RustBuffer device_id, RustBuffer preset
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_ADD_MCP_SERVER
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_ADD_MCP_SERVER
+uint64_t uniffi_zeron_mobile_fn_method_coreclient_add_mcp_server(uint64_t ptr, RustBuffer device_id, RustBuffer name, RustBuffer url, int8_t signs_in
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_ALLOW_PLUGIN
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_ALLOW_PLUGIN
+uint64_t uniffi_zeron_mobile_fn_method_coreclient_allow_plugin(uint64_t ptr, RustBuffer device_id, RustBuffer id, RustBuffer hash
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_CANCEL_MCP_SIGN_IN
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_CANCEL_MCP_SIGN_IN
+uint64_t uniffi_zeron_mobile_fn_method_coreclient_cancel_mcp_sign_in(uint64_t ptr, RustBuffer device_id, RustBuffer flow_id
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_CHECK_PLUGIN_UPDATES
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_CHECK_PLUGIN_UPDATES
+uint64_t uniffi_zeron_mobile_fn_method_coreclient_check_plugin_updates(uint64_t ptr, RustBuffer device_id
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_CONFIRM_DEVICE
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_CONFIRM_DEVICE
+uint64_t uniffi_zeron_mobile_fn_method_coreclient_confirm_device(uint64_t ptr, RustBuffer code
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_DECLINE_PLUGIN
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_DECLINE_PLUGIN
+uint64_t uniffi_zeron_mobile_fn_method_coreclient_decline_plugin(uint64_t ptr, RustBuffer device_id, RustBuffer id, RustBuffer hash
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_DEVICE_KEY_STATE
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_DEVICE_KEY_STATE
+RustBuffer uniffi_zeron_mobile_fn_method_coreclient_device_key_state(uint64_t ptr, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_INSTALL_PLUGIN
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_INSTALL_PLUGIN
+uint64_t uniffi_zeron_mobile_fn_method_coreclient_install_plugin(uint64_t ptr, RustBuffer device_id, RustBuffer url
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_MCP_SERVERS
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_MCP_SERVERS
+uint64_t uniffi_zeron_mobile_fn_method_coreclient_mcp_servers(uint64_t ptr, RustBuffer device_id
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_PLUGINS
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_PLUGINS
+uint64_t uniffi_zeron_mobile_fn_method_coreclient_plugins(uint64_t ptr, RustBuffer device_id
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_POLL_MCP_SIGN_IN
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_POLL_MCP_SIGN_IN
+uint64_t uniffi_zeron_mobile_fn_method_coreclient_poll_mcp_sign_in(uint64_t ptr, RustBuffer device_id, RustBuffer flow_id
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_READ_SKILL
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_READ_SKILL
+uint64_t uniffi_zeron_mobile_fn_method_coreclient_read_skill(uint64_t ptr, RustBuffer device_id, RustBuffer skill
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_REFRESH_DEVICE_KEY
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_REFRESH_DEVICE_KEY
+uint64_t uniffi_zeron_mobile_fn_method_coreclient_refresh_device_key(uint64_t ptr
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_REMOVE_MCP_SERVER
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_REMOVE_MCP_SERVER
+uint64_t uniffi_zeron_mobile_fn_method_coreclient_remove_mcp_server(uint64_t ptr, RustBuffer device_id, RustBuffer id
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_REMOVE_PLUGIN
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_REMOVE_PLUGIN
+uint64_t uniffi_zeron_mobile_fn_method_coreclient_remove_plugin(uint64_t ptr, RustBuffer device_id, RustBuffer id
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_RETIRE_DEVICE_KEY
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_RETIRE_DEVICE_KEY
+uint64_t uniffi_zeron_mobile_fn_method_coreclient_retire_device_key(uint64_t ptr
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_SET_DEVICE_KEY_STORE
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_SET_DEVICE_KEY_STORE
+uint64_t uniffi_zeron_mobile_fn_method_coreclient_set_device_key_store(uint64_t ptr, uint64_t store
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_SET_MCP_SERVER_ENABLED
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_SET_MCP_SERVER_ENABLED
+uint64_t uniffi_zeron_mobile_fn_method_coreclient_set_mcp_server_enabled(uint64_t ptr, RustBuffer device_id, RustBuffer id, int8_t enabled
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_SET_PLUGIN_ON
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_SET_PLUGIN_ON
+uint64_t uniffi_zeron_mobile_fn_method_coreclient_set_plugin_on(uint64_t ptr, RustBuffer device_id, RustBuffer id, int8_t on
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_SIGN_IN_MCP_SERVER
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_SIGN_IN_MCP_SERVER
+uint64_t uniffi_zeron_mobile_fn_method_coreclient_sign_in_mcp_server(uint64_t ptr, RustBuffer device_id, RustBuffer id, RustBuffer done_url
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_SKILLS
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_SKILLS
+uint64_t uniffi_zeron_mobile_fn_method_coreclient_skills(uint64_t ptr, RustBuffer device_id
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_UNINSTALL_SKILL
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_UNINSTALL_SKILL
+uint64_t uniffi_zeron_mobile_fn_method_coreclient_uninstall_skill(uint64_t ptr, RustBuffer device_id, RustBuffer skill
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_UPDATE_PLUGIN
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_UPDATE_PLUGIN
+uint64_t uniffi_zeron_mobile_fn_method_coreclient_update_plugin(uint64_t ptr, RustBuffer device_id, RustBuffer id
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_WATCH_MCP_SERVERS
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_WATCH_MCP_SERVERS
+uint64_t uniffi_zeron_mobile_fn_method_coreclient_watch_mcp_servers(uint64_t ptr, RustBuffer device_id, uint64_t listener, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_WATCH_PLUGINS
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_WATCH_PLUGINS
+uint64_t uniffi_zeron_mobile_fn_method_coreclient_watch_plugins(uint64_t ptr, RustBuffer device_id, uint64_t listener, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_DEVICE_ACTIVATE_ACCOUNT
 #define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_DEVICE_ACTIVATE_ACCOUNT
-uint64_t uniffi_zeron_mobile_fn_method_coreclient_device_activate_account(uint64_t ptr, RustBuffer device_id, RustBuffer harness, RustBuffer account_id
+uint64_t uniffi_zeron_mobile_fn_method_coreclient_device_activate_account(uint64_t ptr, RustBuffer device_id, RustBuffer harness, RustBuffer account_id, RustBuffer instance_id
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_DEVICE_AGENT_ACCOUNTS
 #define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_DEVICE_AGENT_ACCOUNTS
-uint64_t uniffi_zeron_mobile_fn_method_coreclient_device_agent_accounts(uint64_t ptr, RustBuffer device_id
+uint64_t uniffi_zeron_mobile_fn_method_coreclient_device_agent_accounts(uint64_t ptr, RustBuffer device_id, RustBuffer instance_id
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_DEVICE_FORGET_ACCOUNT
@@ -1179,6 +1425,21 @@ uint64_t uniffi_zeron_mobile_fn_method_coreclient_device_login_start(uint64_t pt
 #ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_SET_HARNESS_ENABLED
 #define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_SET_HARNESS_ENABLED
 uint64_t uniffi_zeron_mobile_fn_method_coreclient_set_harness_enabled(uint64_t ptr, RustBuffer device_id, RustBuffer harness, int8_t enabled
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_SEARCH_GROUPS
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_SEARCH_GROUPS
+RustBuffer uniffi_zeron_mobile_fn_method_coreclient_search_groups(uint64_t ptr, RustBuffer query, uint32_t threads, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_SEARCH_MESSAGES
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_SEARCH_MESSAGES
+uint64_t uniffi_zeron_mobile_fn_method_coreclient_search_messages(uint64_t ptr, RustBuffer query, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_SEARCH_RECENT_FILES
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_SEARCH_RECENT_FILES
+uint64_t uniffi_zeron_mobile_fn_method_coreclient_search_recent_files(uint64_t ptr, RustBuffer query
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_HOST_ACTION
@@ -1394,6 +1655,81 @@ RustBuffer uniffi_zeron_mobile_fn_method_claudeconfigpanel_tabs(uint64_t ptr, Ru
 #ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CLAUDECONFIGPANEL_USAGE
 #define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CLAUDECONFIGPANEL_USAGE
 RustBuffer uniffi_zeron_mobile_fn_method_claudeconfigpanel_usage(uint64_t ptr, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_CLONE_MODELMENU
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_CLONE_MODELMENU
+uint64_t uniffi_zeron_mobile_fn_clone_modelmenu(uint64_t handle, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_FREE_MODELMENU
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_FREE_MODELMENU
+void uniffi_zeron_mobile_fn_free_modelmenu(uint64_t handle, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_MODELMENU_GROUPS
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_MODELMENU_GROUPS
+RustBuffer uniffi_zeron_mobile_fn_method_modelmenu_groups(uint64_t ptr, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_MODELMENU_HARNESSES
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_MODELMENU_HARNESSES
+RustBuffer uniffi_zeron_mobile_fn_method_modelmenu_harnesses(uint64_t ptr, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_MODELMENU_RETRY
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_MODELMENU_RETRY
+void uniffi_zeron_mobile_fn_method_modelmenu_retry(uint64_t ptr, RustBuffer provider, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_CLONE_MODELMENULISTENER
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_CLONE_MODELMENULISTENER
+uint64_t uniffi_zeron_mobile_fn_clone_modelmenulistener(uint64_t handle, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_FREE_MODELMENULISTENER
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_FREE_MODELMENULISTENER
+void uniffi_zeron_mobile_fn_free_modelmenulistener(uint64_t handle, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_INIT_CALLBACK_VTABLE_MODELMENULISTENER
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_INIT_CALLBACK_VTABLE_MODELMENULISTENER
+void uniffi_zeron_mobile_fn_init_callback_vtable_modelmenulistener(const UniffiVTableCallbackInterfaceModelMenuListener* _Nonnull vtable
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_MODELMENULISTENER_ON_CHANGE
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_MODELMENULISTENER_ON_CHANGE
+void uniffi_zeron_mobile_fn_method_modelmenulistener_on_change(uint64_t ptr, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_CLONE_FILELOAD
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_CLONE_FILELOAD
+uint64_t uniffi_zeron_mobile_fn_clone_fileload(uint64_t handle, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_FREE_FILELOAD
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_FREE_FILELOAD
+void uniffi_zeron_mobile_fn_free_fileload(uint64_t handle, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_FILELOAD_CANCEL
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_FILELOAD_CANCEL
+void uniffi_zeron_mobile_fn_method_fileload_cancel(uint64_t ptr, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_FILELOAD_NEXT
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_FILELOAD_NEXT
+uint64_t uniffi_zeron_mobile_fn_method_fileload_next(uint64_t ptr
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_FILELOAD_ORIGINAL
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_FILELOAD_ORIGINAL
+uint64_t uniffi_zeron_mobile_fn_method_fileload_original(uint64_t ptr
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_FILELOAD_PROGRESS
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_FILELOAD_PROGRESS
+RustBuffer uniffi_zeron_mobile_fn_method_fileload_progress(uint64_t ptr, RustCallStatus *_Nonnull out_status
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_CLONE_GITCHECKOUT
@@ -1614,6 +1950,111 @@ uint64_t uniffi_zeron_mobile_fn_method_pullrequestpage_set_reviewer(uint64_t ptr
 #ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_PULLREQUESTPAGE_URL
 #define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_PULLREQUESTPAGE_URL
 RustBuffer uniffi_zeron_mobile_fn_method_pullrequestpage_url(uint64_t ptr, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_CLONE_DEVICEKEYSTORE
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_CLONE_DEVICEKEYSTORE
+uint64_t uniffi_zeron_mobile_fn_clone_devicekeystore(uint64_t handle, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_FREE_DEVICEKEYSTORE
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_FREE_DEVICEKEYSTORE
+void uniffi_zeron_mobile_fn_free_devicekeystore(uint64_t handle, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_INIT_CALLBACK_VTABLE_DEVICEKEYSTORE
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_INIT_CALLBACK_VTABLE_DEVICEKEYSTORE
+void uniffi_zeron_mobile_fn_init_callback_vtable_devicekeystore(const UniffiVTableCallbackInterfaceDeviceKeyStore* _Nonnull vtable
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_DEVICEKEYSTORE_LOAD
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_DEVICEKEYSTORE_LOAD
+RustBuffer uniffi_zeron_mobile_fn_method_devicekeystore_load(uint64_t ptr, RustBuffer account, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_DEVICEKEYSTORE_SAVE
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_DEVICEKEYSTORE_SAVE
+int8_t uniffi_zeron_mobile_fn_method_devicekeystore_save(uint64_t ptr, RustBuffer account, RustBuffer pkcs8, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_DEVICEKEYSTORE_CLEAR
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_DEVICEKEYSTORE_CLEAR
+void uniffi_zeron_mobile_fn_method_devicekeystore_clear(uint64_t ptr, RustBuffer account, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_CLONE_MANAGEWATCH
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_CLONE_MANAGEWATCH
+uint64_t uniffi_zeron_mobile_fn_clone_managewatch(uint64_t handle, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_FREE_MANAGEWATCH
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_FREE_MANAGEWATCH
+void uniffi_zeron_mobile_fn_free_managewatch(uint64_t handle, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_CLONE_MCPSERVERSLISTENER
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_CLONE_MCPSERVERSLISTENER
+uint64_t uniffi_zeron_mobile_fn_clone_mcpserverslistener(uint64_t handle, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_FREE_MCPSERVERSLISTENER
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_FREE_MCPSERVERSLISTENER
+void uniffi_zeron_mobile_fn_free_mcpserverslistener(uint64_t handle, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_INIT_CALLBACK_VTABLE_MCPSERVERSLISTENER
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_INIT_CALLBACK_VTABLE_MCPSERVERSLISTENER
+void uniffi_zeron_mobile_fn_init_callback_vtable_mcpserverslistener(const UniffiVTableCallbackInterfaceMcpServersListener* _Nonnull vtable
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_MCPSERVERSLISTENER_SERVERS
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_MCPSERVERSLISTENER_SERVERS
+void uniffi_zeron_mobile_fn_method_mcpserverslistener_servers(uint64_t ptr, RustBuffer servers, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_MCPSERVERSLISTENER_FAILED
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_MCPSERVERSLISTENER_FAILED
+void uniffi_zeron_mobile_fn_method_mcpserverslistener_failed(uint64_t ptr, RustBuffer problem, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_CLONE_PLUGINSLISTENER
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_CLONE_PLUGINSLISTENER
+uint64_t uniffi_zeron_mobile_fn_clone_pluginslistener(uint64_t handle, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_FREE_PLUGINSLISTENER
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_FREE_PLUGINSLISTENER
+void uniffi_zeron_mobile_fn_free_pluginslistener(uint64_t handle, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_INIT_CALLBACK_VTABLE_PLUGINSLISTENER
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_INIT_CALLBACK_VTABLE_PLUGINSLISTENER
+void uniffi_zeron_mobile_fn_init_callback_vtable_pluginslistener(const UniffiVTableCallbackInterfacePluginsListener* _Nonnull vtable
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_PLUGINSLISTENER_PLUGINS
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_PLUGINSLISTENER_PLUGINS
+void uniffi_zeron_mobile_fn_method_pluginslistener_plugins(uint64_t ptr, RustBuffer plugins, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_PLUGINSLISTENER_FAILED
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_PLUGINSLISTENER_FAILED
+void uniffi_zeron_mobile_fn_method_pluginslistener_failed(uint64_t ptr, RustBuffer problem, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_CLONE_MESSAGESEARCH
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_CLONE_MESSAGESEARCH
+uint64_t uniffi_zeron_mobile_fn_clone_messagesearch(uint64_t handle, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_FREE_MESSAGESEARCH
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_FREE_MESSAGESEARCH
+void uniffi_zeron_mobile_fn_free_messagesearch(uint64_t handle, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_MESSAGESEARCH_NEXT
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_MESSAGESEARCH_NEXT
+uint64_t uniffi_zeron_mobile_fn_method_messagesearch_next(uint64_t ptr
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_CLONE_SESSIONHANDLE
@@ -1936,6 +2377,11 @@ RustBuffer uniffi_zeron_mobile_fn_method_sessionhandle_send(uint64_t ptr, RustBu
 RustBuffer uniffi_zeron_mobile_fn_method_sessionhandle_send_alone(uint64_t ptr, RustBuffer text, RustBuffer busy, RustCallStatus *_Nonnull out_status
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_SESSIONHANDLE_SEND_FROM_ELSEWHERE
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_SESSIONHANDLE_SEND_FROM_ELSEWHERE
+RustBuffer uniffi_zeron_mobile_fn_method_sessionhandle_send_from_elsewhere(uint64_t ptr, RustBuffer request, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_SESSIONHANDLE_SEND_QUEUED_NOW
 #define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_SESSIONHANDLE_SEND_QUEUED_NOW
 uint64_t uniffi_zeron_mobile_fn_method_sessionhandle_send_queued_now(uint64_t ptr, RustBuffer id
@@ -2051,6 +2497,11 @@ RustBuffer uniffi_zeron_mobile_fn_method_layoutframe_branch(uint64_t ptr, uint32
 uint64_t uniffi_zeron_mobile_fn_method_layoutframe_build_micros(uint64_t ptr, RustCallStatus *_Nonnull out_status
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_LAYOUTFRAME_CATCHING_UP
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_LAYOUTFRAME_CATCHING_UP
+int8_t uniffi_zeron_mobile_fn_method_layoutframe_catching_up(uint64_t ptr, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_LAYOUTFRAME_DISPLAY
 #define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_LAYOUTFRAME_DISPLAY
 RustBuffer uniffi_zeron_mobile_fn_method_layoutframe_display(uint64_t ptr, uint32_t index, RustCallStatus *_Nonnull out_status
@@ -2099,6 +2550,11 @@ uint64_t uniffi_zeron_mobile_fn_method_layoutframe_revision(uint64_t ptr, RustCa
 #ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_LAYOUTFRAME_ROW_COUNT
 #define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_LAYOUTFRAME_ROW_COUNT
 uint32_t uniffi_zeron_mobile_fn_method_layoutframe_row_count(uint64_t ptr, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_LAYOUTFRAME_ROW_SAYING
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_LAYOUTFRAME_ROW_SAYING
+RustBuffer uniffi_zeron_mobile_fn_method_layoutframe_row_saying(uint64_t ptr, RustBuffer entry_id, RustBuffer words, RustCallStatus *_Nonnull out_status
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_LAYOUTFRAME_ROWS_IN
@@ -2599,12 +3055,6 @@ uint64_t uniffi_zeron_mobile_fn_func_auth_refresh(RustBuffer edge_url, RustBuffe
 RustBuffer uniffi_zeron_mobile_fn_func_computer_use_enabling_draft(RustBuffer draft, RustCallStatus *_Nonnull out_status
 );
 #endif
-#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_FUNC_FALLBACK_HARNESSES
-#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_FUNC_FALLBACK_HARNESSES
-RustBuffer uniffi_zeron_mobile_fn_func_fallback_harnesses(RustCallStatus *_Nonnull out_status
-    
-);
-#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_FUNC_FALLBACK_MODELS
 #define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_FUNC_FALLBACK_MODELS
 RustBuffer uniffi_zeron_mobile_fn_func_fallback_models(RustBuffer harness, RustCallStatus *_Nonnull out_status
@@ -2830,9 +3280,19 @@ RustBuffer uniffi_zeron_mobile_fn_func_with_quotes(RustBuffer text, RustBuffer q
 RustBuffer uniffi_zeron_mobile_fn_func_pull_request_link(RustBuffer url, RustCallStatus *_Nonnull out_status
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_FUNC_DEVICE_CONFIRM_URL
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_FUNC_DEVICE_CONFIRM_URL
+RustBuffer uniffi_zeron_mobile_fn_func_device_confirm_url(RustBuffer state, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_FUNC_AGENT_LOGIN_RULES
 #define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_FUNC_AGENT_LOGIN_RULES
 RustBuffer uniffi_zeron_mobile_fn_func_agent_login_rules(RustBuffer harness, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_FUNC_MODEL_LIMITS
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_FUNC_MODEL_LIMITS
+RustBuffer uniffi_zeron_mobile_fn_func_model_limits(RustBuffer harness, RustBuffer model, RustBuffer windows, RustCallStatus *_Nonnull out_status
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_FUNC_TASK_DROP_COMPLETES
@@ -2958,6 +3418,11 @@ RustBuffer uniffi_zeron_mobile_fn_func_html_render_file_name(RustBuffer title, R
 RustBuffer uniffi_zeron_mobile_fn_func_html_render_source(RustBuffer html, RustCallStatus *_Nonnull out_status
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_FUNC_PAGE_ROW_KEY
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_FUNC_PAGE_ROW_KEY
+uint64_t uniffi_zeron_mobile_fn_func_page_row_key(RustBuffer card, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_FUNC_HTML_PICK_SCRIPT
 #define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_FUNC_HTML_PICK_SCRIPT
 RustBuffer uniffi_zeron_mobile_fn_func_html_pick_script(RustCallStatus *_Nonnull out_status
@@ -2968,6 +3433,16 @@ RustBuffer uniffi_zeron_mobile_fn_func_html_pick_script(RustCallStatus *_Nonnull
 #define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_FUNC_HTML_SELECTION_CALL
 RustBuffer uniffi_zeron_mobile_fn_func_html_selection_call(RustCallStatus *_Nonnull out_status
     
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_FUNC_PAGE_ANSWERED
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_FUNC_PAGE_ANSWERED
+RustBuffer uniffi_zeron_mobile_fn_func_page_answered(RustBuffer page, RustBuffer picks, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_FUNC_PAGE_ANSWERS
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_FUNC_PAGE_ANSWERS
+RustBuffer uniffi_zeron_mobile_fn_func_page_answers(RustBuffer words, RustBuffer pages, RustBuffer draft, RustBuffer menus, RustCallStatus *_Nonnull out_status
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_FUNC_PAGE_MESSAGE
@@ -3307,12 +3782,6 @@ uint16_t uniffi_zeron_mobile_checksum_func_computer_use_enabling_draft(void
     
 );
 #endif
-#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_FUNC_FALLBACK_HARNESSES
-#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_FUNC_FALLBACK_HARNESSES
-uint16_t uniffi_zeron_mobile_checksum_func_fallback_harnesses(void
-    
-);
-#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_FUNC_FALLBACK_MODELS
 #define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_FUNC_FALLBACK_MODELS
 uint16_t uniffi_zeron_mobile_checksum_func_fallback_models(void
@@ -3577,9 +4046,21 @@ uint16_t uniffi_zeron_mobile_checksum_func_pull_request_link(void
     
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_FUNC_DEVICE_CONFIRM_URL
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_FUNC_DEVICE_CONFIRM_URL
+uint16_t uniffi_zeron_mobile_checksum_func_device_confirm_url(void
+    
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_FUNC_AGENT_LOGIN_RULES
 #define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_FUNC_AGENT_LOGIN_RULES
 uint16_t uniffi_zeron_mobile_checksum_func_agent_login_rules(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_FUNC_MODEL_LIMITS
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_FUNC_MODEL_LIMITS
+uint16_t uniffi_zeron_mobile_checksum_func_model_limits(void
     
 );
 #endif
@@ -3721,6 +4202,12 @@ uint16_t uniffi_zeron_mobile_checksum_func_html_render_source(void
     
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_FUNC_PAGE_ROW_KEY
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_FUNC_PAGE_ROW_KEY
+uint16_t uniffi_zeron_mobile_checksum_func_page_row_key(void
+    
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_FUNC_HTML_PICK_SCRIPT
 #define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_FUNC_HTML_PICK_SCRIPT
 uint16_t uniffi_zeron_mobile_checksum_func_html_pick_script(void
@@ -3730,6 +4217,18 @@ uint16_t uniffi_zeron_mobile_checksum_func_html_pick_script(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_FUNC_HTML_SELECTION_CALL
 #define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_FUNC_HTML_SELECTION_CALL
 uint16_t uniffi_zeron_mobile_checksum_func_html_selection_call(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_FUNC_PAGE_ANSWERED
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_FUNC_PAGE_ANSWERED
+uint16_t uniffi_zeron_mobile_checksum_func_page_answered(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_FUNC_PAGE_ANSWERS
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_FUNC_PAGE_ANSWERS
+uint16_t uniffi_zeron_mobile_checksum_func_page_answers(void
     
 );
 #endif
@@ -3793,6 +4292,12 @@ uint16_t uniffi_zeron_mobile_checksum_method_coreclient_archive_session(void
     
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_CORECLIENT_ARCHIVE_SESSIONS
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_CORECLIENT_ARCHIVE_SESSIONS
+uint16_t uniffi_zeron_mobile_checksum_method_coreclient_archive_sessions(void
+    
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_CORECLIENT_ARCHIVED_SESSIONS
 #define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_CORECLIENT_ARCHIVED_SESSIONS
 uint16_t uniffi_zeron_mobile_checksum_method_coreclient_archived_sessions(void
@@ -3817,15 +4322,21 @@ uint16_t uniffi_zeron_mobile_checksum_method_coreclient_child_sessions(void
     
 );
 #endif
-#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_CORECLIENT_CLOSE_SESSION
-#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_CORECLIENT_CLOSE_SESSION
-uint16_t uniffi_zeron_mobile_checksum_method_coreclient_close_session(void
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_CORECLIENT_CLEAR_GROUP
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_CORECLIENT_CLEAR_GROUP
+uint16_t uniffi_zeron_mobile_checksum_method_coreclient_clear_group(void
     
 );
 #endif
-#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_CORECLIENT_CLOUD_MODELS
-#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_CORECLIENT_CLOUD_MODELS
-uint16_t uniffi_zeron_mobile_checksum_method_coreclient_cloud_models(void
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_CORECLIENT_CLEAR_SETTLED
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_CORECLIENT_CLEAR_SETTLED
+uint16_t uniffi_zeron_mobile_checksum_method_coreclient_clear_settled(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_CORECLIENT_CLOSE_SESSION
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_CORECLIENT_CLOSE_SESSION
+uint16_t uniffi_zeron_mobile_checksum_method_coreclient_close_session(void
     
 );
 #endif
@@ -4048,18 +4559,6 @@ uint16_t uniffi_zeron_mobile_checksum_method_coreclient_pull_requests(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_CORECLIENT_READ_ATTACHMENT
 #define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_CORECLIENT_READ_ATTACHMENT
 uint16_t uniffi_zeron_mobile_checksum_method_coreclient_read_attachment(void
-    
-);
-#endif
-#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_CORECLIENT_READ_CHAT_FILE
-#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_CORECLIENT_READ_CHAT_FILE
-uint16_t uniffi_zeron_mobile_checksum_method_coreclient_read_chat_file(void
-    
-);
-#endif
-#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_CORECLIENT_READ_PROJECT_FILE
-#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_CORECLIENT_READ_PROJECT_FILE
-uint16_t uniffi_zeron_mobile_checksum_method_coreclient_read_project_file(void
     
 );
 #endif
@@ -4483,9 +4982,9 @@ uint16_t uniffi_zeron_mobile_checksum_method_coreclient_invocation_catalog(void
     
 );
 #endif
-#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_CORECLIENT_LIST_INSTANCE_MODELS
-#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_CORECLIENT_LIST_INSTANCE_MODELS
-uint16_t uniffi_zeron_mobile_checksum_method_coreclient_list_instance_models(void
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_CORECLIENT_KNOWN_MODELS
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_CORECLIENT_KNOWN_MODELS
+uint16_t uniffi_zeron_mobile_checksum_method_coreclient_known_models(void
     
 );
 #endif
@@ -4510,6 +5009,12 @@ uint16_t uniffi_zeron_mobile_checksum_method_coreclient_move_chat(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_CORECLIENT_MOVE_TARGETS
 #define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_CORECLIENT_MOVE_TARGETS
 uint16_t uniffi_zeron_mobile_checksum_method_coreclient_move_targets(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_CORECLIENT_OPEN_MODEL_MENU
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_CORECLIENT_OPEN_MODEL_MENU
+uint16_t uniffi_zeron_mobile_checksum_method_coreclient_open_model_menu(void
     
 );
 #endif
@@ -4555,6 +5060,24 @@ uint16_t uniffi_zeron_mobile_checksum_method_coreclient_thread_mentions(void
     
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_CORECLIENT_OPEN_ATTACHMENT
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_CORECLIENT_OPEN_ATTACHMENT
+uint16_t uniffi_zeron_mobile_checksum_method_coreclient_open_attachment(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_CORECLIENT_OPEN_CHAT_FILE
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_CORECLIENT_OPEN_CHAT_FILE
+uint16_t uniffi_zeron_mobile_checksum_method_coreclient_open_chat_file(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_CORECLIENT_OPEN_PROJECT_FILE
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_CORECLIENT_OPEN_PROJECT_FILE
+uint16_t uniffi_zeron_mobile_checksum_method_coreclient_open_project_file(void
+    
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_CORECLIENT_GIT_CHECKOUT
 #define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_CORECLIENT_GIT_CHECKOUT
 uint16_t uniffi_zeron_mobile_checksum_method_coreclient_git_checkout(void
@@ -4594,6 +5117,162 @@ uint16_t uniffi_zeron_mobile_checksum_method_coreclient_pull_request_page(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_CORECLIENT_PULL_REQUEST_REPOSITORIES
 #define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_CORECLIENT_PULL_REQUEST_REPOSITORIES
 uint16_t uniffi_zeron_mobile_checksum_method_coreclient_pull_request_repositories(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_CORECLIENT_ADD_MCP_PRESET
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_CORECLIENT_ADD_MCP_PRESET
+uint16_t uniffi_zeron_mobile_checksum_method_coreclient_add_mcp_preset(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_CORECLIENT_ADD_MCP_SERVER
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_CORECLIENT_ADD_MCP_SERVER
+uint16_t uniffi_zeron_mobile_checksum_method_coreclient_add_mcp_server(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_CORECLIENT_ALLOW_PLUGIN
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_CORECLIENT_ALLOW_PLUGIN
+uint16_t uniffi_zeron_mobile_checksum_method_coreclient_allow_plugin(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_CORECLIENT_CANCEL_MCP_SIGN_IN
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_CORECLIENT_CANCEL_MCP_SIGN_IN
+uint16_t uniffi_zeron_mobile_checksum_method_coreclient_cancel_mcp_sign_in(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_CORECLIENT_CHECK_PLUGIN_UPDATES
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_CORECLIENT_CHECK_PLUGIN_UPDATES
+uint16_t uniffi_zeron_mobile_checksum_method_coreclient_check_plugin_updates(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_CORECLIENT_CONFIRM_DEVICE
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_CORECLIENT_CONFIRM_DEVICE
+uint16_t uniffi_zeron_mobile_checksum_method_coreclient_confirm_device(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_CORECLIENT_DECLINE_PLUGIN
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_CORECLIENT_DECLINE_PLUGIN
+uint16_t uniffi_zeron_mobile_checksum_method_coreclient_decline_plugin(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_CORECLIENT_DEVICE_KEY_STATE
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_CORECLIENT_DEVICE_KEY_STATE
+uint16_t uniffi_zeron_mobile_checksum_method_coreclient_device_key_state(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_CORECLIENT_INSTALL_PLUGIN
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_CORECLIENT_INSTALL_PLUGIN
+uint16_t uniffi_zeron_mobile_checksum_method_coreclient_install_plugin(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_CORECLIENT_MCP_SERVERS
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_CORECLIENT_MCP_SERVERS
+uint16_t uniffi_zeron_mobile_checksum_method_coreclient_mcp_servers(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_CORECLIENT_PLUGINS
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_CORECLIENT_PLUGINS
+uint16_t uniffi_zeron_mobile_checksum_method_coreclient_plugins(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_CORECLIENT_POLL_MCP_SIGN_IN
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_CORECLIENT_POLL_MCP_SIGN_IN
+uint16_t uniffi_zeron_mobile_checksum_method_coreclient_poll_mcp_sign_in(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_CORECLIENT_READ_SKILL
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_CORECLIENT_READ_SKILL
+uint16_t uniffi_zeron_mobile_checksum_method_coreclient_read_skill(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_CORECLIENT_REFRESH_DEVICE_KEY
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_CORECLIENT_REFRESH_DEVICE_KEY
+uint16_t uniffi_zeron_mobile_checksum_method_coreclient_refresh_device_key(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_CORECLIENT_REMOVE_MCP_SERVER
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_CORECLIENT_REMOVE_MCP_SERVER
+uint16_t uniffi_zeron_mobile_checksum_method_coreclient_remove_mcp_server(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_CORECLIENT_REMOVE_PLUGIN
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_CORECLIENT_REMOVE_PLUGIN
+uint16_t uniffi_zeron_mobile_checksum_method_coreclient_remove_plugin(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_CORECLIENT_RETIRE_DEVICE_KEY
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_CORECLIENT_RETIRE_DEVICE_KEY
+uint16_t uniffi_zeron_mobile_checksum_method_coreclient_retire_device_key(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_CORECLIENT_SET_DEVICE_KEY_STORE
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_CORECLIENT_SET_DEVICE_KEY_STORE
+uint16_t uniffi_zeron_mobile_checksum_method_coreclient_set_device_key_store(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_CORECLIENT_SET_MCP_SERVER_ENABLED
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_CORECLIENT_SET_MCP_SERVER_ENABLED
+uint16_t uniffi_zeron_mobile_checksum_method_coreclient_set_mcp_server_enabled(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_CORECLIENT_SET_PLUGIN_ON
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_CORECLIENT_SET_PLUGIN_ON
+uint16_t uniffi_zeron_mobile_checksum_method_coreclient_set_plugin_on(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_CORECLIENT_SIGN_IN_MCP_SERVER
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_CORECLIENT_SIGN_IN_MCP_SERVER
+uint16_t uniffi_zeron_mobile_checksum_method_coreclient_sign_in_mcp_server(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_CORECLIENT_SKILLS
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_CORECLIENT_SKILLS
+uint16_t uniffi_zeron_mobile_checksum_method_coreclient_skills(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_CORECLIENT_UNINSTALL_SKILL
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_CORECLIENT_UNINSTALL_SKILL
+uint16_t uniffi_zeron_mobile_checksum_method_coreclient_uninstall_skill(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_CORECLIENT_UPDATE_PLUGIN
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_CORECLIENT_UPDATE_PLUGIN
+uint16_t uniffi_zeron_mobile_checksum_method_coreclient_update_plugin(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_CORECLIENT_WATCH_MCP_SERVERS
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_CORECLIENT_WATCH_MCP_SERVERS
+uint16_t uniffi_zeron_mobile_checksum_method_coreclient_watch_mcp_servers(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_CORECLIENT_WATCH_PLUGINS
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_CORECLIENT_WATCH_PLUGINS
+uint16_t uniffi_zeron_mobile_checksum_method_coreclient_watch_plugins(void
     
 );
 #endif
@@ -4642,6 +5321,24 @@ uint16_t uniffi_zeron_mobile_checksum_method_coreclient_device_login_start(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_CORECLIENT_SET_HARNESS_ENABLED
 #define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_CORECLIENT_SET_HARNESS_ENABLED
 uint16_t uniffi_zeron_mobile_checksum_method_coreclient_set_harness_enabled(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_CORECLIENT_SEARCH_GROUPS
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_CORECLIENT_SEARCH_GROUPS
+uint16_t uniffi_zeron_mobile_checksum_method_coreclient_search_groups(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_CORECLIENT_SEARCH_MESSAGES
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_CORECLIENT_SEARCH_MESSAGES
+uint16_t uniffi_zeron_mobile_checksum_method_coreclient_search_messages(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_CORECLIENT_SEARCH_RECENT_FILES
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_CORECLIENT_SEARCH_RECENT_FILES
+uint16_t uniffi_zeron_mobile_checksum_method_coreclient_search_recent_files(void
     
 );
 #endif
@@ -4873,6 +5570,54 @@ uint16_t uniffi_zeron_mobile_checksum_method_claudeconfigpanel_usage(void
     
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_MODELMENU_GROUPS
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_MODELMENU_GROUPS
+uint16_t uniffi_zeron_mobile_checksum_method_modelmenu_groups(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_MODELMENU_HARNESSES
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_MODELMENU_HARNESSES
+uint16_t uniffi_zeron_mobile_checksum_method_modelmenu_harnesses(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_MODELMENU_RETRY
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_MODELMENU_RETRY
+uint16_t uniffi_zeron_mobile_checksum_method_modelmenu_retry(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_MODELMENULISTENER_ON_CHANGE
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_MODELMENULISTENER_ON_CHANGE
+uint16_t uniffi_zeron_mobile_checksum_method_modelmenulistener_on_change(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_FILELOAD_CANCEL
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_FILELOAD_CANCEL
+uint16_t uniffi_zeron_mobile_checksum_method_fileload_cancel(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_FILELOAD_NEXT
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_FILELOAD_NEXT
+uint16_t uniffi_zeron_mobile_checksum_method_fileload_next(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_FILELOAD_ORIGINAL
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_FILELOAD_ORIGINAL
+uint16_t uniffi_zeron_mobile_checksum_method_fileload_original(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_FILELOAD_PROGRESS
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_FILELOAD_PROGRESS
+uint16_t uniffi_zeron_mobile_checksum_method_fileload_progress(void
+    
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_GITCHECKOUT_COMMIT
 #define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_GITCHECKOUT_COMMIT
 uint16_t uniffi_zeron_mobile_checksum_method_gitcheckout_commit(void
@@ -5098,6 +5843,54 @@ uint16_t uniffi_zeron_mobile_checksum_method_pullrequestpage_set_reviewer(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_PULLREQUESTPAGE_URL
 #define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_PULLREQUESTPAGE_URL
 uint16_t uniffi_zeron_mobile_checksum_method_pullrequestpage_url(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_DEVICEKEYSTORE_LOAD
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_DEVICEKEYSTORE_LOAD
+uint16_t uniffi_zeron_mobile_checksum_method_devicekeystore_load(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_DEVICEKEYSTORE_SAVE
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_DEVICEKEYSTORE_SAVE
+uint16_t uniffi_zeron_mobile_checksum_method_devicekeystore_save(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_DEVICEKEYSTORE_CLEAR
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_DEVICEKEYSTORE_CLEAR
+uint16_t uniffi_zeron_mobile_checksum_method_devicekeystore_clear(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_MCPSERVERSLISTENER_SERVERS
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_MCPSERVERSLISTENER_SERVERS
+uint16_t uniffi_zeron_mobile_checksum_method_mcpserverslistener_servers(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_MCPSERVERSLISTENER_FAILED
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_MCPSERVERSLISTENER_FAILED
+uint16_t uniffi_zeron_mobile_checksum_method_mcpserverslistener_failed(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_PLUGINSLISTENER_PLUGINS
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_PLUGINSLISTENER_PLUGINS
+uint16_t uniffi_zeron_mobile_checksum_method_pluginslistener_plugins(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_PLUGINSLISTENER_FAILED
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_PLUGINSLISTENER_FAILED
+uint16_t uniffi_zeron_mobile_checksum_method_pluginslistener_failed(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_MESSAGESEARCH_NEXT
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_MESSAGESEARCH_NEXT
+uint16_t uniffi_zeron_mobile_checksum_method_messagesearch_next(void
     
 );
 #endif
@@ -5473,6 +6266,12 @@ uint16_t uniffi_zeron_mobile_checksum_method_sessionhandle_send_alone(void
     
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_SESSIONHANDLE_SEND_FROM_ELSEWHERE
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_SESSIONHANDLE_SEND_FROM_ELSEWHERE
+uint16_t uniffi_zeron_mobile_checksum_method_sessionhandle_send_from_elsewhere(void
+    
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_SESSIONHANDLE_SEND_QUEUED_NOW
 #define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_SESSIONHANDLE_SEND_QUEUED_NOW
 uint16_t uniffi_zeron_mobile_checksum_method_sessionhandle_send_queued_now(void
@@ -5551,6 +6350,12 @@ uint16_t uniffi_zeron_mobile_checksum_method_layoutframe_build_micros(void
     
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_LAYOUTFRAME_CATCHING_UP
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_LAYOUTFRAME_CATCHING_UP
+uint16_t uniffi_zeron_mobile_checksum_method_layoutframe_catching_up(void
+    
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_LAYOUTFRAME_DISPLAY
 #define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_LAYOUTFRAME_DISPLAY
 uint16_t uniffi_zeron_mobile_checksum_method_layoutframe_display(void
@@ -5608,6 +6413,12 @@ uint16_t uniffi_zeron_mobile_checksum_method_layoutframe_revision(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_LAYOUTFRAME_ROW_COUNT
 #define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_LAYOUTFRAME_ROW_COUNT
 uint16_t uniffi_zeron_mobile_checksum_method_layoutframe_row_count(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_LAYOUTFRAME_ROW_SAYING
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_LAYOUTFRAME_ROW_SAYING
+uint16_t uniffi_zeron_mobile_checksum_method_layoutframe_row_saying(void
     
 );
 #endif
