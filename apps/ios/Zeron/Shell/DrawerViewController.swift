@@ -1,17 +1,21 @@
 import UIKit
 
-final class DrawerViewController: UIViewController, UIGestureRecognizerDelegate, UITextFieldDelegate {
+final class DrawerViewController: UIViewController, DrawerContent, UIGestureRecognizerDelegate, UITextFieldDelegate {
     private let app: AppModel
     private(set) weak var shell: MainTabController?
     private let transition: DrawerTransition
     private let list: SessionsViewController
-    private let wallpaper = WallpaperView()
+    /// The list and its search field: what slides in.
+    private let deck = UIView()
     private let search = UISearchTextField()
     private var searching = false
     private let nav = DrawerNavView()
-    private let reach = HitForwarder()
-    /// Hides the rows passing under the pill.
-    private let veil = CAGradientLayer()
+    /// Fades the rows out under the pill and under the foot: the page shows behind them, so nothing can cover them.
+    private let veil = CALayer()
+    private let veilTop = CAGradientLayer()
+    private let veilFoot = CAGradientLayer()
+    /// Not in the navigation bar: its glass is there or gone, and never in between.
+    private lazy var tools = makeTools()
     private let foot = PassthroughView()
     private var footParts: [UIView] = []
     private var footShown = true
@@ -20,11 +24,9 @@ final class DrawerViewController: UIViewController, UIGestureRecognizerDelegate,
     private var up: CGFloat = 0
     private var settling = false
     private weak var swiped: SessionCell?
-    private var grabbed: CGFloat = 0
     private let rowTap = UITapGestureRecognizer()
     private let chipScroll = FadingScrollView()
     private let chips = UIStackView()
-    private let fade = EdgeFadeOverlay()
     private var devices: [(id: String, name: String)] = []
     private var token: AnyObject?
 
@@ -40,23 +42,18 @@ final class DrawerViewController: UIViewController, UIGestureRecognizerDelegate,
 
     required init?(coder: NSCoder) { fatalError() }
 
+    var carried: [UIView] { [deck] }
+    var fixed: [UIView] { [nav, tools, foot] }
+
     override func viewDidLoad() {
         super.viewDidLoad()
-        view.backgroundColor = Palette.background
+        view.backgroundColor = .clear
         view.accessibilityIdentifier = "drawer"
         navigationItem.largeTitleDisplayMode = .never
         navigationItem.backButtonTitle = "Sessions"
-        view.addSubview(wallpaper)
-
-        let pulls = UIBarButtonItem(image: UIImage(systemName: "arrow.triangle.pull"), primaryAction: UIAction { [weak self] _ in
-            self?.router?.showPullRequests(git: false, history: false)
-        })
-        pulls.accessibilityIdentifier = "sessions-pull-requests"
-        pulls.accessibilityLabel = "Pull requests"
-        let options = UIBarButtonItem(image: UIImage(systemName: "ellipsis"), menu: list.optionsMenu())
-        options.accessibilityIdentifier = "sessions-options"
-        options.accessibilityLabel = "Options"
-        navigationItem.rightBarButtonItems = [options, pulls]
+        deck.frame = view.bounds
+        deck.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        view.addSubview(deck)
 
         search.placeholder = "Search sessions"
         search.font = Fonts.ui(.sans, 15.5)
@@ -85,7 +82,7 @@ final class DrawerViewController: UIViewController, UIGestureRecognizerDelegate,
         chipScroll.isHidden = true
         addChild(list)
         list.view.translatesAutoresizingMaskIntoConstraints = false
-        view.addSubview(list.view)
+        deck.addSubview(list.view)
         list.didMove(toParent: self)
         list.view.backgroundColor = .clear
         list.collectionView.backgroundView = nil
@@ -100,13 +97,13 @@ final class DrawerViewController: UIViewController, UIGestureRecognizerDelegate,
         setContentScrollView(list.collectionView, for: .top)
         // A drag that starts on the rows over the list still scrolls it.
         view.addGestureRecognizer(list.collectionView.panGestureRecognizer)
-        veil.startPoint = CGPoint(x: 0.5, y: 0)
-        veil.endPoint = CGPoint(x: 0.5, y: 1)
+        veilFoot.locations = Self.footStops.map { NSNumber(value: $0.0) }
+        veilFoot.colors = footColors
+        for part in [veilTop, veilFoot] { veil.addSublayer(part) }
+        list.view.layer.mask = veil
         search.translatesAutoresizingMaskIntoConstraints = false
-        view.addSubview(search)
+        deck.addSubview(search)
 
-        fade.translatesAutoresizingMaskIntoConstraints = false
-        view.addSubview(fade)
         makeFoot()
         view.addSubview(foot)
         nav.frame = view.bounds
@@ -117,10 +114,13 @@ final class DrawerViewController: UIViewController, UIGestureRecognizerDelegate,
         }
         nav.onMove = { [weak self] s in self?.moved(s) }
         view.addSubview(nav)
-        reach.target = nav
+        view.addSubview(tools)
 
         NSLayoutConstraint.activate([
             searchTop,
+            toolsTop,
+            tools.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -16),
+            tools.heightAnchor.constraint(equalToConstant: 44),
             search.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 16),
             search.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -16),
             search.heightAnchor.constraint(equalToConstant: 42),
@@ -133,10 +133,6 @@ final class DrawerViewController: UIViewController, UIGestureRecognizerDelegate,
             list.view.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             list.view.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             list.view.bottomAnchor.constraint(equalTo: view.bottomAnchor),
-            fade.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-            fade.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            fade.bottomAnchor.constraint(equalTo: view.bottomAnchor),
-            fade.heightAnchor.constraint(equalToConstant: 150),
             foot.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 20),
             foot.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -20),
             foot.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: 4),
@@ -166,33 +162,32 @@ final class DrawerViewController: UIViewController, UIGestureRecognizerDelegate,
     }
 
     private lazy var searchTop = search.topAnchor.constraint(equalTo: view.topAnchor)
+    private lazy var toolsTop = tools.topAnchor.constraint(equalTo: view.topAnchor)
 
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
+        navigationController?.setNavigationBarHidden(true, animated: animated)
         list.rowSwipe.close(animated: false)
         syncNav()
         if let cv = list.collectionView { nav.jump(to: searching ? DrawerNavView.travel : travelled(cv), animated: false) }
     }
 
+    override func viewWillDisappear(_ animated: Bool) {
+        super.viewWillDisappear(animated)
+        if navigationController?.topViewController !== self { navigationController?.setNavigationBarHidden(false, animated: animated) }
+    }
+
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
-        if let page = navigationController?.view {
-            reach.frame = page.bounds
-            page.addSubview(reach)
-        }
-        wallpaper.bounds = CGRect(x: 0, y: 0, width: view.bounds.width, height: view.bounds.height * 0.46)
-        wallpaper.center = CGPoint(x: view.bounds.midX, y: wallpaper.bounds.midY)
         nav.top = pillTop
+        toolsTop.constant = pillTop
         searchTop.constant = pillTop + 63
         layoutInset()
         layoutVeil()
     }
 
-    /// The pill shares the navigation buttons' line.
-    private var pillTop: CGFloat {
-        guard let bar = navigationController?.navigationBar, bar.frame.height > 0 else { return view.safeAreaInsets.top }
-        return bar.convert(CGPoint.zero, to: view).y
-    }
+    /// Where a page's navigation bar begins. (The view's own inset grows by the bar while a page is pushed or popped.)
+    private var pillTop: CGFloat { view.window?.safeAreaInsets.top ?? view.safeAreaInsets.top }
 
     private var listHeight: NSKeyValueObservation?
 
@@ -215,32 +210,32 @@ final class DrawerViewController: UIViewController, UIGestureRecognizerDelegate,
     }
 
     private func moved(_ s: CGFloat) {
-        let ease = { (t: CGFloat) -> CGFloat in
-            let t = min(1, max(0, t))
-            return t * t * (3 - 2 * t)
-        }
-        wallpaper.alpha = 1 - 0.34 * ease(s / DrawerNavView.travel)
-        veiled = ease((s - 20) / 70)
+        let t = min(1, max(0, (s - 20) / 70))
+        veiled = t * t * (3 - 2 * t)
         layoutVeil()
     }
 
     private var veiled: CGFloat = 0
 
+    private static let footFade: CGFloat = 150
+    private static let footStops: [(Double, CGFloat)] = [(0, 0), (0.12, 0.18), (0.24, 0.5), (0.36, 0.82), (0.46, 0.96), (0.55, 1)]
+
+    private var footColors: [CGColor] {
+        Self.footStops.map { UIColor(white: 0, alpha: footShown ? 1 - $0.1 : 1).cgColor }
+    }
+
     private func layoutVeil() {
         guard let host = list.viewIfLoaded else { return }
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        defer { CATransaction.commit() }
-        guard veiled > 0 else {
-            host.layer.mask = nil
-            return
-        }
-        let h = max(1, host.bounds.height)
+        let h = max(1, host.bounds.height - Self.footFade)
         let from = searching ? pillTop + 63 + 42 : pillTop + 31
         veil.frame = host.bounds
-        veil.colors = [UIColor(white: 0, alpha: 1 - veiled).cgColor, UIColor.black.cgColor]
-        veil.locations = [NSNumber(value: Double(from / h)), NSNumber(value: Double((from + (searching ? 14 : 26)) / h))]
-        if host.layer.mask !== veil { host.layer.mask = veil }
+        veilTop.frame = CGRect(x: 0, y: 0, width: host.bounds.width, height: h)
+        veilTop.colors = [UIColor(white: 0, alpha: 1 - veiled).cgColor, UIColor.black.cgColor]
+        veilTop.locations = [NSNumber(value: Double(from / h)), NSNumber(value: Double((from + (searching ? 14 : 26)) / h))]
+        veilFoot.frame = CGRect(x: 0, y: h, width: host.bounds.width, height: Self.footFade)
+        CATransaction.commit()
     }
 
     override func viewWillTransition(to size: CGSize, with coordinator: UIViewControllerTransitionCoordinator) {
@@ -272,8 +267,7 @@ final class DrawerViewController: UIViewController, UIGestureRecognizerDelegate,
             return a
         }
         let newButton = UIButton(configuration: new, primaryAction: UIAction { [weak self] _ in
-            let router = self?.router
-            self?.dismiss(animated: true) { router?.presentNewSession(prompt: nil) }
+            self?.router?.presentNewSession(prompt: nil)
         })
         newButton.accessibilityIdentifier = "new-session"
         newButton.accessibilityLabel = "New session"
@@ -282,14 +276,9 @@ final class DrawerViewController: UIViewController, UIGestureRecognizerDelegate,
             self?.setSearching(true, focus: true)
         }
         let settingsButton = roundButton(symbol: "gearshape", label: "Settings", identifier: "drawer-settings") { [weak self] in
-            let router = self?.router
-            self?.dismiss(animated: true) { router?.showSettings() }
+            self?.router?.showSettings()
         }
-        let duo = Glass.surface()
-        let pair = UIStackView(arrangedSubviews: [searchButton, settingsButton])
-        pair.translatesAutoresizingMaskIntoConstraints = false
-        duo.contentView.addSubview(pair)
-        duo.translatesAutoresizingMaskIntoConstraints = false
+        let duo = glass([searchButton, settingsButton], inset: 6)
 
         foot.translatesAutoresizingMaskIntoConstraints = false
         footParts = [newButton, duo]
@@ -304,13 +293,32 @@ final class DrawerViewController: UIViewController, UIGestureRecognizerDelegate,
             duo.trailingAnchor.constraint(equalTo: foot.trailingAnchor),
             duo.topAnchor.constraint(equalTo: foot.topAnchor),
             duo.bottomAnchor.constraint(equalTo: foot.bottomAnchor),
-            pair.topAnchor.constraint(equalTo: duo.contentView.topAnchor),
-            pair.bottomAnchor.constraint(equalTo: duo.contentView.bottomAnchor),
-            pair.leadingAnchor.constraint(equalTo: duo.contentView.leadingAnchor, constant: 6),
-            pair.trailingAnchor.constraint(equalTo: duo.contentView.trailingAnchor, constant: -6),
-            searchButton.widthAnchor.constraint(equalToConstant: 46),
-            settingsButton.widthAnchor.constraint(equalToConstant: 46),
         ])
+    }
+
+    private func makeTools() -> UIView {
+        let pulls = roundButton(symbol: "arrow.triangle.pull", label: "Pull requests", identifier: "sessions-pull-requests") { [weak self] in
+            self?.router?.showPullRequests(git: false, history: false)
+        }
+        let options = roundButton(symbol: "ellipsis", label: "Options", identifier: "sessions-options") {}
+        options.menu = list.optionsMenu()
+        options.showsMenuAsPrimaryAction = true
+        return glass([pulls, options], inset: 2.5)
+    }
+
+    private func glass(_ buttons: [UIButton], inset: CGFloat) -> UIView {
+        let glass = Glass.surface()
+        let row = UIStackView(arrangedSubviews: buttons)
+        glass.translatesAutoresizingMaskIntoConstraints = false
+        row.translatesAutoresizingMaskIntoConstraints = false
+        glass.contentView.addSubview(row)
+        NSLayoutConstraint.activate([
+            row.topAnchor.constraint(equalTo: glass.contentView.topAnchor),
+            row.bottomAnchor.constraint(equalTo: glass.contentView.bottomAnchor),
+            row.leadingAnchor.constraint(equalTo: glass.contentView.leadingAnchor, constant: inset),
+            row.trailingAnchor.constraint(equalTo: glass.contentView.trailingAnchor, constant: -inset),
+        ] + buttons.map { $0.widthAnchor.constraint(equalToConstant: 46) })
+        return glass
     }
 
     private func showFoot(_ on: Bool) {
@@ -331,10 +339,16 @@ final class DrawerViewController: UIViewController, UIGestureRecognizerDelegate,
             moving.addAnimations { part.transform = on ? .identity : away }
             moving.startAnimation(afterDelay: late)
         }
-        UIViewPropertyAnimator(duration: reduce ? 0.12 : 0.3, controlPoint1: CGPoint(x: 0.2, y: 0.8), controlPoint2: CGPoint(x: 0.2, y: 1)) {
-            self.fade.alpha = on ? 1 : 0
-            if !reduce { self.fade.transform = on ? .identity : CGAffineTransform(translationX: 0, y: 70) }
-        }.startAnimation()
+        let from = veilFoot.presentation()?.colors ?? veilFoot.colors
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        veilFoot.colors = footColors
+        CATransaction.commit()
+        let fading = CABasicAnimation(keyPath: "colors")
+        fading.fromValue = from
+        fading.duration = reduce ? 0.12 : 0.3
+        fading.timingFunction = CAMediaTimingFunction(controlPoints: 0.2, 0.8, 0.2, 1)
+        veilFoot.add(fading, forKey: "colors")
     }
 
     @objc private func voiceOverChanged() {
@@ -393,7 +407,7 @@ final class DrawerViewController: UIViewController, UIGestureRecognizerDelegate,
     private func rebuildChips() {
         chips.arrangedSubviews.forEach { $0.removeFromSuperview() }
         chipScroll.isHidden = devices.count < 2
-        if viewIfLoaded?.window != nil { list.reload(animated: false) }
+        if list.isViewLoaded { list.reload(animated: false) }
         guard devices.count > 1 else { return }
         chips.addArrangedSubview(chip(title: "All", device: nil))
         for d in devices { chips.addArrangedSubview(chip(title: d.name, device: d.id)) }
@@ -489,7 +503,7 @@ final class DrawerViewController: UIViewController, UIGestureRecognizerDelegate,
 
     func gestureRecognizerShouldBegin(_ g: UIGestureRecognizer) -> Bool {
         guard navigationController?.topViewController === self, presentedViewController == nil else { return false }
-        if g is UIScreenEdgePanGestureRecognizer {
+        if g is UIScreenEdgePanGestureRecognizer || g is UIPanGestureRecognizer && transition.moving {
             swiped = nil
             return true
         }
@@ -513,10 +527,9 @@ final class DrawerViewController: UIViewController, UIGestureRecognizerDelegate,
 
     /// To the left the drawer follows the finger out; to the right a row slides aside for its actions.
     @objc private func dragged(_ pan: UIPanGestureRecognizer) {
-        // The window's space: the drawer's own moves with the finger.
-        let dx = pan.translation(in: view.window).x
-        let v = pan.velocity(in: view.window).x
         if let swiped {
+            // The window's space: the row's own moves with the finger.
+            let dx = pan.translation(in: view.window).x
             switch pan.state {
             case .began:
                 guard let path = list.collectionView.indexPath(for: swiped) else { return }
@@ -525,7 +538,7 @@ final class DrawerViewController: UIViewController, UIGestureRecognizerDelegate,
             case .changed:
                 list.rowSwipe.drag(dx)
             case .ended:
-                list.rowSwipe.end(dx, velocity: v)
+                list.rowSwipe.end(dx, velocity: pan.velocity(in: view.window).x)
             case .cancelled, .failed:
                 list.rowSwipe.close()
             default:
@@ -533,19 +546,11 @@ final class DrawerViewController: UIViewController, UIGestureRecognizerDelegate,
             }
             return
         }
-        switch pan.state {
-        case .began:
+        if pan.state == .began {
             view.endEditing(true)
             list.rowSwipe.close()
-            grabbed = transition.grab()
-            pan.setTranslation(.zero, in: view.window)
-        case .changed:
-            transition.slide(to: min(0, grabbed + dx))
-        case .ended, .cancelled, .failed:
-            transition.release(close: pan.state == .ended && DrawerTransition.passes(-(grabbed + dx), -v, width: view.bounds.width))
-        default:
-            break
         }
+        transition.follow(pan)
     }
 
     func gestureRecognizer(_ g: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
@@ -615,15 +620,5 @@ private final class PassthroughView: UIView {
     override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
         let hit = super.hitTest(point, with: event)
         return hit === self ? nil : hit
-    }
-}
-
-/// Over the navigation bar, which would keep the touches meant for the pill on its line.
-private final class HitForwarder: UIView {
-    weak var target: UIView?
-
-    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
-        guard let target, target.window != nil else { return nil }
-        return target.hitTest(convert(point, to: target), with: event)
     }
 }

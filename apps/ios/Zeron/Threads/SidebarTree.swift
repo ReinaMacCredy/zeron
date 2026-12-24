@@ -107,9 +107,15 @@ struct SidebarTree {
     func loose(_ rows: [SessionRowVM]) -> [Line] {
         rows.flatMap { row -> [Line] in
             if !nests { return [.row(Self.solo(row))] }
-            return asking.contains(row.id) && kids(row.id).isEmpty ? [] : lines(row, TreePlace())
+            return onlyAsks(row) ? [] : lines(row, TreePlace())
         }
     }
+
+    /// Listed under Needs you, and nowhere else.
+    func onlyAsks(_ row: SessionRowVM) -> Bool { asking.contains(row.id) && kids(row.id).isEmpty }
+
+    /// A session and all that stands under it.
+    func family(_ row: SessionRowVM) -> [SessionRowVM] { [row] + kids(row.id).flatMap(family) }
 
     func headed(_ section: String, _ rows: [SessionRowVM]) -> [Line] {
         rows.first { $0.id == Self.lead(section) }.map { lines($0, TreePlace()) } ?? []

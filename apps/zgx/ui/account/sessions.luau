@@ -481,6 +481,18 @@ function M.collapse(id: string, folded: boolean)
 	ui.invoke("sessions.collapse", { id = id, collapsed = folded })
 end
 
+-- What clearing one of your sections, or `settled` off their shelf, puts away: `idle` without what still works, `stop` what to stop before `all` goes.
+export type Load = { n: number, chats: { string }, sections: { string } }
+export type Clearing = { main: string?, all: Load, idle: Load, stop: { string } }
+function M.clear_out(of: { group: string?, settled: { string }? }): Clearing?
+	local ok, out = pcall(ui.call_sync, "sessions.clear_out", of)
+	return if ok then out else nil
+end
+
+function M.put_away(load: Load, archived: boolean): any
+	return ui.call("sessions.put_away", { chats = load.chats, sections = load.sections, archived = archived })
+end
+
 function M.archive_all(ids: { string }, failed: (n: number) -> ())
 	local left, lost = #ids, 0
 	local function settled()

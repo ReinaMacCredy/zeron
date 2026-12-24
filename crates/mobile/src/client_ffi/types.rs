@@ -550,6 +550,43 @@ pub(crate) fn rows(rows: &[Arc<zc::SessionRow>]) -> Vec<SessionRow> {
     rows.iter().map(|r| SessionRow::from(&**r)).collect()
 }
 
+/// Threads put away together, with the groups that go once they are.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct ArchiveLoad {
+    /// Threads the sidebar lists; what goes with one is not counted.
+    pub threads: u32,
+    pub chat_ids: Vec<String>,
+    pub section_ids: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct ClearOut {
+    /// The chat that heads the group, which stays.
+    pub main: Option<String>,
+    pub all: ArchiveLoad,
+    /// Without the threads still working and those over them.
+    pub idle: ArchiveLoad,
+    pub stop: Vec<String>,
+}
+
+impl From<zeron_proto::clear_out::Load> for ArchiveLoad {
+    fn from(load: zeron_proto::clear_out::Load) -> Self {
+        Self { threads: load.threads, chat_ids: load.chat_ids, section_ids: load.section_ids }
+    }
+}
+
+impl From<ArchiveLoad> for zeron_proto::clear_out::Load {
+    fn from(load: ArchiveLoad) -> Self {
+        Self { threads: load.threads, chat_ids: load.chat_ids, section_ids: load.section_ids }
+    }
+}
+
+impl From<zeron_proto::clear_out::ClearOut> for ClearOut {
+    fn from(out: zeron_proto::clear_out::ClearOut) -> Self {
+        Self { main: out.main, all: out.all.into(), idle: out.idle.into(), stop: out.stop }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct SectionView {
     pub id: String,

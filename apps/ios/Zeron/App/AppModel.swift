@@ -708,6 +708,25 @@ final class AppModel {
     }
     func unarchive(_ id: String) { attempt("unarchive") { try client?.unarchiveSession(chatId: id) } }
 
+    /// What clearing a group puts away: every thread but its main one, and the group with them.
+    func clearGroup(_ id: String) -> ClearOut? { client?.clearGroup(sectionId: id) }
+
+    func clearSettled(_ ids: [String]) {
+        guard let load = client?.clearSettled(chatIds: ids) else { return }
+        putAway(load)
+    }
+
+    func putAway(_ load: ArchiveLoad, stopping: [String] = [], leaving left: UInt32 = 0) {
+        guard load.threads > 0 else { return }
+        stopping.forEach(interrupt)
+        attempt("archive") { try client?.archiveSessions(load: load, archived: true) }
+        let said = left > 0 ? "Archived \(load.threads) · \(left) still working \(left == 1 ? "stays" : "stay")" : "Archived \(load.threads) thread\(load.threads == 1 ? "" : "s")"
+        let window = UIApplication.shared.connectedScenes.compactMap { ($0 as? UIWindowScene)?.keyWindow }.first
+        Toast.show(said, action: "Undo", in: window, lasting: 9) { [weak self] in
+            self?.attempt("unarchive") { try self?.client?.archiveSessions(load: load, archived: false) }
+        }
+    }
+
     func sleep(_ id: String, until: Date) {
         do {
             try client?.sleepSession(chatId: id, untilMs: Int64((until.timeIntervalSince1970 * 1000).rounded()))

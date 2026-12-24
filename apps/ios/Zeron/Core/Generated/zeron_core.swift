@@ -1286,6 +1286,8 @@ public protocol CoreClientProtocol: AnyObject, Sendable {
     
     func archiveSession(chatId: String) throws 
     
+    func archiveSessions(load: ArchiveLoad, archived: Bool) throws 
+    
     func archivedSessions()  -> [SessionRow]
     
     func assignSection(chatId: String, sectionId: String?) throws 
@@ -1293,6 +1295,10 @@ public protocol CoreClientProtocol: AnyObject, Sendable {
     func chatUsage(chatId: String) async throws  -> UsageMeter?
     
     func childSessions(parentId: String)  -> [SessionRow]
+    
+    func clearGroup(sectionId: String)  -> ClearOut
+    
+    func clearSettled(chatIds: [String])  -> ArchiveLoad
     
     func closeSession(chatId: String) 
     
@@ -1726,6 +1732,16 @@ open func archiveSession(chatId: String)throws   {try rustCallWithError(FfiConve
 }
 }
     
+open func archiveSessions(load: ArchiveLoad, archived: Bool)throws   {try rustCallWithError(FfiConverterTypeCoreError_lift) {
+        uniffiCallStatus in
+    uniffi_zeron_mobile_fn_method_coreclient_archive_sessions(
+            self.uniffiCloneHandle(),
+        FfiConverterTypeArchiveLoad_lower(load),
+        FfiConverterBool.lower(archived),uniffiCallStatus
+    )
+}
+}
+    
 open func archivedSessions() -> [SessionRow]  {
     return try!  FfiConverterSequenceTypeSessionRow.lift(try! rustCall() {
         uniffiCallStatus in
@@ -1767,6 +1783,26 @@ open func childSessions(parentId: String) -> [SessionRow]  {
     uniffi_zeron_mobile_fn_method_coreclient_child_sessions(
             self.uniffiCloneHandle(),
         FfiConverterString.lower(parentId),uniffiCallStatus
+    )
+})
+}
+    
+open func clearGroup(sectionId: String) -> ClearOut  {
+    return try!  FfiConverterTypeClearOut_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_zeron_mobile_fn_method_coreclient_clear_group(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(sectionId),uniffiCallStatus
+    )
+})
+}
+    
+open func clearSettled(chatIds: [String]) -> ArchiveLoad  {
+    return try!  FfiConverterTypeArchiveLoad_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_zeron_mobile_fn_method_coreclient_clear_settled(
+            self.uniffiCloneHandle(),
+        FfiConverterSequenceString.lower(chatIds),uniffiCallStatus
     )
 })
 }
@@ -9705,6 +9741,73 @@ public func FfiConverterTypeAppshotLabel_lower(_ value: AppshotLabel) -> RustBuf
 }
 
 
+/**
+ * Threads put away together, with the groups that go once they are.
+ */
+public struct ArchiveLoad: Equatable, Hashable {
+    /**
+     * Threads the sidebar lists; what goes with one is not counted.
+     */
+    public var threads: UInt32
+    public var chatIds: [String]
+    public var sectionIds: [String]
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * Threads the sidebar lists; what goes with one is not counted.
+         */threads: UInt32, chatIds: [String], sectionIds: [String]) {
+        self.threads = threads
+        self.chatIds = chatIds
+        self.sectionIds = sectionIds
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension ArchiveLoad: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeArchiveLoad: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> ArchiveLoad {
+        return
+            try ArchiveLoad(
+                threads: FfiConverterUInt32.read(from: &buf), 
+                chatIds: FfiConverterSequenceString.read(from: &buf), 
+                sectionIds: FfiConverterSequenceString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: ArchiveLoad, into buf: inout [UInt8]) {
+        FfiConverterUInt32.write(value.threads, into: &buf)
+        FfiConverterSequenceString.write(value.chatIds, into: &buf)
+        FfiConverterSequenceString.write(value.sectionIds, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeArchiveLoad_lift(_ buf: RustBuffer) throws -> ArchiveLoad {
+    return try FfiConverterTypeArchiveLoad.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeArchiveLoad_lower(_ value: ArchiveLoad) -> RustBuffer {
+    return FfiConverterTypeArchiveLoad.lower(value)
+}
+
+
 public struct AuthExchange: Equatable, Hashable {
     public var user: AuthUser
     public var tokens: AuthTokens
@@ -11070,6 +11173,80 @@ public func FfiConverterTypeChipWrite_lift(_ buf: RustBuffer) throws -> ChipWrit
 #endif
 public func FfiConverterTypeChipWrite_lower(_ value: ChipWrite) -> RustBuffer {
     return FfiConverterTypeChipWrite.lower(value)
+}
+
+
+public struct ClearOut: Equatable, Hashable {
+    /**
+     * The chat that heads the group, which stays.
+     */
+    public var main: String?
+    public var all: ArchiveLoad
+    /**
+     * Without the threads still working and those over them.
+     */
+    public var idle: ArchiveLoad
+    public var stop: [String]
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * The chat that heads the group, which stays.
+         */main: String?, all: ArchiveLoad, 
+        /**
+         * Without the threads still working and those over them.
+         */idle: ArchiveLoad, stop: [String]) {
+        self.main = main
+        self.all = all
+        self.idle = idle
+        self.stop = stop
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension ClearOut: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeClearOut: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> ClearOut {
+        return
+            try ClearOut(
+                main: FfiConverterOptionString.read(from: &buf), 
+                all: FfiConverterTypeArchiveLoad.read(from: &buf), 
+                idle: FfiConverterTypeArchiveLoad.read(from: &buf), 
+                stop: FfiConverterSequenceString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: ClearOut, into buf: inout [UInt8]) {
+        FfiConverterOptionString.write(value.main, into: &buf)
+        FfiConverterTypeArchiveLoad.write(value.all, into: &buf)
+        FfiConverterTypeArchiveLoad.write(value.idle, into: &buf)
+        FfiConverterSequenceString.write(value.stop, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeClearOut_lift(_ buf: RustBuffer) throws -> ClearOut {
+    return try FfiConverterTypeClearOut.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeClearOut_lower(_ value: ClearOut) -> RustBuffer {
+    return FfiConverterTypeClearOut.lower(value)
 }
 
 
@@ -40454,6 +40631,9 @@ private let initializationResult: InitializationResult = {
     if (uniffi_zeron_mobile_checksum_method_coreclient_archive_session() != 22530) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_zeron_mobile_checksum_method_coreclient_archive_sessions() != 9143) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_zeron_mobile_checksum_method_coreclient_archived_sessions() != 33517) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -40464,6 +40644,12 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_zeron_mobile_checksum_method_coreclient_child_sessions() != 54582) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_zeron_mobile_checksum_method_coreclient_clear_group() != 65135) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_zeron_mobile_checksum_method_coreclient_clear_settled() != 47356) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_zeron_mobile_checksum_method_coreclient_close_session() != 9575) {

@@ -20,6 +20,8 @@ export type DialogProps = {
 	confirm: Action?,
 	cancel: (string | Message | false)?,
 	aside: Action?,
+	-- In place of its own buttons.
+	foot: Node?,
 	confirm_text: string?,
 	dismissable: boolean?,
 	hold: (() -> boolean)?,
@@ -241,7 +243,7 @@ local DialogBody = ui.component(function(args: { props: DialogProps, close: () -
 				},
 			}
 			else nil,
-		ui.row {
+		if props.foot then ui.div { on_resize = measured(foot_h), w_full = true, shrink = 0, props.foot } else ui.row {
 			on_resize = measured(foot_h),
 			gap = "$space.2",
 			justify = "end",

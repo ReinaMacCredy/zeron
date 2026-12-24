@@ -411,6 +411,38 @@ stub.archive_all = function(ids: { string }, _failed: (n: number) -> ())
 		stub.archive(id)
 	end
 end
+stub.clear_out = function(of: { group: string?, settled: { string }? }): any
+	local now = sessions.now:peek() :: any
+	local main = if of.group then string.match(of.group, "^opened:(.+)$") else nil
+	local ids = of.settled or {}
+	for _, s in now.places.sections do
+		if s.id == of.group then
+			ids = s.sessions
+		end
+	end
+	local all = { n = 0, chats = {}, sections = { of.group } }
+	local idle = { n = 0, chats = {}, sections = {} }
+	local stop = {}
+	for _, c in now.chats do
+		if table.find(ids, c.id) and c.id ~= main then
+			table.insert(all.chats, c.id)
+			table.insert(if c.status == "working" or c.status == "input" then stop else idle.chats, c.id)
+		end
+	end
+	all.n, idle.n = #all.chats, #idle.chats
+	if #stop == 0 then
+		idle.sections = all.sections
+	end
+	return { main = main, all = all, idle = idle, stop = stop }
+end
+stub.put_away = function(load: any, archived: boolean): any
+	note(`put_away:{archived}:{table.concat(load.chats, "+")}:{table.concat(load.sections, "+")}`)
+	return answered(nil)
+end
+stub.stop = function(id: string): any
+	note(`stop:{id}`)
+	return answered(nil)
+end
 stub.settle = function(id: string, settled: boolean): any
 	note(`settle:{id}:{settled}`)
 	for _, c in model.chats do

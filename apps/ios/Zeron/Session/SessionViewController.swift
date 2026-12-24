@@ -27,7 +27,6 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
     private let titleView = SessionTitleView()
     private var companionsItem: UIBarButtonItem!
     private var drawerItem: UIBarButtonItem?
-    private var leadItem: UIBarButtonItem?
     private var companionTokens: [AnyObject] = []
     private var threads = ThreadList(groups: [], archived: 0)
     private var terminalCount = 0
@@ -456,7 +455,7 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
         threads = app.threads(of: chatId)
         terminalCount = app.terminals.tabs(for: chatId).count
         syncLeftItems()
-        if view.window != nil, navigationController?.topViewController === self { setPopGestures(enabled: drawerItem == nil && leadItem == nil) }
+        if view.window != nil, navigationController?.topViewController === self { setPopGestures(enabled: drawerItem == nil) }
         syncTitle()
         let summary = activitySummary
         if summary.isEmpty != activity.isHidden { render(animated: animated) } else { syncActivity(summary) }
@@ -520,7 +519,7 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
         if !isCompanion, let split = splitViewController as? SplitRootController, !split.isCollapsed {
             split.showCompanion(vc, for: chatId)
         } else {
-            navigationController?.pushViewController(vc, animated: true)
+            navigationController?.pushViewController(vc, animated: presentedViewController == nil)
         }
     }
 
@@ -550,8 +549,9 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
     }
 
     /// The pane this chat opens, kept so its tabs hold their place.
-    func openPane(_ tab: SidePaneController.Tab? = nil, following interaction: UIPercentDrivenInteractiveTransition? = nil) {
-        guard presentedViewController == nil else { return }
+    @discardableResult
+    func openPane(_ tab: SidePaneController.Tab? = nil) -> DrawerTransition? {
+        guard presentedViewController == nil else { return nil }
         let row = app.row(chatId)
         let place = SidePaneController.Place(deviceId: row?.deviceId ?? "", projectId: row?.project?.id, chatId: chatId, cwd: row?.cwd)
         let pane = self.pane.flatMap { $0.place == place ? $0 : nil } ?? SidePaneController(app: app, place: place, source: source)
@@ -559,14 +559,9 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
         paneNav = nav
         pane.openChat = { [weak self] id in self?.openSideChat(id) }
         if let tab { pane.show(tab) }
-        if interaction == nil { view.endEditing(true) }
-        pane.transition.interaction = interaction
-        present(nav, animated: true)
-    }
-
-    func settlePane(finish: Bool) {
-        if finish { view.endEditing(true) }
-        pane?.transition.settle(finish: finish)
+        view.endEditing(true)
+        pane.transition.open(nav, over: self)
+        return pane.transition
     }
 
     private var expandedSplit: SplitRootController? {
@@ -574,7 +569,10 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
     }
 
     func openTerminal() {
-        guard expandedSplit != nil else { return openPane(.terminal) }
+        guard expandedSplit != nil else {
+            openPane(.terminal)
+            return
+        }
         let tabs = app.terminals.tabs(for: chatId)
         presentCompanion(TerminalViewController(app: app, chatId: chatId, tab: tabs.first(where: \.isLive)))
     }
@@ -747,7 +745,7 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
         if embedded { app.markSeen(chatId) }
         if !isCompanion, !embedded { (splitViewController as? SplitRootController)?.sessionDidAppear(chatId) }
         list.settleEdgeEffect()
-        setPopGestures(enabled: drawerItem == nil && leadItem == nil)
+        setPopGestures(enabled: drawerItem == nil)
         #if DEBUG
         // Screenshots: open a companion once.
         let args = ProcessInfo.processInfo.arguments
@@ -796,41 +794,23 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
 
     var opensDrawer: Bool { drawerItem != nil }
 
+    /// Back leads where the session was opened: the chat it was opened over, else the sidebar.
     private func syncLeftItems() {
         guard !embedded else { return }
-        let own = [drawerItem, leadItem].compactMap { $0 }
-        var next: UIBarButtonItem?
-        if let shell = mainShell {
-            if let parentId {
-                if !leadBeneath(parentId) { next = leadItem ?? backToLead() }
-            } else {
-                next = drawerItem ?? shell.drawerButton(excluding: chatId)
-            }
-        }
-        drawerItem = parentId == nil ? next : nil
-        leadItem = parentId == nil ? nil : next
-        if let next {
+        let own = drawerItem
+        drawerItem = overSession ? nil : mainShell.map { own ?? $0.drawerButton(excluding: chatId) }
+        if let drawerItem {
             navigationItem.hidesBackButton = true
-            if navigationItem.leftBarButtonItems?.first !== next { navigationItem.leftBarButtonItems = [next] }
-        } else if !own.isEmpty {
+            if navigationItem.leftBarButtonItems?.first !== drawerItem { navigationItem.leftBarButtonItems = [drawerItem] }
+        } else if let own {
             navigationItem.hidesBackButton = false
-            if navigationItem.leftBarButtonItems?.contains(where: { item in own.contains { $0 === item } }) == true { navigationItem.leftBarButtonItems = nil }
+            if navigationItem.leftBarButtonItems?.contains(where: { $0 === own }) == true { navigationItem.leftBarButtonItems = nil }
         }
     }
 
-    private func leadBeneath(_ id: String) -> Bool {
+    private var overSession: Bool {
         guard let stack = navigationController?.viewControllers, let i = stack.firstIndex(of: self), i > 0 else { return false }
-        return (stack[i - 1] as? SessionViewController)?.chatId == id
-    }
-
-    private func backToLead() -> UIBarButtonItem {
-        let item = UIBarButtonItem(image: UIImage(systemName: "chevron.backward"), primaryAction: UIAction { [weak self] _ in
-            guard let self, let id = self.parentId else { return }
-            self.router?.openSession(id)
-        })
-        item.accessibilityLabel = "Back"
-        item.accessibilityIdentifier = "session-back"
-        return item
+        return stack[i - 1] is SessionViewController
     }
 
     private func setPopGestures(enabled: Bool) {
@@ -1042,7 +1022,10 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
     }
 
     private func openAgentTerminal() {
-        guard expandedSplit != nil else { return openPane(.terminal) }
+        guard expandedSplit != nil else {
+            openPane(.terminal)
+            return
+        }
         let nav = UINavigationController(rootViewController: AgentTerminalViewController(source: source))
         if let s = nav.sheetPresentationController { s.detents = [.medium(), .large()]; s.selectedDetentIdentifier = .large; s.prefersGrabberVisible = true }
         present(nav, animated: true)
@@ -1083,7 +1066,10 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
     }
 
     private func openProjectActions() {
-        guard expandedSplit != nil else { return openPane(.run) }
+        guard expandedSplit != nil else {
+            openPane(.run)
+            return
+        }
         let actions = ProjectActionsViewController(source: source)
         actions.openTerminal = { [weak actions] id in
             actions?.navigationController?.pushViewController(AgentTerminalViewController(source: self.source, terminalId: id), animated: true)
@@ -1572,6 +1558,7 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
             ? [UIAction(title: "Stop Computer Use", image: UIImage(systemName: "stop.circle"), attributes: .destructive) { _ in self.confirmComputerStop() }]
             : []
         let items: [UIMenuElement?] = [
+            self.leadAction(),
             companions,
             UIAction(title: pinned ? "Unpin" : "Pin", image: UIImage(systemName: pinned ? "pin.slash" : "pin")) { _ in self.app.setPinned(self.chatId, !pinned) },
             UIAction(title: "Session Info", image: UIImage(systemName: "info.circle")) { _ in self.openInfo() },
@@ -1599,6 +1586,13 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
         let all: [UIMenuElement] = stop + voice + items.compactMap { $0 }
         guard let header else { return all }
         return [UIMenu(title: header, options: .displayInline, children: all)]
+    }
+
+    private func leadAction() -> UIAction? {
+        guard !overSession, let lead = parentId.flatMap(app.row) else { return nil }
+        return UIAction(title: "Open Main Thread", subtitle: lead.title, image: UIImage(systemName: "arrow.turn.left.up")) { [weak self] _ in
+            self?.router?.openSession(lead.id)
+        }
     }
 
     private func activityAction() -> UIAction? {

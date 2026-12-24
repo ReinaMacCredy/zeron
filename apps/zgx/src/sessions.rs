@@ -57,6 +57,13 @@
 //!   sessions.branching({ harness, device? })  whether that agent can fork
 //!                                  or rewind (`HarnessCompaction`); nil unknown
 //!   sessions.archive(id), sessions.unarchive(id)
+//!   sessions.clear_out({ group? | settled? = { id } }) (a function)
+//!                                  what clearing one of your sections, or
+//!                                  those ids off the Settled shelf, puts
+//!                                  away (crates/proto `clear_out`):
+//!                                  { main, all, idle, stop = { id } }, each
+//!                                  load { n, chats = { id }, sections = { id } }
+//!   sessions.put_away({ chats, sections, archived })  such a load, there or back
 //!   sessions.rename({ id, title })
 //!   sessions.seen(id) (an action)  its finished state seen, on every device
 //!   sessions.warm(id) (an action)  its workspace search made ready on its host
@@ -1334,6 +1341,19 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
         });
     }
     let a = s.clone();
+    host.function("sessions.clear_out", move |args| a.clear_out(&args));
+    let a = s.clone();
+    host.async_action("sessions.put_away", move |args| {
+        let a = a.clone();
+        let params = json!({
+            "op": "archiveChats",
+            "chatIds": ids_of(args.field("chats")),
+            "sectionIds": ids_of(args.field("sections")),
+            "archived": args.field("archived").is_some_and(Value::truthy),
+        });
+        async move { a.mutate(params).await.map_err(String::from) }
+    });
+    let a = s.clone();
     host.async_action("sessions.rename", move |args| {
         let a = a.clone();
         let id = args.field("id").map(text).unwrap_or_default();
@@ -2005,6 +2025,53 @@ impl Sessions {
         }
         layout.built_at = now;
         layout.values()
+    }
+
+    fn clear_out(&self, args: &Value) -> Value {
+        use zeron_proto::clear_out::{self, Load, Standing};
+        let at = chrono::DateTime::from_timestamp(now_seconds(), 0).unwrap_or_default();
+        let live = self.live_rows.borrow();
+        let chats = self.chats.borrow();
+        let standing: Vec<Standing> = chats
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|c| !c["archived"].as_bool().unwrap_or(false))
+            .filter_map(|c| {
+                let id = c["id"].as_str().filter(|id| !system_chat(id))?;
+                let status = status_of(seen_marks(c), live.winner(id, at), at);
+                Some(Standing::new(id, Links::of_row(c).relation(), matches!(status, Some("working" | "waiting" | "input"))))
+            })
+            .collect();
+        let places = self.expected.borrow();
+        let sections: Vec<zeron_proto::SidebarSection> = places
+            .sections
+            .iter()
+            .map(|s| zeron_proto::SidebarSection {
+                id: s.id.clone(),
+                name: s.name.clone(),
+                session_ids: s.sessions.clone(),
+                collapsed: s.collapsed,
+                pinned: s.pinned,
+            })
+            .collect();
+        let ids = |list: &[String]| Value::List(list.iter().map(|id| Value::from(id.as_str())).collect());
+        let load = |l: &Load| {
+            Value::record([("n", Value::from(f64::from(l.threads))), ("chats", ids(&l.chat_ids)), ("sections", ids(&l.section_ids))])
+        };
+        let out = match args.field("group").map(text) {
+            Some(group) => clear_out::group(&group, &standing, &sections, &places.pinned),
+            None => {
+                let idle = clear_out::settled(&ids_of(args.field("settled")), &standing, &sections, &places.pinned);
+                clear_out::ClearOut { all: idle.clone(), idle, ..Default::default() }
+            }
+        };
+        Value::record([
+            ("main", out.main.as_deref().map_or(Value::Nil, Value::from)),
+            ("all", load(&out.all)),
+            ("idle", load(&out.idle)),
+            ("stop", ids(&out.stop)),
+        ])
     }
 
     async fn mutate(&self, params: Json) -> Result<Value, Outcome> {
@@ -2770,10 +2837,13 @@ fn places_of_json(value: &Json) -> Places {
     }
 }
 
+fn ids_of(list: Option<&Value>) -> Vec<String> {
+    list.map(|v| v.list().iter().map(text).collect()).unwrap_or_default()
+}
+
 fn places_of_value(value: &Value) -> Places {
-    let ids = |v: Option<&Value>| -> Vec<String> { v.map(|v| v.list().iter().map(text).collect()).unwrap_or_default() };
     Places {
-        pinned: ids(value.field("pinned")),
+        pinned: ids_of(value.field("pinned")),
         sections: value
             .field("sections")
             .map(|v| v.list())
@@ -2782,7 +2852,7 @@ fn places_of_value(value: &Value) -> Places {
             .map(|s| Section {
                 id: s.field("id").map(text).unwrap_or_default(),
                 name: s.field("name").map(text).unwrap_or_default(),
-                sessions: ids(s.field("sessions")),
+                sessions: ids_of(s.field("sessions")),
                 collapsed: s.field("collapsed").is_some_and(Value::truthy),
                 pinned: s.field("pinned").is_some_and(Value::truthy),
             })
