@@ -16,6 +16,8 @@ size(phone_text or 1)
 local COL_GAP, MAX_NODES, MAX_EDGES = 20, 40, 80
 -- Boxes on two lines: between the lines, between two boxes of one line, and beside a box's words.
 local STEP_GAP, STEP_COL, STEP_PAD = 12, 12, 8
+-- What a box keeps free, both sides together, before its words break or end in "…".
+local BESIDE = 4
 local PROPS = { nodes = true, edges = true, width = true, grow = true, key = true }
 local NODE = { "id", "label", "note", "color" }
 local EDGE = { "from", "to", "label", "dashed" }
@@ -51,15 +53,14 @@ local function clip(text, limit)
 	return string.sub(text, 1, fit(text, math.max(limit - 1, 1))) .. "…"
 end
 
-local function wrap(text, limit, max_lines)
+local function wrap(text, limit, max_lines, longest)
 	local lines, line, used = {}, "", 0
 	local function flush()
 		table.insert(lines, line)
 		line, used = "", 0
 	end
 	for word in string.gmatch(text, "%S+") do
-		-- (One over still fits the box, whose padding is wider than a letter.)
-		while cells(word) > limit + 1 do
+		while cells(word) > (longest or limit + 1) do
 			if used > 0 then
 				flush()
 			end
@@ -317,6 +318,7 @@ local function lay_out(props)
 			least = math.clamp(math.floor(((WIDE + COL_GAP) / n - COL_GAP - 2 * PAD_X) / CHAR), 5, math.min(word, 30))
 		end
 		rank.limit = math.clamp(math.floor(room / CHAR), least, 30)
+		rank.longest = math.max(math.floor((room + 2 * rank.pad - BESIDE) / CHAR), rank.limit + 1)
 		for i, item in rank.items do
 			item.step = if rank.steps == 2 and i % 2 == 0 then 2 else 1
 		end
@@ -329,7 +331,7 @@ local function lay_out(props)
 			rank.heights, rank.widest = { 0, 0 }, 0
 			for _, item in rank.items do
 				if not item.pass then
-					item.lines = wrap(item.label, limit, if rank.steps == 2 then 8 elseif note_lines > 2 then 4 else 3)
+					item.lines = wrap(item.label, limit, if rank.steps == 2 then 8 elseif note_lines > 2 then 4 else 3, rank.longest)
 					item.notes = if item.note
 						then wrap(item.note, math.floor(limit * CHAR / CHAR_XS), note_lines * rank.steps)
 						else {}
@@ -542,7 +544,7 @@ local function lay_out(props)
 						fill = if item.color then ui.color(item.color, 0.1) else nil,
 						radius = 8,
 					})
-					local room = math.max(math.floor((item.bw - rank.pad) / CHAR), 3)
+					local room = math.max(math.floor((item.bw - BESIDE) / CHAR), 3)
 					local ty = item.top + (item.h - #item.lines * LINE - #item.notes * NOTE_LINE) / 2
 					for _, line in item.lines do
 						g:text(item.x, ty + LINE / 2, clip(line, room), {
