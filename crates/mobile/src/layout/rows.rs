@@ -1151,7 +1151,7 @@ impl RowBuilder {
         let slot = match self.html_slots.get(&id) {
             Some(slot) if slot.same_page(&entry.device_id, page) => slot.clone(),
             _ => {
-                let slot = super::html::HtmlSlot::new(id.clone(), key, &entry.device_id, page);
+                let slot = super::html::HtmlSlot::new(id.clone(), &entry.device_id, page);
                 self.html_slots.insert(id, slot.clone());
                 slot
             }

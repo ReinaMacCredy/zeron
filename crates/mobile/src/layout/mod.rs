@@ -26,7 +26,7 @@ mod tools;
 
 use std::collections::HashMap;
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Instant;
 
@@ -276,7 +276,7 @@ pub struct LayoutFrame {
     rows: Vec<FrameRow>,
     total: f32,
     styles: Arc<Vec<StyleDesc>>,
-    index: OnceLock<HashMap<u64, u32>>,
+    index: Arc<HashMap<u64, u32>>,
     build_micros: u64,
     entries: Vec<Arc<SessionMessageEntry>>,
     catching_up: bool,
@@ -343,10 +343,7 @@ impl LayoutFrame {
     }
 
     pub fn index_of(&self, key: u64) -> Option<u32> {
-        self.index
-            .get_or_init(|| self.rows.iter().enumerate().map(|(i, r)| (r.core.key, i as u32)).collect())
-            .get(&key)
-            .copied()
+        self.index.get(&key).copied()
     }
 
     pub fn index_at(&self, y: f32) -> Option<u32> {
@@ -491,7 +488,7 @@ impl LayoutFrame {
             rows: Vec::new(),
             total: 0.0,
             styles: Arc::new(Vec::new()),
-            index: OnceLock::new(),
+            index: Arc::default(),
             build_micros: 0,
             entries: Vec::new(),
             catching_up: false,
@@ -552,7 +549,7 @@ enum Msg {
     Math(MathSettings),
     Toggle(u64),
     ToggleDetail { row: u64, detail: u64, open: bool },
-    Visual(Option<u64>),
+    Visual,
     FetchBlob(String),
     Blob(String, rows::Blob),
     Folder(String, Option<(Vec<(String, Option<u64>)>, bool)>),
@@ -695,8 +692,8 @@ impl TranscriptView {
         let remeasure = Mutex::new(tx.clone());
         let visuals = Arc::new(crate::visual::VisualHub::new(
             text.clone(),
-            Arc::new(move |key| {
-                let _ = remeasure.lock().unwrap().send(Msg::Visual(Some(key)));
+            Arc::new(move |_| {
+                let _ = remeasure.lock().unwrap().send(Msg::Visual);
             }),
         ));
         let client = Arc::new(Mutex::new(None));
@@ -729,7 +726,7 @@ impl TranscriptView {
             return;
         }
         self.visuals.set_source(client.client().clone(), device_id, pixel_scale);
-        self.send(Msg::Visual(None));
+        self.send(Msg::Visual);
     }
 
     /// The app opens a native menu over a visual's select. Without one, long tabs stay a row of tabs.
@@ -897,18 +894,10 @@ pub(crate) fn debug_input(entries: Vec<DebugEntry>, working: bool) -> Transcript
     }
 }
 
-struct HeightMemo {
-    core: Arc<RowCore>,
-    gap: Gap,
-    width: f32,
-    height: f32,
-}
-
 pub(crate) struct Worker {
     typo: Typography,
     cache: WidthCache,
     builder: RowBuilder,
-    heights: HashMap<u64, HeightMemo>,
     input: TranscriptInput,
     width: f32,
     math: MathSettings,
@@ -931,7 +920,6 @@ impl Worker {
             typo: typography(text),
             cache: WidthCache::new(),
             builder: RowBuilder::default(),
-            heights: HashMap::new(),
             input: TranscriptInput::default(),
             width: 0.0,
             math: MathSettings::default(),
@@ -970,12 +958,7 @@ impl Worker {
                         self.builder.invalidate(row);
                         dirty = true;
                     }
-                    Msg::Visual(key) => {
-                        if let Some(key) = key {
-                            self.heights.remove(&key);
-                        }
-                        dirty = true;
-                    }
+                    Msg::Visual => dirty = true,
                     Msg::FetchBlob(blob_ref) => {
                         let b = &mut self.builder;
                         b.blob_clock += 1;
@@ -1008,7 +991,6 @@ impl Worker {
                         if let Some(slot) = self.builder.html_slots.get(&id)
                             && slot.set_content(height)
                         {
-                            self.heights.remove(&slot.row_key);
                             dirty = true;
                         }
                     }
@@ -1051,7 +1033,6 @@ impl Worker {
         self.builder.visual_slots = old.visual_slots;
         self.builder.html_slots = old.html_slots;
         self.builder.known = old.known;
-        self.heights.clear();
     }
 
     fn is_open(&self, key: u64) -> bool {
@@ -1093,7 +1074,10 @@ impl Worker {
         let px = Px(self.typo.scale);
         let mut rows = Vec::with_capacity(placed.len());
         let mut y = 0.0f32;
-        let mut live = HashMap::with_capacity(placed.len());
+        let before = self.shared.frame.lock().unwrap().clone();
+        let measured = before.width == self.width && before.scale == self.typo.scale;
+        let mut same_order = before.rows.len() == placed.len();
+        let mut next = 0;
         for p in placed {
             let (epoch, visual) = match &p.core.content {
                 rows::Content::Visual(slot) => {
@@ -1108,23 +1092,17 @@ impl Worker {
                 }
                 _ => (0, None),
             };
-            let height = match self.heights.remove(&p.core.key) {
-                Some(m)
-                    if Arc::ptr_eq(&m.core, &p.core) && m.gap == p.gap && m.width == self.width && visual.is_none() =>
-                {
-                    m.height
-                }
-                _ => place_row(&p.core, p.gap, px, self.width, visual, None),
+            let at = if before.rows.get(next).is_some_and(|r| r.core.key == p.core.key) {
+                Some(next)
+            } else {
+                same_order = false;
+                before.index_of(p.core.key).map(|i| i as usize)
             };
-            live.insert(
-                p.core.key,
-                HeightMemo {
-                    core: p.core.clone(),
-                    gap: p.gap,
-                    width: self.width,
-                    height,
-                },
-            );
+            next = at.map_or(next, |at| at + 1);
+            let height = at
+                .map(|at| &before.rows[at])
+                .filter(|r| measured && Arc::ptr_eq(&r.core, &p.core) && r.gap == p.gap && r.epoch == epoch && r.visual == visual)
+                .map_or_else(|| place_row(&p.core, p.gap, px, self.width, visual, None), |r| r.height);
             rows.push(FrameRow {
                 core: p.core,
                 gap: p.gap,
@@ -1135,7 +1113,11 @@ impl Worker {
             });
             y += height;
         }
-        self.heights = live;
+        let index = if same_order {
+            before.index.clone()
+        } else {
+            Arc::new(rows.iter().enumerate().map(|(i, r)| (r.core.key, i as u32)).collect())
+        };
         let total = y + px.v(16.0);
         self.revision += 1;
         let frame = Arc::new(LayoutFrame {
@@ -1145,7 +1127,7 @@ impl Worker {
             rows,
             total,
             styles: Arc::new(self.typo.table().to_vec()),
-            index: OnceLock::new(),
+            index,
             build_micros: started.elapsed().as_micros() as u64,
             entries: self.input.entries.clone(),
             catching_up: self.input.catching_up,
