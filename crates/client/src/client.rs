@@ -2002,7 +2002,17 @@ impl Client {
         };
         let core = SessionCore::new(chat_id, &self.inner, doc, cursor);
         core.set_journaled(journaled);
-        lock(&self.inner.sessions).insert(chat_id.to_owned(), core.clone());
+        {
+            let mut sessions = lock(&self.inner.sessions);
+            if self.inner.cancel.is_cancelled() {
+                return Err(ClientError::Closed);
+            }
+            // Deleted while it was read: whoever deleted it has looked in the map, or waits here to.
+            if self.inner.workspace.chat(chat_id).is_none() {
+                return Err(ClientError::NotFound(chat_id.to_owned()));
+            }
+            sessions.insert(chat_id.to_owned(), core.clone());
+        }
         if hydrated {
             core.set_hydrated();
         }
