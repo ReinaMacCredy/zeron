@@ -93,7 +93,7 @@ pub(crate) struct ClientInner {
     pub(crate) cloud_stages: Mutex<crate::cloud_stage::CloudStages>,
     pub(crate) remote_terminals: zeron_term_link::remote::RemoteTerminals,
     pub(crate) terminals_wake: Arc<tokio::sync::Notify>,
-    backgrounded_at: Mutex<Option<std::time::Instant>>,
+    backgrounded_at: Mutex<Option<zeron_sync::wake::Moment>>,
     foregrounded_ms: AtomicI64,
 }
 
@@ -2386,7 +2386,7 @@ impl Client {
         }
         let away = lock(&self.inner.backgrounded_at)
             .take()
-            .map(|at| at.elapsed())
+            .map(|at| at.age())
             .unwrap_or_default();
         if let Some(direct) = self.inner.live().and_then(|live| live.direct()) {
             direct.foreground(away);
@@ -2420,7 +2420,7 @@ impl Client {
 
     pub fn on_background(&self) {
         self.inner.foreground.store(false, Ordering::Release);
-        *lock(&self.inner.backgrounded_at) = Some(std::time::Instant::now());
+        *lock(&self.inner.backgrounded_at) = Some(zeron_sync::wake::Moment::now());
         if let Some(live) = self.inner.live() {
             live.relay.stop_watches();
             live.flush_registry(&self.inner);
