@@ -1383,10 +1383,12 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
     private func applyFrame() {
         let frame = engine.frame()
         list.apply(frame)
+        if holdingTranscript, !landedOnSought { list.scrollToBottom(animated: false) }
         landOnSought()
         if !reportedOpen, frame.rowCount() > 0 {
             reportedOpen = true
-            showTranscriptIfReady()
+            // Pages and visuals get their height once they are drawn: the slide hides that, a chat that comes after it waits for it.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in self?.showTranscriptIfReady() }
             let ms = (CACurrentMediaTime() - openedAt) * 1000
             let json = String(format: "{\"openMs\":%.1f,\"rows\":%d,\"layoutPassMs\":%.2f}", ms, frame.rowCount(), Double(frame.buildMicros()) / 1000)
             NSLog("OPEN %@", json)
