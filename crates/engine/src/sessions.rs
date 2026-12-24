@@ -2288,6 +2288,14 @@ impl SessionsEngine {
         host.open(chat_id)
     }
 
+    fn doc_to_read(&self, chat_id: &str) -> Result<Arc<ChatDocHandle>, EngineError> {
+        let host = self
+            .inner
+            .doc_host()
+            .ok_or_else(|| EngineError::Other("doc host not wired into sessions engine".into()))?;
+        host.open_to_read(chat_id)
+    }
+
     pub fn watch_sessions(&self) -> watch::Receiver<Vec<Session>> {
         self.inner
             .activity_tx
@@ -2647,7 +2655,7 @@ impl SessionsEngine {
             return Err(crate::tool_output::ToolOutputError::NotAvailable);
         }
         let handle = self
-            .doc_handle(doc_id)
+            .doc_to_read(doc_id)
             .map_err(|_| crate::tool_output::ToolOutputError::NotAvailable)?;
         let entries = handle
             .doc()
@@ -3918,7 +3926,7 @@ impl SessionsEngine {
             .get(chat_id)
             .map(|known| known.session_id.clone())
             .filter(|id| !id.is_empty());
-        let handle = self.doc_handle(chat_id).ok()?;
+        let handle = self.doc_to_read(chat_id).ok()?;
         self.inner.fork_history_prompt(
             chat_id,
             handle.doc(),
@@ -4457,7 +4465,7 @@ impl SessionsEngine {
     pub(crate) async fn compact_before_resume(&self, chat_id: &str) -> bool {
         let settings = self.inner.registry.compaction_settings();
         let tokens = self
-            .doc_handle(chat_id)
+            .doc_to_read(chat_id)
             .ok()
             .and_then(|handle| handle.doc().context_usage())
             .and_then(|usage| usage.tokens);
@@ -4832,7 +4840,7 @@ impl SessionsEngine {
     }
 
     pub(crate) fn cache_state(&self, chat_id: &str) -> Option<(zeron_proto::SessionStats, u64)> {
-        let handle = self.doc_handle(chat_id).ok()?;
+        let handle = self.inner.doc_host()?.open_local(chat_id).ok()?;
         let doc = handle.doc();
         Some((doc.session_stats()?, doc.context_usage()?.tokens?))
     }
@@ -5082,7 +5090,7 @@ impl SessionsEngine {
     ) -> Result<Chat, EngineError> {
         let (host, ws) = self.branch_context()?;
         let harness = self.branching_harness(&host, source_chat_id)?;
-        let entries = self.doc_handle(source_chat_id)?.doc().read_entries()?;
+        let entries = self.doc_to_read(source_chat_id)?.doc().read_entries()?;
         let ix = entries
             .iter()
             .position(|e| e.id == entry_id && e.role == MessageRole::Assistant)
@@ -5775,7 +5783,7 @@ impl SessionsEngine {
         chat_id: &str,
     ) -> Result<Vec<crate::computer::visible_use::VisibleUseEntry>, String> {
         let entries = self
-            .doc_handle(chat_id)
+            .doc_to_read(chat_id)
             .and_then(|handle| Ok(handle.doc().read_entries()?))
             .map_err(|err| err.to_string())?;
         Ok(crate::computer::visible_use::visible_use_entries(&entries))
@@ -6752,7 +6760,7 @@ impl Inner {
         chat_id: &str,
         config: Option<&zeron_proto::ChatConfig>,
     ) -> Option<ContextReading> {
-        let handle = self.doc_host()?.open(chat_id).ok()?;
+        let handle = self.doc_host()?.open_to_read(chat_id).ok()?;
         let usage = handle.doc().context_usage()?;
         let tokens = usage.tokens?;
         Some(ContextReading {
@@ -8153,6 +8161,15 @@ impl Inner {
             && let Err(error) = ws.wake_chat(chat_id, now)
         {
             tracing::warn!(chat = %chat_id, %error, "couldn't wake a sleeping chat");
+        }
+        if (status != was || !known)
+            && let Some(host) = self.doc_host()
+        {
+            if status == SessionStatus::Working {
+                host.sync_for_turn(chat_id);
+            } else {
+                host.kick_sync();
+            }
         }
     }
 
