@@ -1648,6 +1648,11 @@ async fn a_merge_check_runs_on_another_device_and_waits_rather_than_fails() {
         assert!(!asked.is_finished(), "{:?}", asked.await);
         tokio::time::sleep(Duration::from_millis(30)).await;
     };
+    let shown = || {
+        let entries = a.core.doc_host.open("parent").unwrap().doc().read_entries().unwrap();
+        format!("{entries:?}").contains(&card)
+    };
+    wait_for(shown, "the card to show in the chat").await;
     a.client
         .call(
             methods::ANSWER_MERGE_QUEUE,
