@@ -20,7 +20,6 @@ impl PendingWork {
 
 impl DocsStore {
     fn pending_work(&self) -> Result<Arc<PendingWork>, StoreError> {
-        let _ = self.settle_acknowledged();
         let at = self.data_version()?;
         if let Some(work) = self.kept_pending_work(at) {
             return Ok(work);
@@ -58,7 +57,6 @@ impl DocsStore {
     }
 
     pub fn sync_work_counts(&self) -> Result<(u64, u64), StoreError> {
-        let _ = self.settle_acknowledged();
         store_blocking(|| {
             Ok(self.conn().query_row(
                 "SELECT (SELECT count(*) FROM chat_outbox), (SELECT count(*) FROM chat_sync_jobs)",
@@ -168,7 +166,6 @@ impl DocsStore {
         after: &str,
         limit: usize,
     ) -> Result<Vec<String>, StoreError> {
-        let _ = self.settle_acknowledged();
         store_blocking(|| {
             let conn = self.conn();
             let mut q = conn.prepare(

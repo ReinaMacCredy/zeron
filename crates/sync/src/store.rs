@@ -138,11 +138,6 @@ const BUSY_RETRY_DEADLINE: Duration = Duration::from_secs(20);
 const BUSY_RETRY_INITIAL_BACKOFF: Duration = Duration::from_millis(25);
 const BUSY_RETRY_MAX_BACKOFF: Duration = Duration::from_millis(200);
 const OUTBOX_YIELD_MAX_WAIT: Duration = Duration::from_millis(500);
-const OUTBOX_GROUP_WINDOW: Duration = Duration::from_millis(50);
-/// A chat streams once this many writes came with no longer pause between them. What a person sends
-/// is a write or two after a pause.
-const STREAMING_WRITES: u32 = 4;
-const STREAMING_PAUSE: Duration = Duration::from_millis(500);
 
 const JOURNAL_SIZE_LIMIT_BYTES: i64 = 64 * 1024 * 1024;
 
@@ -352,53 +347,6 @@ struct OutboxGate {
     maintenance: Option<rusqlite::InterruptHandle>,
 }
 
-type OutboxEntry<'a> = (&'a str, &'a [u8], bool);
-
-struct QueuedRows {
-    doc_id: String,
-    entries: Vec<(String, Vec<u8>, bool)>,
-    written: std::sync::mpsc::Sender<Result<usize, StoreError>>,
-}
-
-/// Outbox rows of several chats on their way into one transaction. The first chat to come leads:
-/// it waits for the others, writes for all, and nobody returns before the commit.
-#[derive(Default)]
-struct OutboxGroup {
-    recent: std::collections::HashMap<String, (Instant, u32)>,
-    collecting: bool,
-    hurry: bool,
-    rows: Vec<QueuedRows>,
-    acknowledged: Vec<Acknowledged>,
-}
-
-impl OutboxGroup {
-    fn note_write(&mut self, doc_id: &str) {
-        let now = Instant::now();
-        self.recent
-            .retain(|_, (last, _)| now.duration_since(*last) < STREAMING_PAUSE);
-        let (last, writes) = self.recent.entry(doc_id.to_owned()).or_insert((now, 0));
-        *last = now;
-        *writes += 1;
-        self.hurry |= *writes < STREAMING_WRITES;
-    }
-
-    fn is_whole(&self, leading: usize) -> bool {
-        let streaming = self
-            .recent
-            .values()
-            .filter(|(last, writes)| *writes >= STREAMING_WRITES && last.elapsed() < STREAMING_PAUSE)
-            .count();
-        self.hurry || self.rows.len() + leading >= streaming
-    }
-}
-
-#[derive(Clone)]
-struct Acknowledged {
-    doc_id: String,
-    batch_id: String,
-    even_rejected: bool,
-}
-
 struct OutboxWaiterGuard<'a>(&'a (Mutex<OutboxGate>, Condvar));
 
 impl<'a> OutboxWaiterGuard<'a> {
@@ -482,7 +430,6 @@ pub struct DocsStore {
     conn: TimedMutex<Connection>,
     snap_conn: TimedMutex<Connection>,
     outbox_gate: (Mutex<OutboxGate>, Condvar),
-    outbox_group: (Mutex<OutboxGroup>, Condvar),
     failed_publications: Mutex<HashSet<String>>,
     pub snapshot_writer: std::sync::Arc<tokio::sync::Mutex<()>>,
     bases: Mutex<std::collections::HashMap<String, (u64, i64)>>,
@@ -560,7 +507,6 @@ impl DocsStore {
                 }),
                 Condvar::new(),
             ),
-            outbox_group: Default::default(),
             failed_publications: Mutex::new(HashSet::new()),
             snapshot_writer: std::sync::Arc::new(tokio::sync::Mutex::new(())),
             bases: Mutex::new(std::collections::HashMap::new()),
@@ -720,7 +666,7 @@ impl DocsStore {
         batch_id: &str,
         bytes: &[u8],
     ) -> Result<(), StoreError> {
-        self.enqueue_chat_outbox_entries(doc_id, &[(batch_id, bytes, false)])
+        store_blocking(|| self.enqueue_chat_update_blocking(doc_id, batch_id, bytes))
     }
 
     pub fn enqueue_chat_updates(
@@ -728,33 +674,21 @@ impl DocsStore {
         doc_id: &str,
         updates: &[(String, Vec<u8>)],
     ) -> Result<(), StoreError> {
-        let entries: Vec<OutboxEntry<'_>> = updates
-            .iter()
-            .map(|(batch_id, bytes)| (batch_id.as_str(), bytes.as_slice(), false))
-            .collect();
-        self.enqueue_chat_outbox_entries(doc_id, &entries)
+        store_blocking(|| {
+            let entries: Vec<(&str, &[u8], bool)> = updates
+                .iter()
+                .map(|(batch_id, bytes)| (batch_id.as_str(), bytes.as_slice(), false))
+                .collect();
+            self.enqueue_chat_outbox_entries_blocking(doc_id, &entries)
+        })
     }
 
     pub fn enqueue_chat_outbox_entries(
         &self,
         doc_id: &str,
-        entries: &[OutboxEntry<'_>],
+        entries: &[(&str, &[u8], bool)],
     ) -> Result<(), StoreError> {
-        if entries.is_empty() {
-            return Ok(());
-        }
-        let written = store_blocking(|| self.write_outbox_rows(doc_id, entries));
-        match &written {
-            Ok(0) => {}
-            Ok(_) => self.note_outbox_changed(doc_id),
-            Err(_) => {
-                self.failed_publications
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .insert(doc_id.to_string());
-            }
-        }
-        written.map(drop)
+        store_blocking(|| self.enqueue_chat_outbox_entries_blocking(doc_id, entries))
     }
 
     #[cfg(feature = "mock-server")]
@@ -817,138 +751,33 @@ impl DocsStore {
         written
     }
 
-    fn outbox_group(&self) -> std::sync::MutexGuard<'_, OutboxGroup> {
-        self.outbox_group.0.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
-    fn write_outbox_rows(
+    fn enqueue_chat_update_blocking(
         &self,
         doc_id: &str,
-        entries: &[OutboxEntry<'_>],
-    ) -> Result<usize, StoreError> {
-        let mut state = self.outbox_group();
-        state.note_write(doc_id);
-        if state.collecting {
-            let (written, result) = std::sync::mpsc::channel();
-            state.rows.push(QueuedRows {
-                doc_id: doc_id.to_owned(),
-                entries: entries
-                    .iter()
-                    .map(|&(batch_id, bytes, rejected)| (batch_id.to_owned(), bytes.to_owned(), rejected))
-                    .collect(),
-                written,
-            });
-            drop(state);
-            self.outbox_group.1.notify_one();
-            return result
-                .recv()
-                .unwrap_or_else(|_| Err(sqlite_busy_err().into()));
-        }
-        self.lead_outbox_group(state, doc_id, entries)
-    }
-
-    fn lead_outbox_group(
-        &self,
-        mut state: std::sync::MutexGuard<'_, OutboxGroup>,
-        doc_id: &str,
-        entries: &[OutboxEntry<'_>],
-    ) -> Result<usize, StoreError> {
-        state.collecting = true;
-        let leading = usize::from(!entries.is_empty());
-        let (mut state, _) = self
-            .outbox_group
-            .1
-            .wait_timeout_while(state, OUTBOX_GROUP_WINDOW, |state| !state.is_whole(leading))
-            .unwrap_or_else(PoisonError::into_inner);
-        let others = std::mem::take(&mut state.rows);
-        state.collecting = false;
-        state.hurry = false;
-        drop(state);
-
+        batch_id: &str,
+        bytes: &[u8],
+    ) -> Result<(), StoreError> {
         let _waiter = OutboxWaiterGuard::enter(&self.outbox_gate);
-        let written = self.retry_conn(|conn| {
-            let mut tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-            let acknowledged = self.delete_acknowledged(&tx)?;
-            let own = insert_outbox_rows(tx.savepoint()?, doc_id, entries.iter().copied());
-            let mut results = Vec::with_capacity(others.len());
-            for rows in &others {
-                let entries = rows.entries.iter().map(|(id, bytes, rejected)| (id.as_str(), bytes.as_slice(), *rejected));
-                results.push(insert_outbox_rows(tx.savepoint()?, &rows.doc_id, entries));
-            }
-            tx.commit()?;
-            self.forget_acknowledged(acknowledged);
-            Ok((own, results))
+        let result = self.retry_conn(|conn| {
+            conn.execute(
+                "INSERT OR IGNORE INTO chat_outbox(doc_id,batch_id,bytes) VALUES (?1,?2,?3)",
+                params![doc_id, batch_id, bytes],
+            )
         });
-        match written {
-            Ok((own, results)) => {
-                for (rows, result) in others.iter().zip(results) {
-                    let _ = rows.written.send(result.map_err(StoreError::from));
-                }
-                Ok(own?)
-            }
-            Err(err) => {
-                for rows in &others {
-                    let _ = rows.written.send(Err(repeated(&err)));
-                }
-                Err(err)
-            }
+        if matches!(result, Ok(n) if n > 0) {
+            self.note_outbox_changed(doc_id);
         }
-    }
-
-    /// Leaves the rows to the group that is on its way now, or hands its lock back when none is. A
-    /// crash before the commit only sends them again, and the room drops a batch it has.
-    fn note_acknowledged(
-        &self,
-        doc_id: &str,
-        batch_ids: &[impl AsRef<str>],
-        even_rejected: bool,
-    ) -> Option<std::sync::MutexGuard<'_, OutboxGroup>> {
-        let mut group = self.outbox_group();
-        group.acknowledged.extend(batch_ids.iter().map(|batch_id| Acknowledged {
-            doc_id: doc_id.to_owned(),
-            batch_id: batch_id.as_ref().to_owned(),
-            even_rejected,
-        }));
-        (!group.collecting).then_some(group)
-    }
-
-    fn delete_acknowledged(&self, tx: &Connection) -> rusqlite::Result<usize> {
-        let acknowledged = self.outbox_group().acknowledged.clone();
-        let mut delete = tx.prepare_cached(
-            "DELETE FROM chat_outbox WHERE doc_id=?1 AND batch_id=?2 AND needs_checkpoint<=?3",
-        )?;
-        for row in &acknowledged {
-            delete.execute(params![row.doc_id, row.batch_id, row.even_rejected])?;
+        if result.is_err() {
+            self.failed_publications
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .insert(doc_id.to_string());
         }
-        Ok(acknowledged.len())
-    }
-
-    /// Called with the connection held, which is what keeps the first `count` in place since
-    /// `delete_acknowledged` read them.
-    fn forget_acknowledged(&self, count: usize) {
-        self.outbox_group().acknowledged.drain(..count);
-    }
-
-    /// Called before every read of the outbox, which goes on when this fails: a row it then still
-    /// shows is only sent again.
-    pub(crate) fn settle_acknowledged(&self) -> Result<(), StoreError> {
-        if self.outbox_group().acknowledged.is_empty() {
-            return Ok(());
-        }
-        store_blocking(|| {
-            let _waiter = OutboxWaiterGuard::enter(&self.outbox_gate);
-            self.retry_conn(|conn| {
-                let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-                let acknowledged = self.delete_acknowledged(&tx)?;
-                tx.commit()?;
-                self.forget_acknowledged(acknowledged);
-                Ok(())
-            })
-        })
+        result?;
+        Ok(())
     }
 
     pub fn pending_chat_updates(&self, doc_id: &str) -> Result<Vec<(String, Vec<u8>)>, StoreError> {
-        let _ = self.settle_acknowledged();
         store_blocking(|| self.pending_chat_updates_blocking(doc_id))
     }
 
@@ -956,7 +785,6 @@ impl DocsStore {
         &self,
         doc_id: &str,
     ) -> Result<Vec<(String, Vec<u8>)>, StoreError> {
-        let _ = self.settle_acknowledged();
         self.read(|conn| {
             let mut stmt = conn.prepare(
                 "SELECT batch_id,bytes FROM chat_outbox WHERE doc_id=?1 AND needs_checkpoint=0 ORDER BY ordinal",
@@ -971,7 +799,6 @@ impl DocsStore {
         &self,
         doc_id: &str,
     ) -> Result<Vec<(String, Vec<u8>)>, StoreError> {
-        let _ = self.settle_acknowledged();
         store_blocking(|| {
             let conn = self.conn();
             let mut stmt = conn.prepare(
@@ -990,7 +817,6 @@ impl DocsStore {
     }
 
     pub fn has_rejected_chat_updates(&self, doc_id: &str) -> Result<bool, StoreError> {
-        let _ = self.settle_acknowledged();
         store_blocking(|| {
             Ok(self.conn().query_row(
                 "SELECT EXISTS(SELECT 1 FROM chat_outbox WHERE doc_id=?1 AND needs_checkpoint=1)",
@@ -1012,13 +838,80 @@ impl DocsStore {
             .collect::<Result<_, _>>()?)
     }
 
+    fn enqueue_chat_outbox_entries_blocking(
+        &self,
+        doc_id: &str,
+        entries: &[(&str, &[u8], bool)],
+    ) -> Result<(), StoreError> {
+        if entries.is_empty() {
+            return Ok(());
+        }
+        if let [(batch_id, bytes, needs_checkpoint)] = entries {
+            return if *needs_checkpoint {
+                self.enqueue_rejected_chat_update_blocking(doc_id, batch_id, bytes)
+            } else {
+                self.enqueue_chat_update_blocking(doc_id, batch_id, bytes)
+            };
+        }
+        let _waiter = OutboxWaiterGuard::enter(&self.outbox_gate);
+        let result = self.retry_conn(|conn| {
+            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let mut inserted = 0usize;
+            for &(batch_id, bytes, needs_checkpoint) in entries {
+                inserted += tx.execute(
+                    "INSERT OR IGNORE INTO chat_outbox(doc_id,batch_id,bytes,needs_checkpoint) VALUES (?1,?2,?3,?4)",
+                    params![doc_id, batch_id, bytes, i64::from(needs_checkpoint)],
+                )?;
+            }
+            tx.commit()?;
+            Ok(inserted)
+        });
+        if matches!(result, Ok(n) if n > 0) {
+            self.note_outbox_changed(doc_id);
+        }
+        if result.is_err() {
+            self.failed_publications
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .insert(doc_id.to_string());
+        }
+        result?;
+        Ok(())
+    }
+
     pub fn enqueue_rejected_chat_update(
         &self,
         doc_id: &str,
         batch_id: &str,
         bytes: &[u8],
     ) -> Result<(), StoreError> {
-        self.enqueue_chat_outbox_entries(doc_id, &[(batch_id, bytes, true)])
+        store_blocking(|| self.enqueue_rejected_chat_update_blocking(doc_id, batch_id, bytes))
+    }
+
+    fn enqueue_rejected_chat_update_blocking(
+        &self,
+        doc_id: &str,
+        batch_id: &str,
+        bytes: &[u8],
+    ) -> Result<(), StoreError> {
+        let _waiter = OutboxWaiterGuard::enter(&self.outbox_gate);
+        let result = self.retry_conn(|conn| {
+            conn.execute(
+                "INSERT OR IGNORE INTO chat_outbox(doc_id,batch_id,bytes,needs_checkpoint) VALUES (?1,?2,?3,1)",
+                params![doc_id, batch_id, bytes],
+            )
+        });
+        if matches!(result, Ok(n) if n > 0) {
+            self.note_outbox_changed(doc_id);
+        }
+        if result.is_err() {
+            self.failed_publications
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .insert(doc_id.to_string());
+        }
+        result?;
+        Ok(())
     }
 
     pub fn initialize_chat_outbox_rejected(
@@ -1051,7 +944,6 @@ impl DocsStore {
     }
 
     pub fn reject_chat_update(&self, doc_id: &str, batch_id: &str) -> Result<(), StoreError> {
-        let _ = self.settle_acknowledged();
         store_blocking(|| self.reject_chat_update_blocking(doc_id, batch_id))
     }
 
@@ -1070,7 +962,6 @@ impl DocsStore {
         &self,
         doc_id: &str,
     ) -> Result<Vec<(String, Vec<u8>)>, StoreError> {
-        let _ = self.settle_acknowledged();
         store_blocking(|| self.rejected_chat_updates_blocking(doc_id))
     }
 
@@ -1131,16 +1022,9 @@ impl DocsStore {
     }
 
     pub fn acknowledge_chat_update(&self, doc_id: &str, batch_id: &str) -> Result<(), StoreError> {
-        match self.note_acknowledged(doc_id, std::slice::from_ref(&batch_id), true) {
-            Some(group) => {
-                drop(group);
-                self.settle_acknowledged()
-            }
-            None => Ok(()),
-        }
+        store_blocking(|| self.acknowledge_chat_update_blocking(doc_id, batch_id))
     }
 
-    /// For a caller that can wait: the rows go together with those of the streaming chats.
     pub fn retire_non_rejected_chat_updates(
         &self,
         doc_id: &str,
@@ -1149,10 +1033,22 @@ impl DocsStore {
         if batch_ids.is_empty() {
             return Ok(());
         }
-        match self.note_acknowledged(doc_id, batch_ids, false) {
-            Some(group) => store_blocking(|| self.lead_outbox_group(group, doc_id, &[])).map(drop),
-            None => Ok(()),
-        }
+        store_blocking(|| {
+            let _waiter = OutboxWaiterGuard::enter(&self.outbox_gate);
+            self.retry_conn(|conn| {
+                let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+                {
+                    let mut delete = tx.prepare_cached(
+                        "DELETE FROM chat_outbox WHERE doc_id=?1 AND batch_id=?2 AND needs_checkpoint=0",
+                    )?;
+                    for batch_id in batch_ids {
+                        delete.execute(params![doc_id, batch_id])?;
+                    }
+                }
+                tx.commit()
+            })?;
+            Ok(())
+        })
     }
 
     pub fn acknowledge_chat_updates(
@@ -1161,6 +1057,21 @@ impl DocsStore {
         batch_ids: &[String],
     ) -> Result<(), StoreError> {
         self.retire_non_rejected_chat_updates(doc_id, batch_ids)
+    }
+
+    fn acknowledge_chat_update_blocking(
+        &self,
+        doc_id: &str,
+        batch_id: &str,
+    ) -> Result<(), StoreError> {
+        let _waiter = OutboxWaiterGuard::enter(&self.outbox_gate);
+        self.retry_conn(|conn| {
+            conn.execute(
+                "DELETE FROM chat_outbox WHERE doc_id=?1 AND batch_id=?2",
+                params![doc_id, batch_id],
+            )
+        })?;
+        Ok(())
     }
 
     pub fn chat_outbox_initialized(&self, doc_id: &str) -> Result<bool, StoreError> {
@@ -2101,33 +2012,6 @@ pub struct PendingSidecarCorrection {
     pub content_type: String,
     pub rev: u64,
     pub body: Vec<u8>,
-}
-
-fn insert_outbox_rows<'a>(
-    part: rusqlite::Savepoint<'_>,
-    doc_id: &str,
-    entries: impl Iterator<Item = OutboxEntry<'a>>,
-) -> rusqlite::Result<usize> {
-    let mut inserted = 0;
-    {
-        let mut insert = part.prepare_cached(
-            "INSERT OR IGNORE INTO chat_outbox(doc_id,batch_id,bytes,needs_checkpoint) VALUES (?1,?2,?3,?4)",
-        )?;
-        for (batch_id, bytes, rejected) in entries {
-            inserted += insert.execute(params![doc_id, batch_id, bytes, rejected])?;
-        }
-    }
-    part.commit()?;
-    Ok(inserted)
-}
-
-fn repeated(err: &StoreError) -> StoreError {
-    match err {
-        StoreError::Sqlite(rusqlite::Error::SqliteFailure(code, _)) => {
-            StoreError::Sqlite(rusqlite::Error::SqliteFailure(*code, Some(err.to_string())))
-        }
-        _ => StoreError::Io(std::io::Error::other(err.to_string())),
-    }
 }
 
 pub struct StoredDoc {
@@ -3731,111 +3615,6 @@ mod maintenance_tests {
             0,
             "first attempt must not execute SQL after deadline expires waiting for mutex"
         );
-    }
-
-    /// The last frame of a transaction in the log is the one that holds the file's new size.
-    fn commits(store: &DocsStore) -> usize {
-        let log = std::fs::read(store.path().with_extension("sqlite3-wal")).unwrap();
-        log[32..].chunks(24 + 4096).filter(|frame| frame[4..8] != [0; 4]).count()
-    }
-
-    #[test]
-    fn streaming_chats_share_a_transaction_and_a_sent_message_waits_for_none() {
-        let mut group = OutboxGroup::default();
-        for _ in 0..STREAMING_WRITES {
-            group.hurry = false;
-            group.note_write("a");
-            group.note_write("b");
-        }
-        group.hurry = false;
-        group.note_write("a");
-        assert!(!group.is_whole(1), "b is streaming too, and its row is due");
-        group.note_write("sent");
-        assert!(group.is_whole(1), "a chat that was quiet waits for nobody");
-
-        let dir = tempfile::tempdir().unwrap();
-        let store = DocsStore::open(dir.path()).unwrap();
-        store
-            .conn()
-            .execute_batch(
-                "CREATE TRIGGER full BEFORE INSERT ON chat_outbox WHEN NEW.batch_id='chat-4 9' \
-                 BEGIN SELECT RAISE(FAIL,'injected'); END;",
-            )
-            .unwrap();
-        let before = commits(&store);
-        let start = std::sync::Barrier::new(5);
-        std::thread::scope(|scope| {
-            for chat in 0..5 {
-                let (store, start, path) = (&store, &start, dir.path().join("docs.sqlite3"));
-                scope.spawn(move || {
-                    let other = Connection::open(path).unwrap();
-                    let chat = format!("chat-{chat}");
-                    for row in 0..20 {
-                        let batch = format!("{chat} {row}");
-                        start.wait();
-                        let written = store.enqueue_chat_update(&chat, &batch, &[1; 300]);
-                        assert_eq!(written.is_ok(), batch != "chat-4 9", "only its own row fails");
-                        let stored: bool = other
-                            .query_row(
-                                "SELECT EXISTS(SELECT 1 FROM chat_outbox WHERE batch_id=?1)",
-                                params![batch],
-                                |r| r.get(0),
-                            )
-                            .unwrap();
-                        assert_eq!(stored, written.is_ok(), "a caller goes on before the commit");
-                    }
-                });
-            }
-        });
-        let transactions = commits(&store) - before;
-        assert!(transactions <= 60, "{transactions} transactions for 100 rows");
-        for chat in 0..5 {
-            let rows = store.pending_chat_updates(&format!("chat-{chat}")).unwrap();
-            let order: Vec<_> = rows.iter().map(|(batch, _)| batch.clone()).collect();
-            let expected: Vec<_> = (0..20)
-                .map(|row| format!("chat-{chat} {row}"))
-                .filter(|batch| batch != "chat-4 9")
-                .collect();
-            assert_eq!(order, expected);
-        }
-        assert_eq!(*store.failed_publications.lock().unwrap(), HashSet::from(["chat-4".into()]));
-    }
-
-    #[test]
-    fn an_acknowledged_row_is_gone_at_once_or_with_the_group_on_its_way() {
-        let dir = tempfile::tempdir().unwrap();
-        let store = DocsStore::open(dir.path()).unwrap();
-        let other = Connection::open(dir.path().join("docs.sqlite3")).unwrap();
-        let on_disk = || {
-            other
-                .query_row("SELECT count(*) FROM chat_outbox", [], |r| r.get::<_, i64>(0))
-                .unwrap()
-        };
-        for batch in ["1", "2", "3"] {
-            store.enqueue_chat_update("chat", batch, b"row").unwrap();
-        }
-        store.acknowledge_chat_update("chat", "1").unwrap();
-        assert_eq!(on_disk(), 2);
-
-        store.outbox_group().collecting = true;
-        let before = commits(&store);
-        store.acknowledge_chat_update("chat", "2").unwrap();
-        assert_eq!((on_disk(), commits(&store)), (2, before), "it waits for the group");
-        store.outbox_group().collecting = false;
-        store.enqueue_chat_update("chat", "4", b"row").unwrap();
-        assert_eq!((on_disk(), commits(&store)), (2, before + 1), "one transaction for both");
-
-        store.outbox_group().collecting = true;
-        store.acknowledge_chat_update("chat", "3").unwrap();
-        let pending: Vec<_> = store.pending_chat_updates("chat").unwrap().into_iter().map(|(batch, _)| batch).collect();
-        assert_eq!(pending, ["4"], "a read shows no acknowledged row");
-        store.outbox_group().collecting = false;
-
-        store.enqueue_rejected_chat_update("chat", "5", b"row").unwrap();
-        store.retire_non_rejected_chat_updates("chat", &["4".into(), "5".into()]).unwrap();
-        assert!(store.has_rejected_chat_updates("chat").unwrap());
-        store.acknowledge_chat_update("chat", "5").unwrap();
-        assert_eq!(on_disk(), 0);
     }
 
     #[test]
