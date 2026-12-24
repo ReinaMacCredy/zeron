@@ -102,6 +102,17 @@ end
 -- chip moves it).
 local above = ui.state("test_picker_above", 0)
 
+local accounts = ui.state("test_picker_accounts", {} :: { ModelPicker.Account })
+local account_managed = ui.state("test_picker_account_managed", false)
+local account_added = ui.state("test_picker_account_added", false)
+local account_add = ui.state("test_picker_account_add", false)
+local account_chosen = ui.state("test_picker_account_chosen", "")
+local scheme = ui.state("test_picker_theme", "dark")
+ui.effect(function()
+	ui.theme.follow_system(false)
+	ui.theme.current:set(if scheme:get() == "light" then "zeron-light" else "zeron-dark")
+end)
+
 return ui.column {
 	w_full = true,
 	h_full = true,
@@ -114,6 +125,30 @@ return ui.column {
 		end,
 	},
 	ModelPicker {
+		accounts = function(): { ModelPicker.Account }
+			return accounts:get()
+		end,
+		account_group = function(): ModelPicker.AccountGroup
+			return {
+				name = "Claude",
+				on_manage = function()
+					account_managed:set(true)
+				end,
+				add = if account_add:get() then "Add account" else nil,
+				on_add = function()
+					account_added:set(true)
+				end,
+			}
+		end,
+		on_account = function(_harness: string, id: string)
+			account_chosen:set(id)
+			local list = table.clone(accounts:peek())
+			for i, a in list do
+				list[i] = table.clone(a)
+				list[i].active = a.id == id
+			end
+			accounts:set(list)
+		end,
 		model = ui.state("test_picker_model", "sonnet" :: string?),
 		effort = ui.state("test_picker_effort", "medium" :: string?),
 		fast = ui.state("test_picker_fast", false),
