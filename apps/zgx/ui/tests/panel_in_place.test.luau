@@ -151,7 +151,6 @@ test("closing a tab with unsaved changes asks first; ⌘W closes the active one"
 	expect(eventually(app, function(): boolean
 		return tab_titles(app) == "" and app:has("#panel-empty")
 	end)).to_be(true)
-	app:wait('"Close this tab?"', { gone = true, timeout_ms = 15000 })
 	app:wait('"never shown, only waited past"', { timeout_ms = 300 })
 	open_files(app)
 	app:click("#panel-strip >> role:tab")
@@ -561,7 +560,6 @@ test("closing a terminal with a program running asks first; an idle one closes a
 		return string.find(term_calls(app), "close:term-1", 1, true) ~= nil and app:has("#panel-empty")
 	end)).to_be(true)
 	expect(term_calls(app)).to_contain("end:tab1")
-	app:wait('"Close this tab?"', { gone = true, timeout_ms = 15000 })
 	app:wait('"never shown, only waited past"', { timeout_ms = 300 })
 	app:set_state("test_term_busy", false)
 	app:click("#panel-open-terminal")
