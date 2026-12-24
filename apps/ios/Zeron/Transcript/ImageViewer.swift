@@ -74,7 +74,7 @@ final class ImageViewer: UIViewController {
                 }
             } catch {
                 guard let self else { return }
-                if picture.image == nil { status.fail(error) } else { Toast.show("Couldn't load the sharp picture", in: view.window) }
+                if picture.image == nil { status.fail(error) } else { Toast.show("Couldn't load the current picture. This copy may be old or blurred.", in: view.window) }
             }
         }
     }
