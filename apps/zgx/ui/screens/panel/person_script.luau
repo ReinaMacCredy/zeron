@@ -8,6 +8,7 @@ return [==[
     last = now;
     try { window.zgx.postMessage({kind: 'zeron.person'}); } catch (_) {}
   };
+  document.addEventListener('pointerdown', heard, true);
   document.addEventListener('keydown', heard, true);
   document.addEventListener('input', heard, true);
 })();

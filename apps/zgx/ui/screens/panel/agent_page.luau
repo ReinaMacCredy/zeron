@@ -97,6 +97,26 @@ function M.choose(tab: string, f: any)
 	end)
 end
 
+local function shown_panel(key: string): boolean
+	local ok, view = pcall(require :: any, "@app/screens/shell/view")
+	local chat = string.match(key, "^chat:(.+)$")
+	return ok and chat ~= nil and view.panels:peek()[chat] == true
+end
+
+-- A tab of the agent's in the panel. It takes the front only from `beside`, another tab of the agent's: what the person has in front there stays.
+function M.open_tab(key: string, url: string, owner: string?, beside: string?): string
+	local session = state.sessions:peek()[key]
+	local front = if session then session.active else nil
+	local id = ""
+	ui.batch(function()
+		id = state.open(key, "browser", { url = url, owner = owner })
+		if (front ~= nil and front ~= beside) or (front == nil and shown_panel(key)) then
+			state.activate(key, front, false)
+		end
+	end)
+	return id
+end
+
 function M.popup(key: string, tab: string, url: string): boolean
 	if not api.allowed(url) or not agent_holds(tab) then
 		return false
@@ -107,7 +127,7 @@ function M.popup(key: string, tab: string, url: string): boolean
 		return true
 	end
 	local opener = state.find(key, tab)
-	local id = state.open(key, "browser", { url = url, owner = if opener then opener.owner else nil })
+	local id = M.open_tab(key, url, if opener then opener.owner else nil, tab)
 	pcall(ui.invoke, "browser_control.popup", { tab = tab, new = id, url = url })
 	return true
 end
