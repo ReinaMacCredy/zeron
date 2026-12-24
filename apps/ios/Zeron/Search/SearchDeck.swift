@@ -28,7 +28,8 @@ final class SearchDeck: UIView, UITextFieldDelegate {
     private let mark = SearchDeck.glyph("magnifyingglass")
     private let tail = SearchDeck.glyph(nil)
     private let word = UILabel()
-    private let field = UISearchTextField()
+    /// (UISearchTextField starts its text 38 points in, room for a magnifier it does not draw.)
+    private let field = UITextField()
     private let clear = UIButton(type: .system)
     private let prompt = UIStackView()
     private let fades = FadeMask()
@@ -69,10 +70,6 @@ final class SearchDeck: UIView, UITextFieldDelegate {
         word.font = Fonts.ui(.sansMedium, 16)
         word.textColor = Palette.tertiary
         word.isAccessibilityElement = false
-        field.borderStyle = .none
-        field.backgroundColor = .clear
-        field.leftViewMode = .never
-        field.clearButtonMode = .never
         field.font = Fonts.ui(.sansMedium, 16)
         field.textColor = Palette.text
         field.tintColor = Palette.accent
@@ -82,6 +79,7 @@ final class SearchDeck: UIView, UITextFieldDelegate {
         field.delegate = self
         field.accessibilityLabel = "Search"
         field.accessibilityIdentifier = "drawer-search-field"
+        field.accessibilityTraits.insert(.searchField)
         field.addAction(UIAction { [weak self] _ in self?.typed() }, for: .editingChanged)
         clear.setImage(UIImage(systemName: "xmark.circle.fill", withConfiguration: UIImage.SymbolConfiguration(pointSize: 17, weight: .medium)), for: .normal)
         clear.tintColor = Palette.tertiary

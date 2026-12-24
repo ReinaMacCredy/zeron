@@ -15,9 +15,13 @@ enum TileZoom {
 
     static func tint(_ page: UIViewController, with coordinator: UIViewControllerTransitionCoordinator, opening: Bool) {
         guard !UIAccessibility.isReduceMotionEnabled, let view = page.viewIfLoaded ?? page.view else { return }
-        if opening { view.backgroundColor = Palette.elevated }
+        if opening {
+            view.backgroundColor = Palette.elevated
+            // The zoom has all but landed by then. In step with it the colour would be gone a third of the way.
+            UIView.animate(withDuration: 0.2, delay: 0.15, options: .allowUserInteraction) { view.backgroundColor = Palette.background }
+        }
         coordinator.animate { _ in
-            view.backgroundColor = opening ? Palette.background : Palette.elevated
+            if !opening { view.backgroundColor = Palette.elevated }
         } completion: { context in
             view.backgroundColor = opening && context.isCancelled ? Palette.elevated : Palette.background
         }
