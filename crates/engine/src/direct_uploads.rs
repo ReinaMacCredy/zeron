@@ -6,8 +6,10 @@ use std::sync::{Arc, Weak};
 use base64::Engine as _;
 use futures::StreamExt;
 use tokio::io::{AsyncWrite, AsyncWriteExt};
+use tokio::sync::watch;
 use zeron_rpc::{Caller, RpcError, RpcReply, RpcService, methods};
 
+use crate::auth::AuthState;
 use crate::doc_host::DocHost;
 use crate::uploads::{UploadCommit, Uploads};
 
@@ -93,18 +95,22 @@ const CARRIED: &[&str] = &[
     methods::READ_MOVE_BUNDLE,
 ];
 
-/// The relay's own service, held weakly: the engine holds the connections this answers on.
 #[derive(Clone)]
-pub struct DirectFiles(pub Weak<dyn RpcService>);
+pub struct DirectFiles {
+    /// The relay's own, held weakly: the engine holds the connections this answers on.
+    pub service: Weak<dyn RpcService>,
+    /// The relay ends with the sign-out, and so does this.
+    pub account: watch::Receiver<AuthState>,
+}
 
 #[async_trait::async_trait]
 impl RpcService for DirectFiles {
     async fn handle(&self, method: &str, params: serde_json::Value) -> Result<RpcReply, RpcError> {
         zeron_rpc::refuse_peer(method, &params)?;
         // The other side takes an unknown method to the relay.
-        let service = CARRIED
-            .contains(&method)
-            .then(|| self.0.upgrade())
+        let answers = CARRIED.contains(&method) && self.account.borrow().is_signed_in();
+        let service = answers
+            .then(|| self.service.upgrade())
             .flatten()
             .ok_or_else(|| RpcError::UnknownMethod(method.to_owned()))?;
         zeron_rpc::with_caller(
@@ -131,7 +137,13 @@ impl zeron_preview::mux::Connector for DirectFiles {
             "files only go between the owner's devices"
         );
         let (ours, theirs) = tokio::io::duplex(256 * 1024);
-        tokio::spawn(zeron_rpc::serve_stream(Arc::new(self.clone()), ours));
+        let (files, mut account) = (Arc::new(self.clone()), self.account.clone());
+        tokio::spawn(async move {
+            tokio::select! {
+                _ = zeron_rpc::serve_stream(files, ours) => {}
+                _ = account.wait_for(|account| !account.is_signed_in()) => {}
+            }
+        });
         Ok(Box::new(theirs))
     }
 }
@@ -196,6 +208,15 @@ mod tests {
     use zeron_preview::peer::Peers;
     use zeron_term_link::{files::DirectDevices, remote::Direct};
 
+    fn signed_in() -> watch::Sender<AuthState> {
+        let user = crate::auth::AuthUser {
+            id: "user".into(),
+            email: "user@example.com".into(),
+            name: None,
+        };
+        watch::channel(AuthState::SignedIn { user, org_id: None }).0
+    }
+
     /// Answers everything, with who it was asked by.
     struct Engine;
 
@@ -209,7 +230,11 @@ mod tests {
     #[tokio::test]
     async fn the_direct_connection_is_the_relays_boundary_and_narrower() {
         let engine: Arc<dyn RpcService> = Arc::new(Engine);
-        let direct = DirectFiles(Arc::downgrade(&engine));
+        let account = signed_in();
+        let direct = DirectFiles {
+            service: Arc::downgrade(&engine),
+            account: account.subscribe(),
+        };
         let stream = zeron_rpc::DIRECT_UPLOADS;
         assert!(
             direct.connect(stream).await.is_err(),
@@ -218,8 +243,10 @@ mod tests {
         let cloud = format!("{}x", zeron_proto::CLOUD_DEVICE_PREFIX);
         assert!(direct.connect_from(Some(&cloud), stream).await.is_err());
 
-        let phone =
-            zeron_rpc::stream_client(direct.connect_from(Some("phone"), stream).await.unwrap());
+        let open = async || {
+            zeron_rpc::stream_client(direct.connect_from(Some("phone"), stream).await.unwrap())
+        };
+        let phone = open().await;
         for method in CARRIED {
             assert!(!zeron_rpc::peer_refused(method, &json!({})), "{method}");
             assert_eq!(
@@ -257,14 +284,24 @@ mod tests {
             );
         }
 
+        account.send_replace(AuthState::SignedOut);
+        let late = open().await;
+        let answer = late.call(methods::READ_ATTACHMENT_CHUNK, json!({})).await;
+        assert!(answer.is_err(), "signed out: nothing is answered");
+        account.send_replace(signed_in().borrow().clone());
+        let phone = open().await;
         drop(engine);
         assert!(
             matches!(
                 phone.call(methods::READ_ATTACHMENT_CHUNK, json!({})).await,
                 Err(RpcError::UnknownMethod(_))
             ),
-            "signed out: nothing is answered"
+            "the engine is gone"
         );
+        account.send_replace(AuthState::SignedOut);
+        tokio::time::timeout(Duration::from_secs(5), phone.closed())
+            .await
+            .expect("what was open closes with the sign-out");
     }
 
     struct Bundle(Vec<u8>);
@@ -344,7 +381,12 @@ mod tests {
             .collect();
         let host: Arc<dyn RpcService> = Arc::new(Bundle(bytes.clone()));
         let stop = tokio_util::sync::CancellationToken::new();
-        let [mac, pc] = pair(Arc::new(DirectFiles(Arc::downgrade(&host))), &stop);
+        let account = signed_in();
+        let files = DirectFiles {
+            service: Arc::downgrade(&host),
+            account: account.subscribe(),
+        };
+        let [mac, pc] = pair(Arc::new(files), &stop);
         tokio::time::timeout(Duration::from_secs(20), pc.connect("device-a"))
             .await
             .expect("pairing in time")

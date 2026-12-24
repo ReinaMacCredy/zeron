@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 use std::io::{Read, Write};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
@@ -1050,7 +1050,7 @@ pub trait DirectWay: Send + Sync {
 pub struct LinkCache {
     config: LinkCacheConfig,
     direct: std::sync::OnceLock<Arc<dyn DirectWay>>,
-    revoked: AtomicBool,
+    revoked: watch::Sender<bool>,
     links: Mutex<HashMap<String, Arc<DeviceLink>>>,
     /// How often [`Self::close_all`] was called.
     closes: AtomicU64,
@@ -1072,7 +1072,7 @@ impl LinkCache {
         let cache = Arc::new(Self {
             config,
             direct: std::sync::OnceLock::new(),
-            revoked: AtomicBool::new(false),
+            revoked: watch::channel(false).0,
             links: Mutex::new(HashMap::new()),
             closes: AtomicU64::new(0),
             linked: Arc::new(tokio::sync::Notify::new()),
@@ -1123,10 +1123,10 @@ impl LinkCache {
                                 Err(TokenError::TemporarilyUnavailable(_)) => continue,
                             };
                             if signed_out {
-                                cache.revoked.store(true, Ordering::Release);
+                                cache.revoked.send_replace(true);
                                 lock(&cache.links).clear();
                             } else {
-                                cache.revoked.store(false, Ordering::Release);
+                                cache.revoked.send_replace(false);
                             }
                             lock(&cache.dial_state).clear();
                             if signed_out {
@@ -1153,7 +1153,7 @@ impl LinkCache {
         device_id: &str,
         asker: Weak<()>,
     ) -> Result<Arc<RpcClient>, RpcError> {
-        if self.revoked.load(Ordering::Acquire) {
+        if *self.revoked.borrow() {
             return Err(RpcError::Transport("not signed in".into()));
         }
         if let Some(link) = self.cached(device_id) {
@@ -1199,7 +1199,7 @@ impl LinkCache {
             .inspect_err(|_| self.note_failure(device_id))?;
         lock(&self.dial_state).remove(device_id);
         let mut links = lock(&self.links);
-        if self.revoked.load(Ordering::Acquire) {
+        if *self.revoked.borrow() {
             return Err(RpcError::Transport("not signed in".into()));
         }
         if asker.strong_count() == 0 && self.closes.load(Ordering::Acquire) != closes {
@@ -1279,7 +1279,13 @@ impl LinkCache {
         method: &str,
         params: &serde_json::Value,
     ) -> Option<Result<serde_json::Value, RpcError>> {
-        self.direct.get()?.call(device_id, method, params).await
+        let direct = self.direct.get()?;
+        let mut revoked = self.revoked.subscribe();
+        tokio::select! {
+            biased;
+            _ = revoked.wait_for(|revoked| *revoked) => None,
+            answer = direct.call(device_id, method, params) => answer,
+        }
     }
 
     /// The network changed under the links: one that stays silent is replaced in seconds, not at its next deadline.
@@ -1298,7 +1304,7 @@ impl LinkCache {
     }
 
     pub fn disconnect_all(&self) {
-        self.revoked.store(true, Ordering::Release);
+        self.revoked.send_replace(true);
         self.close_all();
     }
 
@@ -1889,6 +1895,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_network_that_is_back_puts_the_open_sockets_to_the_test() {
         use futures::{SinkExt, StreamExt};
+        use std::sync::atomic::AtomicBool;
         use tokio_tungstenite::{WebSocketStream, tungstenite::protocol::Role};
         let answers = Arc::new(AtomicBool::new(true));
         let socket = async |answers: Arc<AtomicBool>| {

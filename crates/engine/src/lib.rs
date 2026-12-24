@@ -843,7 +843,10 @@ impl EngineCore {
         }
         self.previews.serve_streams(
             zeron_rpc::DIRECT_UPLOADS,
-            Arc::new(direct_uploads::DirectFiles(Arc::downgrade(&service))),
+            Arc::new(direct_uploads::DirectFiles {
+                service: Arc::downgrade(&service),
+                account: self.auth().watch_state(),
+            }),
         );
         zeron_rpc::HostRelay::spawn(config, service, on_nudge)
     }

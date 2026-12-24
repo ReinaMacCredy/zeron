@@ -545,6 +545,23 @@ async fn token_rotation_does_not_interrupt_a_live_peer_link() {
     assert_eq!(echoed["params"]["after"], "refresh");
 }
 
+struct NearAtHand;
+
+#[async_trait]
+impl zeron_rpc::DirectWay for NearAtHand {
+    async fn call(
+        &self,
+        _: &str,
+        method: &str,
+        _: &serde_json::Value,
+    ) -> Option<Result<serde_json::Value, RpcError>> {
+        if method == "Hangs" {
+            std::future::pending::<()>().await;
+        }
+        Some(Ok(serde_json::json!(method)))
+    }
+}
+
 #[tokio::test]
 async fn sign_out_closes_cached_peer_links() {
     let relay = FakeRelay::start().await;
@@ -563,11 +580,20 @@ async fn sign_out_closes_cached_peer_links() {
         .await
         .expect("link is live before sign-out");
 
+    links.set_direct(Arc::new(NearAtHand));
+    let file = async |method: &str| {
+        let answer = links.call_direct("dev-a", method, &serde_json::Value::Null);
+        tokio::time::timeout(Duration::from_secs(5), answer).await
+    };
+    assert!(file("Answered").await.unwrap().is_some());
+
     // More than the cache's channel holds between two looks, as a phone's rooms coming back at once do.
     for _ in 0..8 {
         zeron_sync::wake::notify_online();
     }
-    token.clear();
+    let (under_way, ()) = tokio::join!(file("Hangs"), async { token.clear() });
+    assert_eq!(under_way.unwrap().map(|_| ()), None, "the direct way ends too");
+    assert!(file("Answered").await.unwrap().is_none());
 
     tokio::time::timeout(Duration::from_secs(5), async {
         loop {
