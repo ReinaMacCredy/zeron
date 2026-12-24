@@ -29,6 +29,8 @@ const CHUNK_MORE: &str = "more";
 const CHUNK_LAST: &str = "last";
 /// The pieces up to this one are one gzip stream.
 const CHUNK_LAST_GZIP: &str = "last-gz";
+/// Between that and the request the piece is for, when the device said it tells them apart: `more:17`.
+const CHUNK_OF: char = ':';
 const RPC_CHUNK_BYTES: usize = outbox::PIECE_BYTES;
 const MAX_UNCHUNKED_REPLY_BYTES: usize = (16 << 20) - 4096;
 const MAX_REASSEMBLED_BYTES: usize = 512 << 20;
@@ -59,9 +61,11 @@ static CLIENT_ECHO_DEADLINE_MS: std::sync::atomic::AtomicU64 = std::sync::atomic
 pub const READINESS_PROBE_PARAM: &str = "readinessProbe";
 /// Beside it: this device unpacks. A host from before ignores it and sends plain pieces.
 const UNPACKS_PARAM: &str = "gzip";
+/// And this one joins the pieces of several answers at once.
+const JOINS_PARAM: &str = "pieceIds";
 
 fn readiness_probe() -> serde_json::Value {
-    serde_json::json!({ READINESS_PROBE_PARAM: true, UNPACKS_PARAM: true })
+    serde_json::json!({ READINESS_PROBE_PARAM: true, UNPACKS_PARAM: true, JOINS_PARAM: true })
 }
 
 pub fn is_liveness_probe(method: &str, params: &serde_json::Value) -> bool {
@@ -283,9 +287,9 @@ impl RpcService for RelayGuard {
         crate::refuse_peer(method, &params)?;
         // Every dial waits on this answer and none reads it.
         if method == crate::methods::LIST_HARNESSES && is_liveness_probe(method, &params) {
-            if params.get(UNPACKS_PARAM) == Some(&serde_json::Value::Bool(true)) {
-                self.outbox.announce_gzip(&self.conn);
-            }
+            let says = |what: &str| params.get(what) == Some(&serde_json::Value::Bool(true));
+            self.outbox
+                .announce(&self.conn, says(UNPACKS_PARAM), says(JOINS_PARAM));
             return Ok(crate::RpcReply::Value(serde_json::json!([])));
         }
         let caller = crate::Caller::Peer { device: self.device.clone() };
@@ -433,32 +437,46 @@ fn unpack(packed: &[u8]) -> std::io::Result<String> {
     Ok(text)
 }
 
-/// The device adds a piece to whatever came before it, so even an answer of one waits its turn.
 fn is_piece(frame: &[u8]) -> bool {
     decode_device_frame(frame).is_ok_and(|(header, _)| header.k == RPC_CHUNK_KIND)
 }
 
-fn pieces(conn_id: &str, answer: &[u8], last: &str) -> Result<Vec<Vec<u8>>, RpcError> {
+fn piece(conn_id: &str, s: &str, of: Option<u64>, bytes: &[u8]) -> Result<Vec<u8>, RpcError> {
+    let s = of.map_or(s.to_owned(), |id| format!("{s}{CHUNK_OF}{id}"));
+    encode_device_frame(
+        &DeviceFrameHeader::new(s, RPC_CHUNK_KIND).with_to(conn_id),
+        bytes,
+    )
+}
+
+fn pieces(
+    conn_id: &str,
+    answer: &[u8],
+    last: &str,
+    of: Option<u64>,
+) -> Result<Vec<Vec<u8>>, RpcError> {
     let count = answer.len().div_ceil(RPC_CHUNK_BYTES);
     answer
         .chunks(RPC_CHUNK_BYTES)
         .enumerate()
-        .map(|(index, piece)| {
+        .map(|(index, bytes)| {
             let s = if index + 1 == count { last } else { CHUNK_MORE };
-            encode_device_frame(
-                &DeviceFrameHeader::new(s, RPC_CHUNK_KIND).with_to(conn_id),
-                piece,
-            )
+            piece(conn_id, s, of, bytes)
         })
         .collect()
 }
 
-fn reply_frames(conn_id: &str, chunks: bool, text: String) -> Result<Vec<Vec<u8>>, RpcError> {
+fn reply_frames(
+    conn_id: &str,
+    chunks: bool,
+    text: String,
+    of: Option<u64>,
+) -> Result<Vec<Vec<u8>>, RpcError> {
     let frame = |s: &str, k: &str, payload: &[u8]| {
         encode_device_frame(&DeviceFrameHeader::new(s, k).with_to(conn_id), payload)
     };
     if text.len() > RPC_CHUNK_BYTES && chunks {
-        return pieces(conn_id, text.as_bytes(), CHUNK_LAST);
+        return pieces(conn_id, text.as_bytes(), CHUNK_LAST, of);
     }
     if text.len() > MAX_UNCHUNKED_REPLY_BYTES {
         #[derive(Deserialize)]
@@ -512,9 +530,12 @@ fn make_virtual_conn(
                     Err(_) => return,
                 }
             };
+            let of = answers
+                .map(|answers| answers.id)
+                .filter(|_| outbox.takes_ids(&conn_id));
             let frames = match packed {
-                Ok(packed) => pieces(&conn_id, &packed, CHUNK_LAST_GZIP),
-                Err(text) => reply_frames(&conn_id, chunks, text),
+                Ok(packed) => pieces(&conn_id, &packed, CHUNK_LAST_GZIP, of),
+                Err(text) => reply_frames(&conn_id, chunks, text, of),
             };
             match frames {
                 Ok(frames) => {
@@ -653,10 +674,7 @@ async fn handle_host_frame(
         && let Ok(answer) = serde_json::from_slice::<crate::Unwanted>(&payload)
         && answer.unwanted
     {
-        outbox.unwanted(&from, answer.id, || {
-            let end = DeviceFrameHeader::new(CHUNK_LAST, RPC_CHUNK_KIND).with_to(from.clone());
-            encode_device_frame(&end, &[]).ok()
-        });
+        outbox.unwanted(&from, answer.id);
         return;
     }
     let device = header.from_device;
@@ -735,7 +753,8 @@ impl DeviceLink {
                 let mut ping = zeron_sync::wake::beat_interval(client_ping_interval());
                 let mut last_echo = tokio::time::Instant::now();
                 let mut echo_seen = false;
-                let mut reassembling: Vec<u8> = Vec::new();
+                // By request, and without one from a host that sends one big answer at a time.
+                let mut reassembling: HashMap<Option<u64>, Vec<u8>> = HashMap::new();
                 let echo_frame =
                     encode_device_frame(&DeviceFrameHeader::new(ECHO_KIND, ECHO_KIND), &[])
                         .unwrap_or_default();
@@ -795,15 +814,24 @@ impl DeviceLink {
                                     Ok((header, payload)) if header.k == RPC_CHUNK_KIND => {
                                         last_echo = tokio::time::Instant::now();
                                         *lock(&piece_at) = Some(last_echo);
-                                        if reassembling.len() + payload.len() > MAX_REASSEMBLED_BYTES {
-                                            break "reply too large".to_string();
-                                        }
-                                        reassembling.extend_from_slice(&payload);
-                                        if header.s != CHUNK_LAST && header.s != CHUNK_LAST_GZIP {
+                                        let (s, of) = match header.s.split_once(CHUNK_OF) {
+                                            Some((s, id)) => (s, id.parse().ok()),
+                                            None => (header.s.as_str(), None),
+                                        };
+                                        if of.is_some_and(|id| calls.upgrade().is_none_or(|client| !client.waits_for(id))) {
+                                            reassembling.remove(&of);
                                             continue;
                                         }
-                                        let whole = std::mem::take(&mut reassembling);
-                                        let text = if header.s == CHUNK_LAST {
+                                        let held: usize = reassembling.values().map(Vec::len).sum();
+                                        if held + payload.len() > MAX_REASSEMBLED_BYTES {
+                                            break "reply too large".to_string();
+                                        }
+                                        reassembling.entry(of).or_default().extend_from_slice(&payload);
+                                        if s != CHUNK_LAST && s != CHUNK_LAST_GZIP {
+                                            continue;
+                                        }
+                                        let whole = reassembling.remove(&of).unwrap_or_default();
+                                        let text = if s == CHUNK_LAST {
                                             String::from_utf8_lossy(&whole).into_owned()
                                         } else {
                                             match unpack(&whole) {
@@ -1637,8 +1665,40 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn an_answer_nobody_waits_for_gives_the_link_back() {
+    async fn a_short_list_does_not_wait_for_the_big_answers_before_it() {
+        let list_behind = async |client: &RpcClient, bigs: usize| {
+            let asked = tokio::time::Instant::now();
+            let big = |_| client.call("Text", serde_json::json!({ "bytes": 1_000_000 }));
+            let list = async {
+                let list = client.call("Text", serde_json::json!({ "bytes": 31_000 })).await;
+                (list.unwrap(), asked.elapsed())
+            };
+            let bigs = futures::future::join_all((0..bigs).map(big));
+            let (bigs, (list, after)) = tokio::join!(bigs, list);
+            assert_eq!(list, text_of(31_000));
+            assert!(bigs.into_iter().all(|big| big.unwrap() == text_of(1_000_000)));
+            after
+        };
         let link = slow_link().await;
+        let in_line = list_behind(&link.client(), 1).await;
+        link.client().call(crate::methods::LIST_HARNESSES, readiness_probe()).await.unwrap();
+        let in_turns = list_behind(&link.client(), 1).await;
+        println!("31 KB behind 1 MB: {in_line:?} in line, {in_turns:?} in turns");
+        assert!(in_line > Duration::from_secs(20));
+        assert!(in_turns < Duration::from_secs(3));
+        assert!(list_behind(&link.client(), 5).await < in_line * 4, "the fifth of them waits for one to end");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_answer_nobody_waits_for_gives_the_link_back() {
+        let old = slow_link().await;
+        abandon_three(&old).await;
+        let new = slow_link().await;
+        new.client().call(crate::methods::LIST_HARNESSES, readiness_probe()).await.unwrap();
+        abandon_three(&new).await;
+    }
+
+    async fn abandon_three(link: &DeviceLink) {
         let client = link.client();
         let give_up = |params, after| {
             let client = client.clone();

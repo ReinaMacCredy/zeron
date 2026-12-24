@@ -17,6 +17,8 @@ pub(super) const PIECE_BYTES: usize = 8 << 10;
 const SMALL_BYTES: usize = 4 << 10;
 /// Small answers in a row before a big one gets its next piece.
 const SMALL_RUN: u32 = 8;
+/// Big answers of one device that take turns. Each more makes all of them later.
+const BIG_TURNS: usize = 4;
 /// Urgent frames in a row before anything else waiting gets the wire.
 const URGENT_RUN: u32 = 8;
 const WAITING_MAX: usize = 256;
@@ -54,8 +56,9 @@ struct Lane {
     big: VecDeque<Waiting>,
     /// Requests whose answers nobody waits for and that are not here yet.
     unwanted: HashSet<u64>,
-    /// The device said it unpacks.
+    /// What the device said it understands: packed answers, and pieces that name their request.
     gzip: bool,
+    ids: bool,
 }
 
 #[derive(Default)]
@@ -106,7 +109,8 @@ impl State {
         waiting.frames.pop_front()
     }
 
-    /// One piece of one connection's oldest big answer: a device puts one such answer together at a time.
+    /// One piece of one connection's oldest big answer, or of its oldest few in turns when the device can tell
+    /// their pieces apart: one that can't puts one such answer together at a time.
     fn take_big(&mut self) -> Option<Vec<u8>> {
         let conn = self.big_turn.pop_front()?;
         let lane = self.lanes.get_mut(&conn)?;
@@ -116,6 +120,9 @@ impl State {
         let sent = waiting.frames.is_empty().then_some(waiting.answers);
         if sent.is_some() {
             lane.big.pop_front();
+        } else if lane.ids {
+            let turns = lane.big.len().min(BIG_TURNS);
+            lane.big.make_contiguous()[..turns].rotate_left(1);
         }
         if !lane.big.is_empty() {
             self.big_turn.push_back(conn.clone());
@@ -175,10 +182,17 @@ impl Outbox {
         lock(&self.state).lanes.entry(conn.to_owned()).or_default();
     }
 
-    pub(super) fn announce_gzip(&self, conn: &str) {
+    pub(super) fn announce(&self, conn: &str, gzip: bool, ids: bool) {
         if let Some(lane) = lock(&self.state).lanes.get_mut(conn) {
-            lane.gzip = true;
+            (lane.gzip, lane.ids) = (gzip, ids);
         }
+    }
+
+    pub(super) fn takes_ids(&self, conn: &str) -> bool {
+        lock(&self.state)
+            .lanes
+            .get(conn)
+            .is_some_and(|lane| lane.ids)
     }
 
     pub(super) fn takes_gzip(&self, conn: &str) -> bool {
@@ -231,7 +245,7 @@ impl Outbox {
                     || waiting
                         .frames
                         .front()
-                        .is_some_and(|f| f.len() > SMALL_BYTES || super::is_piece(f));
+                        .is_some_and(|f| f.len() > SMALL_BYTES || !lane.ids && super::is_piece(f));
                 let (line, turn) = if big {
                     (&mut lane.big, &mut state.big_turn)
                 } else {
@@ -248,9 +262,9 @@ impl Outbox {
         queued
     }
 
-    /// Whoever asked has stopped waiting. `end` closes an answer that is partly out: the device joins pieces
-    /// until the last one, and would add the next answer's to it.
-    pub(super) fn unwanted(&self, conn: &str, id: u64, end: impl FnOnce() -> Option<Vec<u8>>) {
+    /// Whoever asked has stopped waiting. An answer that is partly out ends with an empty last piece: the
+    /// device joins pieces until that one, and would add the next answer's to it.
+    pub(super) fn unwanted(&self, conn: &str, id: u64) {
         {
             let mut state = lock(&self.state);
             let state = &mut *state;
@@ -265,7 +279,9 @@ impl Outbox {
             } else if let Some(at) = lane.big.iter().position(|waiting| waiting.is_for(id)) {
                 if !lane.big[at].begun {
                     lane.big.remove(at);
-                } else if let Some(end) = end() {
+                } else if let Ok(end) =
+                    super::piece(conn, super::CHUNK_LAST, lane.ids.then_some(id), &[])
+                {
                     lane.big[at].frames = [end].into();
                 }
                 if lane.big.is_empty() {

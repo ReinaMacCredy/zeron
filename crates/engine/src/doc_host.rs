@@ -87,7 +87,13 @@ enum SyncAdmission {
     Seed,
 }
 
-const TRANSFER_CHUNK_B64: usize = 60_000;
+/// Only ever shrink it: a retry under a larger slice leaves an earlier try's higher seqs staged on the host.
+const TRANSFER_CHUNK_B64: usize = 30_000;
+/// Slices on their way at once: two keep a slow link busy with no more ahead of a keystroke than one slice
+/// of 60 KB was, and four a link that answers quickly.
+const TRANSFER_START: usize = 2;
+const TRANSFER_PARALLEL: usize = 4;
+const TRANSFER_QUICK: std::time::Duration = std::time::Duration::from_secs(1);
 const TRANSFER_CHUNK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 const TRANSFER_COMMIT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
 const TRANSFER_BACKOFF_BASE: std::time::Duration = std::time::Duration::from_secs(2);
@@ -398,6 +404,38 @@ fn command_transfers(entry: &SessionCommandEntry) -> Vec<crate::uploads::Attachm
             },
         )
         .collect()
+}
+
+/// `taken` hears of the slices in their order, so what it has counted is there without a gap whatever becomes
+/// of the later ones already on their way.
+async fn some_at_once<F, E>(
+    mut slices: std::ops::Range<u64>,
+    send: impl Fn(u64) -> F,
+    mut taken: impl FnMut(F::Output) -> Result<(), E>,
+) -> Result<(), E>
+where
+    F: Future,
+{
+    use futures::{StreamExt, stream::FuturesOrdered};
+    let mut on_their_way = FuturesOrdered::new();
+    let mut most = TRANSFER_START;
+    loop {
+        while on_their_way.len() < most
+            && let Some(seq) = slices.next()
+        {
+            let (sent, slice) = (tokio::time::Instant::now(), send(seq));
+            on_their_way.push_back(async move { (sent, slice.await) });
+        }
+        let Some((sent, answer)) = on_their_way.next().await else {
+            return Ok(());
+        };
+        taken(answer)?;
+        most = if sent.elapsed() < TRANSFER_QUICK {
+            TRANSFER_PARALLEL
+        } else {
+            TRANSFER_START
+        };
+    }
 }
 
 struct TransferProgressGuard<'a> {
@@ -7774,9 +7812,12 @@ impl DocHost {
                 .filter(|(_, sent)| zeron_rpc::upload_acks_fresh(*sent, now_ms()))
                 .unwrap_or((0, now_ms()));
             let resumed = seq > 0;
-            let mut start = (seq as usize * TRANSFER_CHUNK_B64).min(b64.len());
-            let done = ((start as u64) * 3 / 4).min(total);
-            self.transfer_progress_set(&transfer.upload_id, &transfer.file_name, done, total);
+            let start_of = |seq: u64| (seq as usize * TRANSFER_CHUNK_B64).min(b64.len());
+            let progress = |seq: u64| {
+                let done = ((start_of(seq) as u64) * 3 / 4).min(total);
+                self.transfer_progress_set(&transfer.upload_id, &transfer.file_name, done, total);
+            };
+            progress(seq);
             let _progress = TransferProgressGuard {
                 host: self,
                 upload_id: &transfer.upload_id,
@@ -7791,14 +7832,17 @@ impl DocHost {
                     ))
                 }
             };
-            while seq == 0 || start < b64.len() {
-                let end = (start + TRANSFER_CHUNK_B64).min(b64.len());
+            let count = b64.len().div_ceil(TRANSFER_CHUNK_B64).max(1) as u64;
+            let push = |seq: u64| {
                 let params = serde_json::json!({
-                    "uploadId": transfer.upload_id, "seq": seq, "data": &b64[start..end],
+                    "uploadId": transfer.upload_id, "seq": seq,
+                    "data": &b64[start_of(seq)..start_of(seq + 1)],
                 });
-                let sent = now_ms();
                 let call = client.call(zeron_rpc::methods::UPLOAD_CHUNK, params);
-                match tokio::time::timeout(TRANSFER_CHUNK_TIMEOUT, call).await {
+                async move { (now_ms(), tokio::time::timeout(TRANSFER_CHUNK_TIMEOUT, call).await) }
+            };
+            some_at_once(seq..count, push, |(sent, reply)| {
+                match reply {
                     Err(_) => {
                         links.invalidate(target);
                         return Err(Transient("chunk push timed out; peer link suspect".into()));
@@ -7814,12 +7858,12 @@ impl DocHost {
                 }
                 still_staged(last_sent)?;
                 last_sent = sent;
-                start = end;
                 seq += 1;
-                let done = ((start as u64) * 3 / 4).min(total);
-                self.transfer_progress_set(&transfer.upload_id, &transfer.file_name, done, total);
+                progress(seq);
                 reached(Some((seq, last_sent)));
-            }
+                Ok(())
+            })
+            .await?;
             still_staged(last_sent)?;
             let params = serde_json::json!({
                 "uploadId": transfer.upload_id, "fileName": transfer.file_name,
@@ -10040,7 +10084,10 @@ fn encode_part_segment(part_id: &str) -> String {
 
 #[cfg(test)]
 mod transfer_progress_tests {
-    use super::{DocHost, DocHostConfig, TransferProgressGuard};
+    use super::{
+        DocHost, DocHostConfig, TRANSFER_PARALLEL, TRANSFER_START, TransferProgressGuard,
+        some_at_once,
+    };
     use std::sync::Arc;
 
     fn host() -> (tempfile::TempDir, DocHost) {
@@ -10242,6 +10289,44 @@ mod transfer_progress_tests {
             1,
             "offline reopen rebuilds from local content"
         );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn slices_go_a_few_at_once_and_count_only_without_a_gap() {
+        use std::cell::Cell;
+        let (out, most) = (Cell::new(0), Cell::new(0));
+        let send = |takes_ms: u64| {
+            let (out, most) = (&out, &most);
+            move |seq: u64| async move {
+                out.set(out.get() + 1);
+                most.set(most.get().max(out.get()));
+                tokio::time::sleep(std::time::Duration::from_millis(takes_ms)).await;
+                out.set(out.get() - 1);
+                if seq == 7 { Err("lost") } else { Ok(seq) }
+            }
+        };
+        let mut reached = 0;
+        let taken = |answer: Result<u64, _>, reached: &mut u64| {
+            assert_eq!(answer?, *reached);
+            *reached += 1;
+            Ok(())
+        };
+        let ended = some_at_once(0..20, send(50), |answer| taken(answer, &mut reached)).await;
+        assert_eq!((ended, reached), (Err("lost"), 7), "the later ones on their way don't count");
+
+        reached = 8;
+        most.set(0);
+        out.set(0);
+        let began = tokio::time::Instant::now();
+        some_at_once(8..48, send(220), |answer| taken(answer, &mut reached)).await.unwrap();
+        println!("40 slices, each answered after 220 ms: {:?}", began.elapsed());
+        assert_eq!((reached, most.get()), (48, TRANSFER_PARALLEL));
+        assert!(began.elapsed() < std::time::Duration::from_millis(220 * 40 / 3));
+
+        most.set(0);
+        out.set(0);
+        some_at_once(48..60, send(2_000), |answer| taken(answer, &mut reached)).await.unwrap();
+        assert_eq!(most.get(), TRANSFER_START, "a slow link has no more than two ahead of a keystroke");
     }
 
     #[test]

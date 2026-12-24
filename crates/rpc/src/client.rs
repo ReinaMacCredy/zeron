@@ -177,6 +177,10 @@ impl RpcClient {
         self.out.is_closed()
     }
 
+    pub(crate) fn waits_for(&self, id: u64) -> bool {
+        self.shared.lock().contains_key(&id)
+    }
+
     pub fn outstanding(&self) -> usize {
         self.shared.lock().len()
     }
