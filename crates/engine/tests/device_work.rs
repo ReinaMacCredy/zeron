@@ -1481,10 +1481,11 @@ async fn a_chat_on_the_other_device_delegates_back_through_the_stdio_tool_server
     b.core.shutdown().await;
 }
 
-/// Device b behind its relay as the queue meets it: it can say a game covers its screen.
+/// Device b behind its relay as the queue meets it: it says how much memory it has free, and whether a game covers its screen.
 struct Playing {
     inner: Arc<dyn zeron_rpc::RpcService>,
     game: Arc<std::sync::atomic::AtomicBool>,
+    memory: Arc<std::sync::atomic::AtomicU64>,
 }
 
 #[async_trait]
@@ -1499,6 +1500,7 @@ impl zeron_rpc::RpcService for Playing {
             zeron_rpc::RpcReply::Value(mut stats) if method == methods::DEVICE_STATS => {
                 let game = self.game.load(std::sync::atomic::Ordering::SeqCst);
                 stats["fullScreen"] = json!(if game { "game" } else { "none" });
+                stats["memory"]["availableBytes"] = json!(self.memory.load(std::sync::atomic::Ordering::SeqCst));
                 Ok(zeron_rpc::RpcReply::Value(stats))
             }
             reply => Ok(reply),
@@ -1516,11 +1518,12 @@ fn alive(pid: &str) -> bool {
     probe.status.success()
 }
 
-/// A check allowed on b alone: it runs there on the batch's own tree, leaves b to a
-/// game, and no game, lost device or restart makes it red or runs it twice at once.
+/// A check goes to the device with the most free memory. Allowed on b alone, it runs
+/// there on the batch's own tree, leaves b to a game, and no game, lost device or
+/// restart makes it red or runs it twice at once.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_merge_check_runs_on_another_device_and_waits_rather_than_fails() {
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
     let Devices {
         mut a,
         mut b,
@@ -1537,6 +1540,7 @@ async fn a_merge_check_runs_on_another_device_and_waits_rather_than_fails() {
         .await
         .expect("worktree directory on a");
     let game = Arc::new(AtomicBool::new(false));
+    let memory = Arc::new(AtomicU64::new(1 << 50));
     let host = |b: &Engine| {
         let config = zeron_rpc::HostRelayConfig::new(
             b.rooms.clone(),
@@ -1546,6 +1550,7 @@ async fn a_merge_check_runs_on_another_device_and_waits_rather_than_fails() {
         let service = Arc::new(Playing {
             inner: b.core.rpc_service(),
             game: game.clone(),
+            memory: memory.clone(),
         });
         zeron_rpc::HostRelay::spawn(config, service, Arc::new(|_| true))
     };
@@ -1553,12 +1558,14 @@ async fn a_merge_check_runs_on_another_device_and_waits_rather_than_fails() {
 
     // Each run writes its shell, a child of it, its tree and its folder; `hold` keeps it going.
     let (ran, hold, setups) = (root.join("ran"), root.join("hold"), root.join("setups"));
+    let later = root.join("later");
     std::fs::write(
         here.join("check.sh"),
         format!(
-            "sleep 600 & child=$!\necho \"$$ $child $(git rev-parse 'HEAD^{{tree}}') $ZERON_WORKTREE_PATH\" >> {}\necho testing\nwhile [ -e {} ]; do sleep 0.1; done\nkill $child\ntest ! -e broken\n",
+            "sleep 600 & child=$!\necho \"$$ $child $(git rev-parse 'HEAD^{{tree}}') $ZERON_WORKTREE_PATH\" >> {}\necho testing\nwhile [ -e {} ]; do sleep 0.1; done\nkill $child\ntest ! -e {} || exit 75\n",
             ran.display(),
-            hold.display()
+            hold.display(),
+            later.display()
         ),
     )
     .unwrap();
@@ -1622,10 +1629,6 @@ async fn a_merge_check_runs_on_another_device_and_waits_rather_than_fails() {
         .unwrap_err();
     assert!(refused.contains("pass them in ask_checks"), "{refused}");
     git(&here, &["reset", "-q", "--hard", "HEAD~1"]);
-    let asked = tokio::spawn(act(
-        &a,
-        json!({ "action": "ask_checks", "runSecret": secret, "checks": [{ "name": "Tests", "devices": ["dev-b"] }] }),
-    ));
     let page = |a: &Engine| {
         let rpc = a.core.rpc_service();
         async move {
@@ -1638,30 +1641,35 @@ async fn a_merge_check_runs_on_another_device_and_waits_rather_than_fails() {
             }
         }
     };
-    let card = loop {
-        let page = page(&a).await;
-        if let Some(id) = page["asks"][0]["requestId"].as_str() {
-            assert_eq!(page["asks"][0]["kind"]["checks"][0]["devices"], json!(["dev-b"]));
-            assert!(page["devices"]["dev-b"]["name"].is_string(), "{page}");
-            break id.to_owned();
-        }
-        assert!(!asked.is_finished(), "{:?}", asked.await);
-        tokio::time::sleep(Duration::from_millis(30)).await;
+    let allow = async |devices: serde_json::Value| {
+        let asked = tokio::spawn(act(
+            &a,
+            json!({ "action": "ask_checks", "runSecret": secret, "checks": [{ "name": "Tests", "devices": devices }] }),
+        ));
+        let card = loop {
+            let page = page(&a).await;
+            if let Some(id) = page["asks"][0]["requestId"].as_str() {
+                assert_eq!(page["asks"][0]["kind"]["checks"][0]["devices"], devices);
+                assert!(page["devices"]["dev-b"]["name"].is_string(), "{page}");
+                break id.to_owned();
+            }
+            assert!(!asked.is_finished(), "{:?}", asked.await);
+            tokio::time::sleep(Duration::from_millis(30)).await;
+        };
+        let shown = || {
+            let entries = a.core.doc_host.open("parent").unwrap().doc().read_entries().unwrap();
+            format!("{entries:?}").contains(&card)
+        };
+        wait_for(shown, "the card to show in the chat").await;
+        a.client
+            .call(
+                methods::ANSWER_MERGE_QUEUE,
+                json!({ "spaceId": "space-a", "action": "allow_checks", "requestId": card }),
+            )
+            .await
+            .expect("the person allows it");
+        asked.await.unwrap().unwrap();
     };
-    let shown = || {
-        let entries = a.core.doc_host.open("parent").unwrap().doc().read_entries().unwrap();
-        format!("{entries:?}").contains(&card)
-    };
-    wait_for(shown, "the card to show in the chat").await;
-    a.client
-        .call(
-            methods::ANSWER_MERGE_QUEUE,
-            json!({ "spaceId": "space-a", "action": "allow_checks", "requestId": card }),
-        )
-        .await
-        .expect("the person allows it");
-    asked.await.unwrap().unwrap();
-    parent_ends.send(()).unwrap();
 
     // The check's row on the Git page once it is as `is` says, with the run count at that moment.
     let row = |a: &Engine, is: &'static str| {
@@ -1690,14 +1698,39 @@ async fn a_merge_check_runs_on_another_device_and_waits_rather_than_fails() {
         runs.iter().filter(|(_, prompt)| prompt.contains(with)).count()
     };
 
-    // A game covers b: the check waits, says for what, and the managing chat hears of it once.
-    game.store(true, Ordering::SeqCst);
+    let check = async |a: &Engine| {
+        let run = json!({ "action": "check", "names": ["Tests"] });
+        while let Err(why) = act(a, run.clone()).await {
+            assert!(why.contains("already running"), "{why}");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    };
+
+    // Allowed on both, it goes where more memory is free: b first, then a.
+    allow(json!(["dev-a", "dev-b"])).await;
     act(&a, json!({ "action": "submit", "branch": "one", "asked": "one", "visible": false }))
         .await
         .unwrap();
     let batch = act(&a, json!({ "action": "batch" })).await.unwrap();
     let worktree = PathBuf::from(batch["batch"]["worktree"].as_str().unwrap());
-    act(&a, json!({ "action": "check" })).await.unwrap();
+    let kept = b.core.repos.data_dir().join("work");
+    let folder = |line: &str| PathBuf::from(line.split(' ').nth(3).unwrap());
+    check(&a).await;
+    row(&a, "passed").await;
+    memory.store(1, Ordering::SeqCst);
+    check(&a).await;
+    wait_for(|| runs_in(&ran).len() == 2, "the second run").await;
+    row(&a, "passed").await;
+    let at: Vec<PathBuf> = runs_in(&ran).iter().map(|line| folder(line)).collect();
+    assert!(at[0].starts_with(&kept) && at[1].starts_with(root.join("worktrees-a")), "{at:?}");
+    let ready: Vec<PathBuf> = runs_in(&setups).iter().map(PathBuf::from).collect();
+    assert_eq!(ready, at, "the setup ran once on each, though a's folder first only sent the code");
+    allow(json!(["dev-b"])).await;
+    parent_ends.send(()).unwrap();
+
+    // A game covers b: the check waits, says for what, and the managing chat hears of it once.
+    game.store(true, Ordering::SeqCst);
+    check(&a).await;
     let waiting = row(&a, "waiting").await;
     assert_eq!(waiting["waiting"][0]["is"], "game", "{waiting}");
     let status = act(&a, json!({ "action": "status" })).await.unwrap();
@@ -1711,20 +1744,28 @@ async fn a_merge_check_runs_on_another_device_and_waits_rather_than_fails() {
     wait_for(|| woken(&a, "has found no device to run on") == 1, "the managing chat to hear of the wait").await;
     tokio::time::sleep(Duration::from_secs(3)).await;
     assert_eq!(woken(&a, "has found no device to run on"), 1, "once");
-    assert!(runs_in(&ran).is_empty(), "nothing ran beside the game");
+    assert_eq!(runs_in(&ran).len(), 2, "nothing ran beside the game");
 
     // The game is over: it runs there, on the very tree of the batch, and the batch lands.
     game.store(false, Ordering::SeqCst);
     let passed = row(&a, "passed").await;
     assert!(passed["device"].is_string(), "{passed}");
     let runs = runs_in(&ran);
-    assert_eq!(runs.len(), 1, "{runs:?}");
-    let words: Vec<&str> = runs[0].split(' ').collect();
+    assert_eq!(runs.len(), 3, "{runs:?}");
+    let words: Vec<&str> = runs[2].split(' ').collect();
     assert_eq!(words[2], git(&worktree, &["rev-parse", "HEAD^{tree}"]));
-    let kept = b.core.repos.data_dir().join("work");
-    assert!(Path::new(words[3]).starts_with(&kept), "{} under {kept:?}", words[3]);
-    assert_eq!(runs_in(&setups), [words[3]], "the setup ran in the new folder there");
-    wait_for(|| woken(&a, "Tests: passed in") == 1, "the result to reach the managing chat").await;
+    assert!(folder(&runs[2]).starts_with(&kept), "{} under {kept:?}", runs[2]);
+    wait_for(|| woken(&a, "Tests: passed in") > 0, "the result to reach the managing chat").await;
+
+    // A command that says "try again later" is not red either.
+    std::fs::write(&later, "").unwrap();
+    check(&a).await;
+    let waiting = row(&a, "waiting").await;
+    assert_eq!(waiting["waiting"][0]["is"], "failed", "{waiting}");
+    assert!(waiting["waiting"][0]["detail"].as_str().unwrap().contains("exit 75"), "{waiting}");
+    std::fs::remove_file(&later).unwrap();
+    row(&a, "passed").await;
+    let so_far = runs_in(&ran).len();
     act(&a, json!({ "action": "merge" })).await.unwrap();
 
     // A game that starts meanwhile ends the command and all it started.
@@ -1738,23 +1779,23 @@ async fn a_merge_check_runs_on_another_device_and_waits_rather_than_fails() {
     let nth = |n: usize| {
         let ran = ran.clone();
         async move {
-            wait_for(|| runs_in(&ran).len() == n, "the next run").await;
-            let line = runs_in(&ran)[n - 1].clone();
+            wait_for(|| runs_in(&ran).len() == so_far + n, "the next run").await;
+            let line = runs_in(&ran)[so_far + n - 1].clone();
             let mut words = line.split(' ').map(str::to_owned);
             [words.next().unwrap(), words.next().unwrap()]
         }
     };
-    let second = nth(2).await;
+    let second = nth(1).await;
     assert!(second.iter().all(|pid| alive(pid)));
     game.store(true, Ordering::SeqCst);
     let waiting = row(&a, "waiting").await;
     assert_eq!(waiting["waiting"][0]["is"], "game", "{waiting}");
     wait_for(|| !second.iter().any(|pid| alive(pid)), "the stopped check to leave no process").await;
-    assert_eq!(runs_in(&ran).len(), 2);
+    assert_eq!(runs_in(&ran).len(), so_far + 1);
 
     // b goes away while it runs: not a red check. Back again, what was left there ends first.
     game.store(false, Ordering::SeqCst);
-    let third = nth(3).await;
+    let third = nth(2).await;
     let away = std::mem::replace(&mut b._host, {
         let nowhere = zeron_rpc::HostRelayConfig::new(
             "http://127.0.0.1:9",
@@ -1771,7 +1812,7 @@ async fn a_merge_check_runs_on_another_device_and_waits_rather_than_fails() {
     );
     assert!(third.iter().all(|pid| alive(pid)), "b itself goes on");
     b._host = host(&b);
-    let fourth = nth(4).await;
+    let fourth = nth(3).await;
     assert!(!third.iter().any(|pid| alive(pid)), "never two runs of it at once");
 
     // a restarts: the command on b goes on, and a takes it up again.
@@ -1787,14 +1828,14 @@ async fn a_merge_check_runs_on_another_device_and_waits_rather_than_fails() {
     std::fs::remove_file(&hold).unwrap();
     let passed = row(&a, "passed").await;
     assert!(passed["log"].as_str().unwrap().contains("testing"), "{passed}");
-    assert_eq!(runs_in(&ran).len(), 4, "it ran once across the restart");
-    assert_eq!(runs_in(&setups).len(), 1);
+    assert_eq!(runs_in(&ran).len(), so_far + 3, "it ran once across the restart");
+    assert_eq!(runs_in(&setups).len(), 2);
     wait_for(|| woken(&a, "Tests: passed in") == 1, "the result after the restart").await;
 
     // Told to stop, it ends there too.
     std::fs::write(&hold, "").unwrap();
-    act(&a, json!({ "action": "check", "names": ["Tests"] })).await.unwrap();
-    let fifth = nth(5).await;
+    check(&a).await;
+    let fifth = nth(4).await;
     act(&a, json!({ "action": "stop" })).await.unwrap();
     wait_for(|| !fifth.iter().any(|pid| alive(pid)), "the stop to reach b").await;
     act(&a, json!({ "action": "merge" })).await.unwrap();

@@ -753,6 +753,25 @@ impl MergeQueue {
             .clone()
     }
 
+    /// Puts this device's check worktree at `commit`; a new one still wants the project's setup,
+    /// whether the check then runs here or its code only passes through.
+    async fn put_at(&self, space: &str, project: &Project, commit: &str) -> Result<(), String> {
+        if check_out(&project.root, &project.check_dir(), commit, true).await? {
+            self.set_ready(space, &self.inner.here.id, None);
+        }
+        Ok(())
+    }
+
+    fn set_ready(&self, space: &str, device: &str, folder: Option<&str>) {
+        let _ = self.update(space, |project| {
+            match folder {
+                Some(folder) => project.ready.insert(device.to_owned(), folder.to_owned()),
+                None => project.ready.remove(device),
+            };
+            Ok(())
+        });
+    }
+
     async fn run_here(
         &self,
         job: &Job<'_>,
@@ -764,18 +783,23 @@ impl MergeQueue {
     ) -> Result<Option<i32>, Held> {
         let work = async {
             let dir = project.check_dir();
-            let created = {
+            {
                 let _lane = self.lane(job.space).lock_owned().await;
-                check_out(&project.root, &dir, commit, true).await?
-            };
+                self.put_at(job.space, project, commit).await?;
+            }
             let env = [
                 ("ZERON_PROJECT_ROOT", project.root.as_path()),
                 ("ZERON_WORKTREE_PATH", dir.as_path()),
             ];
-            if created && let Some(setup) = job.setup {
+            let folder = dir.to_string_lossy();
+            let ready = self.project(job.space)?.ready.get(&place.id).cloned();
+            if ready.as_deref() != Some(&*folder)
+                && let Some(setup) = job.setup
+            {
                 job.commands
                     .run_logged(&dir, setup, &env, file, CHECK_TIMEOUT)
                     .await?;
+                self.set_ready(job.space, &place.id, Some(&folder));
             }
             job.commands
                 .run_logged(&dir, &check.command, &env, file, CHECK_TIMEOUT)
@@ -835,12 +859,7 @@ impl MergeQueue {
             if !remote.setup {
                 return Ok(ended);
             }
-            let _ = self.update(job.space, |project| {
-                project
-                    .ready
-                    .insert(place.id.clone(), remote.folder.clone());
-                Ok(())
-            });
+            self.set_ready(job.space, &place.id, Some(&remote.folder));
             remote = self
                 .begin(job, place, remote.folder, &check.command, false)
                 .await?;
@@ -871,7 +890,7 @@ impl MergeQueue {
         let lane = self.lane(job.space).lock_owned().await;
         let dir = project.check_dir();
         let ready = async {
-            check_out(&project.root, &dir, commit, true).await?;
+            self.put_at(job.space, project, commit).await?;
             // What an older commit ignored, this one may not: it would travel along.
             git(&dir, &["clean", "-fdq"]).await
         };
