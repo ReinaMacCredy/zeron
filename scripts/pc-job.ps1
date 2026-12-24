@@ -47,5 +47,6 @@ if ($left) { "[pc] files the command changed, left on the PC in ${tree}:"; $left
 Set-Location D:\
 Get-ChildItem D:\zeron-pc\wt -Directory | Where-Object LastWriteTime -lt (Get-Date).AddDays(-3) | Remove-Item -Recurse -Force
 Get-ChildItem D:\zeron-pc\in -Directory | Where-Object LastWriteTime -lt (Get-Date).AddDays(-1) | Remove-Item -Recurse -Force
+Get-ChildItem D:\zeron-pc\came -File -ea 0 | Where-Object LastWriteTime -lt (Get-Date).AddDays(-1) | Remove-Item -Force
 Remove-Item $PSScriptRoot -Recurse -Force
 exit $code
