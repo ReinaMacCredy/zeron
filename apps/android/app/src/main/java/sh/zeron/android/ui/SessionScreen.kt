@@ -312,7 +312,7 @@ fun SessionScreen(
     val cloudOutOfCredits = isCloud && model.cloud.outOfCredits
     var nudges by remember { mutableIntStateOf(0) }
     LaunchedEffect(isCloud) { if (isCloud && model.cloud.info == null) model.cloud.refresh() }
-    val companions = rememberCompanions(model, chatId)
+    val companions by rememberCompanions(model, chatId)
     var companionsSheet by remember { mutableStateOf<CompanionSection?>(null) }
     var showCompanions by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
@@ -373,16 +373,18 @@ fun SessionScreen(
     val headerTitle = if (parentId != null) row?.takeIf { it.hasTitle }?.title ?: childHeading(row) else composer.title
     var overflow by remember { mutableStateOf(false) }
     val roster = sh.zeron.android.ui.session.rememberRoster(model, chatId, handle, ticking = false)
-    val activity = remember(roster.value, companions, composer.review) {
-        val runs = roster.value?.agents.orEmpty()
-        sh.zeron.android.ui.session.ActivitySummary(
-            asks = companions.asking,
-            working = runs.count { it.state == uniffi.zeron_core.AgentRunState.WORKING && !it.delegated } + companions.workingThreads,
-            shells = roster.value?.shells?.size ?: 0,
-            terminals = companions.terminals.size,
-            threads = companions.yours,
-            review = composer.review?.let { it.busy || it.action == uniffi.zeron_core.ReviewChipAction.OPEN_FINDINGS } == true,
-        )
+    val activity by remember(chatId, roster) {
+        derivedStateOf {
+            val runs = roster.value?.agents.orEmpty()
+            sh.zeron.android.ui.session.ActivitySummary(
+                asks = companions.asking,
+                working = runs.count { it.state == uniffi.zeron_core.AgentRunState.WORKING && !it.delegated } + companions.workingThreads,
+                shells = roster.value?.shells?.size ?: 0,
+                terminals = companions.terminals.size,
+                threads = companions.yours,
+                review = composer.review?.let { it.busy || it.action == uniffi.zeron_core.ReviewChipAction.OPEN_FINDINGS } == true,
+            )
+        }
     }
     var shownActivity by remember(chatId) { mutableStateOf(activity) }
     if (!activity.isEmpty) shownActivity = activity
@@ -464,8 +466,8 @@ fun SessionScreen(
                 }
                 androidx.compose.material3.BadgedBox(
                     badge = {
-                        if (companions.asking > 0) {
-                            androidx.compose.material3.Badge(containerColor = warningColor(), contentColor = MaterialTheme.colorScheme.surface) { Text("${companions.asking}") }
+                        if (activity.asks > 0) {
+                            androidx.compose.material3.Badge(containerColor = warningColor(), contentColor = MaterialTheme.colorScheme.surface) { Text("${activity.asks}") }
                         } else if (activity.working > 0) {
                             androidx.compose.material3.Badge(containerColor = MaterialTheme.colorScheme.primary) { Text("${activity.working}") }
                         }
