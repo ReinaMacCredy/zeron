@@ -3367,6 +3367,9 @@ impl DocHost {
             let mut disk_cursor = String::new();
             let mut rotation = slots::Rotation::default();
             let mut lined_up = false;
+            // Read from disk only once they have a slot: read ahead of it, the limit
+            // on idle documents puts them straight back.
+            let mut next_up: Vec<String> = Vec::new();
             let mut stopping = FuturesUnordered::<tokio::task::JoinHandle<String>>::new();
             let mut stopping_ids = HashSet::new();
             loop {
@@ -3493,8 +3496,10 @@ impl DocHost {
                         && !stopping_ids.contains(&h.chat_id))
                     .map(|h| (h.chat_id.clone(), Some(h.clone()))).collect();
                 if disk_healthy {
-                    for id in durable {
-                        disk_cursor = id.clone();
+                    if let Some(last) = durable.last() {
+                        disk_cursor = last.clone();
+                    }
+                    for id in std::mem::take(&mut next_up).into_iter().chain(durable) {
                         if candidates.iter().any(|(chat, _)| chat == &id)
                             || stopping_ids.contains(&id)
                             || handles.iter().any(|h| h.chat_id == id && h.sync_started.load(Ordering::Acquire))
@@ -3670,10 +3675,9 @@ impl DocHost {
                     stopping_ids.insert(victim.id);
                     stopping.push(host.inner.tasks.spawn(host.stop_sync_owned(handle.clone())));
                 }
-                for id in plan.next {
-                    let cold = waiting.iter().any(|(chat, cached, _)| *chat == id && cached.is_none());
-                    busy |= cold && host.line_up_stored(&id).is_none();
-                }
+                next_up = plan.next;
+                next_up.retain(|id| waiting.iter().any(|(chat, cached, _)| chat == id && cached.is_none()));
+                busy |= !next_up.is_empty();
                 let mut admitted = 0;
                 for (id, whole_turn) in plan.line {
                     if admitted == plan.admit {
