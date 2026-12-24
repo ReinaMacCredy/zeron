@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use tokio::sync::{mpsc, watch};
 
 use zeron_doc::{MessagePart, MessageRole, SessionCommandPayload, SessionMessageEntry};
-use zeron_engine::delegation::Timing;
+use zeron_engine::delegation::{CommandEnd, CommandOutcome, CommandWait, Timing};
 use zeron_engine::{EngineCore, HarnessRegistry};
 use zeron_harness::{Harness, HarnessError, RunControls};
 use zeron_proto::delegation::wake_notice;
@@ -1267,6 +1267,52 @@ async fn a_follow_up_is_a_task_of_its_own() {
     .await;
     assert_eq!(rig.wakes().len(), 2);
     assert!(rig.wakes()[1].1.contains("result second"));
+    rig.core.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_end_of_a_childs_command_is_not_the_person_writing_to_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path(), true);
+    let tools = zeron_mcp::ThreadTools::new(zeron_rpc::memory_client(rig.core.rpc_service()), "parent")
+        .with_delegation(zeron_mcp::Delegation::Parent);
+    rig.parent_working().await;
+    let started = tools
+        .call("create_chat", &json!({ "prompt": "hold a", "harness": "codex", "title": "Audit" }))
+        .await
+        .unwrap();
+    let child = started["chatId"].as_str().unwrap().to_owned();
+    rig.until("the child works", |r| r.status_of(&child) == Some(SessionStatus::Working)).await;
+    let waits = rig.core.sessions.delegations();
+    waits.wait_on_command(CommandWait {
+        chat_id: child.clone(),
+        id: "cmd-1".into(),
+        device: None,
+        device_name: None,
+        command: "cargo test".into(),
+        started_at: chrono::Utc::now(),
+        end: None,
+        message_id: None,
+    });
+    rig.stage.open("a");
+    rig.until("the child waits on its command", |r| r.status_of(&child) == Some(SessionStatus::Idle)).await;
+    waits.end_command("cmd-1", CommandEnd::new(CommandOutcome::Exited { code: Some(0) }, None, Some("ok")));
+    rig.until("the child hears of its command", |r| {
+        r.entries(&child).iter().filter(|e| e.role == MessageRole::User).count() == 2
+    })
+    .await;
+    rig.parent_parked().await;
+    rig.finished().await;
+    let told: Vec<String> = rig
+        .entries("parent")
+        .iter()
+        .filter(|e| e.role == MessageRole::User)
+        .filter_map(|e| match &e.parts[0] {
+            MessagePart::Text { text, .. } => Some(text.clone()),
+            _ => None,
+        })
+        .collect();
+    assert!(!told.iter().any(|text| text.contains("The person wrote")), "{told:#?}");
     rig.core.shutdown().await;
 }
 

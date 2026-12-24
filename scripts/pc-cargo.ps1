@@ -32,11 +32,11 @@ if (-not $env:CARGO_TARGET_DIR) {
   Set-Content "$($slot.FullName)\.checkout" $root
   $env:CARGO_TARGET_DIR = $slot.FullName
 }
-$memory = Get-CimInstance Win32_OperatingSystem
-$ram = $memory.FreePhysicalMemory / 1MB
+$memory = Get-PcMemory
+$ram = $memory.Ram
 # What Windows can still promise, page file included: rustc and link fail with os error 1455 when it runs out,
 # often long before the memory itself does.
-$commit = $memory.FreeVirtualMemory / 1MB
+$commit = $memory.Commit
 $disk = (Get-PSDrive (Split-Path $env:CARGO_TARGET_DIR -Qualifier).TrimEnd(':')).Free / 1GB
 if ($disk -lt 20) {
   '[pc-cargo] the PC has only {0:N0} GB of disk free' -f $disk

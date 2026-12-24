@@ -968,7 +968,7 @@ impl Supervisor {
         text: &str,
         dividers: &[zeron_proto::tandem::TandemRecord],
     ) -> bool {
-        let sent = match self.doc_host.deliver_wake(parent, message_id, text, dividers).await {
+        let sent = match self.doc_host.post_between_turns(parent, message_id, text, dividers).await {
             Ok(true) => true,
             Ok(false) => {
                 let mut backoff = lock(&self.tasks.inner.backoff);

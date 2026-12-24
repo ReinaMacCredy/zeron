@@ -1,5 +1,5 @@
 #!/bin/bash
-# One heavy job at a time on this Mac, and Reina's PC takes the checks and tests it can run.
+# One heavy job at a time on this Mac, the merge gate's next, and Reina's PC takes the checks and tests it can run.
 # Linked as cargo, xcodebuild and xcrun in ~/.local/bin, so every agent and every script passes here.
 # Outside a zeron-fork or zgx checkout, or typed in a terminal, it runs the real program at once.
 #   scripts/heavy <command ...>               run another heavy command in this Mac's turn
@@ -15,6 +15,14 @@ SIM_IDLE_MIN="${ZERON_SIM_IDLE_MIN:-10}"
 SELF="$(realpath "${BASH_SOURCE[0]}")"
 SCRIPTS="${SELF%/*}"
 NAME="${0##*/}"
+
+# A worktree's copy ages, and jobs of two versions don't keep one line, so the main checkout's copy runs for all.
+# With a lock of its own (a trial of this script) a copy runs itself.
+if [ -f "${SCRIPTS%/*}/.git" ] && [ -z "${ZERON_HEAVY_LOCK:-}" ]; then
+  read -r _ main <"${SCRIPTS%/*}/.git"
+  main="${main%%/.git/*}/scripts/heavy"
+  [ "$NAME" = heavy ] && [ -x "$main" ] && exec "$main" "$@"
+fi
 
 say() { echo "[heavy] $*" >&2; }
 
@@ -59,12 +67,41 @@ held() {
   return 1
 }
 
+# Whether the job of this file is still there. Its number may belong to another program by now.
+alive() {
+  case "$(/bin/ps -o command= -p "${1##*/}")" in
+    *bash\ */heavy\ * | *bash\ */cargo\ * | *bash\ */xcodebuild\ * | *bash\ */xcrun\ * | *"$LOCK"*) return 0 ;;
+  esac
+  return 1
+}
+
+# A job stopped while it waited leaves its file in left/, where the same command finds its place again.
+drop() {
+  local state
+  { IFS=$'\t' read -r _ state _ <"$1"; } 2>/dev/null
+  [ "$state" = waiting ] && touch "$1" && mv -f "$1" "$STATE/left/" 2>/dev/null || rm -f "$1"
+}
+
+# When the same command, stopped in the last 15 min, came from this folder; now when there was none.
+came() { # what
+  local file since dir what found first
+  first="$(date +%s)"
+  for file in "$STATE"/jobs/*; do [ ! -e "$file" ] || alive "$file" || drop "$file"; done
+  find "$STATE/left" -type f -mmin +15 -delete
+  for file in "$STATE"/left/*; do
+    { IFS=$'\t' read -r since _ dir what <"$file"; } 2>/dev/null || continue
+    [ "$dir" = "$PWD" ] && [ "$what" = "$1" ] && [ "$since" -lt "$first" ] && { first="$since"; found="$file"; }
+  done
+  [ -z "$found" ] || rm -f "$found"
+  echo "$first"
+}
+
 jobs_list() {
   local file since state dir what now
   now="$(date +%s)"
   for file in "$STATE"/jobs/*; do
     [ -e "$file" ] || continue
-    kill -0 "${file##*/}" 2>/dev/null || { rm -f "$file"; continue; }
+    alive "$file" || { drop "$file"; continue; }
     IFS=$'\t' read -r since state dir what <"$file"
     printf '  %-7s %3d min  %s: %s\n' "$state" $(((now - since) / 60)) "${dir##*/}" "${what:0:110}"
   done
@@ -76,13 +113,34 @@ record() { # where, seconds waited, seconds run, exit code, command
 
 queue() {
   held && exec "$@"
-  mkdir -p "$STATE/jobs"
-  printf '%s\twaiting\t%s\t%s\n' "$(date +%s)" "$PWD" "${ZERON_MAC:+($ZERON_MAC) }${*##*/}" >"$STATE/jobs/$$"
+  mkdir -p "$STATE/jobs" "$STATE/left"
+  local what="${ZERON_MAC:+($ZERON_MAC) }${*##*/}"
+  printf '%s\twaiting\t%s\t%s\n' "$(came "$what")" "$PWD" "$what" >"$STATE/jobs/$$"
   if ! /usr/bin/lockf -k -s -t 0 "$LOCK" true; then
-    say "waiting for this Mac's turn:"
+    say "waiting for this Mac's turn (stopped before it comes? the same command within 15 min keeps its place):"
     jobs_list >&2
   fi
+  # (lockf lets its waiters in by no order, so only the first in line waits on it.)
+  while ! first; do sleep "${ZERON_LINE_POLL:-3}"; done
   exec /usr/bin/lockf -k "$LOCK" "$SELF" --run "$$" "$@"
+}
+
+place() { # when it came, folder, pid: the merge gate's worktree goes first
+  case "$2/" in */.maestro/worktree/batch/*) printf '0%012d%07d' "$1" "$3" ;; *) printf '1%012d%07d' "$1" "$3" ;; esac
+}
+
+# Whether no other job waits in a better place than this one.
+first() {
+  local file since state dir _ mine
+  IFS=$'\t' read -r since state dir _ <"$STATE/jobs/$$"
+  mine="$(place "$since" "$dir" "$$")"
+  for file in "$STATE"/jobs/*; do
+    state=''
+    { IFS=$'\t' read -r since state dir _ <"$file"; } 2>/dev/null
+    [ "$state" = waiting ] && [[ "$(place "$since" "$dir" "${file##*/}")" < "$mine" ]] || continue
+    alive "$file" && return 1
+    drop "$file"
+  done
 }
 
 run() {
@@ -91,6 +149,8 @@ run() {
   start="$(date +%s)"
   since="$(cut -f1 "$job" 2>/dev/null)"
   printf '%s\trunning\t%s\t%s\n' "$start" "$PWD" "${*##*/}" >"$job"
+  # (A trial on a lock of its own doesn't have the Mac's turn, so it clears nothing on the real RAM disk.)
+  [ -n "${ZERON_HEAVY_LOCK:-}" ] && [ -z "${ZERON_RAM_MOUNT:-}" ] || "$SCRIPTS/ram-target.sh" --room "$PWD"
   nice -n 10 "$@"
   code=$?
   record mac $((start - ${since:-start})) $(($(date +%s) - start)) "$code" "$*"

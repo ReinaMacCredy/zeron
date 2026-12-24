@@ -616,6 +616,7 @@ impl Client {
             sidechat_source_chat_id: Default::default(),
             created_by_chat_id: Default::default(),
             child_kind: None,
+            watching: Vec::new(),
             forked_from_chat_id: Default::default(),
             previous_harnesses: Default::default(),
             delegation: Default::default(),

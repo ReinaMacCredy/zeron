@@ -50,7 +50,7 @@ VOICE_PATHS = ["crates/audio/**", "crates/voice-media/**", "dist/voice/**", "scr
 ZGX_PATHS = ["apps/zgx/**", "scripts/ci/nextest.toml", "scripts/ci/test-zgx.sh", "scripts/ci/zgx-known-failures.txt",
              ".github/workflows/zgx-tests.yml"]
 ZGX_CORE = [
-    "crates/engine/**", "crates/plugin-guard/**", "crates/zatex/**", "crates/theme/**",
+    "crates/engine/**", "crates/computer/**", "crates/plugin-guard/**", "crates/zatex/**", "crates/theme/**",
     "crates/preview-label/**", "crates/cli/**", "crates/launch/**", "crates/notify/**",
     "crates/proto/**", "crates/update/**", "crates/visual/**", "crates/visual-gpu/**",
 ]
@@ -58,7 +58,7 @@ ZGX_CORE = [
 BROAD: dict[str, list[str]] = {
     "core": CARGO + ["crates/**", "apps/zeron/**", "scripts/ci/**", ".github/actions/linux-ci/**",
                      ".github/workflows/ui-tests.yml"],
-    "cursor": CARGO + ["crates/harness/**", "crates/doc/**", "crates/engine/**",
+    "cursor": CARGO + ["crates/harness/**", "crates/doc/**", "crates/engine/**", "crates/computer/**",
                        "scripts/*cursor-sdk*", ".github/workflows/cursor-*.yml"],
     "edge": ["edge/**", ".github/workflows/preview-tests.yml"],
     "installer": ["edge/src/install.sh", "scripts/package-linux.sh", "scripts/test-linux-desktop-entry.sh",

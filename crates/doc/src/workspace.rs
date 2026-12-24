@@ -664,6 +664,8 @@ pub(crate) struct RawChat {
     room_gen: Option<u32>,
     #[serde(default, deserialize_with = "lenient")]
     thread: Option<zeron_proto::threads::ThreadRecord>,
+    #[serde(default, deserialize_with = "lenient")]
+    watching: Option<Vec<String>>,
     #[serde(default)]
     sidechat_source_chat_id: Option<String>,
     #[serde(default)]
@@ -762,6 +764,7 @@ impl From<RawChat> for Chat {
             sidechat_source_chat_id: raw.sidechat_source_chat_id,
             created_by_chat_id: raw.created_by_chat_id,
             child_kind: raw.child_kind,
+            watching: raw.watching.unwrap_or_default(),
             forked_from_chat_id: raw.forked_from_chat_id,
             previous_harnesses: raw.previous_harnesses,
             delegation: raw.delegation,
@@ -979,6 +982,7 @@ mod tests {
             sidechat_source_chat_id: None,
             created_by_chat_id: None,
             child_kind: None,
+            watching: Vec::new(),
             forked_from_chat_id: None,
             previous_harnesses: Vec::new(),
             delegation: None,

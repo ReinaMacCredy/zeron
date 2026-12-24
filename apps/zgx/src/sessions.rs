@@ -3837,11 +3837,11 @@ mod bench {
         use crate::threads::tests as threads;
         let now = now_seconds();
         let mut chats = led(1700, 1000, 80, now);
+        chats[1]["watching"] = json!(["chat-80"]);
         let s = SESSIONS.with(Rc::clone);
         s.heard_list(Slot::Chats, &Frame::for_tests(&chats, None, "id"));
         s.heard_list(Slot::Live, &Frame::for_tests(&json!([]), None, "chatId"));
         threads::follow_plan(threads::plan("chat-1", &[Some("chat-81")]));
-        threads::watch_peers("chat-1", &["chat-80"]);
         let word = |row: &Value, key: &str| row.field(key).filter(|v| **v != Value::Nil).map(text);
 
         let (before, t) = (threads::joins(), std::time::Instant::now());

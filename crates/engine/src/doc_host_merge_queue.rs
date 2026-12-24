@@ -530,7 +530,7 @@ impl DocHost {
         for wait in [0, 2, 10] {
             tokio::time::sleep(Duration::from_secs(wait)).await;
             match self
-                .queue_wake_note(chat_id, None, None, &[], text.clone())
+                .post(chat_id, Post { text: text.clone(), ..Post::default() })
                 .await
             {
                 Ok(()) => return,
