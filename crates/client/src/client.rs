@@ -114,8 +114,8 @@ struct TodayAsked {
     prs_at: i64,
 }
 
-fn fresh(at: i64, for_ms: i64) -> bool {
-    (0..for_ms).contains(&(now_ms() - at))
+fn fresh(at: i64, since: i64) -> bool {
+    at > since && at <= now_ms()
 }
 
 impl Drop for ClientInner {
@@ -1420,6 +1420,16 @@ impl Client {
     }
 
     pub async fn refresh_today(&self) {
+        self.ask_for_today(TODAY_FRESH_MS, TODAY_PRS_FRESH_MS).await;
+    }
+
+    /// The person asked for new figures: only an answer that comes after this will do.
+    pub async fn refresh_today_now(&self) {
+        self.ask_for_today(0, 0).await;
+    }
+
+    async fn ask_for_today(&self, runs_for: i64, prs_for: i64) {
+        let (runs_since, prs_since) = (now_ms() - runs_for, now_ms() - prs_for);
         let since_ms = zeron_proto::today::work_day_start(chrono::Local::now()).timestamp_millis();
         let hosts: Vec<(String, bool)> = self
             .workspace()
@@ -1447,7 +1457,7 @@ impl Client {
                     ..Default::default()
                 };
             }
-            if fresh(asked.runs_at, TODAY_FRESH_MS) {
+            if fresh(asked.runs_at, runs_since) {
                 return None;
             }
             let request = zeron_proto::TodayRunsRequest {
@@ -1475,7 +1485,7 @@ impl Client {
                 .ok()
                 .and_then(|reply| serde_json::from_value(reply).ok());
             let loaded = runs.is_some();
-            let prs = if *prs && !fresh(asked.prs_at, TODAY_PRS_FRESH_MS) {
+            let prs = if *prs && !fresh(asked.prs_at, prs_since) {
                 let prs = self.attention_candidates(device_id).await;
                 if loaded {
                     asked.prs_at = now_ms();
