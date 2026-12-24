@@ -1442,7 +1442,7 @@ impl Actor {
                     relay.legacy_peer();
                 }
                 let (tx, rx) = mpsc::channel(crate::chat_relay::PATH_QUEUE);
-                relay.room_up(tx);
+                relay.room_up_asking(tx, false);
                 relay_out = Some(rx);
                 relay_events = Some(relay.events());
             }
@@ -1579,6 +1579,11 @@ impl Actor {
             }
             drop(shared);
             let _ = self.events.send(ChatEvent::Applied);
+        }
+        if relay_out.is_some()
+            && let Some(relay) = &self.relay
+        {
+            relay.ask_as_joined();
         }
         {
             let mut shared = lock(&self.shared);
