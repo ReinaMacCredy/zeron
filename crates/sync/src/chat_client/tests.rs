@@ -3199,6 +3199,69 @@ async fn relay_frames_go_out_before_the_backfill_finishes() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_viewer_asks_the_host_for_what_its_checkpoint_lacks() {
+    use crate::chat_relay::{RelayHandle, RelayPolicy};
+    #[derive(Default)]
+    struct Fresh(std::sync::atomic::AtomicBool);
+    impl ChatDocSink for Fresh {
+        fn apply_row(&self, _: &[u8], _: u64) -> RowImportOutcome {
+            RowImportOutcome::Applied
+        }
+        fn apply_checkpoint(&self, _: &[u8], _: u64) -> Result<(), String> {
+            self.0.store(true, std::sync::atomic::Ordering::SeqCst);
+            Ok(())
+        }
+        fn contains_frontier(&self, _: &[u8]) -> bool {
+            self.0.load(std::sync::atomic::Ordering::SeqCst)
+        }
+        fn advance_cursor(&self, _: u64) {}
+        fn relay_version(&self) -> Option<Vec<u8>> {
+            Some(vec![self.0.load(std::sync::atomic::Ordering::SeqCst).into()])
+        }
+    }
+    struct SlowFetcher;
+    impl CheckpointFetcher for SlowFetcher {
+        fn fetch(&self) -> BoxFuture<'static, Result<Vec<u8>, SyncError>> {
+            Box::pin(async {
+                tokio::time::sleep(Duration::from_secs(2)).await;
+                Ok(vec![7])
+            })
+        }
+    }
+    let (pipe, mut end) = pipe_pair();
+    let sink = Arc::new(Fresh::default());
+    let relay = RelayHandle::spawn("phone", sink.clone(), RelayPolicy::default());
+    relay.set_hello(true, false);
+    relay.set_host(Some("host".into()));
+    let server = tokio::spawn(async move {
+        expect_kind(&mut end, frame_type::HELLO).await;
+        send(&end, frame_type::STATE, serde_json::json!({"headSeq": 5, "seqFloor": 5,
+            "checkpointSeq": 5, "checkpointSize": 16, "rowCount": 0, "rowBytes": 0,
+            "relay": 1, "legacyPeers": 0}), &[1]).await;
+        send(&end, frame_type::ROWS_DONE, serde_json::json!({"headSeq": 5}), &[]).await;
+        let mut asked = Vec::new();
+        let _ = tokio::time::timeout(Duration::from_secs(10), async {
+            while let Some(bytes) = end.rx.recv().await {
+                let frame = decode(&bytes).expect("decodes");
+                if frame.kind == frame_type::SYNC_REQ {
+                    asked.push(frame.payload.to_vec());
+                }
+            }
+        })
+        .await;
+        (asked, end)
+    });
+    let client = ChatClient::connect_full(
+        connector(vec![pipe]), sink, Arc::new(SlowFetcher), "phone", 0, ChatTuning::default(), None, Some(relay),
+    )
+    .await
+    .unwrap();
+    let (asked, _end) = server.await.unwrap();
+    assert_eq!(asked, [[1]], "one request, sent with the checkpoint in");
+    client.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
 async fn permanent_rejection_parks_subsequent_durable_rows_and_rejects_stale_replay_prefix() {
     let (pipe, mut end) = pipe_pair();
     let sink = Arc::new(RecordingSink::default());

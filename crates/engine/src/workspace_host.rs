@@ -2446,6 +2446,14 @@ impl zeron_sync::RegistryTransport for WsDerivedRegistryTransport {
         &self,
         since: u64,
     ) -> futures::future::BoxFuture<'static, Result<String, zeron_sync::SyncError>> {
+        self.fetch_moving(since, Box::new(|| {}))
+    }
+
+    fn fetch_moving(
+        &self,
+        since: u64,
+        moved: zeron_sync::Moved,
+    ) -> futures::future::BoxFuture<'static, Result<String, zeron_sync::SyncError>> {
         let provider = self.url.clone();
         let client = self.client.clone();
         Box::pin(async move {
@@ -2467,7 +2475,7 @@ impl zeron_sync::RegistryTransport for WsDerivedRegistryTransport {
                     resp.status()
                 )));
             }
-            resp.text()
+            zeron_sync::read_moving(resp, moved)
                 .await
                 .map_err(|e| zeron_sync::SyncError::WebSocket(describe_http_error(e)))
         })

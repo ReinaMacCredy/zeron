@@ -21,7 +21,7 @@ pub use chat_client::{
     ChatClient, ChatDocSink, ChatEvent, ChatStatsSnapshot, ChatTuning, CheckpointFetcher,
 };
 pub use registry::{
-    ReconnectState, RegistryClient, RegistryEvent, RegistryTransport, RegistryTuning,
+    Moved, ReconnectState, RegistryClient, RegistryEvent, RegistryTransport, RegistryTuning, read_moving,
 };
 pub use registry_saver::{RegistrySaveError, RegistrySaved, RegistrySaver, load_registry};
 pub use store::{DocsStore, PendingSidecarCorrection, StoreError};
