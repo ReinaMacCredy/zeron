@@ -1,3 +1,4 @@
+import ImageIO
 import QuickLook
 import UIKit
 
@@ -63,7 +64,9 @@ final class FilePreviewController: QLPreviewController, QLPreviewControllerDataS
                 guard let vc, vc.presentedViewController == nil else { return }
                 // Quick Look shows these as a page or a picture, as the desktop's panel does.
                 let quickLook = ["html", "htm", "svg"].contains((name as NSString).pathExtension.lowercased())
-                if !quickLook, let image = UIImage(data: data) {
+                // An animated picture stays in Quick Look, which plays it.
+                let still = CGImageSourceCreateWithData(data as CFData, nil).map { CGImageSourceGetCount($0) == 1 } ?? false
+                if !quickLook, still, let image = UIImage(data: data) {
                     vc.present(ImageViewer(image: image, source: source, file: (name, data)), animated: true)
                 } else if !quickLook, let text = String(data: data, encoding: .utf8) {
                     showText(text)
