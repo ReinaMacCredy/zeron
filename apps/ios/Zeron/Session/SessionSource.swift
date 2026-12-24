@@ -101,6 +101,7 @@ struct SessionChrome: Equatable {
         case reconnecting
         case offline
         case hostAway
+        case missing
 
         var text: String {
             switch self {
@@ -108,6 +109,7 @@ struct SessionChrome: Equatable {
             case .reconnecting: "Reconnecting…"
             case .offline: "Offline — this chat loads when you're back online"
             case .hostAway: "This chat lives on another device — it loads when that device is back online"
+            case .missing: "Can't open this session: it was deleted or isn't in your workspace"
             }
         }
 

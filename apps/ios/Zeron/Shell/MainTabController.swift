@@ -608,14 +608,12 @@ final class MainTabController: UITabBarController, UIGestureRecognizerDelegate, 
     }
 
     func openSession(_ chatId: String, handoff: DraftHandoff?) {
-        guard let handoff, let window = view.window,
+        guard let handoff, let window = view.window, app.isLoaded(chatId),
               let tab = tabs.first(where: { $0.identifier == "sessions" })
         else { return openSession(chatId) }
         selectedTab = tab
         guard let nav = tab.viewController as? UINavigationController else { return openSession(chatId) }
-        guard let session = SessionViewController(app: app, chatId: chatId) else {
-            return showSessionOpenError()
-        }
+        let session = SessionViewController(app: app, chatId: chatId)
         UIView.performWithoutAnimation {
             restHome()
             nav.popToRootViewController(animated: false)
@@ -656,29 +654,12 @@ final class MainTabController: UITabBarController, UIGestureRecognizerDelegate, 
         return session
     }
 
-    func showSessionOpenError() {
-        if presentedViewController != nil { dismiss(animated: false) }
-        view.endEditing(true)
-        restHome()
-        selectedTab = tabs.first { $0.identifier == "sessions" }
-        popToFrontPage()
-        syncAccessory()
-        view.layoutIfNeeded()
-        Toast.show("Couldn't open session. Try again.", in: view.window)
-    }
-
     /// Push a session on the Sessions tab (from new-session, deep links, search).
     func openSession(_ chatId: String) {
-        app.whenLoaded(chatId) { [weak self] in self?.showSession(chatId) }
-    }
-
-    private func showSession(_ chatId: String) {
         guard let tab = tabs.first(where: { $0.identifier == "sessions" }) else { return }
         selectedTab = tab
         guard let nav = tab.viewController as? UINavigationController else { return }
-        guard let session = SessionViewController(app: app, chatId: chatId) else {
-            return showSessionOpenError()
-        }
+        let session = SessionViewController(app: app, chatId: chatId)
         let covered = presentedViewController != nil
         restHome()
         nav.setViewControllers(Array(nav.viewControllers.prefix(1)) + [session], animated: !covered)

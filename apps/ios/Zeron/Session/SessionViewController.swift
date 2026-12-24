@@ -3,7 +3,8 @@ import UIKit
 final class SessionViewController: UIViewController, UIGestureRecognizerDelegate {
     private let app: AppModel
     let chatId: String
-    private let source: SessionSource
+    /// `nil` until the chat is loaded: the screen stands there from the tap on.
+    private var source: SessionSource!
     private lazy var relay = FrameRelay { [weak self] in self?.applyFrame() }
     private lazy var engine = TranscriptView(text: TextEngine.shared, listener: relay)
     private lazy var list = TranscriptListView(engine: engine)
@@ -45,11 +46,9 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
     private var reportedOpen = false
     private var routedPanel = false
 
-    init?(app: AppModel, chatId: String, embedded: Bool = false) {
-        guard let source = app.sessionSource(chatId) else { return nil }
+    init(app: AppModel, chatId: String, embedded: Bool = false) {
         self.app = app
         self.chatId = chatId
-        self.source = source
         self.embedded = embedded
         super.init(nibName: nil, bundle: nil)
     }
@@ -93,6 +92,41 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
         hostsToken = app.observe { [weak self] in self?.syncBarItems() }
         syncBarItems()
 
+        if let source = app.sessionSource(chatId) { return fill(from: source) }
+        if let row = app.row(chatId) {
+            let project = row.project?.name ?? "No project"
+            shown.title = row.title
+            shown.subtitle = row.deviceName.map { "\(project) @ \($0)" } ?? project
+        }
+        syncTitle()
+        load()
+    }
+
+    private func load() {
+        app.loadSession(chatId) { [weak self] source in
+            guard let self, !self.tornDown else { return }
+            guard let source else {
+                self.renderEmptyNotice(.missing)
+                self.companionsItem.isHidden = true
+                self.rowToken = self.app.observeWorkspace { [weak self] in
+                    guard let self, self.app.row(self.chatId) != nil else { return }
+                    self.rowToken = nil
+                    self.load()
+                }
+                return
+            }
+            self.fill(from: source)
+            guard self.viewIfLoaded?.window != nil else { return }
+            let foot = [self.bottom, self.bottomFade]
+            foot.forEach { $0.alpha = 0 }
+            UIView.animate(withDuration: 0.18, delay: 0, options: [.curveEaseOut, .allowUserInteraction]) { foot.forEach { $0.alpha = 1 } }
+            if self.landed { self.settleOpening() }
+        }
+    }
+
+    private func fill(from source: SessionSource) {
+        self.source = source
+        companionsItem.isHidden = false
         list.frame = view.bounds
         list.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         list.accessibilityIdentifier = "transcript"
@@ -119,8 +153,7 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
                 : self.app.row(id) == nil ? "Can't open this thread: it was deleted or isn't in your workspace" : nil
             if let refusal { return Toast.show(refusal, in: self.view.window, above: self.bottom) }
             if !self.embedded, self.mainShell != nil, let nav = self.navigationController {
-                guard let session = SessionViewController(app: self.app, chatId: id) else { return }
-                nav.pushViewController(session, animated: true)
+                nav.pushViewController(SessionViewController(app: self.app, chatId: id), animated: true)
             } else {
                 self.router?.openSession(id)
             }
@@ -493,6 +526,7 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
             line = Self.placeLine(row, fallback: shown.subtitle)
         }
         titleView.configure(mark: BrandMarks.image(for: row?.harness, side: 16), title: shown.title, line: line)
+        titleView.isHidden = shown.title.isEmpty
     }
 
     private static func placeLine(_ row: SessionRow?, fallback: String) -> NSAttributedString {
@@ -526,9 +560,7 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
 
     func openSideChat(_ id: String) {
         if embedded { return router?.openSession(id) ?? () }
-        guard let vc = SessionViewController(app: app, chatId: id) else {
-            return Toast.show("Couldn't open the thread", in: view.window)
-        }
+        let vc = SessionViewController(app: app, chatId: id)
         vc.isCompanion = true
         presentCompanion(vc)
     }
@@ -551,7 +583,7 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
 
     /// The pane this chat opens, kept so its tabs hold their place.
     func openPane(_ tab: SidePaneController.Tab? = nil, following interaction: UIPercentDrivenInteractiveTransition? = nil) {
-        guard presentedViewController == nil else { return }
+        guard presentedViewController == nil, source != nil else { return }
         let row = app.row(chatId)
         let place = SidePaneController.Place(deviceId: row?.deviceId ?? "", projectId: row?.project?.id, chatId: chatId, cwd: row?.cwd)
         let pane = self.pane.flatMap { $0.place == place ? $0 : nil } ?? SidePaneController(app: app, place: place, source: source)
@@ -596,7 +628,7 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
         syncNeedsYou(animated: false)
         // Coming back on screen (e.g. after a second copy of this chat was
         // popped and detached it): live again.
-        if hasAppeared { source.reattach() }
+        if hasAppeared { source?.reattach() }
         composer.preferredDelivery = UserDefaults.standard.string(forKey: "followUpBehavior") == "steer" ? .steer : .queue
         if hasAppeared { render(animated: false) }
     }
@@ -608,6 +640,7 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
     private var voiceBar: VoiceBarItem?
     private var voiceToken: AnyObject?
     private var hostsToken: AnyObject?
+    private var rowToken: AnyObject?
 
     deinit {
         for case let observer? in [backgroundObserver, foregroundObserver] { NotificationCenter.default.removeObserver(observer) }
@@ -638,12 +671,12 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
 
     override func viewIsAppearing(_ animated: Bool) {
         super.viewIsAppearing(animated)
-        guard animated, !hasAppeared, transitionCoordinator != nil, list.alpha > 0 else { return }
+        guard !hasAppeared, source == nil || (animated && transitionCoordinator != nil), list.alpha > 0 else { return }
         holdingTranscript = true
         list.alpha = 0
         if loader.superview == nil {
             loader.translatesAutoresizingMaskIntoConstraints = false
-            view.insertSubview(loader, aboveSubview: list)
+            view.insertSubview(loader, aboveSubview: wallpaper)
             NSLayoutConstraint.activate([
                 loader.centerXAnchor.constraint(equalTo: view.centerXAnchor),
                 loader.centerYAnchor.constraint(equalTo: view.safeAreaLayoutGuide.centerYAnchor, constant: -40),
@@ -652,8 +685,12 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
             ])
             loader.transform = CGAffineTransform(scaleX: 1.75, y: 1.75)
         }
-        loader.alpha = 1
+        loader.alpha = 0
         loader.accessibilityIdentifier = "session-loading"
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
+            guard let self, self.holdingTranscript, !self.reportedOpen else { return }
+            self.loader.alpha = 1
+        }
     }
 
     private var emptyNoticeRow: (stack: UIStackView, glyph: StatusGlyph, label: UILabel)?
@@ -689,7 +726,7 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
         stack.spacing = 8
         stack.translatesAutoresizingMaskIntoConstraints = false
         stack.isUserInteractionEnabled = false
-        view.insertSubview(stack, aboveSubview: list)
+        view.insertSubview(stack, aboveSubview: source == nil ? wallpaper : list)
         NSLayoutConstraint.activate([
             stack.centerXAnchor.constraint(equalTo: view.centerXAnchor),
             stack.centerYAnchor.constraint(equalTo: view.safeAreaLayoutGuide.centerYAnchor, constant: -40),
@@ -755,6 +792,15 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
             Self.debugCompanionShown = true
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in self?.debugOpenCompanion(args) }
         }
+        #endif
+        if source != nil { settleOpening() } else { showTranscriptIfReady() }
+        (tabBarController as? MainTabController)?.syncAccessory()
+    }
+
+    /// On screen with its chat loaded, whichever came last.
+    private func settleOpening() {
+        #if DEBUG
+        let args = ProcessInfo.processInfo.arguments
         if !Self.debugSendDone, !isCompanion, let i = args.firstIndex(of: "-send-on-open"), i + 1 < args.count {
             Self.debugSendDone = true
             _ = source.send(text: args[i + 1], images: [], mode: .queue)
@@ -769,7 +815,6 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
                 self.showTranscriptIfReady()
             }
         }
-        (tabBarController as? MainTabController)?.syncAccessory()
     }
 
     override func viewWillDisappear(_ animated: Bool) {
@@ -845,13 +890,13 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
         guard !tornDown else { return }
         tornDown = true
         Self.liveSessions[chatId]?.removeAll { $0.session == nil || $0.session === self }
-        if app.freshSideChats.contains(chatId), source.isUnused, !Drafts.has(chatId), app.row(chatId)?.preview == nil {
+        if app.freshSideChats.contains(chatId), source?.isUnused == true, !Drafts.has(chatId), app.row(chatId)?.preview == nil {
             app.forgetFreshSideChat(chatId)
             app.delete(chatId)
         }
         if mainShell != nil, !isCompanion, !embedded { (splitViewController as? SplitRootController)?.sessionDidClose(chatId) }
         // Another copy of this chat may be on screen by now: detaching under it stops what it shows from updating.
-        if Self.live(chatId) == nil { source.detach() }
+        if Self.live(chatId) == nil { source?.detach() }
         engine.close()
         app.markSeen(chatId)
     }
@@ -1208,7 +1253,7 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
     override func viewWillLayoutSubviews() {
         super.viewWillLayoutSubviews()
         bottomRest?.constant = -composerRestGap
-        askCap.constant = max(view.bounds.height * 0.55, min(300, view.bounds.height * 0.9))
+        askCap?.constant = max(view.bounds.height * 0.55, min(300, view.bounds.height * 0.9))
     }
 
     private let wallpaper = WallpaperView()
@@ -1216,6 +1261,7 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         wallpaper.frame = view.bounds
+        guard source != nil else { return }
         let covered = view.bounds.maxY - bottom.frame.minY + 8
         let inset = max(0, covered - view.safeAreaInsets.bottom)
         if abs(list.contentInset.bottom - inset) > 0.5 {
@@ -1270,6 +1316,7 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
     private var stashed = false
 
     private func saveDraft() {
+        guard source != nil else { return }
         Drafts.save(chatId, stashed ? stashedDraft : composer.text, images: stashed ? stashedImages : composer.images)
     }
 
@@ -1394,6 +1441,7 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
     }
 
     private func render(animated wanted: Bool) {
+        guard source != nil else { return }
         let animated = wanted && view.window != nil && UIApplication.shared.applicationState != .background
         var c = source.chrome
         if let placeholder, !c.closed { c.placeholder = placeholder }
@@ -1474,6 +1522,7 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
     }
 
     private func syncNeedsYou(animated: Bool) {
+        guard source != nil else { return }
         let waiting = mainShell == nil && !embedded ? NeedsYou.waiting(app, excluding: chatId) : []
         let show = !waiting.isEmpty
         if show { needsYou.configure(waiting, app: app) }
@@ -1559,6 +1608,7 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
     }
 
     private func sessionMenuItems(header: String?) -> [UIMenuElement] {
+        guard source != nil else { return [] }
         let vm = self.app.session(self.chatId)
         let pinned = vm?.pinned ?? false
         let companions = UIMenu(options: .displayInline, children: [
