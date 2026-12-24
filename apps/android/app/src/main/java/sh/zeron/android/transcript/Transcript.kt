@@ -74,7 +74,7 @@ class TranscriptActions(
     val openSubagent: (docId: String, title: String, running: Boolean) -> Unit = { _, _, _ -> },
     val act: (String) -> Unit = {},
     val card: (uniffi.zeron_core.CardAction) -> Unit = {},
-    val loadHtml: suspend (deviceId: String, path: String) -> String? = { _, _ -> null },
+    val loadHtml: (deviceId: String, path: String) -> uniffi.zeron_core.FileLoad? = { _, _ -> null },
     val quote: ((String) -> Unit)? = null,
     val branchBlocked: suspend (rewind: Boolean) -> String? = { null },
     val branch: (uniffi.zeron_core.BranchOffer) -> Unit = {},

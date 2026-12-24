@@ -125,10 +125,7 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
                 self.router?.openSession(id)
             }
         }
-        list.htmlLoader = { [weak self] device, path in
-            guard let self else { throw CancellationError() }
-            return try await self.source.htmlPage(deviceId: device, path: path)
-        }
+        list.htmlLoader = { [weak self] device, path in self?.source.htmlPage(deviceId: device, path: path) }
         list.pagePicks = picks
         picks.closePage = { [weak self] title in self?.source.closePickPage(title) }
         picks.onChange = { [weak self] in self?.syncPicks() }

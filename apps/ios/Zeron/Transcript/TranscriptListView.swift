@@ -83,7 +83,7 @@ final class TranscriptListView: UIScrollView, RowViewDelegate, UIScrollViewDeleg
     private var visuals: [String: VisualView] = [:]
     private var pages: [(id: String, view: HtmlPageView)] = []
     private let maxPages = 6
-    var htmlLoader: ((_ deviceId: String, _ path: String) async throws -> String)?
+    var htmlLoader: ((_ deviceId: String, _ path: String) -> FileLoad?)?
     var pagePicks: PagePicks?
     private var menuGestures: [UIGestureRecognizer] = []
     private var memoryObserver: NSObjectProtocol?
@@ -845,7 +845,7 @@ final class TranscriptListView: UIScrollView, RowViewDelegate, UIScrollViewDeleg
             pages.append(live)
             return live.view
         }
-        let page = HtmlPageView(source: pageSource(deviceId: deviceId, path: path))
+        let page = HtmlPageView(load: htmlLoader?(deviceId, path))
         page.onHeight = { [weak self] height in self?.engine.setHtmlHeight(id: id, height: Float(height)) }
         page.openURL = { [weak self, weak page] url in
             guard let self, let row = page?.superview as? RowView else { return }
@@ -862,7 +862,7 @@ final class TranscriptListView: UIScrollView, RowViewDelegate, UIScrollViewDeleg
 
     func rowView(_ view: RowView, expandPage title: String, id: String, deviceId: String, path: String) {
         guard let vc = findViewController() else { return }
-        let sheet = HtmlSheetViewController(title: title, html: pageSource(deviceId: deviceId, path: path)) { [weak self, weak view] url in
+        let sheet = HtmlSheetViewController(title: title, load: htmlLoader?(deviceId, path)) { [weak self, weak view] url in
             guard let self, let view else { return }
             self.rowView(view, open: url)
         }
@@ -875,14 +875,6 @@ final class TranscriptListView: UIScrollView, RowViewDelegate, UIScrollViewDeleg
 
     private func pageQuote(row key: UInt64) -> ((String) -> Void)? {
         onQuote.map { quote in { quote(Quote(text: $0, user: false, whole: false, place: .init(key: key, words: nil))) } }
-    }
-
-    private func pageSource(deviceId: String, path: String) -> () async throws -> String {
-        let loader = htmlLoader
-        return {
-            guard let loader else { throw CancellationError() }
-            return try await loader(deviceId, path)
-        }
     }
 
     // A page and a visual's field keep their own long press (text selection and its menu, "Quote in reply" among them):

@@ -18,7 +18,7 @@ final class HtmlPageView: UIView, WKNavigationDelegate, WKUIDelegate, UIGestureR
         didSet { web.scrollView.isScrollEnabled = scrolls }
     }
     private let web: PageWebView
-    private let source: () async throws -> String
+    private let source: FileLoad?
     private(set) var html: String?
     private let status = LoadStatusView(what: "page", retryId: "html-render-retry")
     private var loadedOnce = false
@@ -30,8 +30,8 @@ final class HtmlPageView: UIView, WKNavigationDelegate, WKUIDelegate, UIGestureR
     private static let pickWorld = WKContentWorld.world(name: "zeron-picks")
     private static let pickScript = WKUserScript(source: htmlPickScript(), injectionTime: .atDocumentStart, forMainFrameOnly: true, in: pickWorld)
 
-    init(source: @escaping () async throws -> String) {
-        self.source = source
+    init(load: FileLoad?) {
+        source = load
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .nonPersistent()
         config.preferences.javaScriptCanOpenWindowsAutomatically = false
@@ -65,7 +65,7 @@ final class HtmlPageView: UIView, WKNavigationDelegate, WKUIDelegate, UIGestureR
         registerForTraitChanges([UITraitUserInterfaceStyle.self, UITraitPreferredContentSizeCategory.self]) { (self: HtmlPageView, _) in
             self.render()
         }
-        load()
+        self.load()
     }
 
     private func addStatus() {
@@ -79,20 +79,21 @@ final class HtmlPageView: UIView, WKNavigationDelegate, WKUIDelegate, UIGestureR
     }
 
     private func load() {
-        status.wait()
-        let source = self.source
+        guard let source else { return status.fail(CancellationError()) }
+        status.wait { source.progress() }
         Task { @MainActor [weak self] in
-            let loaded: Result<String, Error>
-            do { loaded = .success(try await source()) } catch { loaded = .failure(error) }
-            guard let self else { return }
-            switch loaded {
-            case let .failure(error):
-                status.fail(error)
-            case let .success(html):
-                status.done()
-                self.html = html
-                render()
-                onLoad?()
+            do {
+                while let data = try await source.next() {
+                    guard let html = String(data: data, encoding: .utf8) else { throw CoreError.HostError(message: "not UTF-8 text") }
+                    guard let self else { return }
+                    status.done()
+                    self.html = html
+                    rendered = nil
+                    render()
+                    onLoad?()
+                }
+            } catch {
+                if let self, self.html == nil { status.fail(error) }
             }
         }
     }

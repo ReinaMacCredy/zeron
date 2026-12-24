@@ -263,9 +263,7 @@ fun SessionScreen(
             openImage = open,
             openSubagent = { doc, title, running -> onOpenSubagent(chatId, doc, title, running) },
             act = { action -> if (action == "sign-in") signInTarget(model, chatId)?.let { onOpenAccounts(it, true) } },
-            loadHtml = { device, path ->
-                runCatching { core.readAttachment(device.ifEmpty { extras.hostDevice }, path).toString(Charsets.UTF_8) }.getOrNull()
-            },
+            loadHtml = { device, path -> core.openAttachment(device.ifEmpty { extras.hostDevice }, path, false, null) },
             card = { action -> performCard(action) },
             quote = { text -> quotes.tryEmit(text) },
             branchBlocked = { rewind -> runCatching { handle.branchBlocked(rewind) }.getOrNull() },

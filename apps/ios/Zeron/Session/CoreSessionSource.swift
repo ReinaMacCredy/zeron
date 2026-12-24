@@ -952,10 +952,8 @@ final class CoreSessionSource: SessionSource {
 
     private static let images = NSCache<NSString, UIImage>()
 
-    func htmlPage(deviceId: String, path: String) async throws -> String {
-        let data = try await client.readAttachment(deviceId: deviceId.isEmpty ? hostDevice : deviceId, path: path)
-        guard let html = String(data: data, encoding: .utf8) else { throw CoreError.HostError(message: "not UTF-8 text") }
-        return html
+    func htmlPage(deviceId: String, path: String) -> FileLoad? {
+        client.openAttachment(deviceId: deviceId.isEmpty ? hostDevice : deviceId, path: path, viewer: false, fit: nil)
     }
 
     func openImage(_ reference: String) -> FileLoad? {

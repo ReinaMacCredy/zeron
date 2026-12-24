@@ -45,6 +45,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import org.json.JSONObject
 import sh.zeron.android.R
@@ -55,11 +56,12 @@ import sh.zeron.android.design.ZIcon
 import sh.zeron.android.design.ZIcons
 import sh.zeron.android.ui.HtmlSheet
 import uniffi.zeron_core.ColorRole
+import uniffi.zeron_core.FileLoad
 import uniffi.zeron_core.WidgetKind
 import uniffi.zeron_core.htmlRenderDocument
 import java.util.WeakHashMap
 
-class HtmlPageState(private val source: suspend () -> String?) {
+class HtmlPageState(internal val source: FileLoad?) {
     var html by mutableStateOf<String?>(null)
         private set
     var failed by mutableStateOf(false)
@@ -72,10 +74,14 @@ class HtmlPageState(private val source: suspend () -> String?) {
     var openUrl: (String) -> Unit = {}
 
     internal suspend fun load() {
-        if (html != null) return
         failed = false
-        val loaded = source()
-        if (loaded == null) failed = true else html = loaded
+        try {
+            while (true) html = (source?.next() ?: break).toString(Charsets.UTF_8)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+        }
+        failed = html == null
     }
 
     fun retry() {
@@ -100,10 +106,10 @@ class HtmlPageState(private val source: suspend () -> String?) {
 private const val MAX_PAGES = 6
 private val pools = WeakHashMap<TranscriptState, LinkedHashMap<String, HtmlPageState>>()
 
-private fun pooledPage(state: TranscriptState, id: String, source: suspend () -> String?): HtmlPageState {
+private fun pooledPage(state: TranscriptState, id: String, source: () -> FileLoad?): HtmlPageState {
     val pool = pools.getOrPut(state) { LinkedHashMap(16, 0.75f, true) }
     pool[id]?.let { return it }
-    val page = HtmlPageState(source)
+    val page = HtmlPageState(source())
     pool[id] = page
     if (pool.size > MAX_PAGES) {
         pool.entries.firstOrNull { it.key != id && it.value.web?.parent == null }?.let {
@@ -130,7 +136,7 @@ fun HtmlPage(page: HtmlPageState, scrolls: Boolean, modifier: Modifier = Modifie
     Box(modifier.fillMaxSize()) {
         val html = page.html
         if (html == null) {
-            LoadStatus("page", if (page.failed) "Couldn't load this page." else null, page::retry)
+            LoadStatus("page", if (page.failed) "Couldn't load this page." else null, page::retry) { page.source?.progress() }
             return@Box
         }
         if (page.web == null && page.crashes > 2) return@Box
@@ -204,12 +210,12 @@ fun HtmlExpandButton(kind: WidgetKind.HtmlExpand, actions: TranscriptActions, pa
         ZIcon(R.drawable.zi_tool_expand_arrows, null, Modifier.size(13.dp), tint = Color(palette[ColorRole.TEXT_TERTIARY]))
     }
     if (open) {
-        HtmlSheet(kind.title, { actions.loadHtml(kind.deviceId, kind.path) }, actions.openUrl) { open = false }
+        HtmlSheet(kind.title, remember { actions.loadHtml(kind.deviceId, kind.path) }, actions.openUrl) { open = false }
     }
 }
 
 @Composable
-fun rememberHtmlPage(source: suspend () -> String?): HtmlPageState {
+fun rememberHtmlPage(source: FileLoad?): HtmlPageState {
     val page = remember { HtmlPageState(source) }
     DisposableEffect(page) { onDispose { page.destroy() } }
     return page
