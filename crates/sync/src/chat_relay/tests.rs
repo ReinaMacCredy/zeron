@@ -1170,3 +1170,21 @@ async fn a_host_that_joins_right_behind_a_viewer_answers_it_once() {
         assert!(took < TRIP * 4, "{behind} ms behind: {took:?}");
     }
 }
+
+#[tokio::test(start_paused = true)]
+async fn an_answer_on_its_way_settles_no_question_asked_since() {
+    let room = Room::default();
+    room.0.lock().unwrap().trip = TRIP;
+    let host = Device::host("host");
+    host.commit("before");
+    let viewer = opened_by("viewer");
+    let _socket = room.join("viewer", &viewer.relay);
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    // Its hello starts the viewer's round over, after the request got here.
+    let _host_socket = room.join("host", &host.relay);
+    tokio::time::sleep(Duration::from_millis(70)).await;
+    host.commit(", after");
+    let ticket = viewer.relay.ask_host();
+    until("an answer", || viewer.relay.host_answered(ticket)).await;
+    assert_eq!(viewer.body(), "before, after");
+}
