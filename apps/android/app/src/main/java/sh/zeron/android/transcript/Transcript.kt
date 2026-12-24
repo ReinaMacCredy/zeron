@@ -370,9 +370,7 @@ private class Veil {
         for (c in live) {
             val t = ((now - c.started).toFloat() / DURATION).coerceIn(0f, 1f)
             val alpha = 1f - (1f - t) * (1f - t)
-            val save = canvas.saveLayerAlpha(null, (alpha * 255).toInt())
-            model.draw(canvas, 0, d, fonts, palette, RowModel.Pass.Range(c.from, c.to))
-            canvas.restoreToCount(save)
+            model.draw(canvas, 0, d, fonts, palette, RowModel.Pass.Range(c.from, c.to, alpha))
         }
     }
 
