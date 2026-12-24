@@ -303,10 +303,10 @@ final class ActivityRowView: UIView {
 }
 
 enum ActivityMotion {
-    static func run(_ duration: TimeInterval, _ body: @escaping () -> Void, completion: (() -> Void)? = nil) {
+    static func run(_ duration: TimeInterval, after delay: TimeInterval = 0, _ body: @escaping () -> Void, completion: (() -> Void)? = nil) {
         let animator = UIViewPropertyAnimator(duration: UIAccessibility.isReduceMotionEnabled ? min(duration, 0.12) : duration, controlPoint1: CGPoint(x: 0.2, y: 0.8), controlPoint2: CGPoint(x: 0.2, y: 1), animations: body)
         if let completion { animator.addCompletion { _ in completion() } }
-        animator.startAnimation()
+        if delay > 0 { animator.startAnimation(afterDelay: delay) } else { animator.startAnimation() }
     }
 }
 
@@ -372,6 +372,7 @@ final class ActivityAskCell: ActivityCell {
     private let codeWash = UIView()
     private var buttons: [AskButton] = []
     private var sent: AskButton?
+    private var sentAt: CFTimeInterval = 0
     private var quiet: ActivityPillButton?
     private var shown: ActivityAsk?
 
@@ -398,15 +399,19 @@ final class ActivityAskCell: ActivityCell {
 
     override func prepareForReuse() {
         super.prepareForReuse()
-        contentView.alpha = 1
-        contentView.transform = .identity
+        card.alpha = 1
+        card.transform = .identity
     }
 
-    func vanish() {
-        ActivityMotion.run(0.2) {
-            self.contentView.alpha = 0
-            if !UIAccessibility.isReduceMotionEnabled { self.contentView.transform = CGAffineTransform(scaleX: 0.97, y: 0.97) }
+    /// Fades the card, after the check on a button just pressed has been seen. Returns how long that takes.
+    func vanish() -> TimeInterval {
+        let wait = sent == nil ? 0 : max(0, sentAt + 0.34 - CACurrentMediaTime())
+        // (Not the content view: the cell lays that one out by its frame, which a transform makes larger.)
+        ActivityMotion.run(0.14, after: wait) {
+            self.card.alpha = 0
+            if !UIAccessibility.isReduceMotionEnabled { self.card.transform = CGAffineTransform(scaleX: 0.97, y: 0.97) }
         }
+        return wait + 0.15
     }
 
     func configure(_ value: ActivityAsk) {
@@ -470,6 +475,7 @@ final class ActivityAskCell: ActivityCell {
         if case .openChat = answer { _ = onAnswer?(answer); return }
         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
         sent = button
+        sentAt = CACurrentMediaTime()
         guard onAnswer?(answer) == true else {
             sent = nil
             UINotificationFeedbackGenerator().notificationOccurred(.error)
@@ -521,7 +527,10 @@ final class ActivityAskCell: ActivityCell {
             y += 4 + bh - 8
         }
         y += 14
-        if apply { card.frame = CGRect(x: 14, y: 10, width: w, height: y) }
+        if apply {
+            card.bounds = CGRect(x: 0, y: 0, width: w, height: y)
+            card.center = CGPoint(x: 14 + w / 2, y: 10 + y / 2)
+        }
         return y + 12
     }
 

@@ -500,8 +500,8 @@ extension CompanionsViewController {
                 .compactMap { dataSource.indexPath(for: $0).flatMap(collectionView.cellForItem) as? ActivityAskCell }
             if !leaving.isEmpty {
                 pane.leaving = true
-                leaving.forEach { $0.vanish() }
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.21) { [weak self] in
+                let gone = leaving.map { $0.vanish() }.max() ?? 0
+                DispatchQueue.main.asyncAfter(deadline: .now() + gone) { [weak self] in
                     self?.pane.leaving = false
                     self?.refreshPane(animated: true, vanished: true)
                 }
