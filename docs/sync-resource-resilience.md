@@ -126,7 +126,9 @@ Caller-owned handles protect the open-to-subscribe handoff without the former
 30 s document eviction exemption. Watches, explicit agent writer leases, active
 bounded clients, pending host commands and failed publication writes protect
 resident state. Legacy document Arc ownership remains a conservative guard.
-Periodic cache eviction runs even when no document changes. Network teardown does
+Periodic cache eviction runs even when no document changes. Its limits, 12
+documents and 80 MiB, count only documents it may evict: those in use take no
+room from the ones kept warm. Network teardown does
 not detach the durable local-update subscription. Failed outbox writes retain a
 memory copy, pause new client admissions, and retry; already-running agents and
 persistence continue. Memory containing unpersisted edits is never intentionally

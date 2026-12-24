@@ -3460,8 +3460,12 @@ impl DocHost {
                 // Stored work shows up a page at a time, so only a whole sweep
                 // without a waiter says that nobody waits.
                 lined_up |= !waiting.is_empty();
-                if !durable_more && !std::mem::take(&mut lined_up) {
-                    contention_since = None;
+                if !durable_more {
+                    if std::mem::take(&mut lined_up) {
+                        busy = true;
+                    } else {
+                        contention_since = None;
+                    }
                 }
                 let since = if !waiting.is_empty() { *contention_since.get_or_insert(now) } else { now };
                 for (_, h, _) in &waiting {
@@ -4588,50 +4592,43 @@ impl DocHost {
 
     fn evict_over_budget(&self) -> bool {
         let _opening = lock(&self.inner.opening);
-        let mut by_age: Vec<(i64, String)> = {
-            let handles = lock(&self.inner.handles);
-            handles
-                .values()
-                .map(|h| (h.last_access.load(Ordering::Relaxed), h.chat_id.clone()))
-                .collect()
-        };
-        by_age.sort_unstable();
-        for (_, chat_id) in by_age {
-            let (count, estimate) = {
-                let handles = lock(&self.inner.handles);
+        // A document in use can't be freed, so it takes no room from the idle ones.
+        let evictable = |h: &Arc<ChatDocHandle>| !self.pinned(h) && !h.awaits_sync_admission();
+        let mut idle: Vec<(i64, String, usize)> = lock(&self.inner.handles)
+            .values()
+            .filter(|h| evictable(h))
+            .map(|h| {
                 (
-                    handles.len(),
-                    handles
-                        .values()
-                        .map(|h| h.resident_estimate())
-                        .sum::<usize>(),
+                    h.last_access.load(Ordering::Relaxed),
+                    h.chat_id.clone(),
+                    h.resident_estimate(),
                 )
-            };
+            })
+            .collect();
+        idle.sort_unstable();
+        let mut count = idle.len();
+        let mut estimate = idle.iter().map(|(_, _, bytes)| bytes).sum::<usize>();
+        for (_, chat_id, bytes) in idle {
             if count <= WARM_DOC_CAP && estimate <= zeron_doc::DOC_LRU_BYTE_BUDGET {
                 return false;
             }
             let evicted = {
                 let mut handles = lock(&self.inner.handles);
                 match handles.get(&chat_id) {
-                    Some(handle)
-                        if !self.pinned(handle)
-                            && !handle.awaits_sync_admission()
-                            && Arc::strong_count(handle) == 1 =>
-                    {
+                    Some(handle) if evictable(handle) && Arc::strong_count(handle) == 1 => {
                         handles.remove(&chat_id)
                     }
                     _ => None,
                 }
             };
             if let Some(handle) = evicted {
+                count -= 1;
+                estimate -= bytes;
                 self.save_snapshot_compacted(&handle);
                 tracing::debug!(chat = %handle.chat_id, "doc evicted (LRU)");
             }
         }
-        let handles = lock(&self.inner.handles);
-        handles.len() > WARM_DOC_CAP
-            || handles.values().map(|h| h.resident_estimate()).sum::<usize>()
-                > zeron_doc::DOC_LRU_BYTE_BUDGET
+        count > WARM_DOC_CAP || estimate > zeron_doc::DOC_LRU_BYTE_BUDGET
     }
 
     fn seed_blocked(&self, handle: &Arc<ChatDocHandle>) -> bool {
@@ -11483,7 +11480,9 @@ mod publication_eviction_tests {
         .unwrap();
         assert!(lock(&handle.chat2).as_ref().unwrap().stats().pending_pushes > 0);
         for i in 0..WARM_DOC_CAP {
-            host.open(&format!("other-{i}")).unwrap();
+            let id = format!("other-{i}");
+            store.initialize_chat_outbox(&id, &[]).unwrap();
+            host.open_local(&id).unwrap();
         }
 
         host.stop_sync(&handle).await;

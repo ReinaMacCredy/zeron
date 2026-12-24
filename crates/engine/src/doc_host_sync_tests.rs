@@ -1562,7 +1562,7 @@ async fn running_chats_keep_their_sockets_among_more_leases_than_slots() {
         .chain((0..16).map(|n| format!("run-{n:02}")))
         .chain((0..5).map(|n| format!("wait-{n:02}")))
         .collect();
-    let (host, sessions, _store) = host_with_sessions(dir.path(), &relay, &ids);
+    let (host, sessions, store) = host_with_sessions(dir.path(), &relay, &ids);
     for id in &ids {
         let status = if id.starts_with("run") {
             SessionStatus::Working
@@ -1613,6 +1613,8 @@ async fn running_chats_keep_their_sockets_among_more_leases_than_slots() {
     assert_eq!(after, joins, "idle chats took turns on the slots");
 
     tokio::time::sleep(Duration::from_secs(1)).await;
+    store.initialize_chat_outbox("cold", &[]).unwrap();
+    tokio::time::sleep(Duration::from_millis(300)).await;
     let passes = host.inner.scheduler_passes.load(Ordering::Relaxed);
     let loads = host.inner.document_loads.load(Ordering::Relaxed);
     for _ in 0..5 {
@@ -1622,6 +1624,11 @@ async fn running_chats_keep_their_sockets_among_more_leases_than_slots() {
     let passes = host.inner.scheduler_passes.load(Ordering::Relaxed) - passes;
     let loads = host.inner.document_loads.load(Ordering::Relaxed) - loads;
     eprintln!("2 quiet seconds: {passes} passes, {loads} loads of one chat read 5 times");
+    assert_eq!(
+        loads, 1,
+        "documents in use left no room for the one being read"
+    );
+    assert!(passes <= 5, "{passes} passes with nothing to do");
     sessions.clear_doc_host();
     host.shutdown_workers().await;
 }
