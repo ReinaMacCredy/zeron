@@ -4736,8 +4736,21 @@ fn beats_share_one_batch_and_a_held_or_refused_row_keeps_back_no_other() {
         }
         assert_eq!(sent(&mut doc), [["a"], ["b"], ["c"]]);
         doc.touch_sessions(&beat(&ids, 10_000)).unwrap();
-        assert_eq!(sent(&mut doc), [["a"], ["b"], ["c"]]);
         assert_eq!(shown(&doc), [10_000; 3]);
+        for batch in doc.take_pushable() {
+            assert_eq!(batch.ops.len(), 1);
+            if batch.ops[0].id == "b" {
+                doc.hold_batch(&batch.batch);
+            } else {
+                doc.ack_batch(&batch.batch, seq);
+            }
+        }
+        doc.touch_sessions(&beat(&ids, 11_000)).unwrap();
+        assert_eq!(
+            sent(&mut doc),
+            [vec!["a", "c"], vec!["b"]],
+            "those the room took beat together again"
+        );
     }
 }
 

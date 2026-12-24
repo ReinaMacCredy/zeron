@@ -432,7 +432,8 @@ pub struct RegistryDoc {
     generation: u64,
     cache: std::sync::Mutex<row_cache::RowCache>,
     unsaved: Option<HashSet<(String, String)>>,
-    /// Sessions of a shared beat the room refused ([`RegistryDoc::touch_sessions`]).
+    /// Sessions of a shared beat the room refused, each until the room takes
+    /// a batch of its own ([`RegistryDoc::touch_sessions`]).
     beats_alone: HashSet<String>,
     rows_parsed: std::sync::atomic::AtomicU64,
 }
@@ -938,6 +939,11 @@ impl RegistryDoc {
             .filter(|b| b.batch == batch)
             .flat_map(|b| b.ops.iter().cloned())
             .collect();
+        if let [op] = acked.as_slice()
+            && op.kind == KIND_SESSIONS
+        {
+            self.beats_alone.remove(&op.id);
+        }
         self.pending.retain(|b| b.batch != batch);
         self.touch_ops(&acked);
         if self.pending.len() != before {
