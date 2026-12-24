@@ -55,7 +55,10 @@ final class HeavyTranscript: @unchecked Sendable {
         return "\(links)\n\n\(layoutFixtureMarkdown())\n\n\(layoutFixtureMarkdown())".split(separator: " ", omittingEmptySubsequences: false).map(String.init)
     }()
 
-    static let page = """
+    /// Without its motion for the pictures, which are compared with one another.
+    static var page: String { LiveBench.asked("-heavystill") ? movingPage.replacingOccurrences(of: "animation:", with: "x:").components(separatedBy: "<script>")[0] : movingPage }
+
+    private static let movingPage = """
     <style>body{margin:0;font:15px -apple-system;padding:16px}@keyframes turn{to{transform:rotate(360deg)}}
     .b{width:64px;height:64px;border-radius:14px;background:linear-gradient(90deg,#7c6cf0,#38b6a5);animation:turn 3s linear infinite}</style>
     <h3>Lab page</h3><div class="b"></div><canvas id="c" width="300" height="80"></canvas>

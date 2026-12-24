@@ -69,6 +69,7 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         #if DEBUG
         TerminalProbe.runIfAsked(app: app, router: window.rootViewController as? AppRouter)
         LiveBench.sessionIfAsked(app: app)
+        LiveBench.openIfAsked(app: app, router: window.rootViewController as? AppRouter)
         #endif
         if let router = window.rootViewController as? AppRouter, let i = args.firstIndex(of: "-route"), i + 1 < args.count {
             let route = args[i + 1]

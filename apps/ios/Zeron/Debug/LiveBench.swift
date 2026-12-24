@@ -98,6 +98,31 @@ private final class Sway: NSObject {
     func stop() { link?.invalidate() }
 }
 
+/// How long the main thread goes without a rest. The last to be told before it rests, so what Core Animation lays out and commits then counts.
+private final class BusyMeter {
+    private(set) var longest = 0.0
+    private(set) var busy = 0.0
+    private var since = CACurrentMediaTime()
+    private var observer: CFRunLoopObserver?
+
+    init() {
+        observer = CFRunLoopObserverCreateWithHandler(nil, CFRunLoopActivity.afterWaiting.rawValue | CFRunLoopActivity.beforeWaiting.rawValue, true, .max) { [weak self] _, activity in
+            guard let self else { return }
+            let now = CACurrentMediaTime()
+            if activity == .beforeWaiting {
+                longest = max(longest, now - since)
+                busy += now - since
+            }
+            since = now
+        }
+        CFRunLoopAddObserver(CFRunLoopGetMain(), observer, .commonModes)
+    }
+
+    deinit { CFRunLoopRemoveObserver(CFRunLoopGetMain(), observer, .commonModes) }
+
+    func reset() { (longest, busy) = (0, 0) }
+}
+
 enum LiveBench {
     static func asked(_ name: String) -> Bool { ProcessInfo.processInfo.arguments.contains(name) }
 
@@ -123,7 +148,7 @@ enum LiveBench {
             word += count
             return next + " "
         }
-        func phase(_ name: String, batches: Int, moving: Bool, _ batch: () -> Void) async -> [String: Any] {
+        @MainActor func phase(_ name: String, batches: Int, moving: Bool, _ batch: () -> Void) async -> [String: Any] {
             if !moving { list.scrollToBottom(animated: false) }
             await pause(1)
             let sway = moving ? Sway(list) : nil
@@ -141,17 +166,23 @@ enum LiveBench {
         await pause(3)
         say("")
         if asked("-heavystill") {
-            for _ in 0..<60 { say(words(4)); await pause(0.05) }
+            for _ in 0..<150 { say(words(4)); await pause(0.05) }
+            // The words end inside a code block: one box over several sheets.
+            say("\n" + (0..<60).map { "    let row\($0) = rows[\($0)].height;\n" }.joined())
+            await pause(0.5)
             heavy.startGroup(lines: 12)
-            for _ in 0..<8 { heavy.grow(); show(); await pause(0.05) }
-            for (i, up) in [0, 500, 1100].enumerated() {
-                await pause(1.5)
+            for _ in 0..<28 { heavy.grow(); show(); await pause(0.05) }
+            await pause(2)
+            let end = list.maxOffsetY
+            for i in 0..<18 {
                 list.releaseFollow()
-                list.contentOffset.y = list.maxOffsetY - CGFloat(up)
-                await pause(1.5)
-                save(["at": up], as: "still-\(i).json")
-                await pause(4)
+                list.contentOffset.y = max(0, end - CGFloat(i) * 700)
+                await pause(2.5)
+                let picture = UIGraphicsImageRenderer(bounds: list.bounds).image { _ in list.drawHierarchy(in: list.bounds, afterScreenUpdates: true) }
+                let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+                try? picture.pngData()?.write(to: docs.appendingPathComponent(String(format: "still-%02d.png", i)))
             }
+            save(["height": end], as: "still.json")
             return
         }
         var phases: [[String: Any]] = []
@@ -180,21 +211,24 @@ enum LiveBench {
     @MainActor
     static func probePage(list: TranscriptListView) async {
         await pause(5)
+        list.releaseFollow()
+        while web(in: list) == nil, list.contentOffset.y > 0 {
+            list.contentOffset.y = max(0, list.contentOffset.y - 600)
+            await pause(0.4)
+        }
         guard let first = web(in: list), let page = first.superview else { return save(["error": "no page"], as: "page.json") }
         let vc = list.findViewController()
-        func ask(_ script: String) async -> Any? {
+        @MainActor func ask(_ script: String) async -> Any? {
             await withCheckedContinuation { done in first.evaluateJavaScript(script) { value, _ in done.resume(returning: value) } }
         }
-        func reveal() { list.contentOffset.y = page.convert(page.bounds, to: list).midY - list.bounds.height / 2 }
-        list.releaseFollow()
-        reveal()
+        list.contentOffset.y = page.convert(page.bounds, to: list).midY - list.bounds.height / 2
         await pause(1)
         let born = await ask("window.born") as? Double
-        let home = list.contentOffset.y
+        let home = list.contentOffset.y, off = page.convert(page.bounds, to: list).minY - list.bounds.height - 500, far = home > 7000 ? home - 6000 : home + 6000
         var stages: [(String, Double, Double)] = []
-        func stage(_ name: String, enter: () -> Void, leave: () -> Void) async {
+        @MainActor func stage(_ name: String, enter: () -> Void, leave: () -> Void) async {
             enter()
-            await pause(1.5)
+            await pause(2.5)
             let from = Date().timeIntervalSince1970 * 1000
             await pause(4)
             stages.append((name, from, Date().timeIntervalSince1970 * 1000))
@@ -202,8 +236,23 @@ enum LiveBench {
             await pause(1.5)
         }
         await stage("shown", enter: {}, leave: {})
-        await stage("just off screen", enter: { list.contentOffset.y = home - list.bounds.height / 2 - 450 }, leave: { list.contentOffset.y = home })
-        await stage("far away", enter: { list.contentOffset.y = home - 6000 }, leave: { list.contentOffset.y = home })
+        await stage("just off screen", enter: { list.contentOffset.y = off }, leave: { list.contentOffset.y = home })
+        await stage("far away", enter: { list.contentOffset.y = far }, leave: { list.contentOffset.y = home })
+        let settled = ink(of: page)
+        var back: [[Double]] = []
+        for away in [off, far] {
+            list.contentOffset.y = away
+            await pause(4)
+            list.contentOffset.y = home
+            let start = CACurrentMediaTime()
+            var seen: [Double] = []
+            while CACurrentMediaTime() - start < 0.6 {
+                await pause(0.016)
+                seen.append((ink(of: page) / max(settled, 1) * 100).rounded())
+            }
+            back.append(seen)
+            await pause(1)
+        }
         await stage("under another screen", enter: { vc?.navigationController?.pushViewController(UIViewController(), animated: false) }, leave: { vc?.navigationController?.popViewController(animated: false) })
         await stage("under a sheet", enter: { vc?.present(UIViewController(), animated: false) }, leave: { vc?.dismiss(animated: false) })
         await stage("shown again", enter: {}, leave: {})
@@ -211,12 +260,106 @@ enum LiveBench {
         let after = await ask("window.born") as? Double
         save([
             "sameDocument": born != nil && born == after,
+            "paintedAfterReturn": back,
             "stages": stages.map { name, from, to -> [String: Any] in
                 let inside = ticks.filter { ($0.last as? Double).map { $0 >= from && $0 < to } ?? false }
                 let perSecond = { (kind: String) in Double(inside.filter { $0.first as? String == kind }.count) / ((to - from) / 1000) }
                 return ["name": name, "framesPerS": perSecond("f").rounded(), "timersPerS": perSecond("t").rounded()]
             },
         ], as: "page.json")
+    }
+
+    /// `-demo -openbench [chats]`: what the main thread does when a loaded chat is opened from another one, on an account
+    /// with that many chats more and a wallpaper behind them.
+    @MainActor
+    static func openIfAsked(app: AppModel, router: AppRouter?) {
+        guard asked("-openbench"), let router, let client = app.client else { return }
+        Task {
+            let ids = ["chat-veil", "chat-picker"], count = number("-openbench") ?? 1700
+            await pause(3)
+            let size = CGSize(width: 1200, height: 1600)
+            let art = UIGraphicsImageRenderer(size: size).image { ctx in
+                for i in 0..<600 {
+                    UIColor(hue: CGFloat(i % 97) / 97, saturation: 0.6, brightness: 0.8, alpha: 1).setFill()
+                    ctx.fill(CGRect(x: CGFloat(i * 193 % 1200), y: CGFloat(i * 389 % 1600), width: 160, height: 160))
+                }
+            }
+            WallpaperStore.set(art, name: "Lab")
+            WallpaperStore.chatBackground.enabled = true
+            guard let host = client.sessionRow(chatId: ids[0])?.deviceId else { return save(["error": "no chat"], as: "open.json") }
+            let config = client.sessionConfig(chatId: ids[0])
+            await Task.detached {
+                for i in 0..<count {
+                    _ = try? client.createSession(newSession: NewSession(target: .projectless(deviceId: host), config: config, branch: nil, cwd: nil, title: "Lab \(i)"))
+                }
+            }.value
+            for id in ids {
+                router.openSession(id)
+                await pause(4)
+            }
+            let meter = BusyMeter()
+            @MainActor func open(_ id: String) async -> [String: Any] {
+                let unread = app.row(id)?.unseen == true
+                meter.reset()
+                let start = CACurrentMediaTime()
+                router.openSession(id)
+                let tap = CACurrentMediaTime() - start
+                var read: Double?
+                while CACurrentMediaTime() - start < 2 {
+                    await pause(0.01)
+                    if unread, read == nil, app.row(id)?.unseen == false { read = CACurrentMediaTime() - start }
+                }
+                var report: [String: Any] = ["tapMs": (tap * 1000).rounded(), "longestMs": (meter.longest * 1000).rounded(), "busyMs": (meter.busy * 1000).rounded()]
+                if let read { report["dotGoneMs"] = (read * 1000).rounded() }
+                return report
+            }
+            var opens: [[String: Any]] = [], stills: [Double] = []
+            for i in 0..<8 {
+                opens.append(await open(ids[i % 2]))
+                stills.append(pageStill())
+                save(["opens": opens, "pageStillMs": stills], as: "open-part.json")
+            }
+            let new = app.frontPage.sessions.first { $0.unseen }?.id
+            let first = if let new { await open(new) } else { [String: Any]() }
+            WallpaperStore.chatBackground.enabled = false
+            WallpaperStore.remove()
+            save(["chats": client.workspace().projects.count, "added": count, "opens": opens, "unread": first, "pageStillMs": stills], as: "open.json")
+        }
+    }
+
+    /// A picture of the whole page as the drawer's blur takes it.
+    @MainActor
+    private static func pageStill() -> Double {
+        guard let page = UIApplication.shared.connectedScenes.compactMap({ ($0 as? UIWindowScene)?.keyWindow }).first?.rootViewController?.view else { return 0 }
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1.5
+        format.opaque = true
+        format.preferredRange = .standard
+        let start = CACurrentMediaTime()
+        _ = UIGraphicsImageRenderer(size: page.bounds.size, format: format).image { _ in page.drawHierarchy(in: page.bounds, afterScreenUpdates: true) }
+        return ((CACurrentMediaTime() - start) * 10_000).rounded() / 10
+    }
+
+    /// How many points of the page show its colored square.
+    @MainActor
+    private static func ink(of page: UIView) -> Double {
+        guard let window = page.window else { return 0 }
+        let rect = page.convert(page.bounds, to: window)
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let picture = UIGraphicsImageRenderer(size: rect.size, format: format).image { _ in
+            window.drawHierarchy(in: CGRect(origin: CGPoint(x: -rect.minX, y: -rect.minY), size: window.bounds.size), afterScreenUpdates: false)
+        }
+        guard let image = picture.cgImage else { return 0 }
+        var bytes = [UInt8](repeating: 0, count: image.width * image.height * 4)
+        guard let space = CGColorSpace(name: CGColorSpace.sRGB),
+              let ctx = CGContext(data: &bytes, width: image.width, height: image.height, bitsPerComponent: 8, bytesPerRow: image.width * 4, space: space, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+        else { return 0 }
+        ctx.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
+        return Double(stride(from: 0, to: bytes.count, by: 4).count { i in
+            let rgb = bytes[i...i + 2]
+            return Int(rgb.max()!) - Int(rgb.min()!) > 40
+        })
     }
 
     @MainActor
@@ -248,8 +391,8 @@ enum LiveBench {
                 phases.append(meter.stop(moving ? "session-moving" : "session-rest", batches: TranscriptPerf.sums[.apply]?.count ?? 0, list: list))
                 sway?.stop()
                 list.scrollToBottom(animated: false)
-                while handle.composer().live.turnRunning { await pause(0.5) }
-                await pause(1)
+                try? handle.interrupt()
+                await pause(1.5)
             }
             save(["turns": number("-turns") ?? 0, "rows": list.current?.rowCount() ?? 0, "phases": phases], as: "session.json")
         }
