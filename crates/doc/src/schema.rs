@@ -126,6 +126,8 @@ struct DocPartJson {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     html_render: Option<serde_json::Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    page_from: Option<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     delegate_route: Option<serde_json::Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     from_model: Option<String>,
@@ -240,6 +242,18 @@ fn to_doc_part(part: &MessagePart) -> Result<DocPartJson, DocError> {
             id: id.clone(),
             kind: "tandemStart".into(),
             tandem: Some(serde_json::to_value(record)?),
+            ..Default::default()
+        },
+        MessagePart::Page { id, html_render } => DocPartJson {
+            id: id.clone(),
+            kind: "page".into(),
+            html_render: Some(serde_json::to_value(html_render)?),
+            ..Default::default()
+        },
+        MessagePart::PageAnswer { id, page_from } => DocPartJson {
+            id: id.clone(),
+            kind: "pageAnswer".into(),
+            page_from: Some(serde_json::to_value(page_from)?),
             ..Default::default()
         },
         MessagePart::Tool {
@@ -483,6 +497,20 @@ fn from_doc_part(p: DocPartJson) -> MessagePart {
         },
         "tandemStart" => match p.tandem.and_then(|c| serde_json::from_value(c).ok()) {
             Some(record) => MessagePart::TandemStart { id: p.id, record },
+            None => MessagePart::Text {
+                id: p.id,
+                text: String::new(),
+            },
+        },
+        "page" => match p.html_render.and_then(|r| serde_json::from_value(r).ok()) {
+            Some(html_render) => MessagePart::Page { id: p.id, html_render },
+            None => MessagePart::Text {
+                id: p.id,
+                text: String::new(),
+            },
+        },
+        "pageAnswer" => match p.page_from.and_then(|r| serde_json::from_value(r).ok()) {
+            Some(page_from) => MessagePart::PageAnswer { id: p.id, page_from },
             None => MessagePart::Text {
                 id: p.id,
                 text: String::new(),
@@ -1877,8 +1905,22 @@ impl SessionDoc {
             .iter()
             .map(|t| zeron_proto::html_render::title_key(t))
             .collect();
+        self.update_html_pages(|_, page| {
+            if page.closed || !keys.contains(&zeron_proto::html_render::title_key(&page.title)) {
+                return false;
+            }
+            page.closed = true;
+            true
+        })
+    }
+
+    /// Hands every agent page's part id and reference to `change`, and writes back those it says it changed.
+    pub fn update_html_pages(
+        &self,
+        mut change: impl FnMut(&str, &mut zeron_proto::html_render::HtmlRenderRef) -> bool,
+    ) -> Result<usize, DocError> {
         let messages = self.doc.get_list("messages");
-        let mut closed = 0;
+        let mut changed = 0;
         for i in 0..messages.len() {
             let Some(loro::ValueOrContainer::Container(loro::Container::Map(entry))) =
                 messages.get(i)
@@ -1899,22 +1941,23 @@ impl SessionDoc {
                 let Some(loro::ValueOrContainer::Value(page)) = part.get("htmlRender") else {
                     continue;
                 };
-                let mut page = page.to_json_value();
-                let open = page["closed"].as_bool() != Some(true);
-                let named = page["title"]
-                    .as_str()
-                    .is_some_and(|t| keys.contains(&zeron_proto::html_render::title_key(t)));
-                if open && named {
-                    page["closed"] = serde_json::Value::Bool(true);
-                    part.insert("htmlRender", loro_value_from_json(&page))?;
-                    closed += 1;
+                let Ok(mut page) = serde_json::from_value::<zeron_proto::html_render::HtmlRenderRef>(page.to_json_value()) else {
+                    continue;
+                };
+                let id = match part.get("id") {
+                    Some(loro::ValueOrContainer::Value(LoroValue::String(id))) => id.to_string(),
+                    _ => String::new(),
+                };
+                if change(&id, &mut page) {
+                    part.insert("htmlRender", loro_value_from_json(&serde_json::to_value(&page)?))?;
+                    changed += 1;
                 }
             }
         }
-        if closed > 0 {
+        if changed > 0 {
             self.commit();
         }
-        Ok(closed)
+        Ok(changed)
     }
 
     /// Update a subagent SPAWN CHIP (a tool part) in place, wherever it
@@ -2219,6 +2262,9 @@ fn push_part(parts: &LoroList, part: &MessagePart) -> Result<(), DocError> {
     }
     if let Some(html_render) = &doc_part.html_render {
         map.insert("htmlRender", loro_value_from_json(html_render))?;
+    }
+    if let Some(page_from) = &doc_part.page_from {
+        map.insert("pageFrom", loro_value_from_json(page_from))?;
     }
     if let Some(delegate_route) = &doc_part.delegate_route {
         map.insert("delegateRoute", loro_value_from_json(delegate_route))?;
@@ -2937,7 +2983,10 @@ fn update_part_fields(map: &LoroMap, part: &MessagePart) -> Result<(), DocError>
     if let Some(subagent_tail) = &doc_part.subagent_tail {
         map.insert("subagentTail", subagent_tail.as_str())?;
     }
-    if let Some(html_render) = &doc_part.html_render {
+    // Once written, a page's reference belongs to the doc: its close, picks and other chats land there, not in the fold.
+    if let Some(html_render) = &doc_part.html_render
+        && map.get("htmlRender").is_none()
+    {
         map.insert("htmlRender", loro_value_from_json(html_render))?;
     }
     if let Some(delegate_route) = &doc_part.delegate_route {
@@ -4900,12 +4949,26 @@ mod tests {
                     url: None,
                     groups: vec!["A".into()],
                     closed: false,
+                    shown_in: Vec::new(),
+                    from: None,
                 });
             }
         }
         writer.sync(&folded).unwrap();
         assert_eq!(doc.close_html_pages(&[" Round\n1 ".into()]).unwrap(), 1);
         assert_eq!(doc.close_html_pages(&["Round 1".into()]).unwrap(), 0);
+        fold_event_into_parts(
+            &mut folded,
+            &AgentEvent::ToolResult {
+                image_payloads: Vec::new(),
+                preview_paths: Vec::new(),
+                id: "t1".into(),
+                is_error: false,
+                output: None,
+                diff: None,
+                exit_code: None,
+            },
+        );
         writer.sync(&folded).unwrap();
         writer.finish(&folded, MessageStatus::Complete).unwrap();
         let closed: Vec<(String, bool)> = doc.read_entries().unwrap()[0]

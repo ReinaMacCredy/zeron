@@ -490,9 +490,16 @@ impl<'a, 'b> Layouter<'a, 'b> {
 
     /// The narrowest a text of this width reads in: no broken word, and four lines or lines of a few words.
     fn reads(&mut self, text: &str, natural: f32, face: Face) -> f32 {
+        let color = super::Rgba::default();
+        let whole = self.ctx.line(text, face, color);
+        let text = whole.p.text();
+        // (".ts, .tsx" is one piece: no line starts with a dot.)
+        let pieces = whole.p.segment_ranges();
+        let pieces = pieces.iter().map(|(words, ..)| &text[words.clone()]);
         let word = text
             .split_whitespace()
-            .map(|w| self.ctx.line(w, face, super::Rgba::default()).natural())
+            .chain(pieces.filter(|piece| piece.contains(' ')))
+            .map(|w| self.ctx.line(w, face, color).natural())
             .fold(0.0, f32::max);
         word.min(self.ctx.typo.px(WORD_MAX))
             .max((natural / 4.0).min(self.ctx.typo.px(PROSE_MIN)))

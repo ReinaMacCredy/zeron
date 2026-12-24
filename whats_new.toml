@@ -91,6 +91,9 @@ text = "The top right corner has one status button. It reads 1 needs you and ope
 text = "The rail is for getting around: the marks of open chats are gone from it. A dot on Settings says an update is waiting, and the updates for Zeron and your agents are listed in Settings, under About & updates."
 
 [[entry.improvements]]
+text = "A page that a thread makes for you to choose from also shows in the chat where you asked for it. Pick there: the message box says which thread it goes to, and the choice shows in both. Click the thread's name on the page to go to it."
+
+[[entry.improvements]]
 text = "What you have selected is tinted with your accent color everywhere, in place of a bright grey."
 
 [[entry.improvements]]

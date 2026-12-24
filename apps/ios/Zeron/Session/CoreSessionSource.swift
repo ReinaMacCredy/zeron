@@ -268,6 +268,13 @@ final class CoreSessionSource: SessionSource {
         delivered { _ = try handle.sendAlone(text: text, busy: mode == .steer ? .steer : .queue) }
     }
 
+    func send(text: String, images: [StagedImage], to chat: String, mode: DeliveryMode) -> Bool {
+        delivered {
+            let there = try client.session(chatId: chat) ?? client.openSession(chatId: chat)
+            _ = try there.sendFromElsewhere(request: SendRequest(text: text, attachments: images.map(\.outgoing), worktree: nil, busy: mode == .steer ? .steer : .queue))
+        }
+    }
+
     private func delivered(_ send: () throws -> Void) -> Bool {
         do {
             try send()

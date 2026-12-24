@@ -598,6 +598,17 @@ final class TranscriptListView: UIScrollView, RowViewDelegate, UIScrollViewDeleg
         marks.flash(CGRect(x: 0, y: CGFloat(p.y) + QuoteMarks.lineTop(display, fonts) - 5, width: layoutWidth, height: 0).insetBy(dx: 8, dy: 0), bottom: CGFloat(p.y + p.height) + 5, in: self, after: abs(far) > 1 && !still ? 0.25 : 0)
     }
 
+    /// Puts an agent's page under the header; false while the transcript has no such row yet.
+    func reveal(page card: String) -> Bool {
+        guard let frame = current, let i = frame.indexOf(key: pageRowKey(card: card)), let p = frame.placement(index: i) else { return false }
+        heldKey = nil
+        let top = adjustedContentInset.top
+        let target = max(-top, min(maxOffsetY, CGFloat(p.y) - top - 12))
+        if target < maxOffsetY - 1 { releaseFollow() }
+        contentOffset.y = target
+        return true
+    }
+
     private func model(for p: RowPlacement, frame: LayoutFrame) -> RowModel {
         let k = ModelKey(key: p.key, version: p.version, width: frame.width())
         if let m = cache[k] { return m }
@@ -822,9 +833,10 @@ final class TranscriptListView: UIScrollView, RowViewDelegate, UIScrollViewDeleg
             return
         }
         if url.scheme == "zeron-chat" {
-            guard let id = URLComponents(url: url, resolvingAgainstBaseURL: false)?
-                .queryItems?.first(where: { $0.name == "id" })?.value
-            else { return }
+            let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+            let value = { (name: String) in items.first { $0.name == name }?.value }
+            guard let id = value("id") else { return }
+            PageLanding.next = value("page").flatMap { page in value("entry").map { PageLanding(chatId: id, card: "\($0)#html-\(page)") } }
             if let onOpenChat {
                 onOpenChat(id)
             } else {

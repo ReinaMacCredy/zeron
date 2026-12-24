@@ -832,6 +832,7 @@ impl Supervisor {
         {
             next = Some(next.map_or(QUESTION_RETRY, |n| n.min(QUESTION_RETRY)));
         }
+        self.doc_host.follow_shown_pages(chats);
         next
     }
 

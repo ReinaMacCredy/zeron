@@ -117,6 +117,10 @@ class SettingsListViewController: UIViewController, UICollectionViewDelegate {
             top: header ? gap(above: index) : 8, leading: SettingsStyle.inset, bottom: header ? 9 : index == sections.count - 1 ? 32 : 0, trailing: SettingsStyle.inset
         )
         view.contentConfiguration = c
+        // Slides over the rows that fade out or in under it; clear, its text would run through theirs.
+        var ground = UIBackgroundConfiguration.clear()
+        ground.backgroundColor = Palette.background
+        view.backgroundConfiguration = ground
     }
 
     private func gap(above index: Int) -> CGFloat {

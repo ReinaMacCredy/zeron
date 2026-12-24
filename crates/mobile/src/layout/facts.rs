@@ -107,6 +107,7 @@ impl Said {
                     delegate_route,
                     subagent_ref,
                     subagent_status,
+                    html_render,
                     ..
                 } => {
                     said.native |= delegate_route.is_some();
@@ -140,6 +141,17 @@ impl Said {
                             .flatten()
                             .map(|message| message.chat),
                     );
+                    said.messaged.extend(
+                        html_render
+                            .iter()
+                            .filter_map(|page| Some(page.from.as_ref()?.chat.clone())),
+                    );
+                }
+                MessagePart::Page { html_render, .. } => said
+                    .messaged
+                    .extend(html_render.from.iter().map(|from| from.chat.clone())),
+                MessagePart::PageAnswer { page_from, .. } => {
+                    said.messaged.push(page_from.chat.clone())
                 }
                 _ => {}
             }

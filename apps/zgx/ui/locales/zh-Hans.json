@@ -1914,6 +1914,12 @@
     },
     "html_card": {
       "closed": "已关闭",
+      "from": "打开 {name} 并定位到此页面",
+      "sent_to": "已发送至",
+      "goes_to": "发送至",
+      "clear_picks": "清除这些选择",
+      "reply_there": "回复该会话",
+      "and": "和",
       "count_sent": "已发送",
       "count_free": "已选 {n} 项",
       "count_partly_sent": "已发送 {n}/{total}",

@@ -510,6 +510,7 @@ impl EngineCore {
         let project_actions = ProjectActionsStore::open(profile.store_root())?;
         doc_host.set_project_action_runtime(project_actions.clone(), terminals.clone());
         doc_host.set_thread_watches(thread_watches::ThreadWatches::open(profile.store_root())?);
+        doc_host.set_shown_pages(doc_host::ShownPages::open(profile.store_root())?);
         let settle_registry = registry.clone();
         doc_host.set_takeover(
             takeover::Takeover::open(profile.store_root())?,

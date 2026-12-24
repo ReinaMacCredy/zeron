@@ -31,6 +31,7 @@ final class WhatsNewViewController: UIViewController {
             })
         }
         let scroll = UIScrollView()
+        scroll.topEdgeEffect.style = .soft
         scroll.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(scroll)
         let stack = UIStackView()
@@ -243,6 +244,7 @@ final class DocArticleViewController: UIViewController {
         list.frame = view.bounds
         list.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         list.accessibilityIdentifier = "doc-article"
+        list.topEdgeEffect.style = .soft
         list.onLink = { [weak self] url in self?.open(url) ?? false }
         view.addSubview(list)
         setContentScrollView(list, for: .top)

@@ -383,7 +383,7 @@ final class AccountsPage: UIView {
     private func redraw(fades: Bool) {
         guard let shown else { return }
         let open = UserDefaults.standard.bool(forKey: Self.addressesKey)
-        eye.setImage(UIImage(systemName: open ? "eye" : "eye.slash", withConfiguration: UIImage.SymbolConfiguration(pointSize: 13.5, weight: .regular)), for: .normal)
+        eye.setImage(UIImage(systemName: open ? "eye" : "eye.slash", withConfiguration: UIImage.SymbolConfiguration(pointSize: 11, weight: .regular)), for: .normal)
         eye.tintColor = open ? Palette.accent : Palette.secondary
         eye.accessibilityValue = open ? "On" : "Off"
         let limits = shown.list.flatMap(\.limits)

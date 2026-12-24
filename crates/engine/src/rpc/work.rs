@@ -220,6 +220,8 @@ impl EngineRpc {
             methods::FORGET_PROJECT => self.forget_project(params).await,
             methods::MOVE_BOT => self.move_bot(params, peer).await,
             methods::ADOPT_BOT_FILES => self.adopt_bot_files(params).await,
+            methods::PUBLISH_HTML_RENDER => self.publish_html_render(params).await,
+            methods::PAGE_NEWS => self.page_news(params).await,
             _ => Err(RpcError::UnknownMethod(method)),
         }
     }

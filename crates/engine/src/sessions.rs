@@ -1708,6 +1708,7 @@ impl Inner {
                         .filter(|html| !html.trim().is_empty())
                         .or_else(|| call.html_render_url())
                         .or_else(|| call.html_render_path())
+                        .or_else(|| call.html_render_thread())
                         .is_some_and(|html| crate::html_render::html_key(html) == *key) =>
                 {
                     Some(html_render)
@@ -7081,6 +7082,7 @@ impl Inner {
                 })
         };
         let findings = self.findings_reminder(chat_id);
+        let pages = self.doc_host().and_then(|host| host.pages_reminder(chat_id));
         let lines: Vec<&str> = [
             owed.compacted.as_deref(),
             owed.note.as_deref(),
@@ -7089,6 +7091,7 @@ impl Inner {
             mission,
             tandem,
             findings.as_deref(),
+            pages.as_deref(),
             reminder.as_deref(),
         ]
         .into_iter()

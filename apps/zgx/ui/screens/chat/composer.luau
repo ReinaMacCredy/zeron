@@ -1259,6 +1259,22 @@ local function Composer(): Node
 		local words, text_out, attachments = parts.words, parts.text, parts.attachments
 		local id = session_id:peek()
 		own_notice:set(nil)
+		-- (A draft may go to several threads: only the part that did not go comes back.)
+		local function give_back(to: string?)
+			shared.restore_part(text_out, carried, function(item: any): boolean
+				return item.kind ~= "pick" or (if item.to then item.to.chat else nil) == to
+			end)
+		end
+		if id and #parts.away > 0 then
+			local steer = (prefs.follow_up:peek() == "steer") ~= (opts ~= nil and opts.inverted == true)
+			Pages.send_away(parts, steer, function(e: any, to: string)
+				failure_notice(e)
+				give_back(to)
+			end)
+			if parts.only_away then
+				return false
+			end
+		end
 		if id then
 			-- The prompt shows at once, rising to the view's top with its
 			-- reply's room under it (ds/transcript's send); the engine's copy
@@ -1301,7 +1317,7 @@ local function Composer(): Node
 					if not (s and s.notice) then
 						failure_notice(e)
 					end
-					shared.restore(text_out, carried)
+					give_back(nil)
 				end)
 			end
 			if machine.hold_reason() then
@@ -2135,6 +2151,19 @@ local function Composer(): Node
 				send(Outgoing.RESUME_PROMPT, { resume = true })
 			end,
 			limit = limit,
+			away = {
+				to = function(): { any }
+					return Pages.away(session_id:get())
+				end,
+				clear = function()
+					local id = session_id:peek()
+					if id then
+						Pages.drop_away(id)
+					end
+				end,
+				listed = shared.chat_of,
+				open = shared.open_page,
+			},
 			lead = ui.presence(function(): string?
 				local id = route.chat:get().session
 				local c = if id then Lanes.child_row(id) else nil

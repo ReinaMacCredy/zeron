@@ -4800,6 +4800,57 @@ do
 			}
 		end,
 	}
+	-- (As the engine writes it: a system entry, the page's thread on its block.)
+	ui.command {
+		id = "pages_seed_shared",
+		title = "s2 shows a page of thread s1 beside its own",
+		run = function()
+			seed {
+				{ id = "x7", role = "user", text = "Hand the quota part to a thread" },
+				page_reply("p1", {
+					{ id = "tc1-html", kind = "html", path = "/u/html/s2/frame.html", title = "Khung app", height = 200 },
+				}),
+				{
+					id = "page-s1-t9",
+					role = "system",
+					line = "page",
+					text = "Quota showed a page: Round 1",
+					blocks = {
+						{ id = "t9-html", kind = "html", path = "/u/html/s2/round1.html", title = "Round 1 (Quota)", height = 200, from = { chat = "s1", message = "m9", part = "t9", title = "Round 1", name = "Quota", sent = {} } },
+					},
+				},
+			}
+		end,
+	}
+	ui.command {
+		id = "pages_fork",
+		title = "s1 becomes a copy of s2, its pages with it",
+		run = function()
+			TRANSCRIPTS.s1 = TRANSCRIPTS.s2
+		end,
+	}
+	-- That thread's word on what its page was sent (`from.sent`): option `page_sent` of group A, or nothing.
+	local page_sent = ui.state("page_sent", "")
+	ui.command {
+		id = "page_sent",
+		title = "s1 says what its page in s2 was sent",
+		run = function()
+			local list = {}
+			for _, m in TRANSCRIPTS.s2 or {} do
+				local copy = table.clone(m)
+				local first = if m.blocks then m.blocks[1] else nil
+				if first and first.from then
+					local block, from = table.clone(first), table.clone(first.from)
+					from.sent = if page_sent:peek() ~= "" then { { group = "A", code = page_sent:peek(), label = `Option {page_sent:peek()}` } } else {}
+					block.from = from
+					copy.blocks = { block }
+				end
+				table.insert(list, copy)
+			end
+			TRANSCRIPTS.s2 = list
+			store.messages:set(list)
+		end,
+	}
 	-- The engine's stamp (`close_html_pages`): every page of `page_close_title` in s2 closed.
 	local page_close_title = ui.state("page_close_title", "")
 	ui.command {

@@ -7,7 +7,7 @@ use zeron_text::WhiteSpace;
 
 use super::display::{ColorRole, DisplayBuilder, WidgetKind};
 use super::markdown::{Ctx, PText, Px, prepare_plain};
-use super::rows::place_text_lines;
+use super::rows::{place_text_lines, row_key};
 use super::style::{Family, Weight};
 use crate::visual::Rgba;
 use crate::visual::palette::{Palette, hex};
@@ -250,6 +250,12 @@ pub fn html_render_document(html: String, dark: bool, text_scale: f32) -> String
     script.push_str(shared::FIT_SCRIPT);
     script.push_str(shared::SIZE_SCRIPT);
     shared::inject_bootstrap(&html, &theme_css(dark, text_scale), &script)
+}
+
+/// The key a page's row has in its chat's layout, from its card id.
+#[uniffi::export]
+pub fn page_row_key(card: String) -> u64 {
+    row_key(&card)
 }
 
 #[uniffi::export]

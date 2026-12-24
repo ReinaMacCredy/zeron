@@ -458,6 +458,9 @@ pub mod methods {
     /// `html_render`: store an agent's page in its chat (run-secret gated).
     pub const PUBLISH_HTML_RENDER: &str = "PublishHtmlRender";
     pub const CLOSE_PICK_PAGE: &str = "ClosePickPage";
+    /// Between the person's devices: a thread's page for another chat to show, and news of one it shows.
+    pub const SHARE_PAGE: &str = "SharePage";
+    pub const PAGE_NEWS: &str = "PageNews";
     /// `html_preview`: lay a page out in the desktop app and return a
     /// screenshot (run-secret gated, never relay-forwarded).
     pub const HTML_PREVIEW: &str = "HtmlPreview";

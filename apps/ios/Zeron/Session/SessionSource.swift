@@ -137,6 +137,8 @@ protocol SessionSource: AnyObject {
     func send(text: String, images: [StagedImage], mode: DeliveryMode) -> Bool
     /// Only these words: what the person has staged for their own message stays.
     func sendAlone(text: String, mode: DeliveryMode) -> Bool
+    /// The person's message to another chat, written in this one.
+    func send(text: String, images: [StagedImage], to chat: String, mode: DeliveryMode) -> Bool
     func stop()
     /// False when it could not be sent; the question stays open.
     func answer(requestId: String, answers: [(questionId: String, labels: [String])]) -> Bool
@@ -286,6 +288,8 @@ final class FixtureSessionSource: SessionSource {
     func sendAlone(text: String, mode: DeliveryMode) -> Bool {
         send(text: text, images: [], mode: mode)
     }
+
+    func send(text: String, images: [StagedImage], to chat: String, mode: DeliveryMode) -> Bool { true }
 
     func send(text: String, images: [StagedImage], mode: DeliveryMode) -> Bool {
         if chrome.running, mode == .queue {

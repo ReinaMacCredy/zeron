@@ -27,6 +27,7 @@ final class BillingViewController: UIViewController, SFSafariViewControllerDeleg
         navigationItem.largeTitleDisplayMode = .never
         navigationItem.backButtonDisplayMode = .minimal
         scroll.alwaysBounceVertical = true
+        scroll.topEdgeEffect.style = .soft
         scroll.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(scroll)
         stack.axis = .vertical

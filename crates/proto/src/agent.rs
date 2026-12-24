@@ -1256,6 +1256,18 @@ impl ToolCall {
         }
     }
 
+    /// The thread whose page an `html_render` call showed instead of its own.
+    pub fn html_render_thread(&self) -> Option<&str> {
+        match self {
+            ToolCall::Unknown { input, .. } | ToolCall::Mcp { input, .. }
+                if self.is_html_render() =>
+            {
+                input.as_ref()?.get("thread")?.as_str()
+            }
+            _ => None,
+        }
+    }
+
     pub fn delegate_task_text(&self) -> Option<&str> {
         match self {
             ToolCall::Unknown { input, .. } | ToolCall::Mcp { input, .. }
