@@ -128,6 +128,7 @@ class SessionListController: UIViewController, UICollectionViewDelegate {
         }
         let sectionReg = UICollectionView.CellRegistration<SectionHeaderCell, String> { [weak self] cell, _, id in
             guard let state = self?.headerStates[id] else { return }
+            cell.onClear = { [weak self] in self?.clearShelf(id) }
             cell.configure(state)
         }
         let todayReg = UICollectionView.CellRegistration<TodayCardCell, Item> { [weak self] cell, _, _ in
@@ -235,6 +236,12 @@ class SessionListController: UIViewController, UICollectionViewDelegate {
     /// The rows a header counts and reads its live dot from.
     func headerRows(_ id: String, shown: [SessionRowVM]) -> [SessionRowVM] { shown }
 
+    /// What a shelf holds, a group counted once; nil where its header counts rows.
+    func shelfCount(_ id: String) -> Int? { nil }
+
+    /// Everything on the shelf put away, its rows not shown yet too.
+    func clearShelf(_ id: String) {}
+
     func showMore(_ id: String) {}
 
     /// A section's rows as the drawer's groups draw them, and its header where a person made the group.
@@ -290,13 +297,15 @@ class SessionListController: UIViewController, UICollectionViewDelegate {
                     continue
                 }
                 if collapsible, tree?.group == nil {
-                    let counted = headerRows(s.id, shown: s.sessions)
+                    let held = shelfCount(s.id)
+                    let counted = held == nil ? headerRows(s.id, shown: s.sessions) : []
                     let state = SectionHeaderCell.State(
                         id: s.id,
                         title: header,
-                        count: counted.count + Int(attention?.count ?? 0) + hiddenRows(s.id),
+                        count: held ?? counted.count + Int(attention?.count ?? 0) + hiddenRows(s.id),
                         collapsed: isCollapsed(s.id),
-                        live: counted.contains { $0.status == .working } ? .spinner : counted.contains { $0.status == .awaiting } ? .dot(treed ? Palette.ask : StatusTone.input) : nil
+                        live: counted.contains { $0.status == .working } ? .spinner : counted.contains { $0.status == .awaiting } ? .dot(treed ? Palette.ask : StatusTone.input) : nil,
+                        clears: held != nil && s.id == "settled"
                     )
                     if let old = headerStates[s.id], old != state { changed.append(.header(s.id)) }
                     headerStates[s.id] = state
@@ -355,7 +364,7 @@ class SessionListController: UIViewController, UICollectionViewDelegate {
     }
 
     /// Alive as long as it moves.
-    private weak var motion: ListMotion?
+    private weak var motion: ListMotion<String, Item>?
 
     /// Reloads for a fold the person tapped, moving from the row that holds it; a crossfade without one.
     fileprivate func refold(_ head: Item?) {
@@ -477,6 +486,50 @@ class SessionListController: UIViewController, UICollectionViewDelegate {
             return
         }
         navigationController?.pushViewController(session, animated: true)
+    }
+
+    /// Archives a group's threads but its main one, and the group with them.
+    func clearAction(_ id: String, then: @escaping () -> Void = {}) -> UIAction? {
+        guard let out = app.clearGroup(id), out.all.threads > 0 else { return nil }
+        let n = out.all.threads
+        return UIAction(
+            title: out.main == nil ? "Archive All Threads" : "Archive All but Main",
+            subtitle: "\(n) thread\(n == 1 ? "" : "s"), then the group goes",
+            image: UIImage(systemName: "archivebox")
+        ) { [weak self] _ in self?.clearGroup(id, then: then) }
+    }
+
+    /// Asks first while a thread still works: archiving it stops its work.
+    private func clearGroup(_ id: String, then: @escaping () -> Void) {
+        guard let out = app.clearGroup(id) else { return }
+        let left = out.all.threads - out.idle.threads
+        guard left > 0 else {
+            app.putAway(out.all)
+            return then()
+        }
+        let sheet = UIAlertController(
+            title: "\(left) thread\(left == 1 ? " is" : "s are") still working",
+            message: "Archiving \(left == 1 ? "it stops its" : "them stops their") work." + (out.main == nil ? "" : " The main thread stays either way."),
+            preferredStyle: .actionSheet
+        )
+        if out.idle.threads > 0 {
+            sheet.addAction(UIAlertAction(title: "Archive \(out.idle.threads), Keep \(left) Working", style: .default) { [weak self] _ in
+                guard let self, let now = app.clearGroup(id) else { return }
+                app.putAway(now.idle, leaving: now.all.threads - now.idle.threads)
+            })
+        }
+        sheet.addAction(UIAlertAction(title: "Stop \(left) and Archive All \(out.all.threads)", style: .destructive) { [weak self] _ in
+            guard let self, let now = app.clearGroup(id) else { return }
+            app.putAway(now.all, stopping: now.stop)
+            then()
+        })
+        sheet.addAction(UIAlertAction(title: "Cancel", style: .cancel))
+        if let path = dataSource.indexPath(for: .header(id)) ?? SidebarTree.lead(id).flatMap({ dataSource.indexPath(for: .session($0)) }) {
+            anchor(sheet, at: path)
+        } else {
+            sheet.popoverPresentationController?.barButtonItem = navigationItem.rightBarButtonItem
+        }
+        present(sheet, animated: true)
     }
 
     func openFolder(_ id: String) {
@@ -939,6 +992,8 @@ class SessionsViewController: SessionListController {
     }
 
     private func allSections() -> [(id: String, header: String?, folders: [FolderRowVM], sessions: [SessionRowVM])] {
+        shelves = [:]
+        settledFoot = nil
         if !query.trimmingCharacters(in: .whitespaces).isEmpty {
             return [("results", nil, [], app.search(query))]
         }
@@ -948,41 +1003,135 @@ class SessionsViewController: SessionListController {
         if !asking.isEmpty || pullRequestAttention() != nil {
             out.append(("needs-you", "Needs you", [], asking))
         }
+        if app.organization == .inbox { return out + shelfSections(asking: Set(asking.map(\.id))) }
         for f in app.frontPage.folders where tree?.elsewhere(f.id) != true {
             out.append((f.id, f.name, [], withChildren(app.sessions(inFolder: f.id))))
         }
-        switch app.organization {
-        case .byProject, .byDevice:
+        if app.organization == .inOneList {
+            out.append(("recent", out.isEmpty ? nil : "Recent", [], withChildren(app.frontPage.sessions)))
+        } else {
             for g in app.frontPage.groups {
                 out.append((g.id, g.name, [], withChildren(g.sessions)))
             }
-        case .inOneList, .inbox:
-            out.append(("recent", out.isEmpty ? nil : "Recent", [], withChildren(app.frontPage.sessions)))
-        }
-        let settled = app.frontPage.settled
-        if !settled.isEmpty {
-            let shown = Int(shelfVisible(shown: settledShown, total: UInt32(settled.count)))
-            out.append(("settled", "Settled", [], withChildren(Array(settled.prefix(shown)))))
         }
         return out
     }
 
+    private enum Shelf: String, CaseIterable {
+        case pinned, working, recent, settled
+
+        /// The shelf a section belongs to: its rows between two groups are a section of their own ("recent:2").
+        init?(section: String) { self.init(rawValue: String(section.prefix { $0 != ":" })) }
+
+        var title: String {
+            switch self {
+            case .pinned: "Pinned"
+            case .working: "Working"
+            case .recent: "Inbox"
+            case .settled: "Settled"
+            }
+        }
+    }
+
+    /// A session on a shelf, or a group; `lead` is the session that stands for it.
+    private struct Entry {
+        var group: FolderRowVM?
+        var rows: [SessionRowVM]
+        var lead: SessionRowVM?
+
+        var rank: Date { lead?.lastActivity ?? .distantPast }
+    }
+
+    /// The Inbox's shelves as the list last had them.
+    private var shelves: [Shelf: [Entry]] = [:]
     private var settledShown: UInt32 = 0
+    /// The section "Show more" stands at the foot of.
+    private var settledFoot: String?
+
+    /// Pinned, Working, Inbox and Settled, as on the desktop. What stands together goes together: in Working while
+    /// a session there works and none asks you, on Settled with the session that heads it, else in Inbox.
+    private func shelfSections(asking: Set<String>) -> [(id: String, header: String?, folders: [FolderRowVM], sessions: [SessionRowVM])] {
+        let page = app.frontPage
+        func shelf(_ rows: [SessionRowVM], else own: Shelf) -> Shelf {
+            let all = rows.flatMap { tree?.family($0) ?? [$0] + (page.nested[$0.id] ?? []) }
+            if all.contains(where: { $0.status == .awaiting }) { return .recent }
+            return all.contains { $0.status == .working } ? .working : own
+        }
+        var groups: [Shelf: [Entry]] = [:]
+        var heads: [(Shelf, Entry)] = []
+        for f in page.folders where f.id != Shelf.pinned.rawValue && tree?.elsewhere(f.id) != true {
+            let rows = app.sessions(inFolder: f.id).filter(onDevice)
+            if device != nil, rows.isEmpty { continue }
+            let lead = tree?.headed(f.id) == true ? rows.first { $0.id == SidebarTree.lead(f.id) } : nil
+            let entry = Entry(group: f, rows: rows, lead: lead)
+            if f.symbol == "pin" {
+                groups[.pinned, default: []].append(entry)
+            } else if let lead {
+                heads.append((shelf([lead], else: lead.settled ? .settled : .recent), entry))
+            } else {
+                groups[shelf(rows, else: .recent), default: []].append(entry)
+            }
+        }
+        var loose: [Shelf: [Entry]] = [.pinned: app.sessions(inFolder: Shelf.pinned.rawValue).filter(onDevice).map { Entry(rows: [$0], lead: $0) }]
+        for (rows, own) in [(page.sessions, Shelf.recent), (page.settled, .settled)] {
+            for row in rows where onDevice(row) && !(tree?.onlyAsks(row) ?? asking.contains(row.id)) {
+                loose[shelf([row], else: own), default: []].append(Entry(rows: [row], lead: row))
+            }
+        }
+        for (shelf, entry) in heads {
+            let rows = loose[shelf] ?? []
+            loose[shelf, default: []].insert(entry, at: rows.firstIndex { $0.rank < entry.rank } ?? rows.count)
+        }
+        for shelf in Shelf.allCases {
+            let (rows, blocks) = (loose[shelf] ?? [], groups[shelf] ?? [])
+            shelves[shelf] = shelf == .pinned ? rows + blocks : blocks + rows
+        }
+        return Shelf.allCases.flatMap(runs)
+    }
+
+    /// A shelf as the list's sections: each group its own, and the sessions before, between and after them.
+    private func runs(_ shelf: Shelf) -> [(id: String, header: String?, folders: [FolderRowVM], sessions: [SessionRowVM])] {
+        var held = shelves[shelf] ?? []
+        guard !held.isEmpty else { return [] }
+        let id = shelf.rawValue
+        var out: [(id: String, header: String?, folders: [FolderRowVM], sessions: [SessionRowVM])] = [(id, shelf.title, [], [])]
+        guard !isCollapsed(id) else { return out }
+        if shelf == .settled { held = Array(held.prefix(Int(shelfVisible(shown: settledShown, total: UInt32(held.count))))) }
+        var open = true
+        for entry in held {
+            let rows = withChildren(entry.rows)
+            if let group = entry.group {
+                out.append((group.id, group.name, [], rows))
+            } else if open {
+                out[out.count - 1].sessions += rows
+            } else {
+                out.append(("\(id):\(out.count)", nil, [], rows))
+            }
+            open = entry.group == nil
+        }
+        if shelf == .settled { settledFoot = out.last?.id }
+        return out
+    }
+
+    override func shelfCount(_ id: String) -> Int? { Shelf(rawValue: id).flatMap { shelves[$0]?.count } }
+
+    override func clearShelf(_ id: String) {
+        app.clearSettled((shelves[Shelf(rawValue: id) ?? .settled] ?? []).compactMap(\.lead?.id))
+    }
 
     override func hiddenRows(_ id: String) -> Int {
         if id == ActivityList.Section.archived {
             guard app.activityOn, !isCollapsed(id) else { return 0 }
             return max(0, archivedTotal - archivedShown)
         }
-        guard id == "settled" else { return 0 }
-        let total = app.frontPage.settled.count
+        guard id == settledFoot, let total = shelves[.settled]?.count else { return 0 }
         return total - Int(shelfVisible(shown: settledShown, total: UInt32(total)))
     }
 
     override func showMore(_ id: String) {
         if id == ActivityList.Section.archived {
             archivedShown += 25
-        } else if id == "settled" {
+        } else if id == settledFoot {
             settledShown = shelfNext(shown: settledShown)
         } else {
             return
@@ -1064,10 +1213,11 @@ class SessionsViewController: SessionListController {
     override func dropTarget(_ id: String) -> SessionDropTarget? {
         guard query.trimmingCharacters(in: .whitespaces).isEmpty else { return nil }
         if app.activityOn { return id == "pinned" ? .pinned : nil }
-        switch id {
-        case "pinned": return .pinned
-        case "recent": return .recent
-        default: return app.frontPage.folders.contains { $0.id == id } ? .section(id) : nil
+        switch Shelf(section: id) {
+        case .pinned: return .pinned
+        case .working, .recent: return .recent
+        case .settled: return nil
+        case nil: return app.frontPage.folders.contains { $0.id == id } ? .section(id) : nil
         }
     }
 
@@ -1109,7 +1259,8 @@ class SessionsViewController: SessionListController {
             UIAction(title: "Move Down", image: UIImage(systemName: "arrow.down"), attributes: at == sections.count - 1 ? .disabled : []) { [weak self] _ in self?.app.moveSection(id, by: 1) },
             groupPinAction(id),
             UIAction(title: "Rename Group…", image: UIImage(systemName: "pencil")) { [weak self] _ in self?.renameSection(folder) },
-            UIAction(title: "Delete Group", image: UIImage(systemName: "trash"), attributes: .destructive) { [weak self] _ in self?.app.deleteSection(id) },
+        ] + [clearAction(id)].compactMap { $0 } + [
+            UIAction(title: "Delete Group", subtitle: "Its threads move to the list", image: UIImage(systemName: "trash"), attributes: .destructive) { [weak self] _ in self?.app.deleteSection(id) },
         ])
     }
 
@@ -1125,7 +1276,7 @@ class SessionsViewController: SessionListController {
     func openActivitySettings() {
         let settings = ActivitySettingsViewController(app: app)
         if let shell = (parent as? DrawerViewController)?.shell {
-            shell.dismiss(animated: true) { shell.presentSettings().pushViewController(settings, animated: false) }
+            shell.presentSettings().pushViewController(settings, animated: false)
         } else {
             let sheet = UINavigationController(rootViewController: settings)
             settings.navigationItem.rightBarButtonItem = UIBarButtonItem(systemItem: .done, primaryAction: UIAction { [weak sheet] _ in sheet?.dismiss(animated: true) })
@@ -1226,6 +1377,10 @@ final class FolderViewController: SessionListController {
         } else if folder.id != "archived" {
             navigationItem.rightBarButtonItem = UIBarButtonItem(image: UIImage(systemName: "ellipsis"), menu: UIMenu(children: [
                 UIAction(title: "Rename Group…", image: UIImage(systemName: "pencil")) { [weak self] _ in self?.renameSection() },
+                UIDeferredMenuElement.uncached { [weak self] done in
+                    guard let self else { return done([]) }
+                    done([clearAction(folder.id) { [weak self] in self?.navigationController?.popViewController(animated: true) }].compactMap { $0 })
+                },
                 UIAction(title: "Delete Group", image: UIImage(systemName: "trash"), attributes: .destructive) { [weak self] _ in self?.deleteSection() },
             ]))
         }

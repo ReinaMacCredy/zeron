@@ -561,7 +561,7 @@
       "inbox": "收件箱",
       "working": "进行中",
       "asleep": "已休眠",
-      "settled": "已标为完成",
+      "settled": "已处理",
       "drop_to_unpin": "拖到这里取消置顶",
       "by": "来自",
       "asking": "询问中",
@@ -583,6 +583,8 @@
       "new_group": "新建分组",
       "loose": "未分组",
       "to_top": "移到顶部",
+      "archive_rest": "归档主会话以外的全部",
+      "archive_threads": "归档全部会话",
       "ungroup": "解散分组",
       "new_chat_group": "在此分组中新建对话",
       "mark_done": "标为完成",
@@ -4690,6 +4692,16 @@
         "archived": "已归档 {n} 个会话",
         "marked_done": "{n, plural, other {已将 # 个会话标为完成}}"
       },
+      "clear": {
+        "title": "{n, plural, other {# 个会话仍在运行}}",
+        "body": "{n, plural, other {归档会停止它们的工作。}}",
+        "body_main": "{n, plural, other {归档会停止它们的工作。}}主会话始终保留。",
+        "keep": "归档 {n} 个，保留 {left} 个运行中的",
+        "stop": "停止 {left} 个并归档全部 {n} 个",
+        "done": "{n, plural, other {已归档 # 个会话}}",
+        "part": "{left, plural, other {已归档 {n} 个 · 保留 # 个运行中的}}",
+        "undo_failed": "无法恢复。请打开“设置”中的“已归档”。"
+      },
       "work_back": {
         "done": "{branch} 已在 {project} 中，尚未合并。",
         "unchanged": "{device} 没有带回新的工作。",
@@ -5756,6 +5768,7 @@
       "select": "选择 {title}",
       "picked": "{n, plural, other {已选 # 个}}",
       "show_more": "{n, plural, other {再显示 # 个}}",
+      "show_less": "收起",
       "none_here": "这里没有线程。",
       "menu_head": "{n, plural, other {# 个线程进行中}}",
       "show_all": "在线程中查看",

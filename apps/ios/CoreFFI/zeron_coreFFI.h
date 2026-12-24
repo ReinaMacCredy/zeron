@@ -471,6 +471,11 @@ uint64_t uniffi_zeron_mobile_fn_constructor_coreclient_new(RustBuffer config, Ru
 void uniffi_zeron_mobile_fn_method_coreclient_archive_session(uint64_t ptr, RustBuffer chat_id, RustCallStatus *_Nonnull out_status
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_ARCHIVE_SESSIONS
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_ARCHIVE_SESSIONS
+void uniffi_zeron_mobile_fn_method_coreclient_archive_sessions(uint64_t ptr, RustBuffer load, int8_t archived, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_ARCHIVED_SESSIONS
 #define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_ARCHIVED_SESSIONS
 RustBuffer uniffi_zeron_mobile_fn_method_coreclient_archived_sessions(uint64_t ptr, RustCallStatus *_Nonnull out_status
@@ -489,6 +494,16 @@ uint64_t uniffi_zeron_mobile_fn_method_coreclient_chat_usage(uint64_t ptr, RustB
 #ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_CHILD_SESSIONS
 #define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_CHILD_SESSIONS
 RustBuffer uniffi_zeron_mobile_fn_method_coreclient_child_sessions(uint64_t ptr, RustBuffer parent_id, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_CLEAR_GROUP
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_CLEAR_GROUP
+RustBuffer uniffi_zeron_mobile_fn_method_coreclient_clear_group(uint64_t ptr, RustBuffer section_id, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_CLEAR_SETTLED
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_CLEAR_SETTLED
+RustBuffer uniffi_zeron_mobile_fn_method_coreclient_clear_settled(uint64_t ptr, RustBuffer chat_ids, RustCallStatus *_Nonnull out_status
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_CLOSE_SESSION
@@ -3793,6 +3808,12 @@ uint16_t uniffi_zeron_mobile_checksum_method_coreclient_archive_session(void
     
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_CORECLIENT_ARCHIVE_SESSIONS
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_CORECLIENT_ARCHIVE_SESSIONS
+uint16_t uniffi_zeron_mobile_checksum_method_coreclient_archive_sessions(void
+    
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_CORECLIENT_ARCHIVED_SESSIONS
 #define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_CORECLIENT_ARCHIVED_SESSIONS
 uint16_t uniffi_zeron_mobile_checksum_method_coreclient_archived_sessions(void
@@ -3814,6 +3835,18 @@ uint16_t uniffi_zeron_mobile_checksum_method_coreclient_chat_usage(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_CORECLIENT_CHILD_SESSIONS
 #define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_CORECLIENT_CHILD_SESSIONS
 uint16_t uniffi_zeron_mobile_checksum_method_coreclient_child_sessions(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_CORECLIENT_CLEAR_GROUP
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_CORECLIENT_CLEAR_GROUP
+uint16_t uniffi_zeron_mobile_checksum_method_coreclient_clear_group(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_CORECLIENT_CLEAR_SETTLED
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_CORECLIENT_CLEAR_SETTLED
+uint16_t uniffi_zeron_mobile_checksum_method_coreclient_clear_settled(void
     
 );
 #endif

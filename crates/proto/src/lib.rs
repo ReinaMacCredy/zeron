@@ -38,6 +38,7 @@ pub mod chat_wallpaper;
 pub mod claude_cards;
 pub mod claude_config;
 pub mod claude_panel;
+pub mod clear_out;
 pub mod command_catalog;
 pub mod comments;
 pub mod compaction;

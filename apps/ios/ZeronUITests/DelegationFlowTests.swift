@@ -16,7 +16,7 @@ final class DelegationFlowTests: XCTestCase {
             XCTAssertTrue(threadRow(list, chat).exists, chat)
         }
         XCTAssertTrue(threadRow(list, "chat-release-bench").exists, "finished work is ready for review")
-        XCTAssertTrue(list.staticTexts["Ready for review \u{00B7} 1"].exists)
+        XCTAssertTrue(list.buttons["Ready for review \u{00B7} 1"].exists)
         XCTAssertTrue(list.cells["companion-new-thread"].exists, "none of them is the person's own")
         let audit = list.cells["companion-thread-chat-release-audit"]
         for _ in 0..<4 where !(audit.exists && audit.isHittable) { list.swipeDown(velocity: .slow) }

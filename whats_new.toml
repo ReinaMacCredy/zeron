@@ -37,7 +37,25 @@ visual = "thread-change"
 text = "The sidebar is simpler. Each group is a block of its own, a chat is one line, and the chats it handed work to fold under it. Hover a finished chat, or a group, for Mark done and Archive."
 
 [[entry.improvements]]
-text = "Threads is one list in order of what matters: waiting on you, ready for review, stopped, working, and last your own threads: the ones you started from the chat, forks and the ones an agent opened for you. A batch of threads with numbered names folds into one row, and Select all turns into Unselect all."
+text = "Clear a group in one step. Archive all but main, in the menu of a chat with threads under it, archives those threads and takes the group away, and Undo brings it all back. If some still work, Zeron asks whether to keep them or stop them. It is the same on iPhone, and a group you made yourself has Archive all threads."
+
+[[entry.improvements]]
+text = "With Organize set to Inbox, the sidebar has one order on your computer and on your iPhone: Pinned, Working, Inbox, Settled. A group stands in Working while something in it runs. Archive all on Settled puts the whole shelf away, with Undo."
+
+[[entry.improvements]]
+text = "On iPhone, a thread you open from the sidebar goes back to the sidebar, by the menu button or a swipe, instead of to the chat it works for. That chat is in the title's menu, as Open Main Thread."
+
+[[entry.improvements]]
+text = "On iPhone, the sidebar and the pane on the right of a chat come in under your finger. The page stays where it is and blurs from the edge you pull, and you can catch either one on its way and turn it back."
+
+[[entry.improvements]]
+text = "On iPhone, Settings opens on top of the sidebar and closes back to it, and a thread you open from Activity, or New from the sidebar, comes up at once instead of after a look at the chat you were in."
+
+[[entry.improvements]]
+text = "On iPhone and iPad, a picture you copied pastes straight into the message, from the Paste menu or from the suggestion above the keyboard."
+
+[[entry.improvements]]
+text = "Threads is one list in order of what matters: waiting on you, ready for review, stopped, working, and last your own threads: the ones you started from the chat, forks and the ones an agent opened for you. A batch of threads with numbered names folds into one row, and Select all turns into Unselect all. Press a group's title to fold it, here and in Activity on iPhone, and a long group you opened has Show less."
 
 [[entry.improvements]]
 text = "A thread an agent opened for you now tells you when it finishes, asks something or fails, like one you opened yourself."

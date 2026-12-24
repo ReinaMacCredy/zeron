@@ -15,11 +15,12 @@ extension CompanionsViewController {
         case row(ActivityRow)
         case ask(ActivityAsk)
         case summary(ActivityCounts, picked: ActivityCounts.Kind?)
-        case heading(String, adds: Bool)
+        /// `open` is nil on one that doesn't fold.
+        case heading(String, adds: Bool, open: Bool?)
         case yoursCard(busy: Bool)
         case fold(Fold, count: Int, open: Bool, gap: CGFloat)
         case search(count: Int)
-        case more(String)
+        case more(String, less: Bool)
         case note(title: String?, detail: String)
         case room(CGFloat)
     }
@@ -38,6 +39,8 @@ extension CompanionsViewController {
         var answered: Set<String> = []
         var leaving = false
         var stale = false
+        /// Alive as long as it moves.
+        weak var motion: ListMotion<Int, Item>?
     }
 
     /// The turn's own agents, which are no threads.
@@ -67,8 +70,8 @@ extension CompanionsViewController {
             cell.onPick = { [weak self] in self?.pick($0) }
         }
         let heading = UICollectionView.CellRegistration<ActivityHeadingCell, Item> { [weak self] cell, _, item in
-            guard let self, case let .heading(text, adds) = self.pane.faces[item] else { return }
-            cell.configure(text, add: adds ? self.addButton(item) : nil)
+            guard let self, case let .heading(text, adds, open) = self.pane.faces[item], case let .heading(key) = item else { return }
+            cell.configure(text, id: "activity-heading-\(key)", open: open, add: adds ? self.addButton(item) : nil)
         }
         let card = UICollectionView.CellRegistration<ActivityYoursCard, Item> { [weak self] cell, _, item in
             guard let self, case let .yoursCard(busy) = self.pane.faces[item] else { return }
@@ -88,7 +91,7 @@ extension CompanionsViewController {
             }
         }
         let more = UICollectionView.CellRegistration<ActivityMoreCell, Item> { [weak self] cell, _, item in
-            guard case let .more(text) = self?.pane.faces[item], case let .more(list) = item else { return }
+            guard case let .more(text, _) = self?.pane.faces[item], case let .more(list) = item else { return }
             cell.configure(text, id: "activity-more-\(list)")
         }
         let note = UICollectionView.CellRegistration<ActivityNoteCell, Item> { [weak self] cell, _, item in
@@ -174,18 +177,37 @@ extension CompanionsViewController {
         for own in line.batch { add(.thread(own.key), row(.thread(own.key), depth: 1).map(Face.row)) }
     }
 
+    /// The headings folded in each chat, for as long as the app runs.
+    private static var folded: [String: Set<String>] = [:]
+
+    /// A heading that folds what stands under it; says whether that is on the page.
+    private func addHeading(_ key: String, _ text: String, folded: String? = nil, adds: Bool = false, _ add: (Item, Face?) -> Void) -> Bool {
+        let open = Self.folded[chatId]?.contains(key) != true
+        add(.heading(key), .heading(open ? text : folded ?? text, adds: adds, open: open))
+        return open
+    }
+
+    private func addMore(_ list: String, _ count: Int, limit: Int, page: Int, words: String? = nil, _ add: (Item, Face?) -> Void) {
+        if count > limit {
+            add(.more(list), .more(words ?? "Show \(count - limit) more", less: false))
+        } else if count > page {
+            add(.more(list), .more("Show less", less: true))
+        }
+    }
+
     private func addGroup(_ group: ThreadGroup, _ add: (Item, Face?) -> Void) {
         let count = group.lines.reduce(0) { $0 + max(1, $1.batch.count) }
-        add(.heading(group.title), .heading(group.yours && forking ? "Forking\u{2026}" : "\(group.title) \u{00B7} \(count)", adds: group.yours))
+        guard addHeading(group.title, group.yours && forking ? "Forking\u{2026}" : "\(group.title) \u{00B7} \(count)", adds: group.yours, add) else { return }
         let limit = pane.limits[group.title] ?? Self.page
         for line in group.lines.prefix(limit) { addThread(line, add) }
-        if group.lines.count > limit { add(.more(group.title), .more("Show \(group.lines.count - limit) more")) }
+        addMore(group.title, group.lines.count, limit: limit, page: Self.page, add)
     }
 
     private func addTurn(_ b: Buckets, shells: Bool, _ add: (Item, Face?) -> Void) {
         let shown = shells ? shellOrder : []
         guard !b.working.isEmpty || !shown.isEmpty else { return }
-        add(.heading(Self.turnKey), .heading(b.working.isEmpty ? "Shells" : "Agents in this turn", adds: false))
+        let title = b.working.isEmpty ? "Shells" : "Agents in this turn"
+        guard addHeading(Self.turnKey, title, folded: "\(title) \u{00B7} \(b.working.count + shown.count)", add) else { return }
         for item in b.working { add(item, row(item, depth: b.depths[item] ?? 0).map(Face.row)) }
         for id in shown { add(.shell(id), row(.shell(id)).map(Face.row)) }
     }
@@ -197,17 +219,17 @@ extension CompanionsViewController {
         case .asking:
             for line in lines { addThread(line, add) }
         case .working:
-            if !lines.isEmpty { add(.heading(kind.rawValue), .heading("Working", adds: false)) }
+            if !lines.isEmpty { add(.heading(kind.rawValue), .heading("Working", adds: false, open: nil)) }
             for line in lines { addThread(line, add) }
             addTurn(b, shells: false, add)
         case .shells:
-            add(.heading(kind.rawValue), .heading("Shells", adds: false))
+            add(.heading(kind.rawValue), .heading("Shells", adds: false, open: nil))
             for id in shellOrder { add(.shell(id), row(.shell(id)).map(Face.row)) }
         case .failed:
-            add(.heading(kind.rawValue), .heading("Failed", adds: false))
+            add(.heading(kind.rawValue), .heading("Failed", adds: false, open: nil))
             for item in newestFirst(items + b.failed) { add(item, row(item).map(Face.row)) }
         case .done:
-            add(.heading(kind.rawValue), .heading("Done", adds: false))
+            add(.heading(kind.rawValue), .heading("Done", adds: false, open: nil))
             addDone(items + b.done, add)
         }
     }
@@ -251,11 +273,10 @@ extension CompanionsViewController {
             add(.calm, .note(title: "Nothing running", detail: "Agents and shells this chat starts show up here."))
         }
         if review != nil {
-            add(.heading(Self.reviewKey), .heading("Review", adds: false))
+            add(.heading(Self.reviewKey), .heading("Review", adds: false, open: nil))
             add(.review, row(.review).map(Face.row))
         }
-        if !terminalOrder.isEmpty {
-            add(.heading(Self.terminalsKey), .heading("Terminals", adds: true))
+        if !terminalOrder.isEmpty, addHeading(Self.terminalsKey, "Terminals", folded: "Terminals \u{00B7} \(terminalOrder.count)", adds: true, add) {
             for id in terminalOrder { add(.terminal(id), row(.terminal(id)).map(Face.row)) }
         }
         if let yours { addGroup(yours, add) } else { add(.yoursCard, .yoursCard(busy: forking)) }
@@ -266,7 +287,7 @@ extension CompanionsViewController {
             if open {
                 let limit = pane.limits[Fold.failed.rawValue] ?? Fold.failed.page
                 for item in newestFirst(b.failed).prefix(limit) { add(item, row(item).map(Face.row)) }
-                if b.failed.count > limit { add(.more(Fold.failed.rawValue), .more("Show \(b.failed.count - limit) more")) }
+                addMore(Fold.failed.rawValue, b.failed.count, limit: limit, page: Fold.failed.page, add)
             }
         }
         if !b.done.isEmpty {
@@ -307,7 +328,7 @@ extension CompanionsViewController {
             add(.group(title), .row(lead))
             if open { for item in same { add(item, row(item, depth: 1, inGroup: true).map(Face.row)) } }
         }
-        if titles.count > limit { add(.more(Fold.done.rawValue), .more("Show more")) }
+        addMore(Fold.done.rawValue, titles.count, limit: limit, page: Fold.done.page, words: "Show more", add)
     }
 
     private func activeMs(_ item: Item) -> Int64 {
@@ -469,7 +490,8 @@ extension CompanionsViewController {
 
     // MARK: Keeping it current
 
-    func refreshPane(animated: Bool, vanished: Bool = false) {
+    /// `head` is the row the person folded or unfolded: what stands under it moves as one piece.
+    func refreshPane(animated: Bool, vanished: Bool = false, from head: Item? = nil) {
         guard !pane.leaving else { return }
         let next = layoutPane()
         let animates = animated && viewIfLoaded?.window != nil
@@ -513,7 +535,12 @@ extension CompanionsViewController {
         if UIAccessibility.isReduceMotionEnabled {
             UIView.transition(with: collectionView, duration: 0.12, options: [.transitionCrossDissolve, .allowUserInteraction]) { self.dataSource.apply(s, animatingDifferences: false) }
         } else {
-            ActivityMotion.run(0.28) { self.dataSource.apply(s, animatingDifferences: true) }
+            pane.motion?.finish()
+            let motion: ListMotion<Int, Item>? = head.flatMap { ListFold(collectionView, dataSource, head: $0) } ?? ListMove(collectionView, dataSource, to: next.items)
+            dataSource.apply(s, animatingDifferences: false)
+            collectionView.layoutIfNeeded()
+            pane.motion = motion
+            motion?.play()
         }
     }
 
@@ -542,6 +569,17 @@ extension CompanionsViewController {
         collectionView.setContentOffset(CGPoint(x: 0, y: max(-inset.top, min(end, frame.minY - 6))), animated: !UIAccessibility.isReduceMotionEnabled)
     }
 
+    /// The head of a list that got shorter, when it is past the top.
+    private func showHead(_ item: Item) {
+        guard let path = dataSource.indexPath(for: item), let frame = collectionView.layoutAttributesForItem(at: path)?.frame,
+              frame.minY < collectionView.contentOffset.y + collectionView.adjustedContentInset.top else { return }
+        bringToTop(item)
+    }
+
+    func folds(_ item: Item) -> Bool {
+        if case .heading(_, _, open: .some) = pane.faces[item] { true } else { false }
+    }
+
     func selectInPane(_ item: Item) -> Bool {
         switch item {
         case let .fold(fold):
@@ -553,21 +591,31 @@ extension CompanionsViewController {
                 pane.query = ""
                 pane.groups.formIntersection(lines.keys)
             }
-            refreshPane(animated: true)
+            refreshPane(animated: true, from: item)
             if opens {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.24) { [weak self] in
                     guard let self, self.pane.open.contains(fold) else { return }
                     self.bringToTop(item)
                 }
             }
+        case let .heading(key):
+            Self.folded[chatId, default: []].formSymmetricDifference([key])
+            refreshPane(animated: true, vanished: true, from: item)
         case let .group(title):
             pane.groups.formSymmetricDifference([title])
-            refreshPane(animated: true)
+            refreshPane(animated: true, from: item)
         case let .thread(key):
             guard lines[key]?.batch.isEmpty == false else { return false }
             pane.groups.formSymmetricDifference([key])
-            refreshPane(animated: true)
+            refreshPane(animated: true, from: item)
         case let .more(list):
+            if case .more(_, less: true) = pane.faces[item] {
+                pane.limits[list] = nil
+                refreshPane(animated: true)
+                let head = Fold(rawValue: list).map(Item.fold) ?? .heading(list)
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.24) { [weak self] in self?.showHead(head) }
+                return true
+            }
             pane.limits[list] = list == Fold.failed.rawValue ? .max : (pane.limits[list] ?? Self.page) + 40
             refreshPane(animated: true)
         case .yoursCard:

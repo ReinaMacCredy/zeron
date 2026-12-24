@@ -119,6 +119,57 @@ enum ChipText {
 }
 
 final class ChipTextView: UITextView {
+    /// Takes the pictures of a paste, by the menu, by the keys or by the keyboard's own suggestion.
+    var onPasteImages: (([StagedImage]) -> Void)? {
+        didSet {
+            let takes = pasteConfiguration ?? UIPasteConfiguration(forAccepting: NSString.self)
+            takes.addTypeIdentifiers(forAccepting: UIImage.self)
+            pasteConfiguration = takes
+        }
+    }
+
+    override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
+        action == #selector(paste(_:)) && onPasteImages != nil && UIPasteboard.general.hasImages || super.canPerformAction(action, withSender: sender)
+    }
+
+    override func paste(_ sender: Any?) {
+        let board = UIPasteboard.general
+        guard onPasteImages != nil, board.hasImages, !board.hasStrings else { return super.paste(sender) }
+        stage(board.itemProviders)
+    }
+
+    override func canPaste(_ itemProviders: [NSItemProvider]) -> Bool {
+        onPasteImages != nil && itemProviders.contains { $0.canLoadObject(ofClass: UIImage.self) } || super.canPaste(itemProviders)
+    }
+
+    override func paste(itemProviders: [NSItemProvider]) {
+        guard onPasteImages != nil, itemProviders.contains(where: { $0.canLoadObject(ofClass: UIImage.self) }), !itemProviders.contains(where: { $0.canLoadObject(ofClass: NSString.self) }) else {
+            return super.paste(itemProviders: itemProviders)
+        }
+        stage(itemProviders)
+    }
+
+    private func stage(_ providers: [NSItemProvider]) {
+        let pictures = providers.filter { $0.canLoadObject(ofClass: UIImage.self) }
+        var staged = [StagedImage?](repeating: nil, count: pictures.count)
+        let group = DispatchGroup()
+        for (i, provider) in pictures.enumerated() {
+            group.enter()
+            provider.loadObject(ofClass: UIImage.self) { image, _ in
+                let one = (image as? UIImage).flatMap { AttachmentPicker.stage(image: $0) }
+                DispatchQueue.main.async {
+                    staged[i] = one
+                    group.leave()
+                }
+            }
+        }
+        group.notify(queue: .main) { [weak self] in
+            let ready = staged.compactMap { $0 }
+            guard !ready.isEmpty else { return Toast.show("Couldn't paste the image", in: self?.window) }
+            self?.onPasteImages?(ready)
+        }
+    }
+
     private var picked: NSAttributedString? {
         guard selectedRange.length > 0 else { return nil }
         let text = textStorage.attributedSubstring(from: selectedRange)
