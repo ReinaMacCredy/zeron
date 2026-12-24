@@ -248,8 +248,9 @@ impl Pair {
             assert_eq!(kept.index_of(a.key), anew.index_of(a.key), "{what}: where row {i} is");
             let [a_row, b_row] = [&kept, &anew].map(|frame| display::RowDisplay { version: 0, ..frame.display(i).unwrap() });
             assert!(a_row == b_row, "{what}: row {i} reads {:?} and should read {:?}", a_row.text, b_row.text);
+            // The apps keep a drawn row by its key, version and width.
             if let Some((version, row)) = self.before.get(&a.key) {
-                assert!(*version != a.version || *row == a_row, "{what}: row {i} changed and kept its version");
+                assert!(*version != a.version || row.width != a_row.width || *row == a_row, "{what}: row {i} changed and kept its version");
             }
             shown.insert(a.key, (a.version, a_row));
         }
