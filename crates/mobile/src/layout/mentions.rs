@@ -619,6 +619,14 @@ impl Mentions {
     }
 }
 
+#[cfg(test)]
+impl Mentions {
+    pub fn with_state(&self, id: &str, state: State) -> Self {
+        let one = |(k, kid): (&String, &Kid)| (k.clone(), Kid { state: if k == id { Some(state) } else { kid.state }, ..kid.clone() });
+        Self::new(self.kids.iter().map(one).collect())
+    }
+}
+
 pub(crate) struct Card {
     icon: String,
     mark: bool,

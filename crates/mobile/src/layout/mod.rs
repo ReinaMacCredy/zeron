@@ -1159,5 +1159,7 @@ impl Worker {
 }
 
 #[cfg(test)]
+mod long_chat_tests;
+#[cfg(test)]
 pub(crate) mod tests;
 
