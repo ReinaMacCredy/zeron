@@ -257,7 +257,13 @@ impl Rotation {
                     .or_else(|| (demand > cap).then(|| rotate(&holders)).flatten())
                     .or_else(|| {
                         (long > SHARED)
-                            .then(|| pick(&holders, |h| errand(h) && had_turn(h), |h| h.started))
+                            .then(|| {
+                                pick(
+                                    &holders,
+                                    |h| errand(h) && had_turn(h),
+                                    |h| Reverse(runs_for(h)),
+                                )
+                            })
                             .flatten()
                     }),
                 _ if demand <= cap && waited < SPELL_MS => None,
