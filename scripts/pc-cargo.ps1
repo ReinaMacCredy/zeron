@@ -32,11 +32,11 @@ if (-not $env:CARGO_TARGET_DIR) {
   Set-Content "$($slot.FullName)\.checkout" $root
   $env:CARGO_TARGET_DIR = $slot.FullName
 }
-$memory = Get-CimInstance Win32_OperatingSystem
-$ram = $memory.FreePhysicalMemory / 1MB
+$memory = Get-PcMemory
+$ram = $memory.Ram
 # What Windows can still promise, page file included: rustc and link fail with os error 1455 when it runs out,
 # often long before the memory itself does.
-$commit = $memory.FreeVirtualMemory / 1MB
+$commit = $memory.Commit
 $disk = (Get-PSDrive (Split-Path $env:CARGO_TARGET_DIR -Qualifier).TrimEnd(':')).Free / 1GB
 if ($disk -lt 20) {
   '[pc-cargo] the PC has only {0:N0} GB of disk free' -f $disk
@@ -54,7 +54,7 @@ cargo @args | Tee-Object -Variable out
 $code = $LASTEXITCODE
 $failed = @(@($out) -match '^test .* \.\.\. FAILED$' -replace '^test (.*) \.\.\. FAILED$', '$1' | Sort-Object -Unique)
 if ($failed) {
-  $known = @(Get-Content "$PSScriptRoot/pc-known-failures.txt") -replace '^(engine|zgx): '
+  $known = @(Get-Content "$PSScriptRoot/pc-known-failures.txt") -replace '^(engine|harness|mcp|zgx): '
   # zgx on Windows names a state by its path with backslashes, so a Rust test that asks for one by name fails.
   foreach ($line in $out) {
     if ($line -match '^---- (.*) stdout ----$') { $test = $Matches[1] }

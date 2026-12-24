@@ -2,7 +2,10 @@
 # Mount the RAM disk worktree targets live on, recreate the directories their
 # target symlinks point to, drop the ones idle over a day or left by a removed
 # worktree, and print the mount point.
-# Usage: scripts/ram-target.sh [GB, default 16] | --path
+# Usage: scripts/ram-target.sh [GB, default 16] | --path | --room <folder>
+# --room makes 8G free for a build in that folder: it empties other worktrees'
+# targets, the longest unused first. Only the job whose turn it is on this Mac
+# may call it, since nothing else builds there then.
 
 set -euo pipefail
 shopt -s nullglob
@@ -11,6 +14,26 @@ NAME=ZeronBuild
 MOUNT="/Volumes/$NAME"
 if [ "${1:-}" = --path ]; then
   echo "$MOUNT"
+  exit 0
+fi
+if [ "${1:-}" = --room ]; then
+  MOUNT="${ZERON_RAM_MOUNT:-$MOUNT}"
+  for own in "$MOUNT"/*/ ''; do
+    own="$(basename "$own")"
+    case "$2/" in */"$own"/*) break ;; esac
+  done
+  [ -n "$own" ] || exit 0 # it builds elsewhere
+  free() { df -k "$MOUNT" | awk 'NR == 2 { print int($4 / 1048576) }'; }
+  used() { find "$1" -maxdepth 4 -name deps -exec stat -f %m {} + 2>/dev/null | sort -rn | sed -n 1p; }
+  [ "$(free)" -lt 8 ] || exit 0
+  for dir in "$MOUNT"/*/; do echo "$(used "$dir") $(basename "$dir")"; done | sort -n | while read -r at slug; do
+    [ "$(free)" -lt 8 ] || break
+    [ -n "$slug" ] && [ "$slug" != "$own" ] || continue # (no slug: never built)
+    # A program started from there, such as a Dev app, may be started again.
+    ! pgrep -qf "$MOUNT/$slug/|/$slug/(apps/zgx/)?target/" || continue
+    rm -rf "$MOUNT/$slug"/*/*/
+    echo "ram: emptied $slug's targets for room" >&2
+  done
   exit 0
 fi
 GB="${1:-${ZERON_RAM_GB:-16}}"

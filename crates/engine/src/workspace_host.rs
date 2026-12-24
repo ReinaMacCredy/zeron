@@ -1199,6 +1199,7 @@ impl WorkspaceHost {
                 sidechat_source_chat_id: None,
                 created_by_chat_id: created_by_chat_id.map(str::to_string),
                 child_kind,
+                watching: Vec::new(),
                 forked_from_chat_id: None,
                 previous_harnesses: Vec::new(),
                 delegation,
@@ -1227,6 +1228,10 @@ impl WorkspaceHost {
         let chat = source.thread_from(new_chat_id.to_string(), Utc::now());
         self.mutate(|doc| doc.upsert_chat(&chat))?;
         Ok(chat)
+    }
+
+    pub fn set_chat_watching(&self, chat_id: &str, watching: &[String]) -> Result<bool, EngineError> {
+        Ok(self.mutate(|doc| doc.set_chat_watching(chat_id, watching))?)
     }
 
     /// False where the change does not apply to the thread as it is now.
@@ -1301,6 +1306,7 @@ impl WorkspaceHost {
             sidechat_source_chat_id: None,
             created_by_chat_id: None,
             child_kind: None,
+            watching: Vec::new(),
             forked_from_chat_id: Some(source.id.clone()),
             previous_harnesses: Vec::new(),
             delegation: None,
@@ -1418,6 +1424,7 @@ impl WorkspaceHost {
             sidechat_source_chat_id: None,
             created_by_chat_id: None,
             child_kind: None,
+            watching: Vec::new(),
             forked_from_chat_id: None,
             previous_harnesses,
             delegation: None,

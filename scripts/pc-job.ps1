@@ -19,13 +19,14 @@ if (-not (Test-Path $repo)) {
 if (Test-Path "$PSScriptRoot/snap.bundle") {
   git -C $repo fetch -q "$PSScriptRoot/snap.bundle" "+refs/zeron-pc-out/*:refs/in/$Slug/*"
   if ($LASTEXITCODE) { exit 90 }
+  Remove-Item "$PSScriptRoot/snap.bundle"
 }
 git -C $repo cat-file -e "$Snap^{tree}" 2>$null
 if ($LASTEXITCODE) { exit 90 }
 git -C $repo update-ref "refs/snap/$Slug" $Snap
 git -C $repo for-each-ref --format='delete %(refname)' "refs/in/$Slug" | git -C $repo update-ref --stdin
 
-Enter-PcQueue "$Slug $($argv -join ' ')"
+Enter-PcQueue "$Slug $($argv -join ' ')" $Slug
 if (-not (Test-Path "$tree\.git")) {
   git -C $repo worktree prune
   git -C $repo worktree add -q -f --detach $tree $Snap
@@ -46,5 +47,6 @@ if ($left) { "[pc] files the command changed, left on the PC in ${tree}:"; $left
 Set-Location D:\
 Get-ChildItem D:\zeron-pc\wt -Directory | Where-Object LastWriteTime -lt (Get-Date).AddDays(-3) | Remove-Item -Recurse -Force
 Get-ChildItem D:\zeron-pc\in -Directory | Where-Object LastWriteTime -lt (Get-Date).AddDays(-1) | Remove-Item -Recurse -Force
+Get-ChildItem D:\zeron-pc\came -File -ea 0 | Where-Object LastWriteTime -lt (Get-Date).AddDays(-1) | Remove-Item -Force
 Remove-Item $PSScriptRoot -Recurse -Force
 exit $code

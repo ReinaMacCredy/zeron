@@ -965,6 +965,7 @@ impl DemoHost {
         let chat = Chat {
             id: new_id.clone(),
             title: Some(format!("Fork: {seed}")),
+            watching: Vec::new(),
             forked_from_chat_id: Some(source_id.to_owned()),
             created_at: Utc::now(),
             last_seen_at: None,

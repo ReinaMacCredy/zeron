@@ -266,6 +266,14 @@ impl Chat {
         Some(relation)
     }
 
+    /// The threads this one is woken for, but those it is the origin of: they stand in its list already.
+    pub fn watched<'a>(&'a self, chat: impl Fn(&str) -> Option<&'a Chat> + 'a) -> impl Iterator<Item = &'a Chat> {
+        self.watching
+            .iter()
+            .filter_map(move |id| chat(id))
+            .filter(|c| !c.archived && c.relation().is_none_or(|r| r.from != self.id))
+    }
+
     /// The person took it from its lead: a plan step it ran is without a thread again.
     pub fn left_its_step(&self) -> bool {
         self.thread.as_ref().is_some_and(|record| record.works_for == WorksFor::Person)
@@ -363,6 +371,7 @@ impl Chat {
             sidechat_source_chat_id: None,
             created_by_chat_id: None,
             child_kind: None,
+            watching: Vec::new(),
             forked_from_chat_id: None,
             previous_harnesses: Vec::new(),
             delegation: None,

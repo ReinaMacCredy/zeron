@@ -70,6 +70,12 @@ text = "Threads is one list in order of what matters: waiting on you, ready for 
 text = "A thread an agent opened for you now tells you when it finishes, asks something or fails, like one you opened yourself."
 
 [[entry.improvements]]
+text = "On a phone, and on your other computers, the thread list now has Watching too: the chats an agent is waiting to hear from."
+
+[[entry.improvements]]
+text = "A delegated result, or the end of a command an agent left running, no longer counts as you writing in that chat. Before, chats that watch it were not told when it finished within the next 10 minutes, and its lead could read that you had written to it."
+
+[[entry.improvements]]
 text = "Tabs have room for longer names. A tab shows the chat's state, its name and how many chats it delegated; the close button comes when you hover it. Pin tab and Mark done are in its right-click menu."
 
 [[entry.improvements]]
@@ -89,6 +95,9 @@ text = "In Tandem, the planner can now write files and run commands like the age
 
 [[entry.improvements]]
 text = "Tandem shows where the pair is. The row over the draft says whether the planner has its role, is planning, or has handed the plan over, how long the executor has been running it, and when it is finished. A Tandem on line in the chat marks the first reply that had the mode, and if the hand-off tool is switched off, the row says so and turns it on."
+
+[[entry.improvements]]
+text = "In a long code block or diagram, Copy and the buttons beside it stay in view at the top of the chat while you scroll through it."
 
 [[entry]]
 version = "0.3.34"
