@@ -944,7 +944,9 @@ final class SessionFlowTests: XCTestCase {
         for _ in 0..<4 where !blur.isHittable { app.swipeUp() }
         XCTAssertTrue(app.cells["settings-wallpaper:placement"].exists)
         XCTAssertTrue(app.sliders["slider-wallpaper:opacity"].exists)
-        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'so text stays readable.'")).firstMatch.exists)
+        let scrim = app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'so text stays readable.'")).firstMatch
+        if !scrim.exists { app.swipeUp() }
+        XCTAssertTrue(scrim.exists)
         snapshot(app, "chat-background-settings")
         let remove = app.staticTexts["Remove Wallpaper"]
         for _ in 0..<4 where !remove.isHittable { app.swipeDown() }

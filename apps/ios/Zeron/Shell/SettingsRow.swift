@@ -153,14 +153,20 @@ struct SettingsRow: Hashable {
 /// A row of a card. The list's own separators are a point thick, so the row draws a pixel instead.
 class SettingsCardCell: UICollectionViewListCell {
     private let line = UIView()
+    private let edge = CardEdge()
     var lineInset = SettingsStyle.inset { didSet { setNeedsLayout() } }
-    var isLast = false { didSet { line.isHidden = isLast } }
+
+    func place(first: Bool, last: Bool) {
+        line.isHidden = last
+        edge.show(first: first, last: last)
+    }
 
     override init(frame: CGRect) {
         super.init(frame: frame)
         line.backgroundColor = SettingsStyle.separator
         line.isUserInteractionEnabled = false
         addSubview(line)
+        addSubview(edge)
     }
 
     required init?(coder: NSCoder) { fatalError() }
@@ -170,6 +176,8 @@ class SettingsCardCell: UICollectionViewListCell {
         let pixel = 1 / traitCollection.displayScale
         line.frame = CGRect(x: lineInset, y: bounds.maxY - pixel, width: bounds.width - lineInset, height: pixel)
         bringSubviewToFront(line)
+        edge.frame = bounds
+        bringSubviewToFront(edge)
     }
 
     override func updateConfiguration(using state: UICellConfigurationState) {
@@ -180,6 +188,52 @@ class SettingsCardCell: UICollectionViewListCell {
     }
 
     var isPressed: Bool { false }
+}
+
+/// The part of a card's hairline round one row, so it moves and fades with the row.
+private final class CardEdge: UIView {
+    private let border = CardBorder()
+    private var first = true
+    private var last = true
+
+    init() {
+        super.init(frame: .zero)
+        isUserInteractionEnabled = false
+        clipsToBounds = true
+        addSubview(border)
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    func show(first: Bool, last: Bool) {
+        guard first != self.first || last != self.last else { return }
+        self.first = first
+        self.last = last
+        setNeedsLayout()
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let past = 2 * SettingsStyle.radius
+        border.frame = bounds.inset(by: UIEdgeInsets(top: first ? 0 : -past, left: 0, bottom: last ? 0 : -past, right: 0))
+    }
+}
+
+/// The hairline round a card. A list cell can only stroke itself, which would double the line between rows.
+final class CardBorder: UIView {
+    init() {
+        super.init(frame: .zero)
+        isUserInteractionEnabled = false
+        layer.cornerRadius = SettingsStyle.radius
+        layer.cornerCurve = .continuous
+        layer.borderWidth = 1
+        paint()
+        registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (border: CardBorder, _) in border.paint() }
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    private func paint() { layer.borderColor = Palette.hairline.resolvedColor(with: traitCollection).cgColor }
 }
 
 final class SettingsCell: SettingsCardCell {
@@ -301,6 +355,7 @@ final class SettingsCell: SettingsCardCell {
             if toggle.isOn != on { toggle.setOn(on, animated: live) }
             toggle.isEnabled = !row.disabled && !row.locked
             toggle.accessibilityIdentifier = "toggle-\(row.id)"
+            toggle.accessibilityLabel = row.title
             views.append(toggle)
         case .menu:
             views.append(showing("chevron.up.chevron.down", in: mark, tint: row.disabled ? Palette.tertiary : Palette.secondary))
@@ -312,6 +367,7 @@ final class SettingsCell: SettingsCardCell {
             }
             slider.isEnabled = !row.disabled
             slider.accessibilityIdentifier = "slider-\(row.id)"
+            slider.accessibilityLabel = row.title
             sliderText.font = SettingsStyle.noteFont
             sliderText.accessibilityIdentifier = "value-\(row.id)"
             sliderTextWidth.constant = 3 * TypeScale.size(14)

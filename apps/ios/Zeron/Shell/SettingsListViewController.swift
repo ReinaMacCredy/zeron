@@ -5,7 +5,6 @@ struct SettingsSection: Hashable {
     var header: String?
     var footer: String?
     var rows: [SettingsRow]
-    var card = true
 }
 
 /// One page of Settings: cards of rows with a name above and an explanation below.
@@ -35,7 +34,6 @@ class SettingsListViewController: UIViewController, UICollectionViewDelegate {
         list.backgroundColor = .clear
         list.topEdgeEffect.style = .soft
         list.delegate = self
-        list.hasCard = { [weak self] in self?.section($0)?.card ?? false }
         view.addSubview(list)
 
         let cell = UICollectionView.CellRegistration<SettingsCell, SettingsRow> { [weak self] cell, _, row in
@@ -161,47 +159,10 @@ class SettingsListViewController: UIViewController, UICollectionViewDelegate {
 }
 
 final class SettingsListView: UICollectionView {
-    var hasCard: (Int) -> Bool = { _ in true }
-    private var borders: [CardBorder] = []
-
     override func layoutSubviews() {
         super.layoutSubviews()
-        let cards = (0..<numberOfSections).compactMap { section -> CGRect? in
-            let rows = numberOfItems(inSection: section)
-            guard rows > 0, hasCard(section),
-                  let first = layoutAttributesForItem(at: IndexPath(item: 0, section: section)),
-                  let last = layoutAttributesForItem(at: IndexPath(item: rows - 1, section: section)) else { return nil }
-            return first.frame.union(last.frame)
-        }
-        while borders.count < cards.count {
-            let border = CardBorder()
-            borders.append(border)
-            addSubview(border)
-        }
-        for (index, border) in borders.enumerated() {
-            border.isHidden = index >= cards.count
-            if index < cards.count { border.frame = cards[index] }
-        }
         for path in indexPathsForVisibleItems {
-            (cellForItem(at: path) as? SettingsCardCell)?.isLast = path.item == numberOfItems(inSection: path.section) - 1
+            (cellForItem(at: path) as? SettingsCardCell)?.place(first: path.item == 0, last: path.item == numberOfItems(inSection: path.section) - 1)
         }
     }
-}
-
-/// The hairline round a card. A list cell can only stroke itself, which would double the line between rows.
-final class CardBorder: UIView {
-    init() {
-        super.init(frame: .zero)
-        isUserInteractionEnabled = false
-        layer.cornerRadius = SettingsStyle.radius
-        layer.cornerCurve = .continuous
-        layer.borderWidth = 1
-        layer.zPosition = 1
-        paint()
-        registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (border: CardBorder, _) in border.paint() }
-    }
-
-    required init?(coder: NSCoder) { fatalError() }
-
-    private func paint() { layer.borderColor = Palette.hairline.resolvedColor(with: traitCollection).cgColor }
 }

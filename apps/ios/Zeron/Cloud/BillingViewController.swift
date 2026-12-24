@@ -376,8 +376,7 @@ final class FigureRow: UIView {
         unitLabel.textColor = Palette.secondary
         trailingLabel.font = SettingsStyle.noteFont
         trailingLabel.textColor = Palette.secondary
-        trailingLabel.textAlignment = .right
-        trailingLabel.numberOfLines = 2
+        trailingLabel.numberOfLines = 0
         for l in [figureLabel, unitLabel, trailingLabel] {
             l.translatesAutoresizingMaskIntoConstraints = false
             addSubview(l)
@@ -388,14 +387,26 @@ final class FigureRow: UIView {
         unitLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
         NSLayoutConstraint.activate([
             figureLabel.topAnchor.constraint(equalTo: topAnchor),
-            figureLabel.bottomAnchor.constraint(equalTo: bottomAnchor),
             figureLabel.leadingAnchor.constraint(equalTo: leadingAnchor),
             unitLabel.leadingAnchor.constraint(equalTo: figureLabel.trailingAnchor, constant: 6),
             unitLabel.firstBaselineAnchor.constraint(equalTo: figureLabel.firstBaselineAnchor),
-            trailingLabel.leadingAnchor.constraint(greaterThanOrEqualTo: unitLabel.trailingAnchor, constant: 12),
             trailingLabel.trailingAnchor.constraint(equalTo: trailingAnchor),
-            trailingLabel.lastBaselineAnchor.constraint(equalTo: figureLabel.lastBaselineAnchor),
         ])
+        // Larger text leaves no room beside the figure.
+        if TypeScale.factor > 1 {
+            NSLayoutConstraint.activate([
+                trailingLabel.topAnchor.constraint(equalTo: figureLabel.bottomAnchor),
+                trailingLabel.leadingAnchor.constraint(equalTo: leadingAnchor),
+                trailingLabel.bottomAnchor.constraint(equalTo: bottomAnchor),
+            ])
+        } else {
+            trailingLabel.textAlignment = .right
+            NSLayoutConstraint.activate([
+                figureLabel.bottomAnchor.constraint(equalTo: bottomAnchor),
+                trailingLabel.leadingAnchor.constraint(greaterThanOrEqualTo: unitLabel.trailingAnchor, constant: 12),
+                trailingLabel.lastBaselineAnchor.constraint(equalTo: figureLabel.lastBaselineAnchor),
+            ])
+        }
     }
 
     required init?(coder: NSCoder) { fatalError() }

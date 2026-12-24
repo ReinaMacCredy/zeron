@@ -47,7 +47,7 @@ final class VoiceViewController: SettingsListViewController {
                 )
             }
         show([
-            SettingsSection(id: "hero", rows: [SettingsRow(id: "hero", title: "", accessory: .none)], card: false),
+            SettingsSection(id: "hero", rows: [SettingsRow(id: "hero", title: "", accessory: .none)]),
             SettingsSection(id: "hosts", header: "Codex runs on", footer: voice.live
                 ? "End the call to change devices."
                 : "Audio goes from this iPhone straight to Codex's voice service. Codex, its sign-in and its tools run on the device you choose.", rows: hosts),
