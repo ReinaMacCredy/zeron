@@ -6825,6 +6825,15 @@ impl EngineRpc {
                 }
                 RpcReply::value(&self.doc_host.merge_queue_page(space).await.map_err(RpcError::Failed)?)
             }
+            methods::WATCH_MERGE_QUEUE_WAITS => {
+                if !zeron_rpc::caller().is_local() {
+                    return Err(RpcError::Failed(
+                        "Only this device's app follows its merge queues".into(),
+                    ));
+                }
+                let waits = self.doc_host.merge_queue_waits().map_err(RpcError::Failed)?;
+                Ok(RpcReply::Stream(watch_stream(waits)))
+            }
             methods::GET_TAKEOVER => RpcReply::value(&self.doc_host.takeover_view()),
             methods::WATCH_TAKEOVER => {
                 let takeover = self

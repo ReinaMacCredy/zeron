@@ -277,12 +277,46 @@ impl Lab {
     }
 
     async fn submit(&self, branch: &str, visible: bool) -> Value {
-        self.call(
-            branch,
-            json!({"action": "submit", "asked": format!("do {branch}"), "visible": visible}),
-        )
-        .await
-        .unwrap()
+        self.submit_with(branch, visible, json!({})).await.unwrap()
+    }
+
+    async fn submit_with(
+        &self,
+        branch: &str,
+        visible: bool,
+        extra: Value,
+    ) -> Result<Value, String> {
+        let mut params =
+            json!({"action": "submit", "asked": format!("do {branch}"), "visible": visible});
+        params
+            .as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        self.call(branch, params).await
+    }
+
+    /// The pictures the page shows for an entry: (kind, path).
+    async fn pictures(&self, id: &str) -> Vec<(String, PathBuf)> {
+        let page = self.page().await;
+        let entry = page["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|entry| entry["id"] == id)
+            .unwrap()
+            .clone();
+        entry["pictures"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .inspect(|p| assert_eq!(p["commit"], entry["commit"], "{entry}"))
+            .map(|p| {
+                (
+                    p["kind"].as_str().unwrap().to_owned(),
+                    PathBuf::from(p["path"].as_str().unwrap()),
+                )
+            })
+            .collect()
     }
 
     async fn woken(&self, folder: &Path, with: &str) -> String {
@@ -430,8 +464,27 @@ async fn four_branches_go_through_a_restart_and_land_only_as_the_person_allowed(
     assert_eq!(managed["mergesInto"], "main");
     lab.submit("clash", false).await;
     lab.submit("red", false).await;
-    lab.submit("seen", true).await;
-    lab.woken(&lab.repo, "handed in seen at").await;
+    // Pictures are checked, and what the queue keeps is its own copy.
+    let refused = lab
+        .submit_with("seen", true, json!({"after": "notes.txt"}))
+        .await
+        .unwrap_err();
+    assert!(
+        refused.contains("is not a PNG, JPEG or WebP picture"),
+        "{refused}"
+    );
+    picture(&seen.join("before.png"), 40, 30);
+    picture(&seen.join("after.png"), 40, 30);
+    lab.submit_with(
+        "seen",
+        true,
+        json!({"before": "before.png", "after": seen.join("after.png")}),
+    )
+    .await
+    .unwrap();
+    std::fs::remove_file(seen.join("before.png")).unwrap();
+    std::fs::remove_file(seen.join("after.png")).unwrap();
+    lab.woken(&lab.repo, "Pictures: before and after").await;
     lab.chat("other", &lab.repo, AccessMode::FullAccess);
     let refused = lab
         .call("other", json!({"action": "merge"}))
@@ -512,6 +565,18 @@ async fn four_branches_go_through_a_restart_and_land_only_as_the_person_allowed(
     assert_eq!(
         lab.manage(json!({"action": "status"})).await["running"]["done"],
         0
+    );
+    let kept = lab.pictures("m4").await;
+    assert_eq!(
+        kept.iter()
+            .map(|(kind, _)| kind.as_str())
+            .collect::<Vec<_>>(),
+        ["before", "after"]
+    );
+    assert!(
+        kept.iter()
+            .all(|(_, path)| path.is_file() && !path.starts_with(&seen)),
+        "{kept:?}"
     );
     std::fs::remove_file(&hold).unwrap();
     let ended = lab.woken(&lab.repo, "the checks on batch").await;
@@ -631,12 +696,26 @@ async fn four_branches_go_through_a_restart_and_land_only_as_the_person_allowed(
     std::fs::remove_file(red.join("broken")).unwrap();
     write(&red, "fixed.txt", "fixed\n");
     commit(&red, "fix");
-    lab.submit("red", true).await;
+    picture(&red.join("shot.png"), 9000, 10);
+    let refused = lab
+        .submit_with("red", true, json!({"after": "shot.png"}))
+        .await
+        .unwrap_err();
+    assert!(refused.contains("at most 8192 on a side"), "{refused}");
+    picture(&red.join("shot.png"), 30, 20);
+    lab.submit_with("red", true, json!({"after": "shot.png"}))
+        .await
+        .unwrap();
+    let old = lab.pictures("m5").await;
+    assert_eq!(old.len(), 1);
     lab.manage(json!({"action": "batch"})).await;
     let card = lab.card(json!({"action": "ask_merge"})).await;
     write(&red, "more.txt", "slipped in\n");
     commit(&red, "more");
     lab.submit("red", true).await;
+    // A new commit shows something else: the old picture is not its own.
+    assert!(lab.pictures("m5").await.is_empty());
+    assert!(!old[0].1.exists());
     lab.answer(&card, "m5", "Merge");
     lab.stop_manager().await;
     lab.manage(json!({"action": "batch"})).await;
@@ -784,6 +863,10 @@ async fn undo_holds(lab: &Lab, worktree: &Path) {
         .unwrap_err();
     assert!(refused.contains("has not approved plain (m6)"), "{refused}");
     assert!(!refused.contains("after (m7)"), "{refused}");
+}
+
+fn picture(path: &Path, w: u32, h: u32) {
+    image::RgbaImage::new(w, h).save(path).unwrap();
 }
 
 fn find(dir: &Path, ending: &str) -> Option<PathBuf> {

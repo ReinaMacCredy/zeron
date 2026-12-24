@@ -513,6 +513,8 @@
     "fix": "管理队列的聊天在这一批中加入了：{fix}",
     "you_asked": "你要求的是：“{asked}”",
     "pictures": "管理队列的聊天会给你看这处改动。",
+    "before": "改动前",
+    "after": "改动后",
     "see_changes": "查看改动",
     "approve": "批准并合并",
     "send_back_button": "退回…",
