@@ -654,6 +654,11 @@ impl Supervisor {
         let mut wake = zeron_sync::wake::subscribe();
         let mut known: HashSet<String> = HashSet::new();
         self.redeliver().await;
+        for review in self.doc_host.reviews_under_way() {
+            if let Err(error) = self.tasks.register(review) {
+                tracing::warn!(%error, "a review under way was not recorded as a task");
+            }
+        }
         loop {
             let sessions = rows.borrow_and_update().clone();
             let chat_rows = chats.borrow_and_update().clone();

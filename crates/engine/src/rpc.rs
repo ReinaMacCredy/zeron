@@ -290,8 +290,6 @@ struct ReportProgressParams {
 struct TaskParams {
     chat_id: String,
     task_id: String,
-    #[serde(default)]
-    acknowledge: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -6630,8 +6628,7 @@ impl EngineRpc {
                 let p: TaskParams = parse_params(params)?;
                 let view = self
                     .doc_host
-                    .task_status(&p.chat_id, &p.task_id, p.acknowledge)
-                    .await
+                    .task_status(&p.chat_id, &p.task_id)
                     .map_err(|e| RpcError::Failed(e.to_string()))?;
                 RpcReply::value(&view)
             }
@@ -6668,14 +6665,6 @@ impl EngineRpc {
                     .await
                     .map_err(|e| RpcError::Failed(e.to_string()))?;
                 RpcReply::value(&report)
-            }
-            methods::TASK_WAKE_ALWAYS => {
-                let p: TaskParams = parse_params(params)?;
-                self.doc_host
-                    .task_wake_always(&p.chat_id, &p.task_id)
-                    .await
-                    .map_err(|e| RpcError::Failed(e.to_string()))?;
-                RpcReply::value(&serde_json::json!({}))
             }
             methods::GET_USAGE_SUMMARY => {
                 let p: UsageSummaryParams = parse_params(params)?;
