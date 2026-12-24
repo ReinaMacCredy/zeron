@@ -62,7 +62,7 @@ final class DrawerTransition: NSObject, UIViewControllerTransitioningDelegate {
         glass = Fade()
         page.present(drawer, animated: false)
         guard let presentation else { return }
-        place(after: 0)
+        place()
         presentation.veil.changed = { [weak self] in self?.run() }
         presentation.veil.take()
         settle(open: true) {
@@ -132,9 +132,10 @@ final class DrawerTransition: NSObject, UIViewControllerTransitioningDelegate {
         last = now
         if !held { spring(dt) }
         fade(dt)
-        place(after: dt)
-        guard !held, pull == goal, list.now == (shown ? 1 : 0), glass.now == (shown ? 1 : 0), presentation.veil.settled else { return }
+        place()
+        guard !held, pull == goal, list.now == (shown ? 1 : 0), glass.now == (shown ? 1 : 0) else { return }
         stop()
+        presentation.veil.rest()
         let done = arrived
         arrived = nil
         done?()
@@ -168,7 +169,7 @@ final class DrawerTransition: NSObject, UIViewControllerTransitioningDelegate {
         glass.now = shown ? glass.from + (1 - glass.from) * soft(part(0.25)) : glass.from * (1 - soft(part(0.2)))
     }
 
-    private func place(after dt: CFTimeInterval) {
+    private func place() {
         guard let presentation else { return }
         let nav = presentation.presentedViewController as? UINavigationController
         let content = nav?.viewControllers.first as? DrawerContent
@@ -188,7 +189,7 @@ final class DrawerTransition: NSObject, UIViewControllerTransitioningDelegate {
         presentation.presentedView?.transform = own ? .identity : slid
         presentation.presentedView?.alpha = own ? 1 : list.now
         if reduce { presentation.veil.alpha = list.now }
-        presentation.veil.show(reduce ? Self.reach : pull, right: side == .right, after: dt)
+        presentation.veil.show(reduce ? Self.reach : pull, right: side == .right)
     }
 
     func presentationController(forPresented presented: UIViewController, presenting: UIViewController?, source: UIViewController) -> UIPresentationController? {
@@ -225,7 +226,7 @@ extension DrawerTransition: UIViewControllerAnimatedTransitioning {
             ctx.completeTransition(true)
         }
         // The page may have changed under the drawer, or be about to: whoever closes it often opens a chat first.
-        DispatchQueue.main.async { [weak self] in self?.presentation?.veil.take(afterUpdates: true) }
+        DispatchQueue.main.async { [weak self] in self?.presentation?.veil.take() }
     }
 }
 

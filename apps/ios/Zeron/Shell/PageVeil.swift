@@ -1,96 +1,87 @@
 import UIKit
 
-/// Over the page while a drawer is pulled in: the page's blur, drawn in step with the drawer's own views.
+/// Over the page while a drawer is pulled in: the system blurs the live page, more towards the edge that was pulled,
+/// and the page's own background comes up over its words and glass. Nothing is copied from the page, so a pull starts at once.
 final class PageVeil: UIView {
-    override class var layerClass: AnyClass { CAMetalLayer.self }
-    private var metal: CAMetalLayer { layer as! CAMetalLayer }
-
-    /// Something new to draw came in.
+    /// Something new to show came in.
     var changed: (() -> Void)?
     private weak var page: UIView?
-    /// Without it the page is only covered by its background.
-    private var blur = UIAccessibility.isReduceTransparencyEnabled ? nil : PageBlur.shared
-    private var levels: PageBlur.Levels?
-    private var before: PageBlur.Levels?
-    private var fresh: CGFloat = 1
+    private let far = Blur(), near = Blur()
+    private let nearMask = Fade()
+    private let cover = UIView()
+    private let words = CALayer(), wordsMask = CAGradientLayer()
+    private let glass = CALayer(), glassMask = CALayer(), shade = CAGradientLayer()
+    private var rects: [CGRect] = []
+    private var right: Bool?
     private var turn = 0
-    private var drawn: (pull: CGFloat, fresh: CGFloat)?
-    private var taken: (size: CGSize, style: UIUserInterfaceStyle)?
-    var settled: Bool { fresh >= 1 }
+    private let plain = UIAccessibility.isReduceTransparencyEnabled
+    private static let work = DispatchQueue(label: "sh.zeron.veil-ground", qos: .userInteractive)
+    private static let stops: [CGFloat] = (0...8).map { CGFloat($0) / 8 }
 
     init(over page: UIView) {
         self.page = page
         super.init(frame: page.bounds)
         autoresizingMask = [.flexibleWidth, .flexibleHeight]
         isUserInteractionEnabled = false
-        metal.isOpaque = false
-        if let blur {
-            metal.device = blur.device
-            metal.pixelFormat = .bgra8Unorm
-            metal.colorspace = CGColorSpace(name: CGColorSpace.sRGB)
-            metal.contentsScale = PageBlur.scale
-            // Its frame lands together with the drawer's.
-            metal.presentsWithTransaction = true
+        guard !plain else { return }
+        for view in [far, near, cover] as [UIView] {
+            view.frame = bounds
+            view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+            addSubview(view)
         }
-        registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (self: PageVeil, _) in self.takeIfStale() }
-        for name in [UIApplication.didBecomeActiveNotification, UIResponder.keyboardDidHideNotification] {
-            NotificationCenter.default.addObserver(self, selector: #selector(pageMoved(_:)), name: name, object: nil)
+        nearMask.frame = bounds
+        nearMask.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        near.mask = nearMask
+        words.mask = wordsMask
+        glass.mask = glassMask
+        for part in [words, glass, shade] { cover.layer.addSublayer(part) }
+        registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (self: PageVeil, _) in
+            self.right = nil
+            self.far.renew()
+            self.near.renew()
+            self.take()
         }
+        // (The composer stands lower then.)
+        NotificationCenter.default.addObserver(self, selector: #selector(keyboardWent), name: UIResponder.keyboardDidHideNotification, object: nil)
     }
 
     required init?(coder: NSCoder) { fatalError() }
 
+    @objc private func keyboardWent() { take() }
+
     override func layoutSubviews() {
         super.layoutSubviews()
-        guard blur != nil, bounds.width > 0 else { return }
-        metal.drawableSize = CGSize(width: (bounds.width * PageBlur.scale).rounded(), height: (bounds.height * PageBlur.scale).rounded())
-        takeIfStale()
+        for part in [words, wordsMask, glass, glassMask, shade] { part.frame = bounds }
     }
 
-    @objc private func pageMoved(_ note: Notification) {
-        if levels == nil || note.name == UIResponder.keyboardDidHideNotification { take() } else { takeIfStale() }
-    }
-
-    private func takeIfStale() {
-        // (Later: this runs inside layout too, and a picture of the page lays the page out.)
-        DispatchQueue.main.async { [weak self] in
-            guard let self, let taken, let page, taken != (page.bounds.size, page.traitCollection.userInterfaceStyle) else { return }
-            take(afterUpdates: true)
-        }
-    }
-
-    /// Takes the page as it looks now. It fades in over the one before.
-    func take(afterUpdates: Bool = false) {
-        // (In the background the GPU takes no work, and the system turns the style over and back for its own pictures.)
-        guard let blur, let page, page.bounds.width > 0, UIApplication.shared.applicationState != .background else { return }
+    /// The page's glass and its background, as they are now.
+    func take() {
+        guard !plain, let page, page.bounds.width > 0 else { return }
         let size = page.bounds.size
-        let format = UIGraphicsImageRendererFormat()
-        format.scale = PageBlur.scale
-        format.opaque = true
-        format.preferredRange = .standard
-        let picture = UIGraphicsImageRenderer(size: size, format: format).image { _ in page.drawHierarchy(in: page.bounds, afterScreenUpdates: afterUpdates) }
-        guard let image = picture.cgImage else { return }
-        taken = (size, page.traitCollection.userInterfaceStyle)
         let parts = Self.parts(of: page)
+        rects = parts.glass
         let base = Palette.background.resolvedColor(with: page.traitCollection)
         turn += 1
         let turn = turn
-        blur.levels(of: PageBlur.Still(page: image, ground: { context in
-            UIGraphicsPushContext(context)
-            base.setFill()
-            context.fill(CGRect(origin: .zero, size: size))
-            parts.wallpaper?(context)
-            UIGraphicsPopContext()
-        }, size: size, glass: parts.glass)) { [weak self] next in
-            guard let self, turn == self.turn else { return }
-            guard let next else {
-                if levels == nil { self.blur = nil }
-                return
+        Self.work.async {
+            let format = UIGraphicsImageRendererFormat()
+            format.scale = 1.5
+            format.opaque = true
+            format.preferredRange = .standard
+            let ground = UIGraphicsImageRenderer(size: size, format: format).image { context in
+                base.setFill()
+                context.fill(CGRect(origin: .zero, size: size))
+                parts.wallpaper?(context.cgContext)
+            }.cgImage
+            DispatchQueue.main.async { [weak self] in
+                guard let self, turn == self.turn else { return }
+                CATransaction.begin()
+                CATransaction.setDisableActions(true)
+                self.words.contents = ground
+                self.glass.contents = ground
+                CATransaction.commit()
+                self.changed?()
             }
-            before = levels
-            levels = next
-            fresh = 0
-            changed?()
         }
     }
 
@@ -112,22 +103,127 @@ final class PageVeil: UIView {
         return (glass, wallpaper)
     }
 
-    /// `pull` is how far the finger has gone; `dt` the time since the last frame.
-    func show(_ pull: CGFloat, right: Bool, after dt: CFTimeInterval) {
-        guard let blur else {
+    /// `pull` is how far the finger has gone.
+    func show(_ pull: CGFloat, right: Bool) {
+        guard !plain else {
             backgroundColor = Palette.background.withAlphaComponent(min(1, pull / DrawerTransition.reach))
             return
         }
-        // A first still comes in quicker: until then the page is sharp under the finger.
-        fresh = min(1, fresh + dt / (before == nil ? 0.05 : 0.1))
-        if fresh >= 1 { before = nil }
-        guard levels != nil, drawn?.pull != pull || drawn?.fresh != fresh, metal.drawableSize.width > 0,
-              let drawable = metal.nextDrawable(), let buffer = blur.makeBuffer() else { return }
-        let look = PageBlur.Look(pull: Float(pull), fresh: Float(fresh), right: right, dark: page?.traitCollection.userInterfaceStyle == .dark)
-        blur.draw(look, levels, over: before, into: drawable.texture, with: buffer)
-        buffer.commit()
-        buffer.waitUntilScheduled()
-        drawable.present()
-        drawn = (pull, fresh)
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        defer { CATransaction.commit() }
+        if self.right != right {
+            self.right = right
+            nearMask.set([1, 0.86, 0.5, 0.14, 0], right: right)
+            let dark = page?.traitCollection.userInterfaceStyle == .dark
+            let ink = { (a: CGFloat) in (dark ? UIColor(red: 8 / 255, green: 8 / 255, blue: 10 / 255, alpha: a) : UIColor(white: 0, alpha: a)).cgColor }
+            aim(shade, right: right)
+            shade.colors = dark ? [ink(0.5), ink(0.24), ink(0.16)] : [ink(0.12), ink(0), ink(0)]
+            shade.locations = dark ? [0, 0.7, 1] : [0, 0.62, 1]
+        }
+        let edge = 0.258 * pull
+        far.sigma = edge * 0.35
+        near.sigma = edge * 0.94
+        let kept = { (x: CGFloat, by: CGFloat) in exp(-pow(edge * (1 - 0.65 * x) / by, 2)) }
+        aim(wordsMask, right: right)
+        wordsMask.colors = Self.stops.map { UIColor(white: 0, alpha: 1 - kept($0, 14)).cgColor }
+        while (glassMask.sublayers?.count ?? 0) < rects.count { glassMask.addSublayer(CAGradientLayer()) }
+        for (i, part) in (glassMask.sublayers ?? []).enumerated() {
+            guard let part = part as? CAGradientLayer else { continue }
+            part.isHidden = i >= rects.count
+            guard i < rects.count else { continue }
+            let rect = rects[i], w = max(1, bounds.width)
+            part.frame = rect
+            part.startPoint = CGPoint(x: 0, y: 0.5)
+            part.endPoint = CGPoint(x: 1, y: 0.5)
+            part.colors = [rect.minX, rect.midX, rect.maxX].map { at in
+                let x = right ? 1 - at / w : at / w
+                return UIColor(white: 0, alpha: 1 - kept(x, 6) / max(0.0001, kept(x, 14))).cgColor
+            }
+        }
+        shade.opacity = Float(min(1, max(0, pull / DrawerTransition.reach)))
+    }
+
+    /// Nothing moves any more.
+    func rest() {
+        far.rest()
+        near.rest()
+    }
+
+    private func aim(_ layer: CAGradientLayer, right: Bool) {
+        layer.startPoint = CGPoint(x: right ? 1 : 0, y: 0.5)
+        layer.endPoint = CGPoint(x: right ? 0 : 1, y: 0.5)
+    }
+
+    private final class Fade: UIView {
+        override class var layerClass: AnyClass { CAGradientLayer.self }
+
+        func set(_ alphas: [CGFloat], right: Bool) {
+            let fade = self.layer as! CAGradientLayer
+            fade.startPoint = CGPoint(x: right ? 1 : 0, y: 0.5)
+            fade.endPoint = CGPoint(x: right ? 0 : 1, y: 0.5)
+            fade.colors = alphas.map { UIColor(white: 0, alpha: $0).cgColor }
+        }
+    }
+
+    /// A system blur held part of the way in.
+    private final class Blur: UIVisualEffectView {
+        /// What the whole effect blurs by.
+        private static let full: CGFloat = 30
+        private var hold: UIViewPropertyAnimator?
+        var sigma: CGFloat = 0 { didSet { if sigma != oldValue { apply() } } }
+
+        init() {
+            super.init(effect: nil)
+            isUserInteractionEnabled = false
+            NotificationCenter.default.addObserver(self, selector: #selector(letGo), name: UIApplication.didEnterBackgroundNotification, object: nil)
+            NotificationCenter.default.addObserver(self, selector: #selector(renew), name: UIApplication.willEnterForegroundNotification, object: nil)
+        }
+
+        required init?(coder: NSCoder) { fatalError() }
+
+        deinit { MainActor.assumeIsolated { hold?.stopAnimation(true) } }
+
+        /// (iOS runs a held animation to its end when the app leaves the screen.)
+        @objc private func letGo() {
+            hold?.stopAnimation(true)
+            hold = nil
+        }
+
+        /// The system sets the effect anew when the app comes back or the look changes.
+        @objc func renew() {
+            let rested = hold == nil
+            apply()
+            if rested { rest() }
+        }
+
+        /// Keeps the blur as it stands, with no animation left running.
+        func rest() {
+            hold?.stopAnimation(false)
+            hold?.finishAnimation(at: .current)
+            hold = nil
+        }
+
+        private func apply() {
+            guard sigma > 0.05 else {
+                letGo()
+                effect = nil
+                return
+            }
+            if hold == nil {
+                effect = nil
+                // Where layer actions are off, the effect would jump to its end instead of being held.
+                CATransaction.begin()
+                CATransaction.setDisableActions(false)
+                let next = UIViewPropertyAnimator(duration: 1, curve: .linear) { self.effect = UIBlurEffect(style: .regular) }
+                next.pausesOnCompletion = true
+                next.pauseAnimation()
+                CATransaction.commit()
+                hold = next
+                // Only the blur is wanted: the effect's own tint would light the page up.
+                for view in subviews where String(describing: type(of: view)).hasSuffix("EffectSubview") { view.isHidden = true }
+            }
+            hold?.fractionComplete = min(0.999, sigma / Self.full)
+        }
     }
 }
