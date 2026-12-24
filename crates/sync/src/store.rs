@@ -1460,6 +1460,19 @@ impl DocsStore {
         })
     }
 
+    pub fn doc_ids_below_epoch(&self, epoch: u32) -> Result<Vec<String>, StoreError> {
+        store_blocking(|| {
+            // Its own connection: this can read the whole file, and a save would wait for it.
+            let conn = Connection::open_with_flags(&self.path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+            conn.busy_timeout(STORE_BUSY_TIMEOUT)?;
+            let ids = conn
+                .prepare("SELECT doc_id FROM snapshots WHERE COALESCE(epoch, 0) < ?1")?
+                .query_map(params![epoch], |row| row.get::<_, String>(0))?
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(ids)
+        })
+    }
+
     pub fn peek_doc(&self, doc_id: &str) -> Result<Option<loro::LoroDoc>, StoreError> {
         store_blocking(|| {
             let mut conn = self.snap_conn();

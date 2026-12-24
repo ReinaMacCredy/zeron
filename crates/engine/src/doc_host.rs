@@ -4025,9 +4025,10 @@ impl DocHost {
         self.spawn_worker(async move {
             tokio::time::sleep(std::time::Duration::from_secs(5)).await;
             let Some(ws) = host.workspace() else { return };
+            let old_form = host.docs_in_the_old_form();
             let chats: Vec<zeron_proto::Chat> = ws.watch_chats().borrow().clone();
             for chat in chats {
-                if chat.device_id != host.inner.config.device_id {
+                if chat.device_id != host.inner.config.device_id || !old_form.contains(&chat.id) {
                     continue;
                 }
                 if chat.room_gen.unwrap_or(1) < 2 {
@@ -4089,6 +4090,25 @@ impl DocHost {
                 }
             }
         });
+    }
+
+    /// The only chats a salvage can change: those stored before chat2 or with a rollback copy from then.
+    fn docs_in_the_old_form(&self) -> HashSet<String> {
+        let store = &self.inner.store;
+        let found = store
+            .doc_ids_below_epoch(crate::chat2_host::CHAT2_DOC_EPOCH)
+            .and_then(|below| Ok((below, store.doc_ids_containing(".pre-chat2")?)));
+        match found {
+            Ok((below, copies)) => copies
+                .iter()
+                .filter_map(|id| id.strip_suffix(".pre-chat2").map(str::to_owned))
+                .chain(below)
+                .collect(),
+            Err(error) => {
+                tracing::warn!(%error, "transcript salvage left for the next start");
+                HashSet::new()
+            }
+        }
     }
 
     async fn salvage_chat_transcript(&self, chat_id: &str) -> Result<(), String> {
