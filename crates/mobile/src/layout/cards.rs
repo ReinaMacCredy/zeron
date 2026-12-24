@@ -3,10 +3,10 @@ use std::sync::Arc;
 use zeron_proto::computer::ComputerConsentApp;
 use zeron_proto::computer::cards::{
     COMPUTER_DENIED_ACTION, COMPUTER_DENIED_HINT, COMPUTER_DENIED_TITLE, COMPUTER_FOREGROUND_ALLOW,
-    COMPUTER_FOREGROUND_DECLINE, COMPUTER_FOREGROUND_DETAIL, ComputerNotice, ConsentChoice,
-    consent_app, consent_card_title, consent_choice_key, consent_choices, consent_detail,
-    consent_event_label, consent_outcome, consent_scope, elevated_risk, foreground_outcome_label,
-    foreground_title, pane_consent_kind, revoked_label,
+    COMPUTER_FOREGROUND_DECLINE, COMPUTER_FOREGROUND_DETAIL, COMPUTER_PERMISSIONS_KIND,
+    COMPUTER_PROFILE_KIND, ComputerNotice, ConsentCard, ConsentChoice, consent_app, consent_card,
+    consent_choice_key, consent_event_label, consent_outcome, consent_scope, elevated_risk,
+    foreground_outcome_label, foreground_title, pane_consent_kind, revoked_label,
 };
 use zeron_proto::{UserInputAnswer, UserInputKind, UserInputQuestion};
 use zeron_text::WhiteSpace;
@@ -242,18 +242,18 @@ pub(crate) fn consent_row(
     let scope = consent_scope(question);
     let app = consent_app(question);
     let pane = pane_consent_kind(question);
-    let icon = match (&pane, &app) {
-        (Some(_), _) => "tool-global",
-        (None, Some(_)) => "display",
-        (None, None) => POINTER,
+    let icon = match pane.as_deref() {
+        Some(COMPUTER_PERMISSIONS_KIND) => "exclamationmark.triangle",
+        None | Some(COMPUTER_PROFILE_KIND) if app.is_some() => "display",
+        None => POINTER,
+        Some(_) => "tool-global",
     };
     if let Some(outcome) = consent_outcome(resolved, answers) {
         let label = consent_event_label(outcome, scope, app.as_ref(), pane.as_deref());
         return event_row(ctx, entry_id, part_id, icon, &label);
     }
-    let detail = consent_detail(question);
-    let title = consent_card_title(scope, app.as_ref());
-    let buttons = consent_choices(scope, app.as_ref(), pane.as_deref())
+    let ConsentCard { title, detail, choices } = consent_card(question);
+    let buttons = choices
         .into_iter()
         .rev()
         .map(|(choice, label)| {

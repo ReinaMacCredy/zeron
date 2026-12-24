@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use serde_json::{Value, json};
 use zeron_doc::{MessagePart, MessageRole, SessionMessageEntry};
+use zeron_proto::computer::cards::site_always_label;
 use zeron_proto::computer::presentation::{computer_action_label, computer_call};
 use zeron_proto::computer::{ComputerConsentApp, ComputerConsentScope};
 use zeron_proto::control::{
@@ -150,7 +151,7 @@ pub(super) fn transcript(host: &str, now: i64) -> Vec<SessionMessageEntry> {
                         "consent",
                         "Browser",
                         "It acts as you there, with your sign-in. Passwords and card numbers still wait for you.",
-                        vec!["Allow".into(), "Deny".into()],
+                        vec!["Allow".into(), site_always_label(SHOP), "Deny".into()],
                         UserInputKind::Consent {
                             scope: ComputerConsentScope::Call,
                             app: Some(ComputerConsentApp {

@@ -35,7 +35,7 @@ final class ComputerSurfacesUITests: XCTestCase {
         snapshot(app, "consent-open")
         allow.tap()
         XCTAssertTrue(allow.waitForNonExistence(timeout: 5))
-        XCTAssertTrue(label(app, containing: "Allowed Terminal for this task").waitForExistence(timeout: 5))
+        XCTAssertTrue(label(app, containing: "Allowed Terminal in this chat").waitForExistence(timeout: 5))
         XCTAssertTrue(label(app, containing: "Pasted 4 into Terminal").waitForExistence(timeout: 15))
         snapshot(app, "consent-allowed")
     }

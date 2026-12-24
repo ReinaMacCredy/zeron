@@ -1439,9 +1439,9 @@ fn consent_is_a_card_with_its_choices_until_an_answer_settles_it() {
         [("Deny".to_owned(), "computer-consent-deny".to_owned()), ("Allow".to_owned(), "computer-consent-allow".to_owned())]
     );
     let text = open.display(0).unwrap().text;
-    assert!(text.starts_with("Allow Zeron to use this Mac?"), "{text}");
+    assert!(text.starts_with("Let the agent use this Mac?"), "{text}");
     assert!(text.contains("The agent wants to run computer_click"), "{text}");
-    assert!(text.contains("Allow this conversation"), "{text}");
+    assert!(text.contains("Allow for this task"), "{text}");
     assert!(!text.contains("Elevated Risk"), "{text}");
 
     // The same entry Arc: only the in-flight answer changed.
@@ -1470,7 +1470,7 @@ fn an_app_consent_names_the_app_and_warns_of_its_risk() {
     });
     let frame = frame_of(vec![message("m", Assistant, vec![part])], 390.0);
     let text = frame.display(0).unwrap().text;
-    assert!(text.contains("Allow Zeron to use Terminal?"), "{text}");
+    assert!(text.contains("Let the agent use Terminal?") && text.contains("It sees and controls Terminal windows"), "{text}");
     assert!(text.contains("Elevated Risk") && text.contains("run commands that change files"), "{text}");
     let labels: Vec<String> = actions(&frame, 0)
         .into_iter()
