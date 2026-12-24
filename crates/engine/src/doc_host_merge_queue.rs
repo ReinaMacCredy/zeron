@@ -12,7 +12,7 @@ use super::*;
 use crate::commands::Commands;
 use crate::merge_queue::{
     ALLOW, ASK_ID, AskKind, Check, Entry, EntryState, LET_THROUGH, MERGE, MergeQueue, PictureKind,
-    Shown, Submission, short,
+    ProposedCheck, Shown, Submission, Tell, short,
 };
 
 const RULES: &str = "\
@@ -25,6 +25,7 @@ You run this project's merge queue: every finished branch is handed in here, and
 5. `merge` lands the batch once nothing is left in its `todo`. It never pushes. The threads are told by Zeron; tell the person once for the whole batch, in their language.
 6. While a branch waits for the person, do not hold up the others: `batch` with the other entryIds, and take it in later. Its approval stays valid for that commit.
 7. A project without checks: read how it is tested (its scripts, CI, docs), then propose them with `ask_checks`.
+8. When the person wants a check to run on other devices too, name them in its `devices`; the one that is free and has the most memory runs it, and one with a full-screen game is left alone. To add devices to checks that are already there, pass only `name` and `devices`. A check that waits for a device, or that a device could not run, is not red: Zeron keeps trying, and `status` says what it waits for.
 
 Never commit to, merge into or push the target branch yourself, and never answer Zeron's own cards for the person.";
 
@@ -112,7 +113,7 @@ pub enum MergeAction {
     Stop,
     AskChecks {
         #[serde(default)]
-        checks: Option<Vec<Check>>,
+        checks: Option<Vec<ProposedCheck>>,
     },
     AskMerge,
     AskWaive {
@@ -144,13 +145,14 @@ struct Place {
 impl DocHost {
     pub fn set_merge_queue(&self, queue: MergeQueue, commands: Commands) {
         let unfinished = queue.unfinished();
+        queue.sweep();
         let _ = self.inner.merge_queue.set((queue, commands));
         for space in unfinished {
             self.spawn_checks(&space);
         }
     }
 
-    fn merge_queue(&self) -> Result<&MergeQueue, String> {
+    pub fn merge_queue(&self) -> Result<&MergeQueue, String> {
         self.inner
             .merge_queue
             .get()
@@ -231,7 +233,14 @@ impl DocHost {
             });
         }
         match p.action {
-            MergeAction::Status => queue.view(space).await,
+            MergeAction::Status => {
+                let mut view = queue.view(space).await?;
+                let devices = queue.looks(space).await?;
+                if !devices.is_empty() {
+                    view["devices"] = json!(devices);
+                }
+                Ok(view)
+            }
             MergeAction::Manage { target } => {
                 if chat.is_system() || chat.child_kind.is_some() || chat.delegation.is_some() {
                     return Err("only one of the person's own chats runs a merge queue".into());
@@ -384,7 +393,7 @@ impl DocHost {
                 let question = ask(
                     "checks",
                     "Merge checks",
-                    checks_question(&checks),
+                    checks_question(&checks, &queue.named_devices(checks.iter())),
                     [ALLOW, "Not these"],
                 );
                 self.ask_for_merge(
@@ -549,7 +558,7 @@ impl DocHost {
             let mut hasher = std::collections::hash_map::DefaultHasher::new();
             page.to_string().hash(&mut hasher);
             let stamp = format!("{:016x}", hasher.finish());
-            let tick = if queue.running(space) {
+            let tick = if queue.printing(space) {
                 Duration::from_secs(1)
             } else {
                 Duration::from_secs(20)
@@ -696,7 +705,15 @@ impl DocHost {
         let space = space.to_owned();
         self.spawn_worker(async move {
             let setup = host.project_setup(&space);
-            let Some(mut text) = queue.drive(&space, &commands, setup).await else {
+            let tell: Tell = std::sync::Arc::new({
+                let (host, queue, space) = (host.clone(), queue.clone(), space.clone());
+                move |text| {
+                    if let Some(manager) = host.live_manager(&queue, &space) {
+                        host.wake_later(vec![(manager.id, text)]);
+                    }
+                }
+            });
+            let Some(mut text) = queue.drive(&space, &commands, setup, tell).await else {
                 return;
             };
             if let Some(manager) = host.live_manager(&queue, &space) {
@@ -805,13 +822,36 @@ fn shown(chat: &Chat, before: Option<String>, after: Option<String>) -> Shown {
     }
 }
 
-fn checks_question(checks: &[Check]) -> String {
+fn checks_question(checks: &[Check], devices: &Value) -> String {
     if checks.is_empty() {
         return "Merge without running any check in this project?".into();
     }
-    let mut text = "Run these commands on this device before every merge?".to_owned();
+    let elsewhere = checks.iter().any(|check| !check.devices.is_empty());
+    let mut text = if elsewhere {
+        "Run these commands before every merge, each on one of the devices it names?"
+    } else {
+        "Run these commands on this device before every merge?"
+    }
+    .to_owned();
     for check in checks {
         text.push_str(&format!("\n\n{}\n{}", check.name, check.command));
+        if elsewhere {
+            let on: Vec<String> = check
+                .devices
+                .iter()
+                .map(|id| {
+                    let name = devices[id]["name"].as_str().unwrap_or(id);
+                    match devices[id]["shell"].as_str() {
+                        Some(shell) => format!("{name} ({shell})"),
+                        None => name.to_owned(),
+                    }
+                })
+                .collect();
+            text.push_str(&match on.is_empty() {
+                true => "\non this device".to_owned(),
+                false => format!("\non {}", on.join(" or ")),
+            });
+        }
         if !check.paths.is_empty() {
             text.push_str(&format!(
                 "\nonly when these change: {}",

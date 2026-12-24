@@ -971,6 +971,9 @@ struct RunCommandParams {
     timeout_ms: Option<u64>,
     #[serde(default)]
     background: bool,
+    /// A background command of the project in `cwd`: it gets the folders an Action gets.
+    #[serde(default)]
+    project_env: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -9596,9 +9599,16 @@ impl EngineRpc {
                     resolve_open_terminal_cwd(p.cwd, chat_cwd, None, &self.repos.scratch_root())
                         .map_err(RpcError::Failed)?;
                 if p.background {
+                    let folder = std::path::Path::new(&cwd);
+                    let root = crate::workspace_host::linked_worktree_root(folder);
+                    let env = [
+                        ("ZERON_PROJECT_ROOT", root.as_deref().map_or(folder, std::path::Path::new)),
+                        ("ZERON_WORKTREE_PATH", folder),
+                    ];
+                    let env: &[_] = if p.project_env { &env } else { &[] };
                     let started = self
                         .commands
-                        .start(&cwd, &p.command, p.chat_id.as_deref())
+                        .start(&cwd, &p.command, p.chat_id.as_deref(), env)
                         .map_err(RpcError::Failed)?;
                     if let Ok(value) = serde_json::to_value(&started) {
                         self.show_command(None, &value);
