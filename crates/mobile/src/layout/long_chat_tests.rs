@@ -41,6 +41,7 @@ impl Rig {
             .map(|k| {
                 let id = client.new_thread(&chat).unwrap();
                 client.rename_session(&id, &format!("Lane {k} of the sync work")).unwrap();
+                client.change_thread(&id, zeron_proto::threads::ThreadChange::Keep).unwrap();
                 id
             })
             .collect();
@@ -105,7 +106,7 @@ fn bench_long_chat_passes() {
         source.snap = Some(Arc::new(rig.snapshot(&with(long_chat::running(start)))));
         w.input = source.input(&mut w.builder.facts).unwrap();
         let mut seen = versions(&w.pass());
-        assert!(!w.input.mentions.is_empty());
+        assert!(w.input.mentions.of(&format!("zeron-chat:{}", rig.kids[0])).is_some());
         println!("{} (+{others} chats), {} parts being written, {} rows", long_chat::counts(&settled), long_chat::running(start).parts.len(), seen.len());
         let line = |name: &str, clocks: &[(&str, &Clock)], rows: usize, passes: usize| {
             let clocks: Vec<String> = clocks.iter().map(|(name, clock)| format!("{name} {clock}")).collect();
