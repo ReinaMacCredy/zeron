@@ -4188,7 +4188,7 @@ impl ThreadTools {
         let deadline = tokio::time::Instant::now() + timeout;
         let mut chats = self
             .client
-            .subscribe(methods::WATCH_CHATS, json!({}))
+            .subscribe(methods::WATCH_CHATS, json!({ "ids": [task_id] }))
             .await
             .map_err(|e| format!("WatchChats: {e}"))?;
         let mut watching = true;
@@ -5467,7 +5467,13 @@ impl ThreadTools {
         if steps.is_empty() {
             return Ok(Vec::new());
         }
-        let chats: Vec<Chat> = self.snapshot(methods::WATCH_CHATS, json!({})).await?;
+        let ids: HashSet<&String> = steps
+            .iter()
+            .flat_map(|step| step.chat_id.iter().chain([&step.owner_chat_id]))
+            .collect();
+        let chats: Vec<Chat> = self
+            .snapshot(methods::WATCH_CHATS, json!({ "ids": ids }))
+            .await?;
         let sessions: Vec<Session> = self.snapshot(methods::WATCH_SESSIONS, json!({})).await?;
         let now = Utc::now();
         Ok(steps
