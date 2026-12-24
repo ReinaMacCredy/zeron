@@ -2079,20 +2079,32 @@ impl EngineRpc {
     }
 
     /// The skill `ListSkills` names for that agent now at the path given.
-    async fn listed_skill(&self, params: serde_json::Value) -> Result<zeron_proto::invocation::Skill, RpcError> {
-        #[derive(Deserialize)]
-        struct Params {
-            harness: HarnessId,
-            path: String,
-        }
-        let p: Params = parse_params(params)?;
-        let (harness, root) = self.catalog_target(serde_json::json!({ "harness": p.harness })).await?;
+    async fn listed_skill(&self, copy: skill_files::SkillCopy) -> Result<zeron_proto::invocation::Skill, RpcError> {
+        let (harness, root) = self.catalog_target(serde_json::json!({ "harness": copy.harness })).await?;
         let skills = self
             .registry
             .discover_skills(harness, &root)
             .await
             .map_err(|e| RpcError::Failed(e.to_string()))?;
-        skill_files::listed(skills, &p.path)
+        skill_files::listed(skills, &copy.path)
+    }
+
+    async fn uninstall_skill(&self, params: serde_json::Value) -> Result<RpcReply, RpcError> {
+        #[derive(Deserialize)]
+        struct Params {
+            copies: Vec<skill_files::SkillCopy>,
+        }
+        let p: Params = parse_params(params)?;
+        // All looked up before any goes: a copy that links to another isn't listed once that one is gone.
+        let mut copies = Vec::with_capacity(p.copies.len());
+        for copy in p.copies {
+            copies.push(self.listed_skill(copy).await?);
+        }
+        let trash = crate::repos::home_dir().join(".Trash");
+        tokio::task::spawn_blocking(move || skill_files::uninstall(&copies, &trash))
+            .await
+            .map_err(|e| RpcError::Failed(e.to_string()))??;
+        RpcReply::value(&serde_json::json!({}))
     }
 
     async fn list_commands(&self, params: serde_json::Value) -> Result<RpcReply, RpcError> {
@@ -6255,20 +6267,13 @@ impl EngineRpc {
             methods::LIST_MODELS => self.list_models(params).await,
             methods::LIST_SKILLS => self.list_skills(params).await,
             methods::READ_SKILL => {
-                let skill = self.listed_skill(params).await?;
+                let skill = self.listed_skill(parse_params(params)?).await?;
                 let text = tokio::task::spawn_blocking(move || skill_files::read(&skill))
                     .await
                     .map_err(|e| RpcError::Failed(e.to_string()))??;
                 RpcReply::value(&serde_json::json!({ "text": text }))
             }
-            methods::UNINSTALL_SKILL => {
-                let skill = self.listed_skill(params).await?;
-                let trash = crate::repos::home_dir().join(".Trash");
-                tokio::task::spawn_blocking(move || skill_files::uninstall(&skill, &trash))
-                    .await
-                    .map_err(|e| RpcError::Failed(e.to_string()))??;
-                RpcReply::value(&serde_json::json!({}))
-            }
+            methods::UNINSTALL_SKILL => self.uninstall_skill(params).await,
             methods::LIST_COMMANDS => self.list_commands(params).await,
             methods::READ_CLAUDE_CONFIG | methods::RUN_CLAUDE_LOCAL_COMMAND => {
                 #[derive(Deserialize)]

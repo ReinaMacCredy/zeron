@@ -492,9 +492,15 @@ pub(crate) fn answer(device_id: &str, method: &str, params: &Value) -> Option<Re
                 );
             }
         },
-        m::UNINSTALL_SKILL => match listed_skill(device_id, params) {
-            Some(name) => {
-                lock(&STATE).uninstalled.insert(name);
+        m::UNINSTALL_SKILL => match params["copies"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|copy| listed_skill(device_id, copy))
+            .collect::<Option<Vec<_>>>()
+        {
+            Some(names) => {
+                lock(&STATE).uninstalled.extend(names);
                 json!({})
             }
             None => {

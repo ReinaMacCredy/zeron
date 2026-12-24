@@ -7,6 +7,13 @@ use zeron_proto::invocation::Skill;
 use zeron_proto::skills::{Owner, native, owner};
 use zeron_rpc::RpcError;
 
+/// A skill as one agent lists it.
+#[derive(serde::Deserialize)]
+pub(super) struct SkillCopy {
+    pub(super) harness: zeron_proto::HarnessId,
+    pub(super) path: String,
+}
+
 pub(super) fn listed(skills: Option<Vec<Skill>>, path: &str) -> Result<Skill, RpcError> {
     skills
         .into_iter()
@@ -28,7 +35,17 @@ pub(super) fn read(skill: &Skill) -> Result<String, RpcError> {
         .map_err(|e| RpcError::Failed(format!("Couldn't read {}: {e}", skill.name)))
 }
 
-pub(super) fn uninstall(skill: &Skill, trash: &Path) -> Result<(), RpcError> {
+/// Every copy, or none when one of them has to stay.
+pub(super) fn uninstall(copies: &[Skill], trash: &Path) -> Result<(), RpcError> {
+    copies.iter().try_for_each(removable)?;
+    copies.iter().try_for_each(|skill| {
+        zeron_proto::skills::move_to_trash(Path::new(&skill.path), trash).map_err(|e| {
+            RpcError::Failed(format!("Couldn't move {} to the Trash: {e}", skill.name))
+        })
+    })
+}
+
+fn removable(skill: &Skill) -> Result<(), RpcError> {
     match owner(&skill.path) {
         Owner::Agent => Err(RpcError::Failed(format!(
             "{} is part of its agent, so it can't be uninstalled.",
@@ -42,11 +59,7 @@ pub(super) fn uninstall(skill: &Skill, trash: &Path) -> Result<(), RpcError> {
             "{} has no folder of its own under a skills folder, so removing it would take more than the skill. Remove it on the computer itself.",
             skill.name
         ))),
-        Owner::Person => {
-            zeron_proto::skills::move_to_trash(Path::new(&skill.path), trash).map_err(|e| {
-                RpcError::Failed(format!("Couldn't move {} to the Trash: {e}", skill.name))
-            })
-        }
+        Owner::Person => Ok(()),
     }
 }
 
@@ -117,7 +130,7 @@ mod tests {
 
         let pdf = listed(list(), &plugin.join("SKILL.md").to_string_lossy()).unwrap();
         assert!(
-            uninstall(&pdf, &trash)
+            uninstall(std::slice::from_ref(&pdf), &trash)
                 .unwrap_err()
                 .to_string()
                 .contains("plugin")
@@ -127,17 +140,36 @@ mod tests {
             path: "harness-skill:pi:review".into(),
             ..skill("review", &mine)
         };
-        assert!(uninstall(&native, &trash).is_err());
+        assert!(uninstall(std::slice::from_ref(&native), &trash).is_err());
         assert!(read(&native).is_err());
 
         let review = listed(list(), &mine.join("SKILL.md").to_string_lossy()).unwrap();
         assert!(read(&review).unwrap().contains("name: x"));
-        uninstall(&review, &trash).unwrap();
+        assert!(uninstall(&[review.clone(), pdf], &trash).is_err());
+        assert!(mine.exists(), "one copy has to stay, so none goes");
+        #[cfg_attr(not(unix), allow(unused_mut))]
+        let mut copies = vec![review];
+        #[cfg(unix)]
+        {
+            let linked = dir.path().join(".codex/skills/review");
+            std::fs::create_dir_all(linked.parent().unwrap()).unwrap();
+            std::os::unix::fs::symlink(&mine, &linked).unwrap();
+            copies.push(skill("review", &linked.join("SKILL.md")));
+        }
+        uninstall(&copies, &trash).unwrap();
         assert!(!mine.exists());
         assert!(trash.join("review/SKILL.md").exists());
+        #[cfg(unix)]
+        assert!(
+            dir.path()
+                .join(".codex/skills/review")
+                .symlink_metadata()
+                .is_err(),
+            "the copy that linked to it goes too"
+        );
 
         let project = skill("elsewhere", &other.join("SKILL.md"));
-        assert!(uninstall(&project, &trash).is_err());
+        assert!(uninstall(&[project], &trash).is_err());
         assert!(
             other.exists(),
             "a project with a SKILL.md at its root stays"

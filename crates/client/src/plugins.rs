@@ -960,17 +960,19 @@ impl Client {
 
     /// Each of its folders to the Trash on the computer, as the desktop does.
     pub async fn uninstall_skill(&self, device_id: &str, skill: &SkillInfo) -> Managed<Skills> {
-        let mut done = BTreeSet::new();
-        for copy in &skill.copies {
-            if done.insert(copy.path.as_str()) {
-                self.manage(
-                    device_id,
-                    methods::UNINSTALL_SKILL,
-                    json!({ "harness": copy.harness, "path": copy.path }),
-                )
-                .await?;
-            }
-        }
+        let mut paths = BTreeSet::new();
+        let copies: Vec<Value> = skill
+            .copies
+            .iter()
+            .filter(|copy| paths.insert(copy.path.as_str()))
+            .map(|copy| json!({ "harness": copy.harness, "path": copy.path }))
+            .collect();
+        self.manage(
+            device_id,
+            methods::UNINSTALL_SKILL,
+            json!({ "copies": copies }),
+        )
+        .await?;
         self.skills(device_id).await
     }
 }
