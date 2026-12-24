@@ -9,8 +9,10 @@ $watch = @{ Ssh = (Get-Process -Id $PID).Parent.Parent.Id; Me = $PID }
 $null = Start-ThreadJob { while (Get-Process -Id ($using:watch).Ssh -ea 0) { Start-Sleep 3 }; taskkill /f /t /pid ($using:watch).Me }
 . $PSScriptRoot/pc-queue.ps1
 $repo = 'D:\zeron-pc\repo.git'
-$tree = "D:\zeron-pc\wt\$Slug"
 $argv = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($Args64)).TrimEnd([char]0).Split([char]0)
+$lane = Get-PcLane $Dir $argv
+# (A checkout may have a job in each lane at once, of different files.)
+$tree = $lane ? "D:\zeron-pc\wt-$lane\$Slug" : "D:\zeron-pc\wt\$Slug"
 
 if (-not (Test-Path $repo)) {
   git init -q --bare $repo
@@ -26,7 +28,7 @@ if ($LASTEXITCODE) { exit 90 }
 git -C $repo update-ref "refs/snap/$Slug" $Snap
 git -C $repo for-each-ref --format='delete %(refname)' "refs/in/$Slug" | git -C $repo update-ref --stdin
 
-Enter-PcQueue "$Slug $($argv -join ' ')" $Slug
+Enter-PcQueue "$Slug $($argv -join ' ')" $Slug $lane
 if (-not (Test-Path "$tree\.git")) {
   git -C $repo worktree prune
   git -C $repo worktree add -q -f --detach $tree $Snap
@@ -45,7 +47,7 @@ $left = @(git -C $tree status --porcelain)
 if ($left) { "[pc] files the command changed, left on the PC in ${tree}:"; $left | Select-Object -First 10 }
 
 Set-Location D:\
-Get-ChildItem D:\zeron-pc\wt -Directory | Where-Object LastWriteTime -lt (Get-Date).AddDays(-3) | Remove-Item -Recurse -Force
+Get-ChildItem D:\zeron-pc\wt, D:\zeron-pc\wt-small -Directory -ea 0 | Where-Object LastWriteTime -lt (Get-Date).AddDays(-3) | Remove-Item -Recurse -Force
 Get-ChildItem D:\zeron-pc\in -Directory | Where-Object LastWriteTime -lt (Get-Date).AddDays(-1) | Remove-Item -Recurse -Force
 Get-ChildItem D:\zeron-pc\came -File -ea 0 | Where-Object LastWriteTime -lt (Get-Date).AddDays(-1) | Remove-Item -Force
 Remove-Item $PSScriptRoot -Recurse -Force
