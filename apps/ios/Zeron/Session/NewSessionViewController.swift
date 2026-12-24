@@ -912,6 +912,11 @@ final class NewSessionViewController: UIViewController, UIGestureRecognizerDeleg
                 self.draft.adopt(config)
                 self.refreshControls()
             }),
+            quota: (app, { [weak self] in
+                guard let self else { return nil }
+                if self.runsOnCloud { return .init(name: "Cloud") }
+                return self.deviceId.isEmpty ? nil : .init(device: self.deviceId, name: self.app.deviceName(self.deviceId))
+            }),
             groups: { [weak self] in self?.modelGroups() ?? [] }
         )
         shownModel = card

@@ -1407,7 +1407,10 @@ final class ContextGauge: UIControl {
         didSet { backgroundColor = isHighlighted ? Palette.controlFill : .clear }
     }
 
-    private final class Ring: UIView {
+    final class Ring: UIView {
+        var rail = Palette.chip
+        /// Of a 20 pt ring.
+        var line: CGFloat = 2.6
         var fraction: Double = 0 { didSet { if fraction != oldValue { setNeedsDisplay() } } }
         var ink: UIColor = Palette.secondary { didSet { setNeedsDisplay() } }
 
@@ -1421,12 +1424,12 @@ final class ContextGauge: UIControl {
         required init?(coder: NSCoder) { fatalError() }
 
         override func draw(_ rect: CGRect) {
-            let width: CGFloat = 2.6 * bounds.width / 20
+            let width = line * bounds.width / 20
             let radius = 7.5 * bounds.width / 20
             let center = CGPoint(x: bounds.midX, y: bounds.midY)
             let track = UIBezierPath(arcCenter: center, radius: radius, startAngle: 0, endAngle: .pi * 2, clockwise: true)
             track.lineWidth = width
-            Palette.chip.setStroke()
+            rail.setStroke()
             track.stroke()
             guard fraction > 0 else { return }
             let start = -CGFloat.pi / 2

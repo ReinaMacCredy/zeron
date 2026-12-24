@@ -1159,12 +1159,12 @@ uint64_t uniffi_zeron_mobile_fn_method_coreclient_pull_request_repositories(uint
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_DEVICE_ACTIVATE_ACCOUNT
 #define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_DEVICE_ACTIVATE_ACCOUNT
-uint64_t uniffi_zeron_mobile_fn_method_coreclient_device_activate_account(uint64_t ptr, RustBuffer device_id, RustBuffer harness, RustBuffer account_id
+uint64_t uniffi_zeron_mobile_fn_method_coreclient_device_activate_account(uint64_t ptr, RustBuffer device_id, RustBuffer harness, RustBuffer account_id, RustBuffer instance_id
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_DEVICE_AGENT_ACCOUNTS
 #define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_DEVICE_AGENT_ACCOUNTS
-uint64_t uniffi_zeron_mobile_fn_method_coreclient_device_agent_accounts(uint64_t ptr, RustBuffer device_id
+uint64_t uniffi_zeron_mobile_fn_method_coreclient_device_agent_accounts(uint64_t ptr, RustBuffer device_id, RustBuffer instance_id
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_DEVICE_FORGET_ACCOUNT
@@ -2895,6 +2895,11 @@ RustBuffer uniffi_zeron_mobile_fn_func_pull_request_link(RustBuffer url, RustCal
 RustBuffer uniffi_zeron_mobile_fn_func_agent_login_rules(RustBuffer harness, RustCallStatus *_Nonnull out_status
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_FUNC_MODEL_LIMITS
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_FUNC_MODEL_LIMITS
+RustBuffer uniffi_zeron_mobile_fn_func_model_limits(RustBuffer harness, RustBuffer model, RustBuffer windows, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_FUNC_TASK_DROP_COMPLETES
 #define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_FUNC_TASK_DROP_COMPLETES
 RustBuffer uniffi_zeron_mobile_fn_func_task_drop_completes(RustBuffer from, RustBuffer to, RustCallStatus *_Nonnull out_status
@@ -3634,6 +3639,12 @@ uint16_t uniffi_zeron_mobile_checksum_func_pull_request_link(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_FUNC_AGENT_LOGIN_RULES
 #define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_FUNC_AGENT_LOGIN_RULES
 uint16_t uniffi_zeron_mobile_checksum_func_agent_login_rules(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_FUNC_MODEL_LIMITS
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_FUNC_MODEL_LIMITS
+uint16_t uniffi_zeron_mobile_checksum_func_model_limits(void
     
 );
 #endif

@@ -426,6 +426,7 @@ final class CoreSessionSource: SessionSource {
                 self.reportFailure { try self.client.detachAgentProfile(chatId: self.chatId) }
                 self.profilesChanged()
             }),
+            quota: app.map { app in (app, { [weak self] in self?.accountsPlace() }) },
             groups: { [weak self] in self?.modelGroups() ?? [] }
         )
         shownModel = card
@@ -503,6 +504,13 @@ final class CoreSessionSource: SessionSource {
         }
         guard !hostDevice.isEmpty, let app else { return nil }
         return .device(id: hostDevice, name: app.deviceName(hostDevice), harness: harness, label: row.harnessLabel ?? HarnessNames.label(harness))
+    }
+
+    private func accountsPlace() -> ModelQuota.Place? {
+        guard let app, let row = app.row(chatId) else { return nil }
+        if row.isCloud { return .init(name: "Cloud") }
+        guard !hostDevice.isEmpty else { return nil }
+        return .init(device: hostDevice, name: app.deviceName(hostDevice), instance: client.sessionConfig(chatId: chatId)?.instanceId)
     }
 
     private func defaultModel(for row: SessionRow) -> ModelInfo? {
