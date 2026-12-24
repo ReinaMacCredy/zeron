@@ -27,7 +27,7 @@ pub(crate) fn terms(query: &str) -> Vec<String> {
     query.split_whitespace().map(fold).collect()
 }
 
-fn all_in(text: &str, terms: &[String]) -> bool {
+pub(crate) fn all_in(text: &str, terms: &[String]) -> bool {
     let text = fold(text);
     terms.iter().all(|term| text.contains(term.as_str()))
 }
