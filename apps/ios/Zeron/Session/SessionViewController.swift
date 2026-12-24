@@ -431,7 +431,7 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
             app.observeSession(chatId) { [weak self] in self?.scheduleCompanionSync() },
             app.observe { [weak self] in self?.scheduleCompanionSync() },
             app.observeWorkspace { [weak self] in
-                self?.engine.workspaceChanged()
+                TranscriptPerf.time(.workspace) { self?.engine.workspaceChanged() }
                 self?.composer.refreshChips()
             },
             app.terminals.observe { [weak self] chat in

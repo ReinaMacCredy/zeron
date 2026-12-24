@@ -305,7 +305,7 @@ final class TranscriptListView: UIScrollView, RowViewDelegate, UIScrollViewDeleg
             textScale = scale
             engine.setViewport(width: Float(layoutWidth), textScale: Float(scale))
         }
-        layoutRows()
+        TranscriptPerf.time(.layout) { layoutRows() }
         refreshRunway()
         reportDistance()
     }
@@ -376,6 +376,10 @@ final class TranscriptListView: UIScrollView, RowViewDelegate, UIScrollViewDeleg
     }
 
     func apply(_ frame: LayoutFrame) {
+        TranscriptPerf.time(.apply) { show(frame) }
+    }
+
+    private func show(_ frame: LayoutFrame) {
         let state = Signposts.transcript.beginInterval("apply-frame")
         let t0 = CACurrentMediaTime()
         defer {
@@ -457,7 +461,7 @@ final class TranscriptListView: UIScrollView, RowViewDelegate, UIScrollViewDeleg
         }
         let y0 = contentOffset.y - overscan
         let y1 = contentOffset.y + bounds.height + overscan
-        let placements = frame.rowsIn(y0: Float(y0), y1: Float(y1))
+        let placements = TranscriptPerf.time(.rowsIn) { frame.rowsIn(y0: Float(y0), y1: Float(y1)) }
         var seen = Set<UInt64>(minimumCapacity: placements.count)
         let width = frame.width()
         for p in placements {
@@ -480,7 +484,8 @@ final class TranscriptListView: UIScrollView, RowViewDelegate, UIScrollViewDeleg
                cache[ModelKey(key: p.key, version: p.version, width: width)] == nil {
                 upgradeAsync(p, frame: frame)
             } else if stale {
-                view.configure(model(for: p, frame: frame), kind: p.kind)
+                let model = model(for: p, frame: frame)
+                TranscriptPerf.time(.configure) { view.configure(model, kind: p.kind) }
                 view.uploadProgress = uploadProgress
                 if !knownKeys.contains(p.key) {
                     knownKeys.insert(p.key)
@@ -616,7 +621,7 @@ final class TranscriptListView: UIScrollView, RowViewDelegate, UIScrollViewDeleg
                 self.store(model, for: k)
                 if let view = self.visible[p.key], let current = self.current,
                    let i = current.indexOf(key: p.key), current.placement(index: i)?.version == p.version {
-                    view.configure(model, kind: p.kind)
+                    TranscriptPerf.time(.configure) { view.configure(model, kind: p.kind) }
                     view.uploadProgress = self.uploadProgress
                     if !self.quotes.isEmpty { self.setNeedsLayout() }
                 }
@@ -632,7 +637,7 @@ final class TranscriptListView: UIScrollView, RowViewDelegate, UIScrollViewDeleg
             : [(band.lowerBound - ahead, band.lowerBound), (band.upperBound, band.upperBound + ahead / 2)]
         var todo: [RowPlacement] = []
         for (a, b) in ranges where b > 0 {
-            for p in frame.rowsIn(y0: Float(a), y1: Float(b)) {
+            for p in TranscriptPerf.time(.rowsIn, { frame.rowsIn(y0: Float(a), y1: Float(b)) }) {
                 let k = ModelKey(key: p.key, version: p.version, width: frame.width())
                 if cache[k] == nil, !inflight.contains(k) {
                     inflight.insert(k)

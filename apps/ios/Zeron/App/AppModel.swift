@@ -222,7 +222,8 @@ final class AppModel {
 
     static func demoOptions() -> DemoOptions {
         let args = ProcessInfo.processInfo.arguments
-        let scale: TranscriptScale = args.contains("-huge") ? .huge : args.contains("-big") ? .big : .normal
+        let turns = args.firstIndex(of: "-turns").flatMap { $0 + 1 < args.count ? UInt32(args[$0 + 1]) : nil }
+        let scale: TranscriptScale = turns.map { .turns(count: $0) } ?? (args.contains("-huge") ? .huge : args.contains("-big") ? .big : .normal)
         return DemoOptions(
             fixture: args.contains("-no-projects") ? .noProjects : args.contains("-ios-only") ? .iosOnly : .standard,
             transcriptScale: scale,

@@ -1,0 +1,258 @@
+#if DEBUG
+import UIKit
+import WebKit
+
+/// What one stretch of a running chat costs: frames that came late, CPU time, and the parts `TranscriptPerf` adds up.
+@MainActor
+final class LiveMeter: NSObject {
+    private var link: CADisplayLink?
+    private var last: CFTimeInterval = 0
+    private var frames = 0, late = 0, lateMs = 0.0, worstMs = 0.0
+    private var began = (wall: 0.0, main: UInt64(0), process: UInt64(0))
+
+    func start() {
+        TranscriptPerf.reset()
+        began = (CACurrentMediaTime(), clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID), clock_gettime_nsec_np(CLOCK_PROCESS_CPUTIME_ID))
+        let link = CADisplayLink(target: self, selector: #selector(tick(_:)))
+        link.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
+        link.add(to: .main, forMode: .common)
+        self.link = link
+    }
+
+    @objc private func tick(_ link: CADisplayLink) {
+        if last > 0 {
+            let gap = link.timestamp - last, budget = link.targetTimestamp - link.timestamp
+            frames += 1
+            worstMs = max(worstMs, gap * 1000)
+            if gap > budget * 1.5 {
+                late += 1
+                lateMs += (gap - budget) * 1000
+            }
+        }
+        last = link.timestamp
+    }
+
+    func stop(_ name: String, batches: Int, list: UIView) -> [String: Any] {
+        link?.invalidate()
+        let seconds = CACurrentMediaTime() - began.wall
+        let main = Double(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - began.main) / 1e6
+        let process = Double(clock_gettime_nsec_np(CLOCK_PROCESS_CPUTIME_ID) - began.process) / 1e6
+        func short(_ v: Double) -> Double { (v * 1000).rounded() / 1000 }
+        var parts: [String: Any] = [:]
+        for (part, sum) in TranscriptPerf.sums {
+            parts[part.rawValue] = ["n": sum.count, "ms": short(sum.ms), "amount": sum.amount.rounded()]
+        }
+        let canvas = Self.canvases(in: list.layer)
+        return [
+            "name": name, "batches": batches, "seconds": short(seconds), "mainMs": short(main), "processMs": short(process),
+            "frames": frames, "late": late, "lateMsPerS": short(lateMs / seconds), "worstMs": short(worstMs), "parts": parts,
+            "canvases": canvas.count, "canvasMB": short(canvas.pixels * 4 / 1_048_576), "footprintMB": short(Self.footprint()),
+        ]
+    }
+
+    private static func canvases(in layer: CALayer) -> (count: Int, pixels: Double) {
+        var sum = (count: 0, pixels: 0.0)
+        if layer.delegate is RowCanvas, layer.contents != nil {
+            sum = (1, Double(layer.bounds.width * layer.bounds.height * layer.contentsScale * layer.contentsScale))
+        }
+        for child in layer.sublayers ?? [] {
+            let inner = canvases(in: child)
+            sum = (sum.count + inner.count, sum.pixels + inner.pixels)
+        }
+        return sum
+    }
+
+    private static func footprint() -> Double {
+        var info = task_vm_info_data_t()
+        var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<natural_t>.size)
+        let code = withUnsafeMutablePointer(to: &info) {
+            $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) { task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &count) }
+        }
+        return code == KERN_SUCCESS ? Double(info.phys_footprint) / 1_048_576 : 0
+    }
+}
+
+/// Rocks the list between its end and `reach` above it, on a fixed path.
+@MainActor
+private final class Sway: NSObject {
+    private weak var list: TranscriptListView?
+    private var link: CADisplayLink?
+    private let since = CACurrentMediaTime()
+    private let reach: CGFloat = 1100
+
+    init(_ list: TranscriptListView) {
+        self.list = list
+        super.init()
+        list.releaseFollow()
+        let link = CADisplayLink(target: self, selector: #selector(tick(_:)))
+        link.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
+        link.add(to: .main, forMode: .common)
+        self.link = link
+    }
+
+    @objc private func tick(_ link: CADisplayLink) {
+        guard let list else { return link.invalidate() }
+        list.contentOffset.y = list.maxOffsetY - reach * (1 - cos(2 * .pi * (link.targetTimestamp - since) / 3)) / 2
+    }
+
+    func stop() { link?.invalidate() }
+}
+
+enum LiveBench {
+    static func asked(_ name: String) -> Bool { ProcessInfo.processInfo.arguments.contains(name) }
+
+    static func number(_ name: String) -> Int? {
+        let args = ProcessInfo.processInfo.arguments
+        return args.firstIndex(of: name).flatMap { $0 + 1 < args.count ? Int(args[$0 + 1]) : nil }
+    }
+
+    static func save(_ report: Any, as name: String) {
+        let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        guard let data = try? JSONSerialization.data(withJSONObject: report, options: [.sortedKeys]) else { return }
+        try? data.write(to: docs.appendingPathComponent(name), options: .atomic)
+    }
+
+    static func pause(_ seconds: Double) async { try? await Task.sleep(for: .seconds(seconds)) }
+
+    /// The phases of `-lab -heavy`: words, then tool calls, each with the list at its end and with it in motion.
+    @MainActor
+    static func run(list: TranscriptListView, heavy: HeavyTranscript, say: @escaping (String) -> Void, show: @escaping () -> Void) async {
+        var word = 0
+        func words(_ count: Int) -> String {
+            let next = (0..<count).map { HeavyTranscript.stream[(word + $0) % HeavyTranscript.stream.count] }.joined(separator: " ")
+            word += count
+            return next + " "
+        }
+        func phase(_ name: String, batches: Int, moving: Bool, _ batch: () -> Void) async -> [String: Any] {
+            if !moving { list.scrollToBottom(animated: false) }
+            await pause(1)
+            let sway = moving ? Sway(list) : nil
+            let meter = LiveMeter()
+            meter.start()
+            for _ in 0..<batches {
+                batch()
+                await pause(0.05)
+            }
+            await pause(0.4)
+            let result = meter.stop(name, batches: batches, list: list)
+            sway?.stop()
+            return result
+        }
+        await pause(3)
+        say("")
+        if asked("-heavystill") {
+            for _ in 0..<60 { say(words(4)); await pause(0.05) }
+            heavy.startGroup(lines: 12)
+            for _ in 0..<8 { heavy.grow(); show(); await pause(0.05) }
+            for (i, up) in [0, 500, 1100].enumerated() {
+                await pause(1.5)
+                list.releaseFollow()
+                list.contentOffset.y = list.maxOffsetY - CGFloat(up)
+                await pause(1.5)
+                save(["at": up], as: "still-\(i).json")
+                await pause(4)
+            }
+            return
+        }
+        var phases: [[String: Any]] = []
+        for moving in [false, true] {
+            phases.append(await phase(moving ? "text-moving" : "text-rest", batches: 120, moving: moving) { say(words(4)) })
+        }
+        for moving in [false, true] {
+            heavy.startGroup(lines: 12)
+            show()
+            phases.append(await phase(moving ? "tools-moving" : "tools-rest", batches: 48, moving: moving) {
+                heavy.grow()
+                show()
+            })
+        }
+        list.scrollToBottom(animated: false)
+        await pause(1)
+        let meter = LiveMeter(), fling = ScrollBench(list: list)
+        meter.start()
+        await withCheckedContinuation { done in fling.run(passes: 2) { _ in done.resume() } }
+        phases.append(meter.stop("fling", batches: 0, list: list))
+        save(["messages": heavy.entries.count, "phases": phases], as: "heavy.json")
+    }
+
+    /// `-lab -heavy -pageprobe`: whether a page's scripts run on while nobody sees it. The page notes the time of each
+    /// drawn frame and timer; they are counted per stage at the end, so asking does not wake it.
+    @MainActor
+    static func probePage(list: TranscriptListView) async {
+        await pause(5)
+        guard let first = web(in: list), let page = first.superview else { return save(["error": "no page"], as: "page.json") }
+        let vc = list.findViewController()
+        func ask(_ script: String) async -> Any? {
+            await withCheckedContinuation { done in first.evaluateJavaScript(script) { value, _ in done.resume(returning: value) } }
+        }
+        func reveal() { list.contentOffset.y = page.convert(page.bounds, to: list).midY - list.bounds.height / 2 }
+        list.releaseFollow()
+        reveal()
+        await pause(1)
+        let born = await ask("window.born") as? Double
+        let home = list.contentOffset.y
+        var stages: [(String, Double, Double)] = []
+        func stage(_ name: String, enter: () -> Void, leave: () -> Void) async {
+            enter()
+            await pause(1.5)
+            let from = Date().timeIntervalSince1970 * 1000
+            await pause(4)
+            stages.append((name, from, Date().timeIntervalSince1970 * 1000))
+            leave()
+            await pause(1.5)
+        }
+        await stage("shown", enter: {}, leave: {})
+        await stage("just off screen", enter: { list.contentOffset.y = home - list.bounds.height / 2 - 450 }, leave: { list.contentOffset.y = home })
+        await stage("far away", enter: { list.contentOffset.y = home - 6000 }, leave: { list.contentOffset.y = home })
+        await stage("under another screen", enter: { vc?.navigationController?.pushViewController(UIViewController(), animated: false) }, leave: { vc?.navigationController?.popViewController(animated: false) })
+        await stage("under a sheet", enter: { vc?.present(UIViewController(), animated: false) }, leave: { vc?.dismiss(animated: false) })
+        await stage("shown again", enter: {}, leave: {})
+        let ticks = await ask("window.ticks") as? [[Any]] ?? []
+        let after = await ask("window.born") as? Double
+        save([
+            "sameDocument": born != nil && born == after,
+            "stages": stages.map { name, from, to -> [String: Any] in
+                let inside = ticks.filter { ($0.last as? Double).map { $0 >= from && $0 < to } ?? false }
+                let perSecond = { (kind: String) in Double(inside.filter { $0.first as? String == kind }.count) / ((to - from) / 1000) }
+                return ["name": name, "framesPerS": perSecond("f").rounded(), "timersPerS": perSecond("t").rounded()]
+            },
+        ], as: "page.json")
+    }
+
+    @MainActor
+    private static func web(in view: UIView) -> WKWebView? {
+        if let web = view as? WKWebView { return web }
+        return view.subviews.lazy.compactMap { web(in: $0) }.first
+    }
+
+    /// `-demo -turns N -route chat:chat-veil -sessionbench`: the whole session screen while its chat answers.
+    @MainActor
+    static func sessionIfAsked(app: AppModel) {
+        guard asked("-sessionbench") else { return }
+        Task {
+            let chat = "chat-veil"
+            while SessionViewController.live(chat)?.view.window == nil { await pause(0.2) }
+            await pause(4)
+            guard let list = SessionViewController.live(chat)?.transcript as? TranscriptListView, let handle = app.client?.session(chatId: chat) else { return }
+            var phases: [[String: Any]] = []
+            for moving in [false, true] {
+                _ = try? handle.send(request: SendRequest(text: "Show the streaming path again.", attachments: [], worktree: nil, busy: .queue))
+                await pause(2)
+                let sway = moving ? Sway(list) : nil
+                let meter = LiveMeter()
+                meter.start()
+                for _ in 0..<16 {
+                    await pause(0.5)
+                    app.workspaceDidChange()
+                }
+                phases.append(meter.stop(moving ? "session-moving" : "session-rest", batches: TranscriptPerf.sums[.apply]?.count ?? 0, list: list))
+                sway?.stop()
+                list.scrollToBottom(animated: false)
+                while handle.composer().live.turnRunning { await pause(0.5) }
+                await pause(1)
+            }
+            save(["turns": number("-turns") ?? 0, "rows": list.current?.rowCount() ?? 0, "phases": phases], as: "session.json")
+        }
+    }
+}
+#endif

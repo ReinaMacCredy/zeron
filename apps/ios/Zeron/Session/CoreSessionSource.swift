@@ -65,8 +65,10 @@ final class CoreSessionSource: SessionSource {
         handle.setViewAttached(attached: true)
     }
 
-    private func refresh() {
-        let c = handle.composer()
+    private func refresh() { TranscriptPerf.time(.refresh) { reload() } }
+
+    private func reload() {
+        let c = TranscriptPerf.time(.composer) { handle.composer() }
         let row = app?.row(chatId)
         hostDevice = c.host.deviceId
         var next = SessionChrome()
@@ -154,8 +156,8 @@ final class CoreSessionSource: SessionSource {
             return SessionChrome.QueuedItem(id: q.id, text: ChipText.named(q.visibleText, chips: client.composerChips(text: q.visibleText)), thumbnail: nil, gate: gate, from: q.fromLabel, action: q.primaryAction, image: q.image)
         }
         next.error = pickFailure ?? c.queueError
-        next.pickPages = handle.pickPages()
-        let roster = handle.backgroundRoster(nowMs: nowMs())
+        next.pickPages = TranscriptPerf.time(.pickPages) { handle.pickPages() }
+        let roster = TranscriptPerf.time(.roster) { handle.backgroundRoster(nowMs: nowMs()) }
         next.background = .init(roster: roster, review: c.review)
         next.emptyNotice = switch c.transcriptLoad {
         case .ready: nil

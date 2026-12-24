@@ -20,7 +20,9 @@ final class RowCanvas: UIView {
         guard let model, let ctx = UIGraphicsGetCurrentContext() else { return }
         let state = Signposts.transcript.beginInterval("draw-row")
         defer { Signposts.transcript.endInterval("draw-row", state) }
-        model.draw(layer: layerIndex, in: ctx, traits: traitCollection, hairline: 1 / max(1, traitCollection.displayScale), pass: pass)
+        TranscriptPerf.time(.draw, amount: Double(bounds.width * bounds.height)) {
+            model.draw(layer: layerIndex, in: ctx, traits: traitCollection, hairline: 1 / max(1, traitCollection.displayScale), pass: pass)
+        }
     }
 
     override func traitCollectionDidChange(_ previous: UITraitCollection?) {
@@ -202,10 +204,13 @@ final class RowView: UIView {
                 c.model = model
             }
         }
-        layoutWidgets(d)
+        TranscriptPerf.time(.widgets, amount: Double(widgetsBuilt)) { layoutWidgets(d) }
     }
 
+    private(set) var widgetsBuilt = 0
+
     private func layoutWidgets(_ d: RowDisplay) {
+        widgetsBuilt = 0
         uploadRings.removeAll()
         for v in widgetViews where v.superview === self || scrollers.contains(where: { $0 === v.superview }) {
             v.removeFromSuperview()
@@ -372,6 +377,7 @@ final class RowView: UIView {
                 }, for: .touchUpInside)
                 view = b
             }
+            widgetsBuilt += 1
             view.frame = rect
             host.addSubview(view)
             widgetViews.append(view)
