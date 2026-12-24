@@ -64,13 +64,16 @@ final class PageVeil: UIView {
         turn += 1
         let turn = turn
         Self.work.async {
+            // Whole pixels: a page that ends inside one (393 pt is 589.5) leaves half of it black, a dark line down the edge.
+            let pixels = CGSize(width: (size.width * 1.5).rounded(.up), height: (size.height * 1.5).rounded(.up))
             let format = UIGraphicsImageRendererFormat()
-            format.scale = 1.5
+            format.scale = 1
             format.opaque = true
             format.preferredRange = .standard
-            let ground = UIGraphicsImageRenderer(size: size, format: format).image { context in
+            let ground = UIGraphicsImageRenderer(size: pixels, format: format).image { context in
                 base.setFill()
-                context.fill(CGRect(origin: .zero, size: size))
+                context.fill(CGRect(origin: .zero, size: pixels))
+                context.cgContext.scaleBy(x: pixels.width / size.width, y: pixels.height / size.height)
                 parts.wallpaper?(context.cgContext)
             }.cgImage
             DispatchQueue.main.async { [weak self] in
