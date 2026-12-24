@@ -684,7 +684,7 @@ impl RowBuilder {
                 let steps = zeron_proto::transcript::step_handback_threads(&text);
                 let ids = if steps.len() > 1 { steps } else { vec![from.to_owned()] };
                 let senders: Vec<(String, String)> = ids.into_iter().map(|id| (seams::sender_title(chats, &id), id)).map(|(t, id)| (id, t)).collect();
-                rows.push(Placed { core: Arc::new(seams::peer_header(ctx, entry, &senders)), gap });
+                rows.push(Placed { core: Arc::new(seams::peer_header(ctx, entry, &senders, chats)), gap });
                 let body = zeron_proto::transcript::handback_quotes(&text).unwrap_or_else(|| zeron_proto::transcript::agent_message_display(&text));
                 let pkey = format!("{}#peer", entry.id);
                 live_parts.insert(pkey.clone());

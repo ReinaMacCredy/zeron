@@ -30773,7 +30773,6 @@ public enum ColorRole: Equatable, Hashable {
     case codeText
     case codeBackground
     case codeBorder
-    case quoteBar
     case rule
     case tableBorder
     case tableHeaderBackground
@@ -30866,97 +30865,95 @@ public struct FfiConverterTypeColorRole: FfiConverterRustBuffer {
         
         case 13: return .codeBorder
         
-        case 14: return .quoteBar
+        case 14: return .rule
         
-        case 15: return .rule
+        case 15: return .tableBorder
         
-        case 16: return .tableBorder
+        case 16: return .tableHeaderBackground
         
-        case 17: return .tableHeaderBackground
+        case 17: return .userBubble
         
-        case 18: return .userBubble
+        case 18: return .chipBackground
         
-        case 19: return .chipBackground
+        case 19: return .syntaxKeyword
         
-        case 20: return .syntaxKeyword
+        case 20: return .syntaxString
         
-        case 21: return .syntaxString
+        case 21: return .syntaxComment
         
-        case 22: return .syntaxComment
+        case 22: return .syntaxNumber
         
-        case 23: return .syntaxNumber
+        case 23: return .syntaxFunction
         
-        case 24: return .syntaxFunction
+        case 24: return .syntaxType
         
-        case 25: return .syntaxType
+        case 25: return .syntaxConstant
         
-        case 26: return .syntaxConstant
+        case 26: return .syntaxVariable
         
-        case 27: return .syntaxVariable
+        case 27: return .syntaxProperty
         
-        case 28: return .syntaxProperty
+        case 28: return .syntaxOperator
         
-        case 29: return .syntaxOperator
+        case 29: return .syntaxPunctuation
         
-        case 30: return .syntaxPunctuation
+        case 30: return .syntaxTag
         
-        case 31: return .syntaxTag
+        case 31: return .syntaxAttribute
         
-        case 32: return .syntaxAttribute
+        case 32: return .syntaxEscape
         
-        case 33: return .syntaxEscape
+        case 33: return .textFaint
         
-        case 34: return .textFaint
+        case 34: return .textSoft
         
-        case 35: return .textSoft
+        case 35: return .toolRail
         
-        case 36: return .toolRail
+        case 36: return .toolBadge
         
-        case 37: return .toolBadge
+        case 37: return .toolWell
         
-        case 38: return .toolWell
+        case 38: return .agentCard
         
-        case 39: return .agentCard
+        case 39: return .agentCardBorder
         
-        case 40: return .agentCardBorder
+        case 40: return .agentTile
         
-        case 41: return .agentTile
+        case 41: return .diffAddWash
         
-        case 42: return .diffAddWash
+        case 42: return .diffDelWash
         
-        case 43: return .diffDelWash
+        case 43: return .diffAddBar
         
-        case 44: return .diffAddBar
+        case 44: return .diffDelBar
         
-        case 45: return .diffDelBar
+        case 45: return .diffHunk
         
-        case 46: return .diffHunk
+        case 46: return .dangerWash
         
-        case 47: return .dangerWash
+        case 47: return .dangerSoft
         
-        case 48: return .dangerSoft
+        case 48: return .cardBackground
         
-        case 49: return .cardBackground
+        case 49: return .cardBorder
         
-        case 50: return .cardBorder
+        case 50: return .cardTile
         
-        case 51: return .cardTile
+        case 51: return .successTile
         
-        case 52: return .successTile
+        case 52: return .warningTile
         
-        case 53: return .warningTile
+        case 53: return .buttonBorder
         
-        case 54: return .buttonBorder
+        case 54: return .onSolid
         
-        case 55: return .onSolid
+        case 55: return .cyan
         
-        case 56: return .cyan
+        case 56: return .accentWash
         
-        case 57: return .accentWash
+        case 57: return .warningWash
         
-        case 58: return .warningWash
-        
-        case 59: return .cyanWash
+        case 58: return .cyanWash
         
         default: throw UniffiInternalError.unexpectedEnumCase
         }
@@ -31018,188 +31015,184 @@ public struct FfiConverterTypeColorRole: FfiConverterRustBuffer {
             writeInt(&buf, Int32(13))
         
         
-        case .quoteBar:
+        case .rule:
             writeInt(&buf, Int32(14))
         
         
-        case .rule:
+        case .tableBorder:
             writeInt(&buf, Int32(15))
         
         
-        case .tableBorder:
+        case .tableHeaderBackground:
             writeInt(&buf, Int32(16))
         
         
-        case .tableHeaderBackground:
+        case .userBubble:
             writeInt(&buf, Int32(17))
         
         
-        case .userBubble:
+        case .chipBackground:
             writeInt(&buf, Int32(18))
         
         
-        case .chipBackground:
+        case .syntaxKeyword:
             writeInt(&buf, Int32(19))
         
         
-        case .syntaxKeyword:
+        case .syntaxString:
             writeInt(&buf, Int32(20))
         
         
-        case .syntaxString:
+        case .syntaxComment:
             writeInt(&buf, Int32(21))
         
         
-        case .syntaxComment:
+        case .syntaxNumber:
             writeInt(&buf, Int32(22))
         
         
-        case .syntaxNumber:
+        case .syntaxFunction:
             writeInt(&buf, Int32(23))
         
         
-        case .syntaxFunction:
+        case .syntaxType:
             writeInt(&buf, Int32(24))
         
         
-        case .syntaxType:
+        case .syntaxConstant:
             writeInt(&buf, Int32(25))
         
         
-        case .syntaxConstant:
+        case .syntaxVariable:
             writeInt(&buf, Int32(26))
         
         
-        case .syntaxVariable:
+        case .syntaxProperty:
             writeInt(&buf, Int32(27))
         
         
-        case .syntaxProperty:
+        case .syntaxOperator:
             writeInt(&buf, Int32(28))
         
         
-        case .syntaxOperator:
+        case .syntaxPunctuation:
             writeInt(&buf, Int32(29))
         
         
-        case .syntaxPunctuation:
+        case .syntaxTag:
             writeInt(&buf, Int32(30))
         
         
-        case .syntaxTag:
+        case .syntaxAttribute:
             writeInt(&buf, Int32(31))
         
         
-        case .syntaxAttribute:
+        case .syntaxEscape:
             writeInt(&buf, Int32(32))
         
         
-        case .syntaxEscape:
+        case .textFaint:
             writeInt(&buf, Int32(33))
         
         
-        case .textFaint:
+        case .textSoft:
             writeInt(&buf, Int32(34))
         
         
-        case .textSoft:
+        case .toolRail:
             writeInt(&buf, Int32(35))
         
         
-        case .toolRail:
+        case .toolBadge:
             writeInt(&buf, Int32(36))
         
         
-        case .toolBadge:
+        case .toolWell:
             writeInt(&buf, Int32(37))
         
         
-        case .toolWell:
+        case .agentCard:
             writeInt(&buf, Int32(38))
         
         
-        case .agentCard:
+        case .agentCardBorder:
             writeInt(&buf, Int32(39))
         
         
-        case .agentCardBorder:
+        case .agentTile:
             writeInt(&buf, Int32(40))
         
         
-        case .agentTile:
+        case .diffAddWash:
             writeInt(&buf, Int32(41))
         
         
-        case .diffAddWash:
+        case .diffDelWash:
             writeInt(&buf, Int32(42))
         
         
-        case .diffDelWash:
+        case .diffAddBar:
             writeInt(&buf, Int32(43))
         
         
-        case .diffAddBar:
+        case .diffDelBar:
             writeInt(&buf, Int32(44))
         
         
-        case .diffDelBar:
+        case .diffHunk:
             writeInt(&buf, Int32(45))
         
         
-        case .diffHunk:
+        case .dangerWash:
             writeInt(&buf, Int32(46))
         
         
-        case .dangerWash:
+        case .dangerSoft:
             writeInt(&buf, Int32(47))
         
         
-        case .dangerSoft:
+        case .cardBackground:
             writeInt(&buf, Int32(48))
         
         
-        case .cardBackground:
+        case .cardBorder:
             writeInt(&buf, Int32(49))
         
         
-        case .cardBorder:
+        case .cardTile:
             writeInt(&buf, Int32(50))
         
         
-        case .cardTile:
+        case .successTile:
             writeInt(&buf, Int32(51))
         
         
-        case .successTile:
+        case .warningTile:
             writeInt(&buf, Int32(52))
         
         
-        case .warningTile:
+        case .buttonBorder:
             writeInt(&buf, Int32(53))
         
         
-        case .buttonBorder:
+        case .onSolid:
             writeInt(&buf, Int32(54))
         
         
-        case .onSolid:
+        case .cyan:
             writeInt(&buf, Int32(55))
         
         
-        case .cyan:
+        case .accentWash:
             writeInt(&buf, Int32(56))
         
         
-        case .accentWash:
+        case .warningWash:
             writeInt(&buf, Int32(57))
         
         
-        case .warningWash:
-            writeInt(&buf, Int32(58))
-        
-        
         case .cyanWash:
-            writeInt(&buf, Int32(59))
+            writeInt(&buf, Int32(58))
         
         }
     }

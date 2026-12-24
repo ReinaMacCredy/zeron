@@ -270,7 +270,7 @@ pub(crate) fn joined_links(runs: &[InlineRun]) -> Option<Vec<InlineRun>> {
     Some(out)
 }
 
-fn chat_state(delegation: Option<DelegationStatus>, indicator: ChatIndicator) -> State {
+pub(super) fn chat_state(delegation: Option<DelegationStatus>, indicator: ChatIndicator) -> State {
     if delegation == Some(DelegationStatus::Failed) {
         return State::Failed;
     }

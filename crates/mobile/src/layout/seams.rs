@@ -21,6 +21,7 @@ pub struct ChatRef {
     pub elapsed_secs: Option<i64>,
     pub route: Option<ChildRoute>,
     pub limit: Option<zeron_proto::LimitResume>,
+    pub working: bool,
 }
 
 impl ChatRef {
@@ -35,8 +36,25 @@ impl ChatRef {
             elapsed_secs: delegation.and_then(|d| Some((d.completed_at? - d.started_at).num_seconds())),
             route: delegation.and_then(|d| d.route.clone()),
             limit: None,
+            working: false,
         }
     }
+
+    fn standing(&self) -> Option<Standing> {
+        match self.status {
+            Some(DelegationStatus::Completed) => Some(Standing::Done),
+            Some(DelegationStatus::Failed) => Some(Standing::Failed),
+            Some(DelegationStatus::Cancelled | DelegationStatus::Interrupted) => Some(Standing::Stopped),
+            _ => self.working.then_some(Standing::Working),
+        }
+    }
+}
+
+enum Standing {
+    Working,
+    Done,
+    Failed,
+    Stopped,
 }
 
 pub type Chats = HashMap<String, ChatRef>;
@@ -168,7 +186,7 @@ pub(crate) fn relay_line(ctx: &mut Ctx, entry_id: &str, title: &str, text: &str)
     )
 }
 
-pub(crate) fn peer_header(ctx: &mut Ctx, entry: &SessionMessageEntry, senders: &[(String, String)]) -> RowCore {
+pub(crate) fn peer_header(ctx: &mut Ctx, entry: &SessionMessageEntry, senders: &[(String, String)], chats: &Chats) -> RowCore {
     let faces = Faces::new(ctx);
     let mut items = vec![
         Item::Icon {
@@ -180,6 +198,18 @@ pub(crate) fn peer_header(ctx: &mut Ctx, entry: &SessionMessageEntry, senders: &
     for (n, (id, title)) in senders.iter().enumerate() {
         let title = if n + 1 < senders.len() { format!("{title},") } else { title.clone() };
         items.push(Item::Text(linked(faces.medium(ctx, &title, ColorRole::TextSoft), chat_link(id))));
+    }
+    if let [(id, _)] = senders {
+        match chats.get(id).and_then(ChatRef::standing) {
+            Some(Standing::Working) => items.push(Item::Live(faces.medium(ctx, "Working", ColorRole::Accent))),
+            Some(Standing::Done) => {
+                items.push(Item::Icon { name: "tool-check".into(), color: ColorRole::Success });
+                items.push(Item::Text(faces.medium(ctx, "Done", ColorRole::Success)));
+            }
+            Some(Standing::Failed) => items.push(Item::Text(faces.medium(ctx, "Failed", ColorRole::Danger))),
+            Some(Standing::Stopped) => items.push(Item::Text(faces.medium(ctx, "Stopped", ColorRole::TextSecondary))),
+            None => {}
+        }
     }
     if let Some(clock) = clock(entry.created_at) {
         items.push(Item::Text(faces.mono(ctx, &clock, ColorRole::TextFaint)));
