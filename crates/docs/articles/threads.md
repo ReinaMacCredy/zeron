@@ -76,6 +76,7 @@ When several chats work on one project, each on its own branch, one chat can tes
 - It puts the waiting branches together in a worktree of its own and runs the project's checks once for all of them. A check that fails gets a second try, then runs on the main branch too, to see whether these branches broke it.
 - It fixes conflicts and small breaks itself. A branch with a real fault goes back to its chat with the reason and the log, and the rest go on.
 - A branch that changes something you can see waits for your answer on a card. Your yes covers that branch at that commit only.
+- You can follow the queue and answer it on the [Git page](zeron://docs/git) too: its **Merge queue** card shows the batch, each check with its log, the branches sent back and why, and the commits the chat added itself. Answering there is the same answer as on the card, and each shows what the other said. No agent can answer for you, there or on the card.
 - When everything is in order, the batch is merged into the main branch on this device. Files you have not committed stay as they are: a merge that would touch one is refused. It never pushes.
 
 Zeron keeps the queue, the results and the logs, so a restart picks up where it stopped. Zeron itself, not the agent, checks that the tests passed on exactly the code being merged and that you said yes.

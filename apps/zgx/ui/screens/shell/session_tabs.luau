@@ -6,6 +6,7 @@ local SessionRow = require("@ds/session_row")
 local motion = require("@ds/motion")
 local TabStrip = require("@ds/tab_strip")
 local HoverCard = require("@ds/hover_card")
+local PinTile = require("@ds/pin_tile")
 local status = require("@ds/status")
 local look = require("@app/screens/shell/project_look")
 local route = require("@app/screens/shell/route")
@@ -16,6 +17,7 @@ local frame = require("@app/screens/shell/frame")
 local art = require("@app/screens/shell/art")
 local top_bar = require("@app/screens/shell/top_bar")
 local chat_shared = require("@app/screens/chat/shared")
+local Threads = require("@ds/transcript_threads")
 local Menu = require("@ds/menu")
 local takeover = require("@app/screens/shell/takeover")
 local bots = require("@app/screens/bots/store")
@@ -30,14 +32,16 @@ local M = {}
 local TAB_H, SLOT, TILE = 30, 24, 20
 local MARK = 14
 local TAB_MAX, TAB_MIN, TAB_GAP = 176, 128, 4
-local PIN_W, PIN_MARK, PIN_LEAD = 40, 14, 12
-local KEY_W, KEY_BAR_W, RULE_H = 34, 20, 18
-local KEY_TEXT = ui.raw(9, "a pinned key's word")
+local KEY_W, KEY_MARK, KEY_WORD = 40, 14, 34
+local KEY_TEXT = ui.raw(9, "a folded tab's word")
+local CARD_REST, CARD_BUTTON = 350, 32
 local TAB_RADIUS = "$zeron.corner.10"
 local TITLE_SIZE = ui.raw(12, "Zeron's tab title, at any text size")
 local BAR, LIFT = 42, 30
 local DROP = (BAR - TAB_H) / 2
-local PIN_MS = 240
+local FOLD_MS = 240
+local PIN_PITCH = top_bar.PIN_W + top_bar.PIN_GAP
+local FALL = 20
 local NO_WALL = 100000
 local THUMB_W, THUMB_H = 150, 92
 local LIFT_MORPH_MS = 160
@@ -200,7 +204,7 @@ local rider_x = ui.state("shell_session_tab_rider", 0)
 local slot_w = ui.state("shell_session_tab_slot", 0)
 -- (The rider isn't hovered: the pointer's its own.)
 local rider_hover = ui.state("shell_session_tab_rider_hover", false)
--- A pinned key pulled down past the bar (`tear`), let go there to unpin; `pull`, how far it follows the pointer.
+-- A pin pulled down past the bar (`tear`), let go there to unpin; `pull`, how far it follows the pointer.
 local tear = ui.state("shell_session_tab_tear", false)
 local pull = ui.state("shell_session_tab_pull", 0)
 local landed = false
@@ -224,9 +228,18 @@ local pins = ui.computed(function(): number
 	end
 	return n
 end)
-M.pins = pins
--- (A tab moving between the pinned and the rest is built anew there: it folds on from where it was.)
-local fold_at: { [string]: number } = {}
+ui.effect(function()
+	top_bar.pins:set(pins:get())
+end)
+-- (Pinned or unpinned here, not on another device: its icon comes in, or its tab's words drop from the tray.)
+local coming: { [string]: boolean }, dropping: { [string]: boolean } = {}, {}
+local function pin(id: string, on: boolean)
+	if splits.is_pinned(id) == on or (on and not splits.can_pin(id)) then
+		return
+	end
+	(if on then coming else dropping)[id] = true
+	splits.pin(id, on)
+end
 
 -- (Only a tab with a New chat in its split shows its chats one by one: other splits keep their stacked tiles.)
 local function new_in(key: string): boolean
@@ -275,8 +288,11 @@ local function folded(key: string): boolean
 	end
 	return true
 end
+local function loose_w(key: string): number
+	return if folded(key) then KEY_W else full_w(key, tab_w:get())
+end
 local function width_of(key: string): number
-	return if splits.is_pinned(key) or folded(key) then PIN_W else full_w(key, tab_w:get())
+	return if splits.is_pinned(key) then PinTile.W else loose_w(key)
 end
 local function joined(key: string, step: number): boolean
 	local list = shown:get()
@@ -904,9 +920,12 @@ local function face_row(id: string, hovered: any, active: () -> boolean): { any 
 end
 
 local hover_key = ui.state("shell_session_tab_hover", nil :: string?)
+-- The tab pressed since the pointer came to it: its card is gone. (An interactive one would stay, and a tab pulled down over its own card is over that, not the strip.)
+local pressed = ui.state("shell_session_tab_pressed", nil :: string?)
 local function hover(key: string, inside: boolean)
 	if inside then
 		hover_key:set(key)
+		pressed:set(nil)
 	elseif hover_key:peek() == key then
 		hover_key:set(nil)
 	end
@@ -946,32 +965,37 @@ local function tab_box(props: { [any]: any }, active: () -> boolean, washed: () 
 	return props
 end
 
-local function struck_pin(size: number): Node
-	return ui.div {
-		relative = true,
-		w = size,
-		h = size,
-		shrink = 0,
-		ds.Icon { name = "pin", size = size },
-		ui.div {
-			absolute = true,
-			left = -1,
-			right = -1,
-			top = ui.raw(size / 2 - 0.75, "across the pin"),
-			h = ui.raw(1.5, "the strike's stroke"),
-			rounded = "$radius.full",
-			bg = "$text.secondary",
-			rotate = 45,
-		},
-	}
-end
-
 -- (The first word whole, clipped by width: a byte cut would split a character.)
 local function first_word(id: string): string
 	return string.match(title(id), "^%s*(%S+)") or ""
 end
 
--- What the pointer resting on a tile shows: the chat's title and state, and for a pinned one Unpin.
+local function state_word(id: string): string?
+	local kind = tab_state(id)
+	return if kind and status.KINDS[kind :: status.Kind] then status.KINDS[kind :: status.Kind].long else nil
+end
+
+local function group_row(id: string, el: any): Node
+	return ui.show(function(): boolean
+		return group_of(id) ~= nil
+	end, ui.column {
+		w_full = true,
+		gap = 0,
+		Menu.Rule {},
+		Menu.Row {
+			id = `session-tab-{id}-group-open`,
+			icon = "lucide-list-tree",
+			label = function(): string
+				return ui.t("shell.tabs.group.count", { n = #Group.members(group_of(id)) }):get()
+			end,
+			on_click = function()
+				Group.show(id, el:peek())
+			end,
+		},
+	})
+end
+
+-- What the pointer resting on a folded tab shows: its chat's title and state.
 local function tile_card(id: string, el: any): Node
 	return HoverCard.Card {
 		id = `session-tab-{id}-card`,
@@ -988,63 +1012,157 @@ local function tile_card(id: string, el: any): Node
 			end, literal = true, color = "$text.primary" },
 			ui.text {
 				function(): string
-					local kind = tab_state(id)
-					return if kind and status.KINDS[kind :: status.Kind] then status.KINDS[kind :: status.Kind].long else ""
+					return state_word(id) or ""
 				end,
 				text_size = "$font.size.xs",
 				color = "$text.tertiary",
 			},
 		},
-		ui.show(function(): boolean
-			return group_of(id) ~= nil
-		end, ui.column {
-			w_full = true,
-			gap = 0,
-			Menu.Rule {},
-			Menu.Row {
-				id = `session-tab-{id}-group-open`,
-				icon = "lucide-list-tree",
-				label = function(): string
-					return ui.t("shell.tabs.group.count", { n = #Group.members(group_of(id)) }):get()
+		group_row(id, el),
+	}
+end
+
+local function done_action(id: string): { settled: boolean, chat: string }?
+	local panes = splits.panes(id)
+	local chat = if #panes == 1 and not group_of(id) then chat_of(panes[1]) else nil
+	return if chat then { settled = require("@app/screens/shell/sidebar").is_settled(chat), chat = chat.id } else nil
+end
+
+local function card_button(props: { id: string, icon: any, label: () -> string, disabled: (() -> boolean)?, on_click: () -> () }): Node
+	return ui.button {
+		id = props.id,
+		label = props.label,
+		grow = 1,
+		basis = 0,
+		h = CARD_BUTTON,
+		items = "center",
+		justify = "center",
+		rounded = "$zeron.corner.7",
+		bg = "$hover",
+		color = "$text.secondary",
+		hover = { bg = "$pressed", color = "$text.primary" },
+		-- (Named: the root's disabled look would leave it as bright as the rest.)
+		disabled = props.disabled,
+		opacity = function(): number
+			return if props.disabled and props.disabled() then 0.4 else 1
+		end,
+		cursor = "pointer",
+		on_click = props.on_click,
+		ds.Icon { name = props.icon, size = 15 },
+	}
+end
+
+-- What the pointer resting on a pin shows: its chat's title, whose it is and its state, then Unpin, Open beside and Mark done.
+local function pin_card(id: string, el: any): Node
+	local function beside(): string?
+		local focused = splits.focused:get()
+		local _ = splits.members:get()
+		return if focused and focused ~= face(id) and splits.can_take(face(id)) then focused else nil
+	end
+	return HoverCard.Card {
+		id = `session-tab-{id}-card`,
+		px = "$space.2",
+		pt = "$space.3",
+		pb = "$space.2",
+		gap = 0,
+		min_w = ui.raw(198, "a pin's card"),
+		max_w = ui.raw(320, "a pin's card"),
+		ui.row {
+			px = ui.raw(6, "a pin's card's words"),
+			gap = ui.raw(9, "a pin's card's words"),
+			items = "center",
+			own_mark(id, PinTile.MARK),
+			ds.FadeText {
+				function(): string
+					return title(id)
 				end,
-				on_click = function()
-					Group.show(id, el:peek())
-				end,
+				grow = 1,
+				min_w = 0,
+				weight = "$font.weight.medium",
+				color = "$text.primary",
 			},
-		}),
-		ui.show(function(): boolean
-			return splits.is_pinned(id)
-		end, ui.column {
-			w_full = true,
-			gap = 0,
-			Menu.Rule {},
-			ui.button {
+		},
+		ui.text {
+			function(): string
+				local c = chat_of(face(id))
+				local words: { string } = {}
+				if c and c.harness then
+					table.insert(words, Threads.harness_name(c.harness))
+				end
+				local project = project_of(c)
+				if project then
+					table.insert(words, project.name)
+				end
+				local state = state_word(id)
+				if state then
+					table.insert(words, state)
+				end
+				return table.concat(words, " · ")
+			end,
+			literal = true,
+			truncate = true,
+			mt = "$space.1",
+			px = ui.raw(6, "a pin's card's words"),
+			text_size = "$font.size.xs",
+			color = "$text.secondary",
+		},
+		group_row(id, el),
+		ui.row {
+			mt = ui.raw(10, "a pin's card's buttons"),
+			gap = ui.raw(6, "a pin's card's buttons"),
+			card_button {
 				id = `session-tab-{id}-unpin`,
-				label = ui.t("shell.tabs.unpin"),
-				w_full = true,
-				px = "$space.2",
-				py = "$space.1",
-				gap = "$space.2",
-				items = "center",
-				rounded = "$radius.md",
-				color = "$text.secondary",
-				bg = "#00000000",
-				hover = { bg = "$hover", color = "$text.primary" },
-				cursor = "pointer",
-				on_click = function()
-					splits.pin(id, false)
+				icon = "unpin",
+				label = function(): string
+					return ui.t("shell.tabs.unpin"):get()
 				end,
-				struck_pin(12),
-				ui.text { ui.t("shell.tabs.unpin") },
-				ui.text { ui.t("shell.tabs.drag_to_unpin"), ml = "auto", pl = "$space.3", text_size = "$font.size.xs", color = "$text.tertiary" },
+				on_click = function()
+					pin(id, false)
+				end,
 			},
-		}),
+			card_button {
+				id = `session-tab-{id}-beside`,
+				icon = "split-columns",
+				label = function(): string
+					return ds.Locale.s("ds.mention.open_beside")
+				end,
+				disabled = function(): boolean
+					return beside() == nil
+				end,
+				on_click = function()
+					local focused = beside()
+					if focused then
+						splits.drop(face(id), focused, "right", true)
+					end
+				end,
+			},
+			card_button {
+				id = `session-tab-{id}-done`,
+				icon = function(): string
+					local act = done_action(id)
+					return if act and act.settled then "lucide-undo-2" else "lucide-circle-check"
+				end,
+				label = function(): string
+					local act = done_action(id)
+					return ui.t(if act and act.settled then "ds.sidebar.not_done" else "ds.sidebar.mark_done"):get()
+				end,
+				disabled = function(): boolean
+					return done_action(id) == nil
+				end,
+				on_click = function()
+					local act = done_action(id)
+					if act then
+						require("@app/screens/shell/sidebar").settle({ act.chat }, not act.settled)
+					end
+				end,
+			},
+		},
 	}
 end
 
 local function tile_marks(id: string): Node
 	if #splits.panes(id) < 2 then
-		return own_mark(id, PIN_MARK)
+		return own_mark(id, KEY_MARK)
 	end
 	local marks: { [any]: any } = { gap = ui.raw(2, "a folded split's marks"), items = "center" }
 	for at = 1, 2 do
@@ -1056,8 +1174,8 @@ local function tile_marks(id: string): Node
 	return ui.row(marks)
 end
 
--- A tile, a pinned key: its mark (or the state in its place) over its title's first word; the rider's reads "Unpin" while `torn`.
-local function tile_face(id: string, unpins: () -> boolean, torn: (() -> boolean)?): Node
+-- A tab folded away by a takeover, a key: its mark (or the state beside it) over its title's first word.
+local function tile_face(id: string): Node
 	return ui.column {
 		id = `session-tab-{id}-tile`,
 		absolute = true,
@@ -1070,13 +1188,13 @@ local function tile_face(id: string, unpins: () -> boolean, torn: (() -> boolean
 		gap = ui.raw(2, "a key's mark over its word"),
 		ui.div {
 			relative = true,
-			w = PIN_W,
-			h = PIN_MARK,
+			w = KEY_W,
+			h = KEY_MARK,
 			shrink = 0,
 			ui.presence(function(): string
 				local state = tab_state(id)
 				local which = if state == "waiting" then "working" else state or ""
-				if which ~= "" and which ~= "working" and which ~= "connecting" and not unpins() and #splits.panes(id) < 2 then
+				if which ~= "" and which ~= "working" and which ~= "connecting" and #splits.panes(id) < 2 then
 					return `{which}|mark`
 				end
 				return which
@@ -1085,7 +1203,7 @@ local function tile_face(id: string, unpins: () -> boolean, torn: (() -> boolean
 				local kind = which :: status.Kind
 				local beside = which ~= key
 				local shown = if which == "" then tile_marks(id)
-					elseif status.KINDS[kind].glyph then status.StatusIcon { kind = kind, size = if beside then ui.raw(12, "a status beside a folded tile's mark") else PIN_MARK }
+					elseif status.KINDS[kind].glyph then status.StatusIcon { kind = kind, size = if beside then ui.raw(12, "a status beside a folded tile's mark") else KEY_MARK }
 					else status.StatusDot { kind = kind, size = 6 }
 				if beside then
 					shown = ui.row { gap = ui.raw(2, "a folded split's marks"), items = "center", own_mark(id, MARK), shown }
@@ -1116,20 +1234,15 @@ local function tile_face(id: string, unpins: () -> boolean, torn: (() -> boolean
 		},
 		ui.text {
 			function(): string
-				return if torn and torn() then ui.t("shell.tabs.unpin_short"):get() else first_word(id)
+				return first_word(id)
 			end,
 			id = `session-tab-{id}-word`,
 			literal = true,
 			truncate = true,
-			max_w = KEY_W,
+			max_w = KEY_WORD,
 			text_size = KEY_TEXT,
-			line_height = ui.raw(10, "a pinned key's word"),
+			line_height = ui.raw(10, "a folded tab's word"),
 			weight = "$font.weight.medium",
-			color = if torn
-				then function(): string
-					return if torn() then "$zeron.tone.danger.ink" else "$text.primary"
-				end
-				else nil,
 		},
 	}
 end
@@ -1138,17 +1251,14 @@ local function menu_items(id: string): { any }
 	local pinned = splits.is_pinned(id)
 	local items: { any } = {}
 	if pinned or splits.can_pin(id) then
-		table.insert(items, { label = ui.t(if pinned then "shell.tabs.unpin" else "shell.tabs.pin"):get(), icon = "pin", on_select = function()
-			splits.pin(id, not pinned)
+		table.insert(items, { label = ui.t(if pinned then "shell.tabs.unpin" else "shell.tabs.pin"):get(), icon = if pinned then "unpin" else "pin", on_select = function()
+			pin(id, not pinned)
 		end })
 	end
-	local panes = splits.panes(id)
-	local chat = if #panes == 1 and not group_of(id) then chat_of(panes[1]) else nil
-	if chat then
-		local sidebar = require("@app/screens/shell/sidebar")
-		local settled = sidebar.is_settled(chat)
-		table.insert(items, { label = ui.t(if settled then "ds.sidebar.not_done" else "ds.sidebar.mark_done"):get(), icon = if settled then "lucide-undo-2" else "lucide-circle-check", on_select = function()
-			sidebar.settle({ chat.id }, not settled)
+	local act = done_action(id)
+	if act then
+		table.insert(items, { label = ui.t(if act.settled then "ds.sidebar.not_done" else "ds.sidebar.mark_done"):get(), icon = if act.settled then "lucide-undo-2" else "lucide-circle-check", on_select = function()
+			require("@app/screens/shell/sidebar").settle({ act.chat }, not act.settled)
 		end })
 	end
 	if #items > 0 then
@@ -1251,6 +1361,17 @@ local function leave_strip()
 	anime.animate(slot_w, { value = 0, duration = motion.DRAG_SLIDE.duration, ease = motion.DRAG_SLIDE.ease })
 end
 
+-- A pin pulled down over the sidebar, where there's no page to split: it hangs from its tray, let go it's unpinned.
+local function ride(d: Drag, left: number)
+	if d.out then
+		local again = table.clone(d)
+		again.out = false
+		drag:set(again)
+		anime.animate(slot_w, { value = d.w, duration = motion.DRAG_SLIDE.duration, ease = motion.DRAG_SLIDE.ease })
+	end
+	rider_x:set(math.clamp(left - top_bar.tray_x(), -6, (pins:peek() - 1) * PIN_PITCH + 6))
+end
+
 local function slot_left(at: number): number
 	local x = PAD
 	local list = rest:get()
@@ -1260,18 +1381,25 @@ local function slot_left(at: number): number
 	return x
 end
 
-local Tab = ui.component(function(props: { chat: string, motion: TabStrip.Motion }): Node
-	local id = props.chat
-	local hovered = ui.use_state(false)
-	local held = ui.use_state(false)
-	local own = ui.ref()
-	local function active(): boolean
-		return selected_key() == id
-	end
-	local function riding(): boolean
-		local d = drag:get()
-		return d ~= nil and d.key == id
-	end
+-- (Nil for a bot's chat: its face is its own.)
+local function pin_agent(id: string): string?
+	local own = own_of(id)
+	return if own and not bots.of_chat(face(id)) then own.mark else nil
+end
+
+local function carried_now(id: string): boolean
+	local d = drag:get()
+	return d ~= nil and d.key == id
+end
+
+local function card_at_rest(id: string, card: Node): Node
+	return ui.show(function(): boolean
+		return pressed:get() ~= id
+	end, card)
+end
+
+-- What lets a tab or a pin be carried: along its row to its place, a pin down to unpin, on into the page as a card.
+local function carriable(id: string, own: any): { [string]: any }
 	local lift_at = ui.use_state(nil :: Lift?)
 	local lift_t = ui.use_state(0)
 	local lifting: any, lifted = nil, false
@@ -1287,66 +1415,9 @@ local Tab = ui.component(function(props: { chat: string, motion: TabStrip.Motion
 		end
 		lifting = anime.animate(lift_t, motion.params({ value = if out then 1 else 0, duration = LIFT_MORPH_MS, ease = motion.EASE_OUT }))
 	end)
-	local function pinned(): boolean
-		return splits.is_pinned(id)
-	end
-	local pin_t = ui.use_state(fold_at[id] or (if table.find(splits.pinned:peek(), id) or folded(id) then 1 else 0))
-	ui.effect(function()
-		fold_at[id] = pin_t:get()
-	end)
-	local as_pin = ui.use_state(table.find(splits.pinned:peek(), id) ~= nil)
-	local folding: any, tiled = nil, pin_t:peek() == 1
-	local wide = full_w(id, tab_w:peek())
-	ui.effect(function()
-		local on = pinned() or folded(id)
-		if on and as_pin:peek() ~= pinned() then
-			as_pin:set(pinned())
-		end
-		if on == tiled then
-			return
-		end
-		tiled = on
-		wide = full_w(id, tab_w:peek())
-		if folding then
-			folding:cancel()
-		end
-		folding = anime.animate(pin_t, motion.params({ value = if on then 1 else 0, duration = PIN_MS, ease = motion.EASE_OUT }))
-	end)
-	local function fold(from: number, to: number): number
-		return from + (to - from) * pin_t:get()
-	end
-	local row: { [any]: any } = tab_box({
-		id = `session-tab-{id}`,
-		ref = own,
-		role = "tab",
-		label = function(): string
-			return title(id)
-		end,
-		selected = active,
-		w = function(): number
-			if riding() then
-				return slot_w:get()
-			end
-			return fold(if pinned() or folded(id) then wide else full_w(id, tab_w:get()), PIN_W)
-		end,
-		opacity = function(): number
-			return if riding() then 0 else 1
-		end,
-		overflow = function(): string
-			local t = pin_t:get()
-			return if riding() or (t > 0 and t < 1) then "hidden" else "visible"
-		end,
-		on_hover = function(inside: boolean)
-			hovered:set(inside)
-			hover(id, inside)
-		end,
-		on_click = function()
-			route.open_session(face(id))
-		end,
-		on_aux_click = function(e: any)
-			if e.button == "middle" then
-				close(id)
-			end
+	return {
+		on_press = function()
+			pressed:set(id)
 		end,
 		on_drag = function(): any
 			local on = table.find(splits.pinned:peek(), id) ~= nil
@@ -1355,14 +1426,14 @@ local Tab = ui.component(function(props: { chat: string, motion: TabStrip.Motion
 			local el = own:peek()
 			local r = if el then ui.window_rect(el) else nil
 			lift_at:set({ x = 0, y = 0, gx = 0, gy = 0, top = if r then r.y else 0, w = w })
-			rider_x:set(if on then ((table.find(list, id) or 1) - 1) * (PIN_W + TAB_GAP) else slot_left(table.find(rest:peek(), id) or 1))
+			rider_x:set(if on then ((table.find(list, id) or 1) - 1) * PIN_PITCH else slot_left(table.find(rest:peek(), id) or 1))
 			slot_w:set(w)
 			landed = false
 			drag:set({ key = id, w = w, order = list, grab = nil, out = false })
 			-- (Zeron's: a tab carried into the page splits it, as a sidebar row does.)
 			splits.dragging:set(true)
 			splits.carried:set(face(id))
-			return { session_tab = id, session = face(id) }
+			return { session_tab = id, session = face(id), pin = if on then true else nil }
 		end,
 		drag_preview = function(): Node
 			local a = lift_at:peek()
@@ -1378,11 +1449,17 @@ local Tab = ui.component(function(props: { chat: string, motion: TabStrip.Motion
 			if a then
 				lift_at:set({ x = e.x, y = e.y, gx = e.grab_x, gy = e.grab_y, top = a.top, w = a.w })
 			end
+			local d = drag:peek()
+			local aside = d ~= nil and splits.is_pinned(id) and e.x < art.card_left:peek()
 			-- (Past the strip before its band shows to hear it go.)
 			if e.y > ds.TitleBar.middle() + BAR / 2 + LIFT then
-				leave_strip()
+				if aside then
+					ride(d :: Drag, e.x - e.grab_x)
+				else
+					leave_strip()
+				end
 			end
-			local d = drag:peek()
+			d = drag:peek()
 			local pulled = d ~= nil and not d.out and splits.is_pinned(id)
 			local now = lift_at:peek()
 			pull:set(if pulled and now then math.clamp(e.y - (now.top + e.grab_y), 0, BAR / 2 + LIFT) else 0)
@@ -1401,7 +1478,80 @@ local Tab = ui.component(function(props: { chat: string, motion: TabStrip.Motion
 			end
 			-- (Not `d.out`: the band hears the pointer leave as it lets go. `tear` went off on the way out.)
 			if d and torn then
-				splits.pin(d.key, false)
+				pin(d.key, false)
+			end
+		end,
+	}
+end
+
+local Tab = ui.component(function(props: { chat: string, motion: TabStrip.Motion }): Node
+	local id = props.chat
+	local hovered = ui.use_state(false)
+	local held = ui.use_state(false)
+	local own = ui.ref()
+	local function active(): boolean
+		return selected_key() == id
+	end
+	local function riding(): boolean
+		return carried_now(id)
+	end
+	local fall = ui.use_state(0)
+	if dropping[id] then
+		dropping[id] = nil
+		if not motion.reduced_now() then
+			fall:set(-FALL)
+			anime.animate(fall, { value = 0, duration = top_bar.TRAY_SLIDE.duration, ease = top_bar.TRAY_SLIDE.ease })
+		end
+	end
+	local fold_t = ui.use_state(if folded(id) then 1 else 0)
+	local folding: any, tiled = nil, fold_t:peek() == 1
+	local wide = full_w(id, tab_w:peek())
+	ui.effect(function()
+		local on = folded(id)
+		if on == tiled then
+			return
+		end
+		tiled = on
+		wide = full_w(id, tab_w:peek())
+		if folding then
+			folding:cancel()
+		end
+		folding = anime.animate(fold_t, motion.params({ value = if on then 1 else 0, duration = FOLD_MS, ease = motion.EASE_OUT }))
+	end)
+	local function fold(from: number, to: number): number
+		return from + (to - from) * fold_t:get()
+	end
+	local row: { [any]: any } = tab_box({
+		id = `session-tab-{id}`,
+		ref = own,
+		role = "tab",
+		label = function(): string
+			return title(id)
+		end,
+		selected = active,
+		w = function(): number
+			if riding() then
+				return slot_w:get()
+			end
+			return fold(if folded(id) then wide else full_w(id, tab_w:get()), KEY_W)
+		end,
+		opacity = function(): number
+			return if riding() then 0 else 1
+		end,
+		overflow = function(): string
+			local t = fold_t:get()
+			return if riding() or (t > 0 and t < 1) then "hidden" else "visible"
+		end,
+		on_hover = function(inside: boolean)
+			hovered:set(inside)
+			hover(id, inside)
+		end,
+		on_click = function()
+			route.open_session(face(id))
+		end,
+		on_aux_click = function(e: any)
+			if e.button == "middle" then
+				close(id)
 			end
 		end,
 		on_drag_over = function(payload: any)
@@ -1437,6 +1587,9 @@ local Tab = ui.component(function(props: { chat: string, motion: TabStrip.Motion
 	}, active, function(): boolean
 		return hovered:get() or held:get()
 	end)
+	for name, prop in carriable(id, own) do
+		row[name] = prop
+	end
 	-- (Its slot closes to nothing: no padding left holding it open.)
 	row.pl = function(): any
 		return ui.raw(if riding() then 0 else fold(8, 0), "a tab's start")
@@ -1451,20 +1604,21 @@ local Tab = ui.component(function(props: { chat: string, motion: TabStrip.Motion
 		gap = ui.raw(8, "Zeron's tab's gaps"),
 		items = "center",
 		opacity = function(): number
-			return 1 - math.min(pin_t:get() * 2, 1)
+			return 1 - math.min(fold_t:get() * 2, 1)
 		end,
+		y = fall,
 	}
 	for _, part in face_row(id, hovered, active) do
 		table.insert(parts, part)
 	end
 	table.insert(row, ui.show(function(): boolean
-		return pin_t:get() < 1
+		return fold_t:get() < 1
 	end, ui.row(parts)))
 	table.insert(row, ui.show(function(): boolean
-		return pin_t:get() > 0
+		return fold_t:get() > 0
 	end, ui.div {
 		absolute = true,
-		tooltip = tile_card(id, own),
+		tooltip = card_at_rest(id, tile_card(id, own)),
 		tooltip_placement = { side = "bottom", align = "center", offset = 4 },
 		tooltip_interactive = true,
 		left = 0,
@@ -1472,25 +1626,9 @@ local Tab = ui.component(function(props: { chat: string, motion: TabStrip.Motion
 		top = 0,
 		bottom = 0,
 		opacity = function(): number
-			return math.clamp(pin_t:get() * 2 - 1, 0, 1)
+			return math.clamp(fold_t:get() * 2 - 1, 0, 1)
 		end,
-		tile_face(id, function(): boolean
-			return as_pin:get()
-		end),
-		ui.div {
-			id = `session-tab-{id}-key-bar`,
-			absolute = true,
-			bottom = 0,
-			left = ui.raw((PIN_W - KEY_BAR_W) / 2, "the key's bar, centred"),
-			w = KEY_BAR_W,
-			h = 2,
-			rounded_tl = ui.raw(2, "the key bar's top"),
-			rounded_tr = ui.raw(2, "the key bar's top"),
-			bg = "$text.primary",
-			opacity = ui.tween(ui.computed(function(): number
-				return if as_pin:get() and active() then 0.9 else 0
-			end), { duration = math.max(motion.ms(150), 1), ease = "out(3)" }),
-		},
+		tile_face(id),
 	}))
 	return ContextMenu {
 		label = ui.t("panel.tab.actions"),
@@ -1500,10 +1638,10 @@ local Tab = ui.component(function(props: { chat: string, motion: TabStrip.Motion
 			return menu_items(id)
 		end,
 		ui.row(props.motion.apply(row, id, function(): number
-			return width_of(id)
+			return loose_w(id)
 		end)),
 		ui.show(function(): boolean
-			return managed(id) and (folded(id) or splits.is_pinned(id)) and drag:get() == nil and selected_key() ~= id
+			return folded(id) and drag:get() == nil
 		end, outline_box {
 			id = `session-tab-{id}-outline`,
 			left = function(): number
@@ -1528,6 +1666,97 @@ local Tab = ui.component(function(props: { chat: string, motion: TabStrip.Motion
 				return if joined(id, 1) then 0 else TAB_RADIUS
 			end,
 		}),
+	}
+end)
+
+local Pin = ui.component(function(props: { chat: string }): Node
+	local id = props.chat
+	local hovered = ui.use_state(false)
+	local own = ui.ref()
+	local function lit(): boolean
+		return selected_key() == id
+	end
+	local come = ui.use_state(1)
+	if coming[id] then
+		coming[id] = nil
+		if not motion.reduced_now() then
+			come:set(0)
+			anime.animate(come, { value = 1, duration = 400, delay = 70, ease = "outQuad" })
+		end
+	end
+	local tile: { [any]: any } = {
+		id = `session-tab-{id}`,
+		ref = own,
+		role = "tab",
+		label = function(): string
+			return title(id)
+		end,
+		selected = lit,
+		w = function(): number
+			return if carried_now(id) then slot_w:get() else PinTile.W
+		end,
+		h = PinTile.H,
+		shrink = 0,
+		relative = true,
+		rounded = PinTile.RADIUS,
+		cursor = "pointer",
+		opacity = function(): number
+			return if carried_now(id) then 0 else 1
+		end,
+		tooltip = card_at_rest(id, pin_card(id, own)),
+		tooltip_placement = { side = "bottom", align = "start", offset = 8 },
+		tooltip_delay = CARD_REST,
+		tooltip_interactive = true,
+		on_hover = function(inside: boolean)
+			hovered:set(inside)
+			hover(id, inside)
+		end,
+		on_click = function()
+			route.open_session(face(id))
+		end,
+		ui.div {
+			absolute = true,
+			left = 0,
+			top = 0,
+			w = PinTile.W,
+			h = PinTile.H,
+			opacity = come,
+			blur = function(): number
+				return ui.raw(9 * (1 - come:get()), "a pin's icon coming in")
+			end,
+			scale = function(): number
+				return 0.94 + 0.06 * come:get()
+			end,
+			PinTile.Tile {
+				id = `session-tab-{id}`,
+				mark = own_mark(id, PinTile.MARK),
+				agent = function(): string?
+					return pin_agent(id)
+				end,
+				state = function(): any
+					return tab_state(id)
+				end,
+				lit = lit,
+				hovered = function(): boolean
+					return hovered:get()
+				end,
+			},
+		},
+	}
+	for name, prop in carriable(id, own) do
+		tile[name] = prop
+	end
+	return ContextMenu {
+		label = ui.t("panel.tab.actions"),
+		ring = "$radius.lg",
+		shrink = 0,
+		items = function(): { any }
+			return menu_items(id)
+		end,
+		ui.div(tile),
+		ui.show(function(): boolean
+			return managed(id) and drag:get() == nil and not lit()
+		end, outline_box { id = `session-tab-{id}-outline`, rounded = PinTile.RADIUS }),
 	}
 end)
 
@@ -1787,13 +2016,63 @@ local function read_num(v: any): number
 	return if type(v) == "number" then v else 0
 end
 
+local function pin_rider(id: string): { [any]: any }
+	local function torn(): boolean
+		return tear:get()
+	end
+	return {
+		relative = true,
+		w = PinTile.W,
+		h = PinTile.H,
+		rounded = PinTile.RADIUS,
+		shadow = "$shadow.md",
+		bg = function(): string
+			return PinTile.lifted()
+		end,
+		PinTile.Tile {
+			id = "session-tab-rider-pin",
+			mark = own_mark(id, PinTile.MARK),
+			agent = function(): string?
+				return pin_agent(id)
+			end,
+			state = function(): any
+				return tab_state(id)
+			end,
+			lit = function(): boolean
+				return false
+			end,
+			hovered = function(): boolean
+				return false
+			end,
+		},
+		ui.div {
+			absolute = true,
+			left = 0,
+			right = 0,
+			top = 0,
+			bottom = 0,
+			rounded = PinTile.RADIUS,
+			border = 1,
+			items = "center",
+			justify = "center",
+			bg = PinTile.lifted,
+			border_color = "$zeron.tone.danger.edge",
+			opacity = ui.tween(ui.computed(function(): number
+				return if torn() then 1 else 0
+			end), { duration = math.max(motion.ms(120), 1), ease = "out(3)" }),
+			ui.div { absolute = true, left = 0, right = 0, top = 0, bottom = 0, rounded = PinTile.RADIUS, bg = "$zeron.tone.danger.wash" },
+			ds.Icon { name = "unpin", size = 14, color = "$zeron.tone.danger.ink" },
+		},
+	}
+end
+
 function M.Strip(props: { window_x: (() -> number)?, start: (() -> number)?, right: (() -> number)?, card_right: (() -> number)?, hidden: (() -> boolean)?, left: (() -> number)? }): Node
 	local p = props or {} :: any
 	-- Each edge fades in full as soon as tabs run a little past it: a band only
 	-- as wide as the overflow (`fade_overflow`) is a hard edge while that's a
 	-- few points. Over the last few, as the end comes to rest, it goes.
 	local offset = ui.state("shell_session_tabs_offset", 0)
-	local view, content, pin_row, ending = ui.ref(), ui.ref(), ui.ref(), ui.ref()
+	local view, content, ending = ui.ref(), ui.ref(), ui.ref()
 	local function end_room(): number
 		return if takeover.holder:get() ~= nil then ending.width or 0 else 0
 	end
@@ -1812,19 +2091,13 @@ function M.Strip(props: { window_x: (() -> number)?, start: (() -> number)?, rig
 	local function start(): number
 		return read_num(start_source)
 	end
-	local function pins_left(): number
-		return start() - top_bar.PAST_NAV + PIN_LEAD
-	end
-	local function wall(): number
-		return if pins:get() > 0 then start() + PIN_LEAD + (pin_row.width or 0) else start()
-	end
 	ui.effect(function()
 		local room = view.width or 0
 		local list = rest:get()
 		local count, tiles = 0, 0
 		for _, key in list do
 			if folded(key) then
-				tiles += PIN_W
+				tiles += KEY_W
 			else
 				count += parts_of(key)
 				tiles += full_w(key, 0)
@@ -1874,7 +2147,7 @@ function M.Strip(props: { window_x: (() -> number)?, start: (() -> number)?, rig
 	end)
 	local carve_l, carve_r = ui.state("shell_session_tab_carve_l", 0), ui.state("shell_session_tab_carve_r", 0)
 	local hug = ui.state("shell_session_tab_hug", 0)
-	local carve_placed = false
+	local carve_placed, carved_pins = false, pins:peek()
 	ui.effect(function()
 		local key = carved:get()
 		local at = if key then table.find(rest:get(), key) else nil
@@ -1895,16 +2168,19 @@ function M.Strip(props: { window_x: (() -> number)?, start: (() -> number)?, rig
 			hug:set(if last then 1 else 0)
 			return
 		end
-		local ms = math.max(motion.ms(PIN_MS), 1)
-		anime.animate(carve_l, { value = l, duration = ms, ease = motion.DRAG_SLIDE.ease })
-		anime.animate(carve_r, { value = r, duration = ms, ease = motion.DRAG_SLIDE.ease })
-		anime.animate(hug, { value = if last then 1 else 0, duration = ms, ease = motion.DRAG_SLIDE.ease })
+		-- (A tab pinned or unpinned: the notch goes with the tray.)
+		local with = if pins:get() ~= carved_pins then top_bar.TRAY_SLIDE else { duration = FOLD_MS, ease = motion.DRAG_SLIDE.ease }
+		carved_pins = pins:peek()
+		local ms = math.max(motion.ms(with.duration), 1)
+		anime.animate(carve_l, { value = l, duration = ms, ease = with.ease })
+		anime.animate(carve_r, { value = r, duration = ms, ease = with.ease })
+		anime.animate(hug, { value = if last then 1 else 0, duration = ms, ease = with.ease })
 	end)
 	local cut_params: { [any]: { [string]: number } } = {}
 	ui.effect(function()
 		local room = view.width or 0
 		local hidden = p.hidden ~= nil and p.hidden()
-		local a = wall()
+		local a = start()
 		local b = a + room + end_room()
 		local n = slots()
 		if n > 0 then
@@ -1947,25 +2223,21 @@ function M.Strip(props: { window_x: (() -> number)?, start: (() -> number)?, rig
 		end
 		cut_params = seen
 	end)
+	local loose = ui.computed(function(): { string }
+		local list = shown:get()
+		return table.move(list, pins:get() + 1, #list, 1, {})
+	end)
 	local tab_motion = TabStrip.motion(function(): { string }
-		return shown:get()
+		return loose:get()
 	end, function(id: string): string
 		return id
 	end, function(id: string): boolean
 		return id == route.from_new
 	end)
-	local function split_list(on_pins: boolean): any
-		return ui.computed(function(): { string }
-			local out: { string } = {}
-			for _, id in tab_motion.list:get() do
-				if splits.is_pinned(id) == on_pins then
-					table.insert(out, id)
-				end
-			end
-			return out
-		end)
-	end
-	local pinned_list, rest_list = split_list(true), split_list(false)
+	local pinned_list = ui.computed(function(): { string }
+		return table.move(shown:get(), 1, pins:get(), 1, {})
+	end)
+	local rest_list = tab_motion.list
 	local function over_band(_: any, e: any)
 		local d = drag:peek()
 		if not d then
@@ -1977,8 +2249,8 @@ function M.Strip(props: { window_x: (() -> number)?, start: (() -> number)?, rig
 		local first = if pinned then 1 else k + 1
 		local count = if pinned then k else #list - k
 		local origin = if pinned then 0 else PAD
-		local x = if pinned then e.x - pins_left() else e.x - wall() + offset:peek() - PAD
-		local slot = d.w + TAB_GAP
+		local x = if pinned then e.x - top_bar.tray_x() else e.x - start() + offset:peek() - PAD
+		local slot = d.w + (if pinned then top_bar.PIN_GAP else TAB_GAP)
 		if d.grab == nil or d.out then
 			local at = (table.find(list, d.key) or first) - first + 1
 			local again = table.clone(d)
@@ -2006,8 +2278,8 @@ function M.Strip(props: { window_x: (() -> number)?, start: (() -> number)?, rig
 				return ui.div {}
 			end
 			local pinned = table.find(splits.pinned:peek(), id) ~= nil
-			local tiled = pinned or folded(id)
-			local rider: { [any]: any } = tab_box({
+			local tiled = folded(id)
+			local rider: { [any]: any } = if pinned then pin_rider(id) else tab_box({
 				w = function(): number
 					local d = drag:get()
 					return if d then d.w else width_of(id)
@@ -2019,27 +2291,8 @@ function M.Strip(props: { window_x: (() -> number)?, start: (() -> number)?, rig
 				return false
 			end)
 			if tiled then
-				local function torn(): boolean
-					return pinned and tear:get()
-				end
-				table.insert(rider, ui.div {
-					absolute = true,
-					left = 0,
-					right = 0,
-					top = 0,
-					bottom = 0,
-					rounded = TAB_RADIUS,
-					border = 1,
-					bg = "$zeron.tone.danger.wash",
-					border_color = "$zeron.tone.danger.edge",
-					opacity = ui.tween(ui.computed(function(): number
-						return if torn() then 1 else 0
-					end), { duration = math.max(motion.ms(120), 1), ease = "out(3)" }),
-				})
-				table.insert(rider, tile_face(id, function(): boolean
-					return pinned
-				end, torn))
-			else
+				table.insert(rider, tile_face(id))
+			elseif not pinned then
 				for _, part in face_row(id, rider_hover, always) do
 					table.insert(rider, part)
 				end
@@ -2051,7 +2304,7 @@ function M.Strip(props: { window_x: (() -> number)?, start: (() -> number)?, rig
 					return rider_x:get()
 				end,
 				top = function(): number
-					return ui.raw(DROP + pull:get(), "a pinned key pulled down")
+					return ui.raw((if pinned then 0 else DROP) + pull:get(), "a pin pulled down")
 				end,
 				pointer_events = "none",
 				ui.row(rider),
@@ -2085,55 +2338,17 @@ function M.Strip(props: { window_x: (() -> number)?, start: (() -> number)?, rig
 			min_w = 0,
 			h_full = true,
 			ml = function(): any
-				return ui.raw(if pins:get() > 0 then pins_left() else start(), "past what stands before the tabs")
+				return ui.raw(start(), "past what stands before the tabs")
 			end,
 			window_drag = true,
 			pointer_events = "auto",
 			pr = function(): any
 				return ui.raw(read_num(p.right), "clear of the title bar's controls at the right")
 			end,
-			ui.row {
-				id = "session-tabs-pinned",
-				ref = pin_row,
-				relative = true,
-				shrink = 0,
-				h_full = true,
-				pt = ui.raw(DROP, "a tab stands on the bar's line"),
-				w = function(): any
-					return if pins:get() == 0 then 0 else nil
-				end,
-				ui.show(function(): boolean
-					return pins:get() > 0
-				end, ui.div {
-					id = "session-tabs-pinned-rule",
-					absolute = true,
-					left = ui.raw(-PIN_LEAD / 2 - 0.5, "between New tab and the pins"),
-					top = ui.raw((BAR - RULE_H) / 2, "between New tab and the pins"),
-					w = 1,
-					h = RULE_H,
-					bg = function(): string
-						return frame.row_token("rule")
-					end,
-				}),
-				ui.each(pinned_list, function(id: string): Node
-					return Tab { chat = id, motion = tab_motion }
-				end, {
-					key = function(id: string): string
-						return id
-					end,
-					direction = "row",
-					gap = ui.raw(TAB_GAP, "Zeron's gap between tabs"),
-					animate = motion.layout(motion.DRAG_SLIDE),
-				}),
-				rider(true),
-			},
 			ui.scroll_x {
 				id = "session-tabs-scroll",
 				ref = view,
 				offset = offset,
-				ml = function(): any
-					return ui.raw(if pins:get() > 0 then top_bar.PAST_NAV else 0, "past the pinned, the notch's flare")
-				end,
 				grow = 1,
 				min_w = 0,
 				h_full = true,
@@ -2193,6 +2408,74 @@ function M.Strip(props: { window_x: (() -> number)?, start: (() -> number)?, rig
 				Managed {},
 			}),
 		},
+		ui.div {
+			id = "session-tabs-pinned",
+			role = "tablist",
+			label = ui.t("shell.tabs.pinned"),
+			absolute = true,
+			left = function(): any
+				return ui.raw(top_bar.tray_x(), "past the sidebar's toggle")
+			end,
+			top = ui.raw((BAR - PinTile.H) / 2, "on the bar's line"),
+			w = function(): any
+				return ui.raw(top_bar.tray_w(), "the pins' tray")
+			end,
+			h = PinTile.H,
+			hidden = function(): boolean
+				return top_bar.tray_w() == 0
+			end,
+			opacity = function(): number
+				return math.clamp(top_bar.tray_w() / 20, 0, 1)
+			end,
+			pointer_events = "auto",
+			ui.div {
+				absolute = true,
+				left = 0,
+				right = 0,
+				top = 0,
+				bottom = 0,
+				rounded = PinTile.RADIUS,
+				border = 1,
+				bg = function(): string
+					return frame.row_token("tile")
+				end,
+				border_color = function(): string
+					return frame.row_token("rim")
+				end,
+			},
+			ui.each(pinned_list, function(id: string): Node
+				return Pin { chat = id }
+			end, {
+				key = function(id: string): string
+					return id
+				end,
+				direction = "row",
+				gap = ui.raw(top_bar.PIN_GAP, "between two pins"),
+				animate = motion.layout(motion.DRAG_SLIDE),
+			}),
+			rider(true),
+		},
+		ui.show(top_bar.options_over, ui.div {
+			absolute = true,
+			left = function(): any
+				return ui.raw(top_bar.options_x(), "past the pins' tray")
+			end,
+			top = ui.raw((BAR - 24) / 2, "on the bar's line"),
+			pointer_events = "auto",
+			ds.IconButton {
+				id = "session-tabs-view-options",
+				icon = "more-horizontal",
+				label = ui.t("ds.sidebar.view.options"),
+				tooltip = ui.t("ds.sidebar.view.options"),
+				tone = "bar",
+				lit = function(): boolean
+					return top_bar.options_open:get()
+				end,
+				on_click = function()
+					top_bar.options_open:set(true)
+				end,
+			},
+		}),
 		ui.show(function(): boolean
 			return drag:get() ~= nil
 		end, ui.div {

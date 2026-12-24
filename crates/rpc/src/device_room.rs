@@ -1,16 +1,22 @@
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::io::{Read, Write};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
+use flate2::Compression;
+use flate2::read::GzDecoder;
+use flate2::write::GzEncoder;
+use futures::StreamExt;
+use futures::stream::FuturesUnordered;
 use serde::{Deserialize, Serialize};
 use tokio::sync::{mpsc, watch};
 use tokio_tungstenite::tungstenite::Message as WsMessage;
 
 use crate::{RpcClient, RpcError, RpcService, serve_connection};
 
-mod outbox;
+pub(crate) mod outbox;
 use outbox::{Outbox, Urgent};
 
 pub const RELAY_KIND: &str = " relay";
@@ -21,9 +27,15 @@ const RPC_CHUNKS_STREAM: &str = "rpc.chunks";
 const RPC_CHUNK_KIND: &str = "rpc-chunk";
 const CHUNK_MORE: &str = "more";
 const CHUNK_LAST: &str = "last";
+/// The pieces up to this one are one gzip stream.
+const CHUNK_LAST_GZIP: &str = "last-gz";
+/// Between that and the request the piece is for, when the device said it tells them apart: `more:17`.
+const CHUNK_OF: char = ':';
 const RPC_CHUNK_BYTES: usize = outbox::PIECE_BYTES;
 const MAX_UNCHUNKED_REPLY_BYTES: usize = (16 << 20) - 4096;
 const MAX_REASSEMBLED_BYTES: usize = 512 << 20;
+/// No [`crate::Unwanted`] is longer, so a request of any size is not parsed for one.
+const UNWANTED_BYTES: usize = 64;
 
 pub const HOST_OFFLINE: &str = "host_offline";
 pub const HOST_CLOSED: &str = "host_closed";
@@ -37,16 +49,26 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 const PING_INTERVAL: Duration = Duration::from_secs(10);
 const SILENCE_LEASE: Duration = Duration::from_secs(25);
 const ECHO_KIND: &str = "echo";
+/// From a host to those its last session served. Apps from before 2026-12-24 read past it.
+const SESSION_KIND: &str = "session";
 /// A device's own echo carries nothing.
 const ECHO_PAYLOAD_MAX: usize = 128;
 const ECHO_DEADLINE: Duration = Duration::from_secs(20);
 /// How long a link may stay silent once something says it may be dead.
 const CHECK_PATIENCE: Duration = Duration::from_secs(8);
 
-static CLIENT_PING_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-static CLIENT_ECHO_DEADLINE_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static CLIENT_PING_MS: AtomicU64 = AtomicU64::new(0);
+static CLIENT_ECHO_DEADLINE_MS: AtomicU64 = AtomicU64::new(0);
 
 pub const READINESS_PROBE_PARAM: &str = "readinessProbe";
+/// Beside it: this device unpacks. A host from before ignores it and sends plain pieces.
+const UNPACKS_PARAM: &str = "gzip";
+/// And this one joins the pieces of several answers at once.
+const JOINS_PARAM: &str = "pieceIds";
+
+fn readiness_probe() -> serde_json::Value {
+    serde_json::json!({ READINESS_PROBE_PARAM: true, UNPACKS_PARAM: true, JOINS_PARAM: true })
+}
 
 pub fn is_liveness_probe(method: &str, params: &serde_json::Value) -> bool {
     method == crate::methods::ENGINE_READY
@@ -264,15 +286,18 @@ impl RpcService for RelayGuard {
         method: &str,
         params: serde_json::Value,
     ) -> Result<crate::RpcReply, RpcError> {
-        if crate::peer_refused(method, &params) {
-            return Err(RpcError::Failed(if crate::local_only(method) {
-                format!("{method} is only answered over this device's local IPC")
-            } else {
-                format!("{method}: only this device's own window can do that")
-            }));
+        if crate::proven_device_allowed(method) {
+            if let Some(refused) = crate::proven_device_refusal(method, self.device.as_deref()) {
+                return Err(refused);
+            }
+        } else {
+            crate::refuse_peer(method, &params)?;
         }
         // Every dial waits on this answer and none reads it.
         if method == crate::methods::LIST_HARNESSES && is_liveness_probe(method, &params) {
+            let says = |what: &str| params.get(what) == Some(&serde_json::Value::Bool(true));
+            self.outbox
+                .announce(&self.conn, says(UNPACKS_PARAM), says(JOINS_PARAM));
             return Ok(crate::RpcReply::Value(serde_json::json!([])));
         }
         let caller = crate::Caller::Peer { device: self.device.clone() };
@@ -301,6 +326,7 @@ impl HostRelay {
             let mut online = zeron_sync::wake::subscribe_online();
             let mut token_changes = config.token.subscribe();
             let mut delay = HOST_REJOIN_MIN;
+            let mut conns = Conns::new();
             loop {
                 match config.token.token().await {
                     Ok(token) => {
@@ -315,26 +341,28 @@ impl HostRelay {
                         let started = tokio::time::Instant::now();
                         let outcome = {
                             let session =
-                                host_session(&url, &service, &on_nudge, config.on_connected.as_ref());
+                                host_session(&url, &service, &on_nudge, config.on_connected.as_ref(), &mut conns);
                             tokio::pin!(session);
                             loop {
                                 tokio::select! {
                                     outcome = &mut session => break outcome,
                                     _ = token_changed(&mut token_changes) => {
                                         if matches!(config.token.token().await, Err(TokenError::SignedOut)) {
-                                            tracing::info!(
-                                                "device-room: credentials removed; closing host session"
-                                            );
-                                            break Ok(());
+                                            break Ok("credentials removed");
                                         }
                                     }
                                 }
                             }
                         };
+                        conns.values_mut().for_each(|conn| *conn = None);
                         let healthy = started.elapsed() >= HOST_HEALTHY_SESSION;
                         match outcome {
-                            Ok(()) => {
-                                tracing::info!("device-room: host session ended; reconnecting");
+                            Ok(reason) => {
+                                tracing::info!(
+                                    reason,
+                                    lasted_s = started.elapsed().as_secs(),
+                                    "device-room: host session ended; reconnecting"
+                                );
                                 delay = HOST_REJOIN_MIN;
                             }
                             Err(err) => {
@@ -377,6 +405,8 @@ impl Drop for HostRelay {
 const HOST_REJOIN_MIN: Duration = Duration::from_millis(250);
 const DIAL_ATTEMPTS: u32 = 3;
 const DIAL_RETRY_SPACING: Duration = Duration::from_millis(1500);
+/// A good dial answers in under a second.
+const DIAL_PATIENCE: Duration = Duration::from_secs(3);
 const HOST_HEALTHY_SESSION: Duration = Duration::from_secs(30);
 
 fn jitter(max: Duration) -> Duration {
@@ -392,25 +422,74 @@ struct VirtualConn {
     device: Option<String>,
 }
 
-fn reply_frames(conn_id: &str, chunks: bool, text: String) -> Result<Vec<Vec<u8>>, RpcError> {
+/// Everyone the host has served and does not know to be gone, with what serves them in the open session.
+type Conns = HashMap<String, Option<VirtualConn>>;
+
+/// Shorter answers cross in one frame that gzip would hardly shrink.
+const PACK_FROM: usize = 4 << 10;
+/// Packing takes about 7 ms a megabyte: more than that is done off the async threads.
+const PACK_ASIDE_FROM: usize = 1 << 20;
+
+/// The text back when gzip does not make it smaller.
+fn pack(text: String) -> Result<Vec<u8>, String> {
+    let mut gzip = GzEncoder::new(Vec::new(), Compression::fast());
+    match gzip.write_all(text.as_bytes()).and_then(|()| gzip.finish()) {
+        Ok(packed) if packed.len() < text.len() => Ok(packed),
+        _ => Err(text),
+    }
+}
+
+fn unpack(packed: &[u8]) -> std::io::Result<String> {
+    let mut text = String::new();
+    GzDecoder::new(packed)
+        .take(MAX_REASSEMBLED_BYTES as u64 + 1)
+        .read_to_string(&mut text)?;
+    if text.len() > MAX_REASSEMBLED_BYTES {
+        return Err(std::io::Error::other("too large"));
+    }
+    Ok(text)
+}
+
+fn is_piece(frame: &[u8]) -> bool {
+    decode_device_frame(frame).is_ok_and(|(header, _)| header.k == RPC_CHUNK_KIND)
+}
+
+fn piece(conn_id: &str, s: &str, of: Option<u64>, bytes: &[u8]) -> Result<Vec<u8>, RpcError> {
+    let s = of.map_or(s.to_owned(), |id| format!("{s}{CHUNK_OF}{id}"));
+    encode_device_frame(
+        &DeviceFrameHeader::new(s, RPC_CHUNK_KIND).with_to(conn_id),
+        bytes,
+    )
+}
+
+fn pieces(
+    conn_id: &str,
+    answer: &[u8],
+    last: &str,
+    of: Option<u64>,
+) -> Result<Vec<Vec<u8>>, RpcError> {
+    let count = answer.len().div_ceil(RPC_CHUNK_BYTES);
+    answer
+        .chunks(RPC_CHUNK_BYTES)
+        .enumerate()
+        .map(|(index, bytes)| {
+            let s = if index + 1 == count { last } else { CHUNK_MORE };
+            piece(conn_id, s, of, bytes)
+        })
+        .collect()
+}
+
+fn reply_frames(
+    conn_id: &str,
+    chunks: bool,
+    text: String,
+    of: Option<u64>,
+) -> Result<Vec<Vec<u8>>, RpcError> {
     let frame = |s: &str, k: &str, payload: &[u8]| {
         encode_device_frame(&DeviceFrameHeader::new(s, k).with_to(conn_id), payload)
     };
     if text.len() > RPC_CHUNK_BYTES && chunks {
-        let count = text.len().div_ceil(RPC_CHUNK_BYTES);
-        return text
-            .as_bytes()
-            .chunks(RPC_CHUNK_BYTES)
-            .enumerate()
-            .map(|(index, piece)| {
-                let s = if index + 1 == count {
-                    CHUNK_LAST
-                } else {
-                    CHUNK_MORE
-                };
-                frame(s, RPC_CHUNK_KIND, piece)
-            })
-            .collect();
+        return pieces(conn_id, text.as_bytes(), CHUNK_LAST, of);
     }
     if text.len() > MAX_UNCHUNKED_REPLY_BYTES {
         #[derive(Deserialize)]
@@ -453,17 +532,34 @@ fn make_virtual_conn(
     tokio::spawn(serve_connection(service, srv_out_tx, in_rx));
     tokio::spawn(async move {
         while let Some(text) = srv_out_rx.recv().await {
-            let item_of = outbox::item_of(&text);
-            match reply_frames(&conn_id, chunks, text) {
+            let answers = outbox::answers(text.as_bytes());
+            let packed = if text.len() <= PACK_FROM || !chunks || !outbox.takes_gzip(&conn_id) {
+                Err(text)
+            } else if text.len() <= PACK_ASIDE_FROM {
+                pack(text)
+            } else {
+                match tokio::task::spawn_blocking(move || pack(text)).await {
+                    Ok(packed) => packed,
+                    Err(_) => return,
+                }
+            };
+            let of = answers
+                .map(|answers| answers.id)
+                .filter(|_| outbox.takes_ids(&conn_id));
+            let frames = match packed {
+                Ok(packed) => pieces(&conn_id, &packed, CHUNK_LAST_GZIP, of),
+                Err(text) => reply_frames(&conn_id, chunks, text, of),
+            };
+            match frames {
                 Ok(frames) => {
-                    if !outbox.push(&conn_id, frames, item_of).await {
+                    if !outbox.push(&conn_id, frames, answers, of.is_some()).await {
                         return;
                     }
                 }
                 Err(err) => {
                     tracing::error!(error = %err, "device-room: frame encode failed");
-                    if let Some(id) = item_of {
-                        outbox.settle(&conn_id, id);
+                    if let Some(answers) = answers {
+                        outbox.settle(&conn_id, answers.id);
                     }
                 }
             }
@@ -477,7 +573,8 @@ async fn host_session(
     service: &Arc<dyn RpcService>,
     on_nudge: &NudgeHandler,
     on_connected: Option<&Arc<dyn Fn() + Send + Sync>>,
-) -> Result<(), RpcError> {
+    conns: &mut Conns,
+) -> Result<&'static str, RpcError> {
     let (ws, _) = zeron_sync::dial::connect_link(url)
         .await
         .map_err(|e| RpcError::Transport(format!("device room unreachable: {e}")))?;
@@ -485,36 +582,76 @@ async fn host_session(
     if let Some(on_connected) = on_connected {
         on_connected();
     }
+    Ok(serve_room(ws, service, on_nudge, conns).await)
+}
+
+/// Until the socket ends. The words say how.
+async fn serve_room<S>(
+    ws: zeron_sync::socket::Connection<S>,
+    service: &Arc<dyn RpcService>,
+    on_nudge: &NudgeHandler,
+    conns: &mut Conns,
+) -> &'static str
+where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+{
     let outbox = Outbox::new();
     let _session = outbox::Session(outbox.clone());
-    let (out_tx, out_rx) = mpsc::channel::<Vec<u8>>(1);
-    let (in_tx, mut in_rx) = mpsc::channel::<Vec<u8>>(1);
+    // A room that puts this session in the place of the last tells them nothing, and what they wait for, their
+    // watches too, went with it.
+    for conn in conns.keys() {
+        let header = DeviceFrameHeader::new(SESSION_KIND, SESSION_KIND).with_to(conn);
+        if let Ok(frame) = encode_device_frame(&header, &[]) {
+            outbox.urgent(Urgent::Session(conn.clone()), frame);
+        }
+    }
+    let (out_tx, out_rx) = mpsc::channel::<WsMessage>(1);
+    let (in_tx, mut in_rx) = mpsc::channel::<WsMessage>(1);
+    let (ask, heard) = (tokio::sync::Notify::new(), tokio::sync::Notify::new());
     let feed = async {
         while let Ok(room) = out_tx.reserve().await {
-            room.send(outbox.next().await);
+            let frame = tokio::select! {
+                biased;
+                _ = ask.notified() => WsMessage::Text("ping".into()),
+                frame = outbox.next() => WsMessage::Binary(frame),
+            };
+            room.send(frame);
         }
     };
     let transport = zeron_sync::socket::pump_with_timing(
         ws,
         out_rx,
         in_tx,
-        WsMessage::Binary,
-        binary_frame,
+        |frame| frame,
+        Some,
         PING_INTERVAL,
         SILENCE_LEASE,
     );
-    let mut conns: HashMap<String, VirtualConn> = HashMap::new();
     let dispatch = async {
-        while let Some(bytes) = in_rx.recv().await {
-            handle_host_frame(&bytes, &mut conns, service, &outbox, on_nudge).await;
+        while let Some(frame) = in_rx.recv().await {
+            heard.notify_waiters();
+            if let WsMessage::Binary(bytes) = frame {
+                handle_host_frame(&bytes, conns, service, &outbox, on_nudge).await;
+            }
         }
     };
+    let mut restored = zeron_sync::wake::subscribe_path_restored();
+    let silent_after_a_change = async {
+        while !ended(&restored.recv().await) {
+            let answer = heard.notified();
+            ask.notify_one();
+            if tokio::time::timeout(CHECK_PATIENCE, answer).await.is_err() {
+                return;
+            }
+        }
+        std::future::pending().await
+    };
     tokio::select! {
-        _ = transport => {},
-        _ = dispatch => {},
-        _ = feed => {},
+        _ = transport => "the room or the network ended the socket",
+        _ = dispatch => "frames from the room could no longer be read",
+        _ = feed => "answers could no longer be sent",
+        _ = silent_after_a_change => "nothing came from the room after the network was back",
     }
-    Ok(())
 }
 
 fn binary_frame(frame: WsMessage) -> Option<Vec<u8>> {
@@ -526,7 +663,7 @@ fn binary_frame(frame: WsMessage) -> Option<Vec<u8>> {
 
 async fn handle_host_frame(
     bytes: &[u8],
-    conns: &mut HashMap<String, VirtualConn>,
+    conns: &mut Conns,
     service: &Arc<dyn RpcService>,
     outbox: &Arc<Outbox>,
     on_nudge: &NudgeHandler,
@@ -588,9 +725,16 @@ async fn handle_host_frame(
     let Some(from) = header.from else {
         return;
     };
+    if payload.len() <= UNWANTED_BYTES
+        && let Ok(answer) = serde_json::from_slice::<crate::Unwanted>(&payload)
+        && answer.unwanted
+    {
+        outbox.unwanted(&from, answer.id);
+        return;
+    }
     let device = header.from_device;
     let chunks = header.s == RPC_CHUNKS_STREAM;
-    let conn = conns.entry(from.clone()).or_insert_with(|| {
+    let conn = conns.entry(from.clone()).or_default().get_or_insert_with(|| {
         make_virtual_conn(
             service.clone(),
             from,
@@ -646,6 +790,9 @@ impl DeviceLink {
         let used = last_used.clone();
         let check = Arc::new(tokio::sync::Notify::new());
         let checked = check.clone();
+        let client = Arc::new(RpcClient::new(out_tx, in_rx).telling_unwanted());
+        let shared = client.shared();
+        let calls = Arc::downgrade(&client);
 
         let pump = tokio::spawn(async move {
             let transport = zeron_sync::socket::pump_with_timing(
@@ -661,7 +808,8 @@ impl DeviceLink {
                 let mut ping = zeron_sync::wake::beat_interval(client_ping_interval());
                 let mut last_echo = tokio::time::Instant::now();
                 let mut echo_seen = false;
-                let mut reassembling: Vec<u8> = Vec::new();
+                // By request, and without one from a host that sends one big answer at a time.
+                let mut reassembling: HashMap<Option<u64>, Vec<u8>> = HashMap::new();
                 let echo_frame =
                     encode_device_frame(&DeviceFrameHeader::new(ECHO_KIND, ECHO_KIND), &[])
                         .unwrap_or_default();
@@ -720,17 +868,42 @@ impl DeviceLink {
                                     }
                                     Ok((header, payload)) if header.k == RPC_CHUNK_KIND => {
                                         last_echo = tokio::time::Instant::now();
-                                        if reassembling.len() + payload.len() > MAX_REASSEMBLED_BYTES {
+                                        let (s, of) = match header.s.split_once(CHUNK_OF) {
+                                            Some((s, id)) => (s, id.parse().ok()),
+                                            None => (header.s.as_str(), None),
+                                        };
+                                        if of.is_some_and(|id| calls.upgrade().is_none_or(|client| !client.waits_for(id))) {
+                                            reassembling.remove(&of);
+                                            continue;
+                                        }
+                                        let held: usize = reassembling.values().map(Vec::len).sum();
+                                        if held + payload.len() > MAX_REASSEMBLED_BYTES {
                                             break "reply too large".to_string();
                                         }
-                                        reassembling.extend_from_slice(&payload);
-                                        if header.s == CHUNK_LAST {
-                                            let whole = std::mem::take(&mut reassembling);
-                                            let text = String::from_utf8_lossy(&whole).into_owned();
-                                            if in_tx.send(text).await.is_err() {
-                                                break "client dropped".to_string();
-                                            }
+                                        reassembling.entry(of).or_default().extend_from_slice(&payload);
+                                        // Fewer than that, and one that was ready would be among them.
+                                        let in_line = of.is_none() || reassembling.len() >= outbox::BIG_TURNS;
+                                        shared.piece_came(of, in_line);
+                                        if s != CHUNK_LAST && s != CHUNK_LAST_GZIP {
+                                            continue;
                                         }
+                                        let whole = reassembling.remove(&of).unwrap_or_default();
+                                        let text = if s == CHUNK_LAST {
+                                            String::from_utf8_lossy(&whole).into_owned()
+                                        } else {
+                                            match unpack(&whole) {
+                                                Ok(text) => text,
+                                                Err(err) => break format!("an answer did not unpack: {err}"),
+                                            }
+                                        };
+                                        if in_tx.send(text).await.is_err() {
+                                            break "client dropped".to_string();
+                                        }
+                                    }
+                                    // All that was asked here is lost, and what this device said it understands:
+                                    // whoever still asks gets a new link.
+                                    Ok((header, _)) if header.k == SESSION_KIND => {
+                                        break "the host began a new session".to_string();
                                     }
                                     Ok((header, _)) if header.k == ECHO_KIND => {
                                         last_echo = tokio::time::Instant::now();
@@ -770,11 +943,16 @@ impl DeviceLink {
                 _ = transport => "connection lost".to_string(),
                 reason = protocol => reason,
             };
+            // A silent watch is use up to its end. Read while `in_tx` lives: without it the client lets go
+            // of its calls.
+            if calls.upgrade().is_some_and(|client| client.outstanding() > 0) {
+                *lock(&used) = tokio::time::Instant::now();
+            }
             let _ = closed_tx.send(Some(reason));
         });
 
         Self {
-            client: Arc::new(RpcClient::new(out_tx, in_rx)),
+            client,
             closed_rx,
             pump,
             last_used,
@@ -864,6 +1042,11 @@ impl LinkCacheConfig {
 
 const LINK_IDLE_CLOSE: Duration = Duration::from_secs(300);
 const LINK_IDLE_SWEEP: Duration = Duration::from_secs(60);
+/// A link that carried something this lately is dialed again by itself when it drops.
+const LINK_IN_USE: Duration = Duration::from_secs(60);
+/// A room that keeps dropping its links would otherwise be dialed without end: each dial succeeds, so no
+/// cooldown ever starts.
+const REDIAL_SPACING: Duration = Duration::from_secs(10);
 
 const FAILURE_DECAY: Duration = Duration::from_secs(600);
 
@@ -880,14 +1063,29 @@ fn ended(event: &Result<(), tokio::sync::broadcast::error::RecvError>) -> bool {
     matches!(event, Err(tokio::sync::broadcast::error::RecvError::Closed))
 }
 
+/// Another way to a device than its room, for calls that carry files. `None`: the room takes this one.
+#[async_trait]
+pub trait DirectWay: Send + Sync {
+    async fn call(
+        &self,
+        device: &str,
+        method: &str,
+        params: &serde_json::Value,
+    ) -> Option<Result<serde_json::Value, RpcError>>;
+}
+
 pub struct LinkCache {
     config: LinkCacheConfig,
-    revoked: AtomicBool,
+    direct: std::sync::OnceLock<Arc<dyn DirectWay>>,
+    revoked: watch::Sender<bool>,
     links: Mutex<HashMap<String, Arc<DeviceLink>>>,
+    /// How often [`Self::close_all`] was called.
+    closes: AtomicU64,
     linked: Arc<tokio::sync::Notify>,
     dialed: watch::Sender<u64>,
     dial_state: Mutex<HashMap<String, DialState>>,
     dial_locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    redialed: Mutex<HashMap<String, tokio::time::Instant>>,
 }
 
 impl Drop for LinkCache {
@@ -900,12 +1098,15 @@ impl LinkCache {
     pub fn new(config: LinkCacheConfig) -> Arc<Self> {
         let cache = Arc::new(Self {
             config,
-            revoked: AtomicBool::new(false),
+            direct: std::sync::OnceLock::new(),
+            revoked: watch::channel(false).0,
             links: Mutex::new(HashMap::new()),
+            closes: AtomicU64::new(0),
             linked: Arc::new(tokio::sync::Notify::new()),
             dialed: watch::channel(0).0,
             dial_state: Mutex::new(HashMap::new()),
             dial_locks: Mutex::new(HashMap::new()),
+            redialed: Mutex::new(HashMap::new()),
         });
         if tokio::runtime::Handle::try_current().is_ok() {
             tokio::spawn(Self::close_idle_links(
@@ -918,6 +1119,7 @@ impl LinkCache {
             tokio::spawn(async move {
                 let mut wake = zeron_sync::wake::subscribe();
                 let mut online = zeron_sync::wake::subscribe_online();
+                let mut restored = zeron_sync::wake::subscribe_path_restored();
                 let mut token_changes = weak
                     .upgrade()
                     .and_then(|cache| cache.config.token.subscribe());
@@ -935,6 +1137,11 @@ impl LinkCache {
                             let Some(cache) = weak.upgrade() else { return };
                             lock(&cache.dial_state).clear();
                         }
+                        result = restored.recv() => {
+                            if ended(&result) { return; }
+                            let Some(cache) = weak.upgrade() else { return };
+                            cache.check_all();
+                        }
                         _ = token_changed(&mut token_changes) => {
                             let Some(cache) = weak.upgrade() else { return };
                             let signed_out = match cache.config.token.token().await {
@@ -943,10 +1150,10 @@ impl LinkCache {
                                 Err(TokenError::TemporarilyUnavailable(_)) => continue,
                             };
                             if signed_out {
-                                cache.revoked.store(true, Ordering::Release);
+                                cache.revoked.send_replace(true);
                                 lock(&cache.links).clear();
                             } else {
-                                cache.revoked.store(false, Ordering::Release);
+                                cache.revoked.send_replace(false);
                             }
                             lock(&cache.dial_state).clear();
                             if signed_out {
@@ -963,7 +1170,17 @@ impl LinkCache {
     }
 
     pub async fn client(self: &Arc<Self>, device_id: &str) -> Result<Arc<RpcClient>, RpcError> {
-        if self.revoked.load(Ordering::Acquire) {
+        let asker = Arc::new(());
+        self.client_for(device_id, Arc::downgrade(&asker)).await
+    }
+
+    /// `asker` lives as long as somebody waits for it.
+    async fn client_for(
+        self: &Arc<Self>,
+        device_id: &str,
+        asker: Weak<()>,
+    ) -> Result<Arc<RpcClient>, RpcError> {
+        if *self.revoked.borrow() {
             return Err(RpcError::Transport("not signed in".into()));
         }
         if let Some(link) = self.cached(device_id) {
@@ -976,6 +1193,19 @@ impl LinkCache {
                 "peer {device_id}: device is offline (no recent presence)"
             )));
         }
+        // Its own task: a caller that stops waiting leaves the dial to the others who wait for it.
+        let (cache, device) = (self.clone(), device_id.to_owned());
+        tokio::spawn(async move { cache.dial_up(&device, asker).await })
+            .await
+            .map_err(|e| RpcError::Transport(format!("peer {device_id}: the dial broke off: {e}")))?
+    }
+
+    async fn dial_up(
+        self: Arc<Self>,
+        device_id: &str,
+        asker: Weak<()>,
+    ) -> Result<Arc<RpcClient>, RpcError> {
+        let closes = self.closes.load(Ordering::Acquire);
         let dial_lock = {
             let mut locks = lock(&self.dial_locks);
             if locks.len() > 64 {
@@ -990,34 +1220,71 @@ impl LinkCache {
         if let Some(message) = self.cooling(device_id) {
             return Err(RpcError::Transport(message));
         }
-        let mut last_err = None;
-        for attempt in 0..DIAL_ATTEMPTS {
-            if attempt > 0 {
-                tokio::time::sleep(DIAL_RETRY_SPACING * attempt).await;
-            }
-            match self.dial(device_id).await {
-                Ok(link) => {
-                    lock(&self.dial_state).remove(device_id);
-                    let mut links = lock(&self.links);
-                    if self.revoked.load(Ordering::Acquire) {
-                        return Err(RpcError::Transport("not signed in".into()));
+        // The map holds the lock and so does this dial. More are callers in line behind it.
+        let waited_for = || asker.strong_count() > 0 || Arc::strong_count(&dial_lock) > 2;
+        let link = self
+            .first_to_answer(device_id, waited_for)
+            .await
+            .inspect_err(|_| self.note_failure(device_id))?;
+        lock(&self.dial_state).remove(device_id);
+        let mut links = lock(&self.links);
+        if *self.revoked.borrow() {
+            return Err(RpcError::Transport("not signed in".into()));
+        }
+        if asker.strong_count() == 0 && self.closes.load(Ordering::Acquire) != closes {
+            return Err(RpcError::Closed);
+        }
+        links.insert(device_id.to_string(), link.clone());
+        drop(links);
+        self.linked.notify_one();
+        self.dialed.send_modify(|links| *links = links.wrapping_add(1));
+        self.spawn_evictor(device_id.to_string(), &link);
+        tracing::info!(device = %device_id, "peer: connected via device room");
+        Ok(link.client())
+    }
+
+    /// A lost dial is silent until its limit, so the next one starts beside it, and the first to prove
+    /// itself is kept. None follows the first to a device that has gone, nor, while nobody waits for it, to one
+    /// that is not known to be there.
+    async fn first_to_answer(
+        &self,
+        device_id: &str,
+        waited_for: impl Fn() -> bool,
+    ) -> Result<Arc<DeviceLink>, RpcError> {
+        let mut dials = FuturesUnordered::new();
+        let (mut started, mut most) = (0, DIAL_ATTEMPTS);
+        let mut failed = None;
+        let mut next = tokio::time::Instant::now();
+        loop {
+            tokio::select! {
+                _ = tokio::time::sleep_until(next), if started < most => {
+                    let there = self.config.liveness.as_ref().map_or(PeerLiveness::Live, |probe| probe(device_id));
+                    let gone = there == PeerLiveness::Dark || there == PeerLiveness::Unknown && !waited_for();
+                    if started > 0 && gone {
+                        tracing::info!(device = %device_id, started, ?there, "peer: no further dial");
+                        most = started;
+                    } else {
+                        dials.push(self.dial(device_id));
+                        started += 1;
+                        next = tokio::time::Instant::now() + DIAL_PATIENCE;
                     }
-                    links.insert(device_id.to_string(), link.clone());
-                    drop(links);
-                    self.linked.notify_one();
-                    self.dialed.send_modify(|links| *links = links.wrapping_add(1));
-                    self.spawn_evictor(device_id.to_string(), &link);
-                    tracing::info!(device = %device_id, "peer: connected via device room");
-                    return Ok(link.client());
                 }
-                Err(err) => {
-                    tracing::debug!(device = %device_id, attempt, error = %err, "peer: dial attempt failed");
-                    last_err = Some(err);
-                }
+                Some(dialed) = dials.next() => match dialed {
+                    Ok(link) => return Ok(link),
+                    Err(err) => {
+                        tracing::info!(device = %device_id, started, error = %err, "peer: dial attempt failed");
+                        next = next.min(tokio::time::Instant::now() + DIAL_RETRY_SPACING * started);
+                        failed = Some(err);
+                    }
+                },
+            }
+            if started == most
+                && dials.is_empty()
+                && let Some(err) = failed.take()
+            {
+                return Err(err);
             }
         }
-        self.note_failure(device_id);
-        Err(last_err.unwrap_or(RpcError::Closed))
     }
 
     async fn close_idle_links(weak: std::sync::Weak<Self>, linked: Arc<tokio::sync::Notify>) {
@@ -1047,6 +1314,26 @@ impl LinkCache {
         self.dialed.subscribe()
     }
 
+    pub fn set_direct(&self, direct: Arc<dyn DirectWay>) {
+        let _ = self.direct.set(direct);
+    }
+
+    /// [`DirectWay::call`], for a method both ends let through there.
+    pub async fn call_direct(
+        &self,
+        device_id: &str,
+        method: &str,
+        params: &serde_json::Value,
+    ) -> Option<Result<serde_json::Value, RpcError>> {
+        let direct = self.direct.get()?;
+        let mut revoked = self.revoked.subscribe();
+        tokio::select! {
+            biased;
+            _ = revoked.wait_for(|revoked| *revoked) => None,
+            answer = direct.call(device_id, method, params) => answer,
+        }
+    }
+
     /// The network changed under the links: one that stays silent is replaced in seconds, not at its next deadline.
     pub fn check_all(&self) {
         for link in lock(&self.links).values() {
@@ -1063,12 +1350,12 @@ impl LinkCache {
     }
 
     pub fn disconnect_all(&self) {
-        self.revoked.store(true, Ordering::Release);
-        lock(&self.links).clear();
-        lock(&self.dial_state).clear();
+        self.revoked.send_replace(true);
+        self.close_all();
     }
 
     pub fn close_all(&self) {
+        self.closes.fetch_add(1, Ordering::AcqRel);
         lock(&self.links).clear();
         lock(&self.dial_state).clear();
     }
@@ -1080,15 +1367,11 @@ impl LinkCache {
     }
 
     fn cached(&self, device_id: &str) -> Option<Arc<DeviceLink>> {
-        let mut links = lock(&self.links);
-        match links.get(device_id) {
-            Some(link) if !link.is_closed() && !link.client.is_closed() => Some(link.clone()),
-            Some(_) => {
-                links.remove(device_id);
-                None
-            }
-            None => None,
-        }
+        // A dead one is left to its evictor, which dials again when it was in use.
+        lock(&self.links)
+            .get(device_id)
+            .filter(|link| !link.is_closed() && !link.client.is_closed())
+            .cloned()
     }
 
     fn cooling(&self, device_id: &str) -> Option<String> {
@@ -1164,10 +1447,7 @@ impl LinkCache {
         }
         let link = Arc::new(link);
         let client = link.client();
-        let probe = client.call(
-            crate::methods::LIST_HARNESSES,
-            serde_json::json!({ READINESS_PROBE_PARAM: true }),
-        );
+        let probe = client.call(crate::methods::LIST_HARNESSES, readiness_probe());
         tokio::time::timeout(self.config.probe_timeout, probe)
             .await
             .map_err(|_| {
@@ -1181,6 +1461,8 @@ impl LinkCache {
 
     fn spawn_evictor(self: &Arc<Self>, device_id: String, link: &Arc<DeviceLink>) {
         let mut closed = link.closed();
+        // The dial and its check are not use.
+        let (used, proven) = (link.last_used.clone(), tokio::time::Instant::now());
         let cache = Arc::downgrade(self);
         let link_ptr = Arc::as_ptr(link) as usize;
         tokio::spawn(async move {
@@ -1193,15 +1475,37 @@ impl LinkCache {
                 }
             }
             let Some(cache) = cache.upgrade() else { return };
-            let mut links = lock(&cache.links);
-            if links
-                .get(&device_id)
-                .is_some_and(|l| Arc::as_ptr(l) as usize == link_ptr)
             {
-                tracing::info!(device = %device_id, "peer: link dropped — evicting");
+                let mut links = lock(&cache.links);
+                if !links
+                    .get(&device_id)
+                    .is_some_and(|l| Arc::as_ptr(l) as usize == link_ptr)
+                {
+                    return;
+                }
                 links.remove(&device_id);
             }
+            let used = *lock(&used);
+            let redial = used > proven && used.elapsed() < LINK_IN_USE && cache.may_redial(&device_id);
+            let reason = closed.borrow().clone().unwrap_or_default();
+            tracing::info!(device = %device_id, %reason, redial, "peer: link dropped — evicting");
+            if redial {
+                let _ = cache.client_for(&device_id, Weak::new()).await;
+            }
         });
+    }
+
+    fn may_redial(&self, device_id: &str) -> bool {
+        if zeron_sync::wake::is_resting() || zeron_sync::wake::path_is_offline() {
+            return false;
+        }
+        let mut redialed = lock(&self.redialed);
+        redialed.retain(|_, at| at.elapsed() < REDIAL_SPACING);
+        if redialed.contains_key(device_id) {
+            return false;
+        }
+        redialed.insert(device_id.to_owned(), tokio::time::Instant::now());
+        true
     }
 }
 
@@ -1215,9 +1519,9 @@ mod tests {
     fn a_stream_item_is_told_from_an_answer_as_the_server_writes_them() {
         let text = |frame: &crate::ServerFrame| serde_json::to_string(frame).unwrap();
         let item = crate::ServerFrame { id: 42, item: Some(serde_json::json!([1])), ..Default::default() };
-        assert_eq!(super::outbox::item_of(&text(&item)), Some(42));
+        assert_eq!(super::outbox::answers(text(&item).as_bytes()), Some(super::outbox::Answers { id: 42, item: true }));
         let answer = crate::ServerFrame { id: 42, ok: Some(serde_json::json!({ "item": 1 })), ..Default::default() };
-        assert_eq!(super::outbox::item_of(&text(&answer)), None);
+        assert_eq!(super::outbox::answers(text(&answer).as_bytes()), Some(super::outbox::Answers { id: 42, item: false }));
     }
 
     #[test]
@@ -1275,6 +1579,25 @@ mod tests {
             }
         }
         assert_eq!(reached.load(Ordering::SeqCst), 3);
+
+        let as_device = |device: &str| super::RelayGuard {
+            device: Some(device.to_owned()),
+            ..super::tests::guard(Arc::new(Echo(reached.clone())))
+        };
+        for method in [methods::UPSERT_MCP_SERVER, methods::RELAY_MCP_AUTH_CALLBACK, methods::UNINSTALL_SKILL] {
+            match guard.handle(method, serde_json::json!({})).await {
+                Err(crate::RpcError::Capability(code)) => assert_eq!(code, crate::DEVICE_UNPROVEN, "{method}"),
+                Err(other) => panic!("{method}: {other}"),
+                Ok(_) => panic!("an unproven peer reached {method}"),
+            }
+            match as_device("cloud-runner-1").handle(method, serde_json::json!({})).await {
+                Err(crate::RpcError::Failed(message)) => assert!(message.contains("Cloud"), "{message}"),
+                Err(other) => panic!("{method}: {other}"),
+                Ok(_) => panic!("a Cloud runner reached {method}"),
+            }
+            as_device("ios-phone-1").handle(method, serde_json::json!({})).await.expect(method);
+        }
+        assert_eq!(reached.load(Ordering::SeqCst), 6, "only the proven phone reached them");
     }
 
     #[tokio::test]
@@ -1352,6 +1675,336 @@ mod tests {
             .expect("blocked upload stranded the RPC");
         assert!(matches!(result, Err(RpcError::Closed)));
         assert!(link.is_closed());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_link_with_a_silent_watch_on_it_was_in_use_until_it_dropped() {
+        use futures::{SinkExt, StreamExt};
+        use tokio_tungstenite::{WebSocketStream, tungstenite::protocol::Role};
+        let (client, host) = tokio::io::duplex(4096);
+        let (client, progress) = zeron_sync::socket::ProgressIo::new(client);
+        let link = DeviceLink::from_socket(zeron_sync::socket::Connection {
+            socket: WebSocketStream::from_raw_socket(client, Role::Client, None).await,
+            progress,
+        });
+        let host = tokio::spawn(async move {
+            let mut host = WebSocketStream::from_raw_socket(host, Role::Server, None).await;
+            while let Some(Ok(frame)) = host.next().await {
+                if let WsMessage::Binary(bytes) = frame
+                    && decode_device_frame(&bytes).unwrap().0.k == ECHO_KIND
+                {
+                    host.send(WsMessage::Binary(bytes)).await.unwrap();
+                }
+            }
+        });
+        let _watch = link.client().subscribe_scoped("Watch", serde_json::json!({})).await.unwrap();
+        tokio::time::sleep(LINK_IN_USE * 2).await;
+        assert!(lock(&link.last_used).elapsed() > LINK_IN_USE, "nothing crossed it since");
+        host.abort();
+        let mut closed = link.closed();
+        closed.wait_for(Option::is_some).await.unwrap();
+        assert_eq!(lock(&link.last_used).elapsed(), Duration::ZERO);
+    }
+
+    /// Answers "Text" with that many bytes that hardly compress, after `wait` seconds, and "Source" with code.
+    struct Library;
+
+    fn text_of(bytes: usize) -> String {
+        let mut state = 1u32;
+        std::iter::repeat_with(|| {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            char::from(b'0' + (state >> 26) as u8)
+        })
+        .map(|c| if c == '\\' { '~' } else { c })
+        .take(bytes)
+        .collect()
+    }
+
+    #[async_trait]
+    impl RpcService for Library {
+        async fn handle(&self, method: &str, params: serde_json::Value) -> Result<crate::RpcReply, RpcError> {
+            match method {
+                "Text" => {}
+                "Source" => return Ok(crate::RpcReply::Value(include_str!("lib.rs").into())),
+                crate::methods::WATCH_CHECKOUT_CHANGE_REQUEST => {
+                    let sizes: Vec<usize> = serde_json::from_value(params).unwrap();
+                    let items = sizes.into_iter().map(|bytes| serde_json::Value::from(text_of(bytes)));
+                    return Ok(crate::RpcReply::Stream(futures::stream::iter(items).boxed()));
+                }
+                _ => std::future::pending::<()>().await,
+            }
+            tokio::time::sleep(Duration::from_secs(params["wait"].as_u64().unwrap_or(0))).await;
+            Ok(crate::RpcReply::Value(text_of(params["bytes"].as_u64().unwrap() as usize).into()))
+        }
+    }
+
+    const UPLINK: f64 = 45_000.0;
+
+    /// A link to a host whose uplink carries [`UPLINK`] bytes a second.
+    async fn slow_link() -> DeviceLink {
+        use futures::{SinkExt, StreamExt};
+        use tokio_tungstenite::{WebSocketStream, tungstenite::protocol::Role};
+        let (client, room) = tokio::io::duplex(4096);
+        let (client, progress) = zeron_sync::socket::ProgressIo::new(client);
+        let link = DeviceLink::from_socket(zeron_sync::socket::Connection {
+            socket: WebSocketStream::from_raw_socket(client, Role::Client, None).await,
+            progress,
+        });
+        tokio::spawn(async move {
+            let (mut to_client, mut from_client) =
+                WebSocketStream::from_raw_socket(room, Role::Server, None).await.split();
+            let outbox = Outbox::new();
+            let service: Arc<dyn RpcService> = Arc::new(Library);
+            let on_nudge: NudgeHandler = Arc::new(|_| true);
+            let mut conns = HashMap::new();
+            let hears = async {
+                while let Some(Ok(frame)) = from_client.next().await {
+                    let WsMessage::Binary(bytes) = frame else { continue };
+                    let (mut header, payload) = decode_device_frame(&bytes).unwrap();
+                    header.from = Some("c1".into());
+                    let bytes = encode_device_frame(&header, &payload).unwrap();
+                    handle_host_frame(&bytes, &mut conns, &service, &outbox, &on_nudge).await;
+                }
+            };
+            let answers = async {
+                loop {
+                    let frame = outbox.next().await;
+                    tokio::time::sleep(Duration::from_secs_f64(frame.len() as f64 / UPLINK)).await;
+                    if to_client.send(WsMessage::Binary(frame)).await.is_err() {
+                        return;
+                    }
+                }
+            };
+            tokio::select! {
+                _ = hears => {}
+                _ = answers => {}
+            }
+        });
+        link
+    }
+
+    const QUIET: Duration = Duration::from_secs(30);
+    const MOST: Duration = Duration::from_secs(600);
+
+    #[tokio::test(start_paused = true)]
+    async fn a_big_answer_ends_only_when_nothing_arrives() {
+        let link = slow_link().await;
+        let client = link.client();
+        let asked = tokio::time::Instant::now();
+        let big = serde_json::json!({ "bytes": 5_000_000 });
+        let answer = client.call_while_arriving("Text", big, QUIET, MOST).await;
+        assert_eq!(answer.unwrap().unwrap().as_str().unwrap().len(), 5_000_000);
+        println!("5 MB at 45 KB/s arrived after {:?}", asked.elapsed());
+        assert!(asked.elapsed() > QUIET);
+
+        let asked = tokio::time::Instant::now();
+        let hung = client.call_while_arriving("Hangs", serde_json::json!({}), QUIET, MOST).await;
+        assert!(hung.is_none());
+        assert_eq!(asked.elapsed().as_secs(), QUIET.as_secs());
+        assert_eq!(client.outstanding(), 0, "a call given up holds no link open");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_hung_call_ends_beside_answers_that_arrive_and_one_that_waits_its_turn_does_not() {
+        let link = slow_link().await;
+        let client = link.client();
+        client.call(crate::methods::LIST_HARNESSES, readiness_probe()).await.unwrap();
+        for (askers, pause) in [(1, 5), (6, 0)] {
+            let others: Vec<_> = (0..askers)
+                .map(|_| {
+                    let client = link.client();
+                    tokio::spawn(async move {
+                        loop {
+                            let _ = client.call("Text", serde_json::json!({ "bytes": 31_000 })).await;
+                            tokio::time::sleep(Duration::from_secs(pause)).await;
+                        }
+                    })
+                })
+                .collect();
+            let asked = tokio::time::Instant::now();
+            let hung = client.call_while_arriving("Hangs", serde_json::json!({}), QUIET, MOST).await;
+            println!("hung beside {askers} asking for 31 KB every {pause} s: ended after {:?}", asked.elapsed());
+            assert!(hung.is_none());
+            assert!(asked.elapsed() <= if askers == 1 { QUIET } else { QUIET * 2 });
+            for other in others {
+                other.abort();
+            }
+        }
+
+        let megabyte = || serde_json::json!({ "bytes": 1_000_000 });
+        let four = futures::future::join_all((0..4).map(|_| client.call("Text", megabyte())));
+        let fifth = client.call_while_arriving("Text", megabyte(), QUIET, MOST);
+        let (_, fifth) = tokio::join!(four, fifth);
+        assert!(fifth.is_some_and(|fifth| fifth.is_ok()));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn answers_are_packed_for_a_device_that_said_it_unpacks() {
+        let source = include_str!("lib.rs");
+        let timed = async |client: Arc<RpcClient>| {
+            // The short one is a single piece, and must not land in the middle of the long one.
+            let long = client.call("Text", serde_json::json!({ "bytes": 100_000 }));
+            let code = client.call("Source", serde_json::Value::Null);
+            let short = client.call("Text", serde_json::json!({ "bytes": 4_500 }));
+            let (long, code, short) = tokio::join!(long, code, short);
+            assert_eq!(long.unwrap(), text_of(100_000));
+            assert_eq!(code.unwrap(), source);
+            assert_eq!(short.unwrap(), text_of(4_500));
+            let asked = tokio::time::Instant::now();
+            assert_eq!(client.call("Source", serde_json::Value::Null).await.unwrap(), source);
+            asked.elapsed()
+        };
+        let link = slow_link().await;
+        let plain = timed(link.client()).await;
+        link.client().call(crate::methods::LIST_HARNESSES, readiness_probe()).await.unwrap();
+        let packed = timed(link.client()).await;
+        println!("{} KB of code: {plain:?} plain, {packed:?} packed", source.len() / 1000);
+        assert!(packed < plain / 2);
+        assert!(unpack(&pack(source.to_owned()).unwrap()).is_ok_and(|text| text == source));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_short_list_does_not_wait_for_the_big_answers_before_it() {
+        let list_behind = async |client: &RpcClient, bigs: usize| {
+            let asked = tokio::time::Instant::now();
+            let big = |_| client.call("Text", serde_json::json!({ "bytes": 1_000_000 }));
+            let list = async {
+                let list = client.call("Text", serde_json::json!({ "bytes": 31_000 })).await;
+                (list.unwrap(), asked.elapsed())
+            };
+            let bigs = futures::future::join_all((0..bigs).map(big));
+            let (bigs, (list, after)) = tokio::join!(bigs, list);
+            assert_eq!(list, text_of(31_000));
+            assert!(bigs.into_iter().all(|big| big.unwrap() == text_of(1_000_000)));
+            after
+        };
+        let link = slow_link().await;
+        let in_line = list_behind(&link.client(), 1).await;
+        link.client().call(crate::methods::LIST_HARNESSES, readiness_probe()).await.unwrap();
+        let in_turns = list_behind(&link.client(), 1).await;
+        println!("31 KB behind 1 MB: {in_line:?} in line, {in_turns:?} in turns");
+        assert!(in_line > Duration::from_secs(20));
+        assert!(in_turns < Duration::from_secs(3));
+        assert!(list_behind(&link.client(), 5).await < in_line * 4, "the fifth of them waits for one to end");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_watchs_items_arrive_in_order_behind_a_big_answer() {
+        for says_ids in [false, true] {
+            let link = slow_link().await;
+            let client = link.client();
+            if says_ids {
+                client.call(crate::methods::LIST_HARNESSES, readiness_probe()).await.unwrap();
+            }
+            let sizes = [30_000usize, 31_000, 2_000];
+            let big = client.call("Text", serde_json::json!({ "bytes": 200_000 }));
+            let watch = async {
+                tokio::time::sleep(Duration::from_millis(500)).await;
+                let method = crate::methods::WATCH_CHECKOUT_CHANGE_REQUEST;
+                let mut items = client.subscribe_checked(method, serde_json::json!(sizes)).await.unwrap();
+                let mut came = Vec::new();
+                while let Some(item) = tokio::time::timeout(QUIET, items.recv()).await.unwrap() {
+                    came.push(item.as_str().unwrap().len());
+                    if came.len() == sizes.len() {
+                        break;
+                    }
+                }
+                came
+            };
+            let (big, came) = tokio::join!(big, watch);
+            assert_eq!(big.unwrap(), text_of(200_000));
+            assert_eq!(came, sizes, "ids: {says_ids}");
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_answer_nobody_waits_for_gives_the_link_back() {
+        let old = slow_link().await;
+        abandon_three(&old).await;
+        let new = slow_link().await;
+        new.client().call(crate::methods::LIST_HARNESSES, readiness_probe()).await.unwrap();
+        abandon_three(&new).await;
+    }
+
+    async fn abandon_three(link: &DeviceLink) {
+        let client = link.client();
+        let give_up = |params, after| {
+            let client = client.clone();
+            async move {
+                let call = client.call("Text", params);
+                assert!(tokio::time::timeout(Duration::from_secs(after), call).await.is_err());
+            }
+        };
+        let megabyte = || serde_json::json!({ "bytes": 1_000_000 });
+        // One partly out, one waiting behind it, one whose handler is still at work.
+        tokio::join!(
+            give_up(megabyte(), 5),
+            give_up(megabyte(), 5),
+            give_up(serde_json::json!({ "bytes": 1_000_000, "wait": 6 }), 5),
+        );
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        let asked = tokio::time::Instant::now();
+        let next = client.call("Text", serde_json::json!({ "bytes": 31_000 })).await.unwrap();
+        println!("31 KB after three abandoned answers of 1 MB took {:?}", asked.elapsed());
+        assert_eq!(next.as_str().unwrap(), text_of(31_000), "nothing of theirs is in it");
+        assert!(asked.elapsed() < Duration::from_secs(2));
+        assert_eq!(client.outstanding(), 0);
+    }
+
+    /// The network as the system reports it is the whole process's.
+    fn network_goes_and_comes_back() {
+        zeron_sync::wake::set_path_online(false);
+        zeron_sync::wake::set_path_online(true);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_network_that_is_back_puts_the_open_sockets_to_the_test() {
+        use futures::{SinkExt, StreamExt};
+        use std::sync::atomic::AtomicBool;
+        use tokio_tungstenite::{WebSocketStream, tungstenite::protocol::Role};
+        let answers = Arc::new(AtomicBool::new(true));
+        let socket = async |answers: Arc<AtomicBool>| {
+            let (ours, room) = tokio::io::duplex(4096);
+            let (ours, progress) = zeron_sync::socket::ProgressIo::new(ours);
+            tokio::spawn(async move {
+                let mut room = WebSocketStream::from_raw_socket(room, Role::Server, None).await;
+                while let Some(Ok(frame)) = room.next().await {
+                    let answer = match frame {
+                        WsMessage::Text(_) => WsMessage::Text("pong".into()),
+                        frame => frame,
+                    };
+                    if answers.load(Ordering::Acquire) {
+                        let _ = room.send(answer).await;
+                    }
+                }
+            });
+            zeron_sync::socket::Connection {
+                socket: WebSocketStream::from_raw_socket(ours, Role::Client, None).await,
+                progress,
+            }
+        };
+        let room = socket(answers.clone()).await;
+        let host = tokio::spawn(async move {
+            let (service, on_nudge) = (Arc::new(Library) as Arc<dyn RpcService>, Arc::new(|_| true) as NudgeHandler);
+            serve_room(room, &service, &on_nudge, &mut Conns::new()).await
+        });
+        let links = LinkCache::new(LinkCacheConfig::new("http://nowhere", Arc::new(crate::StaticToken("t".into()))));
+        let link = Arc::new(DeviceLink::from_socket(socket(answers.clone()).await));
+        lock(&links.links).insert("dev-a".into(), link.clone());
+        tokio::time::sleep(Duration::from_secs(1)).await;
+
+        network_goes_and_comes_back();
+        tokio::time::sleep(SILENCE_LEASE * 2).await;
+        assert!(!host.is_finished() && !link.is_closed(), "both answered and stay");
+
+        answers.store(false, Ordering::Release);
+        network_goes_and_comes_back();
+        let gone = tokio::time::Instant::now();
+        assert_eq!(host.await.unwrap(), "nothing came from the room after the network was back");
+        println!("a dead host session ended {:?} after the network was back", gone.elapsed());
+        let mut closed = link.closed();
+        closed.wait_for(Option::is_some).await.unwrap();
+        assert!(gone.elapsed() <= CHECK_PATIENCE + Duration::from_secs(1), "{:?}", gone.elapsed());
     }
 
     #[tokio::test(start_paused = true)]

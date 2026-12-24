@@ -927,15 +927,17 @@ fn thread_tool_list() -> Value {
         },
         {
             "name": "merge_queue",
-            "description": "This project's merge queue: threads hand in finished branches, and the one chat the person picked tests the waiting ones together and merges them. To hand in: commit, run the checks of what you changed, then `submit` with `asked` (what the person asked for, in their words) and `visible` (whether they can see or feel the change); `branch` defaults to this chat's. Never merge it yourself after that. You are woken when it is merged or returned; after a fix, commit and `submit` again. `return` with your own entryId takes it back. `status` lists the queue. The rest is for the managing chat: `manage` (when the person asks this chat to run it; `target` is the branch to merge into) returns the rules, `release` gives it up, and then `batch`, `check`, `stop`, `mark_visible`, `return`, `merge`, and `ask_checks`, `ask_merge`, `ask_waive`, cards only the person answers. `checks` are the project's test commands, kept in zeron.json; Zeron runs only the copy the person allowed.",
+            "description": "This project's merge queue: threads hand in finished branches, and the one chat the person picked tests the waiting ones together and merges them. To hand in: commit, run the checks of what you changed, then `submit` with `asked` (what the person asked for, in their words) and `visible` (whether they can see or feel the change); `branch` defaults to this chat's. Visible: add `after`, and `before` unless it is new, paths of screenshots you took of this commit; the person sees them beside the merge button. Never merge it yourself after that. You are woken when it is merged or returned; after a fix, commit and `submit` again. `return` with your own entryId takes it back. `status` lists the queue. The rest is for the managing chat: `manage` (when the person asks this chat to run it; `target` is the branch to merge into) returns the rules, `release` gives it up, and then `batch`, `check`, `stop`, `mark_visible`, `pictures` (adds or replaces an entry's `before`/`after`), `return`, `merge`, and `ask_checks`, `ask_merge`, `ask_waive`, cards only the person answers. `checks` are the project's test commands, kept in zeron.json; Zeron runs only the copy the person allowed.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "action": { "type": "string", "enum": ["status", "submit", "return", "manage", "release", "batch", "check", "stop", "mark_visible", "ask_checks", "ask_merge", "ask_waive", "merge"] },
+                    "action": { "type": "string", "enum": ["status", "submit", "return", "manage", "release", "batch", "check", "stop", "mark_visible", "pictures", "ask_checks", "ask_merge", "ask_waive", "merge"] },
                     "branch": { "type": "string" },
                     "asked": { "type": "string" },
                     "visible": { "type": "boolean" },
                     "note": { "type": "string", "description": "For submit: what you checked, and which platforms' code changed." },
+                    "before": { "type": "string", "description": "PNG, JPEG or WebP file." },
+                    "after": { "type": "string" },
                     "entryId": { "type": "string" },
                     "reason": { "type": "string", "description": "For return: what failed and how to see it." },
                     "target": { "type": "string" },
@@ -1083,7 +1085,7 @@ fn thread_tool_list() -> Value {
                     "select": { "type": "string", "description": "Selector: a role with a name, such as `Button \"Save\"`." },
                     "nth": { "type": "integer", "minimum": 0, "description": "Which match of `select`, 0-based." },
                     "steps": { "type": "array", "maxItems": html_render::MAX_PREVIEW_STEPS, "items": { "type": "object", "properties": { "action": { "type": "string", "enum": ["click", "type", "key", "wait"] } }, "required": ["action"] }, "description": "In order: {action:\"click\", select|ref, nth?}, {action:\"type\", text, select|ref?}, {action:\"key\", keys:\"enter\"}, {action:\"wait\", for:\"ms\", ms} or for:\"select\" (needs select or ref), \"text\" (needs text) or \"gone\" (any of them), each with timeoutMs?." },
-                    "width": { "type": "integer", "minimum": html_render::MIN_PREVIEW_WIDTH, "maximum": html_render::MAX_PREVIEW_WIDTH, "description": format!("CSS pixels; default {}, the reply column; about 390 for phones.", html_render::COLUMN_WIDTH) },
+                    "width": { "type": "integer", "minimum": html_render::MIN_PREVIEW_WIDTH, "maximum": html_render::MAX_PREVIEW_WIDTH, "description": format!("CSS pixels; default {}, the reply column; 360 for a phone.", html_render::COLUMN_WIDTH) },
                     "appearance": { "type": "string", "enum": ["dark", "light"] }
                 },
                 "additionalProperties": false
@@ -1092,13 +1094,15 @@ fn thread_tool_list() -> Value {
         },
         {
             "name": "html_render",
-            "description": format!("Show a finished HTML page (chart, table, diagram, collage, mockup) inline where it belongs in your reply: write the paragraph that leads to it, call this, then go on; the text adds only what the page doesn't say. Call it from the main conversation, not a subagent. Give exactly one of `html`, `path` or `url`, or only `close`. `html` is a finished page you wrote: the frame fits the page's height; a smaller `height` caps it and the rest scrolls. `path` is an .html file you already wrote in this thread's folder, shown as `html` is without reading it back. `url` is a local dev server you are running (http(s) on localhost, 127.0.0.1 or [::1], any port and path, such as a Vite preview): the person watches it live in a `height`-tall frame, with animations and hot reloads as they happen, and can click and scroll it; check it first with html_preview `url`. A `url` page carries no picks: its data-zeron-pick buttons do nothing, so options the person is to pick go in an `html` or `path` page. The rules below are for `html` and `path` pages. {} {} {} {}", html_render::PAGE_RULES, html_render::LAYOUT_GUIDE, html_render::PICK_GUIDE, html_render::THEME_GUIDE),
+            "description": format!("Show a finished HTML page (chart, table, diagram, collage, mockup) inline where it belongs in your reply: write the paragraph that leads to it, call this, then go on; the text adds only what the page doesn't say. Call it from the main conversation, not a subagent. Give exactly one of `html`, `path`, `url` or `thread`, or only `close`. `html` is a finished page you wrote: the frame fits the page's height; a smaller `height` caps it and the rest scrolls. `path` is an .html file you already wrote in this thread's folder, shown as `html` is without reading it back. `url` is a local dev server you are running (http(s) on localhost, 127.0.0.1 or [::1], any port and path, such as a Vite preview): the person watches it live in a `height`-tall frame, with animations and hot reloads as they happen, and can click and scroll it; check it first with html_preview `url`. A `url` page carries no picks: its data-zeron-pick buttons do nothing, so options the person is to pick go in an `html` or `path` page. Where the person asked is where they read and answer: opened by another chat for work they asked for there, set `inOpener` on every page you show them; and a page that shows only in a thread you opened, show here with `thread` rather than sending them there or making a copy. Either way it stays one page: their picks go to the thread that made it. The rules below are for `html` and `path` pages. {} {} {} {}", html_render::PAGE_RULES, html_render::LAYOUT_GUIDE, html_render::PICK_GUIDE, html_render::THEME_GUIDE),
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "html": { "type": "string", "maxLength": html_render::MAX_HTML_BYTES },
                     "path": { "type": "string", "maxLength": 4096, "description": "An .html file in this thread's folder, instead of `html`." },
                     "url": { "type": "string", "maxLength": html_render::MAX_URL_BYTES, "description": "A running local dev server's page, instead of `html`." },
+                    "thread": { "type": "string", "description": "Another thread's id, to show here a page it showed, instead of one of yours; `title` names the page (left out: its newest one still open)." },
+                    "inOpener": { "type": "boolean", "description": "True when another chat opened this thread (your first message came from a peer chat) and the person asked for the work there: the page shows in that chat too, where they are, and they answer it there. False when they asked you here. Default: true in a chat another delegated, else false." },
                     "title": { "type": "string", "maxLength": html_render::MAX_TITLE_CHARS },
                     "height": { "type": "integer", "minimum": html_render::MIN_HEIGHT, "maximum": html_render::MAX_HEIGHT, "description": "CSS pixels." },
                     "close": { "type": "array", "items": { "type": "string", "maxLength": html_render::MAX_TITLE_CHARS }, "description": "Titles of pages shown earlier in this chat to close; alone it shows nothing. The result lists the pages still open." }
@@ -2172,7 +2176,7 @@ impl ThreadTools {
             "threadId": thread_id,
             "entries": entries[start..end]
                 .iter()
-                .map(|entry| render_entry(entry, reasoning, tools, detail))
+                .map(|entry| render_entry(entry, thread_id, reasoning, tools, detail))
                 .collect::<Vec<_>>(),
             "before": match start > 0 || older {
                 true => entries.get(start).map(|entry| entry["id"].clone()),
@@ -3761,81 +3765,91 @@ impl ThreadTools {
             .remote_row(caller, device, args, &config, Some("subagent"), Some(delegation))
             .await?;
         let chat_id = row.chat_id.clone();
-        let started: Result<RemoteStart, String> = async {
-            let title = args["title"]
-                .as_str()
-                .map(str::trim)
-                .filter(|t| !t.is_empty());
+        let title = named(args);
+        let role = args["role"]
+            .as_str()
+            .map(str::trim)
+            .filter(|r| !r.is_empty() && *r != "general");
+        let prompt = match role {
+            Some(role) => format!("Act as the {role} sub-agent for this task.\n\n{prompt}"),
+            None => prompt.to_string(),
+        };
+        let task = self
+            .call_engine(
+                methods::REGISTER_DELEGATED_TASK,
+                json!({
+                    "chatId": self.chat_id,
+                    "childChatId": chat_id,
+                    "messageId": message_id,
+                    "mode": if wait { "wait" } else { "async" },
+                    "completionWake": completion_wake,
+                    "title": title,
+                }),
+            )
+            .await
+            .and_then(|task| {
+                task["taskId"].as_str().map(str::to_string).ok_or_else(|| "engine returned no taskId".into())
+            });
+        let task_id = match task {
+            Ok(task_id) => task_id,
+            Err(error) => {
+                self.drop_remote(&row, true).await;
+                return Err(error);
+            }
+        };
+        if let Err(error) = self.start_remote(&row, title, &config, &prompt, &message_id).await {
+            let _ = self.update_task(&task_id, "discard", None).await;
+            return Err(error);
+        }
+        let mut result = json!({
+            "taskId": task_id,
+            "chatId": chat_id,
+            "deviceId": device.id,
+            "device": row.device,
+            "title": title,
+            "harness": config.harness,
+            "model": config.model,
+            "status": "queued",
+        });
+        let context_note = self.context_note(args, &result).await;
+        note_context(&mut result, context_note);
+        row.describe(&mut result, "Its work comes back as a branch of this chat's repository when it settles, named in the wake.");
+        Ok(RemoteStart { result, task_id, chat_id })
+    }
+
+    /// Names a chat made on another device and sends its first message; it goes again if that fails.
+    async fn start_remote(
+        &self,
+        row: &RemoteRow,
+        title: Option<&str>,
+        config: &zeron_proto::ChatConfig,
+        prompt: &str,
+        message_id: &str,
+    ) -> Result<(), String> {
+        let sent: Result<(), String> = async {
             if let Some(title) = title {
                 self.call_engine(
                     methods::MUTATE,
-                    json!({ "op": "renameChat", "chatId": chat_id, "title": title }),
+                    json!({ "op": "renameChat", "chatId": row.chat_id, "title": title }),
                 )
                 .await?;
             }
-            let role = args["role"]
-                .as_str()
-                .map(str::trim)
-                .filter(|r| !r.is_empty() && *r != "general");
-            let prompt = match role {
-                Some(role) => format!("Act as the {role} sub-agent for this task.\n\n{prompt}"),
-                None => prompt.to_string(),
-            };
-            let task = self
-                .call_engine(
-                    methods::REGISTER_DELEGATED_TASK,
-                    json!({
-                        "chatId": self.chat_id,
-                        "childChatId": chat_id,
-                        "messageId": message_id,
-                        "mode": if wait { "wait" } else { "async" },
-                        "completionWake": completion_wake,
-                        "title": title,
-                    }),
-                )
-                .await?;
-            let task_id = task["taskId"]
-                .as_str()
-                .ok_or("engine returned no taskId")?
-                .to_string();
-            let request = run_request(&config, &prompt, row.run_cwd.clone());
-            let sent = self
-                .call_engine(
-                    methods::QUEUE_COMMAND,
-                    json!({
-                        "chatId": chat_id,
-                        "command": { "kind": "run", "request": request, "messageId": message_id },
-                    }),
-                )
-                .await;
-            if let Err(error) = sent {
-                let _ = self.update_task(&task_id, "discard", None).await;
-                return Err(error);
-            }
-            let mut result = json!({
-                "taskId": task_id,
-                "chatId": chat_id,
-                "deviceId": device.id,
-                "device": row.device,
-                "title": title,
-                "harness": config.harness,
-                "model": config.model,
-                "status": "queued",
-            });
-            let context_note = self.context_note(args, &result).await;
-            note_context(&mut result, context_note);
-            row.describe(&mut result, "Its work comes back as a branch of this chat's repository when it settles, named in the wake.");
-            Ok(RemoteStart {
-                result,
-                task_id,
-                chat_id: chat_id.clone(),
-            })
+            let request = run_request(config, prompt, row.run_cwd.clone());
+            self.call_engine(
+                methods::QUEUE_COMMAND,
+                json!({
+                    "chatId": row.chat_id,
+                    "command": { "kind": "run", "request": request, "messageId": message_id },
+                }),
+            )
+            .await
+            .map(drop)
         }
         .await;
-        if started.is_err() {
-            self.drop_remote(&row, true).await;
+        if sent.is_err() {
+            self.drop_remote(row, true).await;
         }
-        started
+        sent
     }
 
     async fn create_remote_thread(
@@ -3847,30 +3861,9 @@ impl ThreadTools {
     ) -> Result<Value, String> {
         let config = self.remote_config(caller, args, args).await?;
         let row = self.remote_row(caller, device, args, &config, None, None).await?;
-        let started: Result<(), String> = async {
-            if let Some(title) = args["title"].as_str().map(str::trim).filter(|t| !t.is_empty()) {
-                self.call_engine(
-                    methods::MUTATE,
-                    json!({ "op": "renameChat", "chatId": row.chat_id, "title": title }),
-                )
-                .await?;
-            }
-            let request = run_request(&config, prompt, row.run_cwd.clone());
-            self.call_engine(
-                methods::QUEUE_COMMAND,
-                json!({
-                    "chatId": row.chat_id,
-                    "command": { "kind": "run", "request": request, "messageId": uuid::Uuid::new_v4().to_string() },
-                }),
-            )
+        let message_id = uuid::Uuid::new_v4().to_string();
+        self.start_remote(&row, named(args), &config, prompt, &message_id)
             .await?;
-            Ok(())
-        }
-        .await;
-        if let Err(error) = started {
-            self.drop_remote(&row, true).await;
-            return Err(error);
-        }
         let chat = self.peer(&row.chat_id).await?;
         let sessions: Vec<Session> = self.snapshot(methods::WATCH_SESSIONS, json!({})).await?;
         let mut thread = self
@@ -4220,7 +4213,7 @@ impl ThreadTools {
         let mut view = self
             .call_engine(
                 methods::TASK_STATUS,
-                json!({ "chatId": self.chat_id, "taskId": task_id, "acknowledge": true }),
+                json!({ "chatId": self.chat_id, "taskId": task_id }),
             )
             .await?;
         view["waitTimedOut"] = json!(false);
@@ -4241,7 +4234,7 @@ impl ThreadTools {
         let mut view = self
             .call_engine(
                 methods::TASK_STATUS,
-                json!({ "chatId": owner, "taskId": task_id, "acknowledge": false }),
+                json!({ "chatId": owner, "taskId": task_id }),
             )
             .await?;
         view["waitTimedOut"] = json!(false);
@@ -4293,7 +4286,7 @@ impl ThreadTools {
         if let Ok(fork) = self
             .call_engine(
                 methods::TASK_STATUS,
-                json!({ "chatId": self.chat_id, "taskId": task.child_chat_id, "acknowledge": false }),
+                json!({ "chatId": self.chat_id, "taskId": task.child_chat_id }),
             )
             .await
         {
@@ -4717,11 +4710,17 @@ impl ThreadTools {
             args["html"].as_str(),
             args["path"].as_str(),
             args["url"].as_str(),
+            args["thread"].as_str(),
             &close,
         )?
         else {
+            if let Some(thread) = args["thread"].as_str() {
+                params["thread"] = thread.into();
+                params["title"] = args["title"].as_str().unwrap_or_default().into();
+            }
             return self.call_engine(methods::PUBLISH_HTML_RENDER, params).await;
         };
+        params["inOpener"] = args["inOpener"].clone();
         params["title"] = args["title"]
             .as_str()
             .ok_or("title must be a string")?
@@ -6327,7 +6326,7 @@ fn new_peer_entries(
                 .is_some_and(|id| seen.insert(id.to_string()))
         })
         .map(|e| {
-            let rendered = render_entry(e, false, true, false);
+            let rendered = render_entry(e, own, false, true, false);
             json!({ "id": rendered["id"], "fromChatId": rendered["fromChatId"], "text": rendered["text"] })
         })
         .collect()
@@ -6400,6 +6399,10 @@ impl RemoteRow {
             self.device
         ));
     }
+}
+
+fn named(args: &Value) -> Option<&str> {
+    args["title"].as_str().map(str::trim).filter(|title| !title.is_empty())
 }
 
 fn run_request(config: &zeron_proto::ChatConfig, prompt: &str, cwd: Option<String>) -> Value {
@@ -7005,7 +7008,7 @@ fn stamp(at: DateTime<Utc>) -> String {
 /// tool lines only with `tools`, each call as the doc keeps it with `detail`:
 /// the doc holds only sanitized inputs and kept outputs, so nothing more
 /// reaches a peer through here.
-fn render_entry(entry: &Value, reasoning: bool, tools: bool, detail: bool) -> Value {
+fn render_entry(entry: &Value, thread: &str, reasoning: bool, tools: bool, detail: bool) -> Value {
     let mut lines: Vec<(String, usize)> = Vec::new();
     let mut thinking: Vec<&str> = Vec::new();
     let mut calls: Vec<Value> = Vec::new();
@@ -7025,8 +7028,13 @@ fn render_entry(entry: &Value, reasoning: bool, tools: bool, detail: bool) -> Va
                 continue;
             }
             "image" => format!("[image {}]", part["name"].as_str().unwrap_or("attachment")),
+            "tool" | "page" if part["htmlRender"].is_object() => page_line(&part["htmlRender"], thread),
             "tool" if !tools => continue,
             "tool" => format!("[tool {}]", tool_label(part)),
+            "pageAnswer" => format!(
+                "[picks sent to thread {}]",
+                part["pageFrom"]["chat"].as_str().unwrap_or("")
+            ),
             kind => match part["name"].as_str() {
                 Some(name) => format!("[{kind} {name}]"),
                 None => format!("[{kind}]"),
@@ -7067,6 +7075,18 @@ fn render_entry(entry: &Value, reasoning: bool, tools: bool, detail: bool) -> Va
         out["status"] = entry["status"].clone();
     }
     out
+}
+
+/// A page the entry shows; an open one with how to show it elsewhere, or the reader makes a copy.
+fn page_line(page: &Value, thread: &str) -> String {
+    let title = page["title"].as_str().unwrap_or("");
+    if page["closed"] == true {
+        return format!("[page \"{title}\", closed]");
+    }
+    let of = page["from"]["chat"].as_str().unwrap_or(thread);
+    format!(
+        "[page \"{title}\", open. To show it in your chat, never a copy of its file: html_render {{\"thread\": \"{of}\"}}]"
+    )
 }
 
 fn tool_detail(part: &Value) -> Value {
@@ -8456,7 +8476,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn task_status_reads_another_chats_child_without_acknowledging_its_wake() {
+    async fn task_status_reads_another_chats_child_as_that_chats() {
         let mut fake = fixture();
         for (id, owner) in [("kid", "a"), ("theirs", "c")] {
             let mut child = chat(id, Some("s1"), false, None);
@@ -8478,14 +8498,7 @@ mod tests {
             .await
             .unwrap();
         let reads = logged(&rig.calls, methods::TASK_STATUS);
-        assert_eq!(
-            (&reads[0]["chatId"], &reads[0]["acknowledge"]),
-            (&json!("c"), &json!(false))
-        );
-        assert_eq!(
-            (&reads[1]["chatId"], &reads[1]["acknowledge"]),
-            (&json!("a"), &json!(true))
-        );
+        assert_eq!((&reads[0]["chatId"], &reads[1]["chatId"]), (&json!("c"), &json!("a")));
     }
 
     #[tokio::test]
@@ -8574,6 +8587,9 @@ mod tests {
         parts.extend(std::iter::repeat_n(read, 21));
         parts.push(json!({ "kind": "text", "id": "t", "text": "done" }));
         parts.push(json!({ "kind": "text", "id": "t2", "text": "done" }));
+        let show = json!({ "kind": "mcp", "server": "zeron", "tool": "html_render" });
+        parts.push(json!({ "kind": "tool", "id": "p1", "call": show, "htmlRender": { "title": "Round 1", "closed": true } }));
+        parts.push(json!({ "kind": "page", "id": "p2", "htmlRender": { "title": "Round 2", "from": { "chat": "c" } } }));
         fake.entries = vec![entry("m1", "assistant", parts)];
         let page = rig(fake)
             .tools
@@ -8582,7 +8598,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             page["entries"][0]["text"],
-            "[tool ToolSearch]\n[tool mcp zeron/read_thread ×21]\ndone\ndone"
+            "[tool ToolSearch]\n[tool mcp zeron/read_thread ×21]\ndone\ndone\n[page \"Round 1\", closed]\n[page \"Round 2\", open. To show it in your chat, never a copy of its file: html_render {\"thread\": \"c\"}]"
         );
     }
 
@@ -9928,6 +9944,12 @@ mod tests {
         let closing = sent.last().unwrap();
         assert_eq!(closing["close"], json!(["Round 1"]));
         assert!(closing.get("title").is_none() && closing.get("html").is_none());
+        rig.tools
+            .call("html_render", &json!({ "thread": "b" }))
+            .await
+            .unwrap();
+        let sent = logged(&rig.calls, methods::PUBLISH_HTML_RENDER);
+        assert_eq!(sent.last().unwrap()["thread"], "b");
         for (args, refused) in [
             (json!({ "close": "Round 1" }), "list of titles"),
             (
@@ -9951,7 +9973,7 @@ mod tests {
         let description = tool["description"].as_str().unwrap();
         assert!(
             description.contains("--chart-1")
-                && description.contains("exactly one of `html`, `path` or `url`")
+                && description.contains("exactly one of `html`, `path`, `url` or `thread`")
                 && description.contains("data-zeron-pick")
         );
         let preview = listed

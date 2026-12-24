@@ -27,7 +27,7 @@ local MOVE_MS, EASE, FADE_MS = 200, "cubicBezier(.2, .8, .2, 1)", 130
 -- How long the projects may take to be told before the page says there are none.
 local PATIENCE = 600
 
-type View = { kind: string, path: string?, c: any?, name: string?, sha: string?, base: string? }
+type View = { kind: string, path: string?, c: any?, name: string?, sha: string?, base: string?, sel: string? }
 
 return function(zeron: any, Repo: any, words: any, Target: any)
 	local Head = require("./head")(zeron)
@@ -36,6 +36,7 @@ return function(zeron: any, Repo: any, words: any, Target: any)
 	local Actions = require("./page_actions")(zeron)
 	local _, _, Parts = require("./history")(zeron, Repo, words)
 	local Graph = require("./page_graph")(zeron, Repo, words, Parts)
+	local Queue = require("./queue")(zeron)
 	local layout = zeron.store("page_layout", nil)
 
 	local function loading(): Node
@@ -693,6 +694,24 @@ return function(zeron: any, Repo: any, words: any, Target: any)
 			view:set({ kind = "graph" })
 		end
 
+		-- A merge queue lives on its project's device: this one's shows here.
+		local function space_of(): string?
+			local here = zeron.projects()[props.project]
+			return if here and here.here == true then props.project else nil
+		end
+		local queue = Queue.watch(space_of)
+		local function has_queue(): boolean
+			return type(queue:get()) == "table"
+		end
+		ui.effect(function()
+			if view:get().kind == "queue" and queue:get() == false then
+				back()
+			end
+		end)
+		local function pick(sel: string)
+			view:set({ kind = "queue", sel = sel })
+		end
+
 		-- What the GitHub plugin is given and gives back.
 		local repo = ui.use_state(nil :: any)
 		local pulls = ui.use_state(nil :: any)
@@ -911,6 +930,31 @@ return function(zeron: any, Repo: any, words: any, Target: any)
 			h_full = true,
 			min_h = 0,
 			notices(m),
+			ui.show(has_queue, ui.column {
+				w_full = true,
+				shrink = 0,
+				pb = "$space.2",
+				card {
+					id = "git-page-queue-card",
+					w_full = true,
+					shrink = 0,
+					Queue.Section {
+						q = queue,
+						sel = function(): string?
+							local v = view:get()
+							return if v.kind == "queue" then v.sel or "now" else nil
+						end,
+						select = function(sel: string)
+							local v = view:peek()
+							if v.kind == "queue" and (v.sel or "now") == sel then
+								back()
+							else
+								pick(sel)
+							end
+						end,
+					},
+				},
+			}),
 			ui.column {
 				w_full = true,
 				grow = 1,
@@ -953,7 +997,7 @@ return function(zeron: any, Repo: any, words: any, Target: any)
 
 		local function shown(): string
 			local v = view:get()
-			return if v.kind == "graph" or v.kind == "pull" then v.kind else ui.json.encode({ k = v.kind, p = v.path, s = v.sha or (v.c and v.c.sha), b = v.base, n = v.name })
+			return if v.kind == "graph" or v.kind == "pull" then v.kind else ui.json.encode({ k = v.kind, p = v.path, s = v.sha or (v.c and v.c.sha), b = v.base, n = v.name, q = v.sel })
 		end
 		local right = card {
 			id = "git-page-main",
@@ -965,6 +1009,21 @@ return function(zeron: any, Repo: any, words: any, Target: any)
 				if v.kind == "file" then
 					local f = m.by_path:peek()[v.path]
 					return if f then file_view(m, back, f) else loading()
+				elseif v.kind == "queue" and space_of() then
+					return Queue.View {
+						q = queue,
+						space = space_of() :: string,
+						sel = v.sel or "now",
+						back = back,
+						on = {
+							compare = on.compare,
+							select = pick,
+							reveal = function(sha: string)
+								reveal:set(sha)
+								back()
+							end,
+						},
+					}
 				elseif v.kind == "commit_file" then
 					return Compared { model = m, sha = v.c.sha, path = v.path, back = back }
 				elseif v.kind == "compare" then

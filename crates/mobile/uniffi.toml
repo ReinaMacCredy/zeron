@@ -12,3 +12,5 @@
 "CoreError.Storage.message" = "reason"
 "CoreError.NotImplemented.message" = "reason"
 "CoreError.Internal.message" = "reason"
+"ManageFailure.Refused.message" = "reason"
+"ManageFailure.Failed.message" = "reason"

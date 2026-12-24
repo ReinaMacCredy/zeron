@@ -46,6 +46,7 @@ local Stat = require("@self/stat")
 local DataTable = require("@self/data_table")
 local Chart = require("@self/chart")
 local ink = require("@self/visual_ink")
+local Fit = require("@self/visual_fit")
 local motion = require("@self/motion")
 local status = require("@self/status")
 local VisualBuilding = require("@self/visual_building")
@@ -347,6 +348,8 @@ local Toggle = ui.component(function(props: { n: any, ctx: Ctx }): Node
 		ui.text {
 			label,
 			literal = true,
+			wrap = true,
+			min_w = 0,
 			cursor = "pointer",
 			aria_hidden = true,
 			text_size = "$zeron.visual.text.body.size",
@@ -1128,16 +1131,20 @@ local function place(props: { [any]: any }, n: any, parent: string, ctx: Ctx)
 	if CONTROLS[n.k] or n.click then
 		props.ref = ctx.box(n.id)
 	end
+	local function least(): number
+		return math.min(Fit.least(ctx.at(n.id)() or n), Fit.CHART)
+	end
 	if n.w then
 		props.w = raw(n.w, "a visual's width for this, as its script asks")
-		props.shrink = 0
+		props.max_w = "100%"
+		props.shrink = if parent == "row" then 1 else 0
 	elseif n.grow or (parent == "row" and FLUID[n.k]) then
 		props.grow = 1
 		props.basis = 0
-		props.min_w = 0
+		props.min_w = if parent == "row" then least else 0
 	elseif parent == "row" then
 		props.shrink = 1
-		props.min_w = 0
+		props.min_w = least
 	end
 	return props
 end
@@ -1187,6 +1194,20 @@ local function stack(n: any, ctx: Ctx, parent: string): Node
 		flex_wrap = row and n.wrap or nil,
 		direction = n.k,
 	}
+	if row and not n.wrap and parent ~= "row" then
+		local box = if n.click then ctx.box(n.id) else ui.ref()
+		local list = children(n, ctx)
+		local columns = ui.computed(function(): number
+			return Fit.row(list(), n.gap or 0, box.width or 0)
+		end)
+		props.ref = box
+		props.grid = function(): boolean
+			return columns:get() > 0
+		end
+		props.cols = function(): number
+			return math.max(columns:get(), 1)
+		end
+	end
 	if n.hover or n.click then
 		local h = ui.theme.get("space.2")
 		local v = ui.theme.get("space.1")
@@ -1223,7 +1244,17 @@ build = function(n: any, ctx: Ctx, parent: string): Node
 	if k == "column" or k == "row" then
 		return stack(n, ctx, parent)
 	elseif k == "grid" then
-		return kids(children(n, ctx), ctx, "grid", place({ class = "visual-grid", w_full = true, grid = true, cols = n.columns, gap = raw(n.gap, "a visual's gap, as its script asks") }, n, parent, ctx))
+		local box, list = ui.ref(), children(n, ctx)
+		return kids(list, ctx, "grid", place({
+			ref = box,
+			class = "visual-grid",
+			w_full = true,
+			grid = true,
+			cols = function(): number
+				return Fit.columns(list(), n.gap or 0, box.width or 0, n.columns)
+			end,
+			gap = raw(n.gap, "a visual's gap, as its script asks"),
+		}, n, parent, ctx))
 	elseif k == "text" then
 		local node = text(n, ctx)
 		if parent == "row" and (n.w or n.grow) then
@@ -1268,6 +1299,9 @@ build = function(n: any, ctx: Ctx, parent: string): Node
 			min_w = 0,
 			DataTable {
 				columns = n.columns or {},
+				least = function(): { number }
+					return Fit.table(ctx.at(n.id)() or n)
+				end,
 				count = count,
 				rows = #(n.rows or {}),
 				hover = n.hover,

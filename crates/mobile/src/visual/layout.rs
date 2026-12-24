@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 
+use zeron_text::SegmentBreak;
 use zeron_visual::{Align, Axis, HandlerId, Justify, Node, NodeKind, TextSize, Weight};
 
 use super::chart;
@@ -29,6 +30,11 @@ pub(crate) mod metrics {
     pub const FIELD_PAD: f32 = 12.0;
     /// The least a child that fills a row's spare width gets of a crowded one.
     pub const FLEX_MIN: f32 = 96.0;
+    /// The least a chart, a figure or prose reads in: side by side only where each gets as much.
+    pub const CHART_MIN: f32 = 160.0;
+    pub const FIGURE_MIN: f32 = 100.0;
+    pub const PROSE_MIN: f32 = 110.0;
+    pub const WORD_MAX: f32 = 150.0;
     pub const FRAME_X: f32 = 15.0;
     pub const FRAME_TOP: f32 = 12.0;
     pub const FRAME_BOTTOM: f32 = 13.0;
@@ -311,6 +317,31 @@ fn column_widths(wants: &[f32], fixed: &[bool], width: f32) -> Vec<f32> {
         .collect()
 }
 
+/// `fit` with no column under what it reads in, where there is room for that.
+fn pressed(least: &[f32], wants: &[f32], width: f32) -> Vec<f32> {
+    let at = |cap: f32| -> Vec<f32> {
+        wants
+            .iter()
+            .zip(least)
+            .map(|(want, least)| want.min(cap.max(*least)))
+            .collect()
+    };
+    let fits = |cap: f32| at(cap).iter().sum::<f32>() <= width;
+    if !fits(0.0) {
+        return fit(wants, width);
+    }
+    let (mut low, mut high) = (0.0, width);
+    for _ in 0..20 {
+        let mid = (low + high) / 2.0;
+        if fits(mid) {
+            low = mid;
+        } else {
+            high = mid;
+        }
+    }
+    at(low)
+}
+
 /// Whether anything in it acts: only such a visual has a state to reset.
 pub(crate) fn has_control(node: &Node) -> bool {
     let here = match &node.kind {
@@ -458,6 +489,128 @@ impl<'a, 'b> Layouter<'a, 'b> {
         }
     }
 
+    /// The narrowest a text of this width reads in: no broken word, and four lines or lines of a few words.
+    fn reads(&mut self, text: &str, natural: f32, face: Face) -> f32 {
+        let color = super::Rgba::default();
+        let whole = self.ctx.line(text, face, color);
+        let text = whole.p.text();
+        // (No line starts with a dot, so ".ts, .tsx" is one piece, though two segments.)
+        let mut from = None;
+        let segments = whole.p.segment_ranges().into_iter();
+        let pieces = segments
+            .zip(whole.p.segment_breaks())
+            .filter_map(|((words, ..), after)| {
+                let start = *from.get_or_insert(words.start);
+                (after != SegmentBreak::WhitespaceOverflow).then(|| {
+                    from = None;
+                    &text[start..words.end]
+                })
+            });
+        let word = text
+            .split_whitespace()
+            .chain(pieces.filter(|piece| piece.contains(char::is_whitespace)))
+            .map(|w| self.ctx.line(w, face, color).natural())
+            .fold(0.0, f32::max);
+        word.min(self.ctx.typo.px(WORD_MAX))
+            .max((natural / 4.0).min(self.ctx.typo.px(PROSE_MIN)))
+    }
+
+    /// The narrowest a node reads in. A row and a grid break into fewer columns by themselves.
+    fn least(&mut self, node: &Node) -> f32 {
+        let widest = |this: &mut Self, children: &[Node]| {
+            children.iter().map(|c| this.least(c)).fold(0.0, f32::max)
+        };
+        let own = match &node.kind {
+            NodeKind::Stack(stack) => widest(self, &stack.children),
+            NodeKind::Grid { children, .. } | NodeKind::Disclosure { children, .. } => {
+                widest(self, children)
+            }
+            NodeKind::Text(text) => {
+                let natural = self.text_para(text).natural();
+                let least = text
+                    .spans
+                    .iter()
+                    .map(|span| {
+                        let face = Face {
+                            size: text.size,
+                            weight: span.weight.unwrap_or(text.weight),
+                            mono: text.mono || span.mono,
+                            italic: text.italic || span.italic,
+                        };
+                        self.reads(&span.text, natural, face)
+                    })
+                    .fold(0.0, f32::max);
+                if text.truncate {
+                    least.min(FLEX_MIN)
+                } else {
+                    least
+                }
+            }
+            NodeKind::Stat { value, label, .. } => {
+                let figure = Face::new(TextSize::Xl, Weight::Semibold);
+                let caption = Face::new(TextSize::Sm, Weight::Regular);
+                let color = super::Rgba::default();
+                let value = self.ctx.line(value, figure, color).natural();
+                let natural = self.ctx.line(label, caption, color).natural();
+                value.max(self.reads(label, natural, caption))
+            }
+            NodeKind::Table(table) => self.table_least(table).iter().sum(),
+            NodeKind::Chart(chart) => {
+                let base = self.ctx.typo.px(CHART_MIN);
+                chart::least(self.ctx, chart, base)
+            }
+            NodeKind::Quiz(_) | NodeKind::Input(_) => self.ctx.typo.px(CHART_MIN),
+            NodeKind::Canvas(canvas) => canvas.least.max(FIGURE_MIN),
+            NodeKind::Scene(_) | NodeKind::Shader(_) => FIGURE_MIN,
+            NodeKind::Tabs { .. } | NodeKind::Slider { .. } => FLEX_MIN,
+            NodeKind::Toggle { .. }
+            | NodeKind::Button { .. }
+            | NodeKind::Select { .. }
+            | NodeKind::Link { .. } => {
+                let most = self.ctx.typo.px(WORD_MAX);
+                self.natural(node).unwrap_or(FLEX_MIN).min(most)
+            }
+            NodeKind::Space(size) => *size,
+            NodeKind::Rule => 0.0,
+        };
+        node.width.map_or(own, |w| w.min(own))
+    }
+
+    /// How many side by side read well, at most `most`: a last row of one is made fuller.
+    fn columns(&mut self, children: &[Node], gap: f32, width: f32, most: usize) -> usize {
+        let least = children.iter().map(|c| self.least(c)).fold(0.0, f32::max);
+        let fits = |n: usize| (width - gap * (n - 1) as f32) / n as f32 + 0.5 >= least;
+        if fits(most) {
+            return most;
+        }
+        (2..most)
+            .rev()
+            .find(|n| fits(*n) && (*n == 2 || children.len() % n != 1))
+            .unwrap_or(1)
+    }
+
+    fn cells(
+        &mut self,
+        children: &[Node],
+        columns: usize,
+        gap: f32,
+        path: &str,
+        [x, y, width]: [f32; 3],
+    ) -> f32 {
+        let cell = ((width - gap * (columns - 1) as f32) / columns as f32).max(0.0);
+        let mut top = y;
+        for (row, chunk) in children.chunks(columns).enumerate() {
+            let mut tallest: f32 = 0.0;
+            for (col, child) in chunk.iter().enumerate() {
+                let ix = row * columns + col;
+                let left = x + col as f32 * (cell + gap);
+                tallest = tallest.max(self.place(child, &format!("{path}.{ix}"), left, top, cell));
+            }
+            top += tallest + gap;
+        }
+        (top - y - gap).max(0.0)
+    }
+
     pub(super) fn button_width(&mut self, label: &str) -> f32 {
         self.plain(label, TextSize::Body, Weight::Medium, self.palette.text)
             .natural()
@@ -498,25 +651,8 @@ impl<'a, 'b> Layouter<'a, 'b> {
                 gap,
                 children,
             } => {
-                let columns = usize::from((*columns).max(1));
-                let cell = ((width - gap * (columns - 1) as f32) / columns as f32).max(0.0);
-                let mut top = y;
-                for (row, chunk) in children.chunks(columns).enumerate() {
-                    let mut tallest: f32 = 0.0;
-                    for (col, child) in chunk.iter().enumerate() {
-                        let ix = row * columns + col;
-                        let h = self.place(
-                            child,
-                            &format!("{path}.{ix}"),
-                            x + col as f32 * (cell + gap),
-                            top,
-                            cell,
-                        );
-                        tallest = tallest.max(h);
-                    }
-                    top += tallest + gap;
-                }
-                (top - y - gap).max(0.0)
+                let columns = self.columns(children, *gap, width, usize::from((*columns).max(1)));
+                self.cells(children, columns, *gap, path, [x, y, width])
             }
             NodeKind::Text(text) => {
                 let para = self.text_para(text);
@@ -540,7 +676,7 @@ impl<'a, 'b> Layouter<'a, 'b> {
             NodeKind::Table(table) => self.table(table, path, x, y, width),
             NodeKind::Chart(chart) => {
                 let legend = chart::legend_height(self.ctx, self.palette, chart, width);
-                let height = legend + chart::LEGEND_GAP + chart.height;
+                let height = legend + chart::LEGEND_GAP + chart::height(self.ctx, chart, width);
                 self.surface(
                     &key,
                     [x, y, width, height],
@@ -965,6 +1101,15 @@ impl<'a, 'b> Layouter<'a, 'b> {
                 })
                 .collect()
         };
+        let crowded = stack
+            .children
+            .iter()
+            .zip(&widths)
+            .any(|(child, w)| *w + 0.5 < self.least(child));
+        if n > 1 && crowded {
+            let columns = self.columns(&stack.children, stack.gap, width, n);
+            return self.cells(&stack.children, columns, stack.gap, path, [x, y, width]);
+        }
         let leftover = if flexes == 0 { free.max(0.0) } else { 0.0 };
         let lefts = Self::justify(stack, x, &widths, leftover);
         let items: Vec<(usize, f32, f32)> = (0..n).map(|i| (i, lefts[i], widths[i])).collect();
@@ -1107,6 +1252,89 @@ impl<'a, 'b> Layouter<'a, 'b> {
         height
     }
 
+    /// The narrowest each column reads in, its padding with it.
+    fn table_least(&mut self, table: &zeron_visual::TableNode) -> Vec<f32> {
+        let columns = table
+            .columns
+            .len()
+            .max(table.rows.iter().map(Vec::len).max().unwrap_or(0));
+        (0..columns)
+            .map(|c| {
+                let column = table.columns.get(c);
+                let head = column.map_or(0.0, |col| {
+                    let face = Face::new(TextSize::Body, Weight::Bold);
+                    let color = super::Rgba::default();
+                    let natural = self.ctx.line(&col.label, face, color).natural();
+                    self.reads(&col.label, natural, face)
+                });
+                let cells = table.rows.iter().filter_map(|cells| cells.get(c));
+                let least = cells.map(|cell| self.least(cell)).fold(head, f32::max);
+                let least = least + TABLE_CELL_PAD_TIGHT * 2.0 + 0.5;
+                column
+                    .and_then(|col| col.width)
+                    .map_or(least, |w| w.min(least))
+            })
+            .collect()
+    }
+
+    /// A table with no room for its columns: each row under its first cell, a value to a line.
+    fn records(
+        &mut self,
+        table: &zeron_visual::TableNode,
+        path: &str,
+        [x, y, width]: [f32; 3],
+    ) -> f32 {
+        let labels: Vec<Para> = table
+            .columns
+            .iter()
+            .map(|col| {
+                let ink = self.palette.muted;
+                self.plain(&col.label, TextSize::Sm, Weight::Regular, ink)
+            })
+            .collect();
+        let label_w = labels.iter().skip(1).map(Para::natural).fold(0.0, f32::max);
+        let label_w = label_w.min(width * 0.4);
+        let value_x = if label_w > 0.0 {
+            label_w + TABLE_CELL_PAD
+        } else {
+            0.0
+        };
+        let hairline = self.palette.text.alpha(0.10);
+        let mut top = y;
+        for (r, cells) in table.rows.iter().enumerate() {
+            if r > 0 {
+                self.out.paint.rect(x, top, width, 1.0, 0.0, hairline);
+                top += 1.0;
+            }
+            top += TABLE_CELL_PAD_Y;
+            for (c, cell) in cells.iter().enumerate() {
+                let path = format!("{path}.{r}.{c}");
+                if c == 0 {
+                    let mut head = cell.clone();
+                    if let NodeKind::Text(text) = &mut head.kind {
+                        text.weight = Weight::Semibold;
+                    }
+                    top += self.place(&head, &path, x, top, width);
+                    continue;
+                }
+                let mut tall = self.place(cell, &path, x + value_x, top, width - value_x);
+                if let Some(label) = labels.get(c).filter(|_| label_w > 0.0) {
+                    let line = self.ctx.line_height(TextSize::Body);
+                    let down = ((line - label.lh) / 2.0).max(0.0);
+                    let (at, room) = (top + down, label_w + 0.5);
+                    let h = self
+                        .out
+                        .paint
+                        .para(self.ctx, label, x, at, room, Align::Start, false);
+                    tall = tall.max(h + down);
+                }
+                top += tall;
+            }
+            top += TABLE_CELL_PAD_Y;
+        }
+        top - y
+    }
+
     pub(super) fn table(
         &mut self,
         table: &zeron_visual::TableNode,
@@ -1144,13 +1372,17 @@ impl<'a, 'b> Layouter<'a, 'b> {
                 .collect()
         };
         let roomy = wants(TABLE_CELL_PAD);
+        let tight = wants(TABLE_CELL_PAD_TIGHT);
         let (pad, widths) = if roomy.iter().sum::<f32>() <= width {
             (TABLE_CELL_PAD, column_widths(&roomy, &fixed, width))
+        } else if tight.iter().sum::<f32>() <= width {
+            (TABLE_CELL_PAD_TIGHT, column_widths(&tight, &fixed, width))
         } else {
-            (
-                TABLE_CELL_PAD_TIGHT,
-                column_widths(&wants(TABLE_CELL_PAD_TIGHT), &fixed, width),
-            )
+            let least = self.table_least(table);
+            if columns > 2 && least.iter().sum::<f32>() > width {
+                return self.records(table, path, [x, y, width]);
+            }
+            (TABLE_CELL_PAD_TIGHT, pressed(&least, &tight, width))
         };
         let lefts: Vec<f32> = widths
             .iter()
@@ -1389,14 +1621,14 @@ impl<'a, 'b> Layouter<'a, 'b> {
         let readout_w = readout.natural();
         // Its control says both.
         let said = self.out.paint.said.len();
-        self.out.paint.para(
+        let caption_h = self.out.paint.para(
             self.ctx,
             &caption,
             x,
             y,
             (width - readout_w - 12.0).max(1.0),
             Align::Start,
-            true,
+            false,
         );
         self.out.paint.para(
             self.ctx,
@@ -1408,7 +1640,7 @@ impl<'a, 'b> Layouter<'a, 'b> {
             true,
         );
         self.out.paint.said.truncate(said);
-        let row = caption.lh.max(readout.lh);
+        let row = caption_h.max(readout.lh);
         let track_top = y + row + 4.0;
         let track_h = SLIDER_THUMB + 4.0;
         let mid = track_top + track_h / 2.0;

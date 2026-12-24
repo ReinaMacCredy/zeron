@@ -6,10 +6,10 @@ enum Ease {
     static let soft = UICubicTimingParameters(controlPoint1: CGPoint(x: 0.25, y: 0.1), controlPoint2: CGPoint(x: 0.25, y: 1))
     static let reduced: TimeInterval = 0.12
 
-    static func run(_ duration: TimeInterval, _ curve: UICubicTimingParameters = out, _ animations: @escaping () -> Void, completion: (() -> Void)? = nil) {
+    static func run(_ duration: TimeInterval, _ curve: UICubicTimingParameters = out, after delay: TimeInterval = 0, _ animations: @escaping () -> Void, completion: (() -> Void)? = nil) {
         let animator = UIViewPropertyAnimator(duration: duration, timingParameters: curve)
         animator.addAnimations(animations)
         if let completion { animator.addCompletion { _ in completion() } }
-        animator.startAnimation()
+        if delay > 0 { animator.startAnimation(afterDelay: delay) } else { animator.startAnimation() }
     }
 }

@@ -34,6 +34,7 @@ members = [
     "crates/visual-gpu",
     "crates/zatex",
     "crates/plugin-guard",
+    "crates/computer",
     "crates/computer-host",
     "apps/zeron",
 ]
@@ -62,6 +63,7 @@ zeron-sync = { path = "crates/sync" }
 zeron-harness = { path = "crates/harness" }
 zeron-engine = { path = "crates/engine" }
 zeron-rpc = { path = "crates/rpc" }
+zeron-computer = { path = "crates/computer" }
 zeron-computer-host = { path = "crates/computer-host" }
 zeron-mcp = { path = "crates/mcp" }
 zeron-update = { path = "crates/update" }
@@ -120,7 +122,7 @@ unicode-segmentation = "1"
 unicode-width = "0.2"
 fontdb = "0.23"
 ttf-parser = "0.25.1"
-reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "stream", "system-proxy"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "stream", "system-proxy", "gzip"] }
 ignore = "0.4"
 # Pinned exactly: crates.io also carries `0.11.1-nightly.*` prereleases.
 fff-search = "=0.11.0"

@@ -5470,9 +5470,15 @@ impl Plugins {
             }
             methods::REVIEW_PLUGIN | methods::REVIEW_TEMPLATE => {
                 let p: ReviewParams = parse_params(params)?;
-                let origin = reviews::Origin::of(&zeron_rpc::caller())
+                let caller = zeron_rpc::caller();
+                let origin = reviews::Origin::of(&caller)
                     .filter(|origin| method == methods::REVIEW_PLUGIN || *origin == reviews::Origin::Local)
-                    .ok_or_else(|| reviews::needed("A review"))?;
+                    .ok_or_else(|| match caller {
+                        zeron_rpc::Caller::Peer { device } if device.as_deref().is_none_or(str::is_empty) => {
+                            RpcError::Capability(zeron_rpc::DEVICE_UNPROVEN.into())
+                        }
+                        _ => reviews::needed("A review"),
+                    })?;
                 let review = if method == methods::REVIEW_PLUGIN {
                     let id = p.id.unwrap_or_default();
                     self.rescan().await;

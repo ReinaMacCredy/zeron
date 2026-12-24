@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 use chrono::Utc;
 use serde_json::json;
 use support::mock_edge::MockEdge;
@@ -163,6 +164,10 @@ struct Host {
     chunks: Mutex<BTreeMap<(String, u64), usize>>,
     chunk_calls: AtomicUsize,
     probe_delay: Mutex<Duration>,
+    files: Mutex<BTreeMap<String, Vec<u8>>>,
+    pieces_asked: Mutex<Vec<u64>>,
+    /// Sends 384 KB at a time and names no size or revision, as hosts did.
+    old: AtomicBool,
     sessions: tokio::sync::watch::Sender<Vec<serde_json::Value>>,
 }
 
@@ -233,6 +238,30 @@ impl zeron_rpc::RpcService for Host {
                     .unwrap()
                     .get_or_insert(at().unwrap_or_default());
                 json!({ "path": "/Users/dev/.zeron/uploads/x.png" })
+            }
+            m::READ_ATTACHMENT_CHUNK => {
+                let at = params["offset"].as_u64().unwrap();
+                self.pieces_asked.lock().unwrap().push(at);
+                let old = self.old.load(Ordering::Relaxed);
+                let files = self.files.lock().unwrap();
+                let path = params["path"].as_str().unwrap();
+                let copy = files.get(&format!("{path} in {}", params["fit"][0]));
+                let copy = copy.filter(|_| !old);
+                let file = copy.unwrap_or_else(|| &files[path]);
+                let limit = params["limit"]
+                    .as_u64()
+                    .filter(|_| !old)
+                    .unwrap_or(384 * 1024);
+                let start = (at as usize).min(file.len());
+                let end = (start + limit as usize).min(file.len());
+                let mut reply = json!({ "name": "x", "mimeType": "image/png", "nextOffset": end, "done": end == file.len(),
+                    "data": STANDARD.encode(&file[start..end]) });
+                if !old {
+                    reply["size"] = json!(file.len());
+                    reply["revision"] = json!("1");
+                    reply["reduced"] = json!(copy.is_some());
+                }
+                reply
             }
             other => return Err(RpcError::UnknownMethod(other.to_owned())),
         };
@@ -453,6 +482,36 @@ impl Rig {
     }
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_phone_not_confirmed_is_told_so_and_a_computer_from_before_reads_as_an_older_zeron() {
+    use zeron_client::plugins::{ManageError, SkillCopy, SkillInfo};
+    let rig = rig(CLEAN).await;
+    assert_eq!(
+        rig.client
+            .set_mcp_server_enabled(HOST, "linear", false)
+            .await,
+        Err(ManageError::ConfirmPhone),
+        "the computer's relay refuses an unproven phone with its code"
+    );
+    let skill = SkillInfo {
+        name: "review".into(),
+        title: "Review".into(),
+        description: String::new(),
+        folder: "~/.claude/skills/review".into(),
+        agents: vec!["claude-code".into()],
+        removable: true,
+        copies: vec![SkillCopy {
+            harness: "claude-code".into(),
+            path: "/Users/dev/.claude/skills/review/SKILL.md".into(),
+        }],
+    };
+    assert_eq!(
+        rig.client.read_skill(HOST, &skill).await,
+        Err(ManageError::OlderZeron)
+    );
+    assert_eq!(rig.client.plugins(HOST).await, Err(ManageError::OlderZeron));
+}
+
 const SIZES: [(&str, usize); 3] = [
     ("100 KB", 100_000),
     ("500 KB", 500_000),
@@ -496,6 +555,138 @@ async fn a_picture_sent_on_coming_back_to_the_app_does_not_wait_on_the_link_from
     let first = rig.host.first_chunk.lock().unwrap().expect("no byte moved");
     assert!(first < Duration::from_secs(4), "{first:?}");
     rig.client.shutdown();
+}
+
+/// How long a file of the host takes to be read here, its link cut once `cut_after` pieces were asked for, and
+/// whether a piece was asked for again that was not on its way just then.
+async fn read_with_a_cut(
+    rig: &Rig,
+    path: &str,
+    bytes: usize,
+    cut_after: usize,
+) -> (Duration, bool) {
+    let file: Vec<u8> = (0..bytes).map(|i| (i * 31 % 251) as u8).collect();
+    let mut files = rig.host.files.lock().unwrap();
+    files.insert(path.to_owned(), file.clone());
+    drop(files);
+    let asked = || rig.host.pieces_asked.lock().unwrap().clone();
+    let (client, began, of) = (rig.client.clone(), Instant::now(), path.to_owned());
+    let read = tokio::spawn(async move { client.read_attachment(HOST, &of).await });
+    while asked().len() < cut_after {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let before = asked();
+    rig.phone_wire.cut.send(()).unwrap();
+    assert_eq!(*read.await.unwrap().unwrap(), file);
+    let landed = &before[..before.len().saturating_sub(4)];
+    let again = asked()[before.len()..].iter().any(|at| landed.contains(at));
+    (began.elapsed(), again)
+}
+
+const PAGE: &str = "/Users/dev/.zeron/uploads/html/chat-rig/page.html";
+const SLOW: Net = Net {
+    host_up: 45_000,
+    one_way: 27,
+    ..CLEAN
+};
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_page_goes_on_after_a_cut_with_the_pieces_it_lacks() {
+    let rig = rig(SLOW).await;
+    let (took, again) = read_with_a_cut(&rig, PAGE, 300_000, 5).await;
+    println!(
+        "300 KB with one cut: {took:.1?}, asked {:?}",
+        rig.host.pieces_asked.lock().unwrap()
+    );
+    assert!(!again, "what had arrived was fetched again");
+    assert!(took < Duration::from_secs(18), "{took:?}");
+    rig.client.shutdown();
+}
+
+const SHOT: &str = "/Users/dev/live/s01.png";
+
+/// The sizes are those of a 2070 x 1992 screenshot and of its copies 440 and 1320 pixels wide.
+fn give_screenshot(rig: &Rig) {
+    let mut files = rig.host.files.lock().unwrap();
+    for (name, bytes) in [("", 666_000), (" in 440", 25_000), (" in 1320", 134_000)] {
+        files.insert(format!("{SHOT}{name}"), vec![7; bytes]);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_screenshot_is_there_in_seconds_on_a_slow_link() {
+    let rig = rig(SLOW).await;
+    give_screenshot(&rig);
+    let open = || {
+        rig.client
+            .open_attachment(HOST, SHOT, true, Some([1320, 2868]))
+    };
+    let (load, began) = (open(), Instant::now());
+    assert_eq!(load.next().await.unwrap().unwrap().len(), 25_000);
+    let first = began.elapsed();
+    assert_eq!(load.next().await.unwrap().unwrap().len(), 134_000);
+    let sharp = began.elapsed();
+    let (load, began) = (open(), Instant::now());
+    load.next().await.unwrap();
+    println!(
+        "a 666 KB picture: first look {first:.1?}, fits the screen {sharp:.1?}, again {:.0?}",
+        began.elapsed()
+    );
+    assert!(first < Duration::from_secs(5), "{first:?}");
+    assert!(sharp < Duration::from_secs(8), "{sharp:?}");
+    assert!(began.elapsed() < Duration::from_millis(200));
+    rig.client.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "measures"]
+async fn how_long_a_page_takes_from_a_host_that_sends_it_whole() {
+    let rig = rig(SLOW).await;
+    rig.host.old.store(true, Ordering::Relaxed);
+    let (client, began) = (rig.client.clone(), Instant::now());
+    rig.host
+        .files
+        .lock()
+        .unwrap()
+        .insert("/plain".into(), vec![7; 300_000]);
+    client.read_attachment(HOST, "/plain").await.unwrap();
+    println!("300 KB in one answer: {:.1?}", began.elapsed());
+    let (took, _) = read_with_a_cut(&rig, PAGE, 300_000, 2).await;
+    println!("the same with one cut: {took:.1?}");
+    give_screenshot(&rig);
+    let began = Instant::now();
+    rig.client.read_attachment(HOST, SHOT).await.unwrap();
+    println!("a 666 KB picture in two answers: {:.1?}", began.elapsed());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "measures"]
+async fn how_much_sooner_a_first_look_is() {
+    for rate in [10_000, 45_000, 1_000_000] {
+        let rig = rig(Net {
+            host_up: rate,
+            ..SLOW
+        })
+        .await;
+        give_screenshot(&rig);
+        let began = Instant::now();
+        let alone = format!("{SHOT} in 1320");
+        rig.client.read_attachment(HOST, &alone).await.unwrap();
+        let alone = began.elapsed();
+        let load = rig
+            .client
+            .open_attachment(HOST, SHOT, true, Some([1320, 2868]));
+        let began = Instant::now();
+        load.next().await.unwrap();
+        let first = began.elapsed();
+        load.next().await.unwrap();
+        println!(
+            "at {rate} B/s: first look {first:.1?}, then the screen's {:.1?}; without a first look {alone:.1?}",
+            began.elapsed()
+        );
+        rig.client.shutdown();
+    }
 }
 
 fn sizes() -> Vec<(&'static str, usize)> {

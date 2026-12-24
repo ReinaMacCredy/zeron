@@ -1022,6 +1022,26 @@ fn visuals(host: &str, now: i64) -> Vec<SessionMessageEntry> {
     ]
 }
 
+/// A chat that shows `chat-visuals`' page of options.
+fn shared_page(host: &str, now: i64) -> Vec<SessionMessageEntry> {
+    let mut out = short(
+        host,
+        now - 60_000,
+        "Have someone design the onboarding card, and let me pick here.",
+        "A thread has it. Its page shows here once it is ready.",
+    );
+    out.push(system(
+        "s1",
+        host,
+        now,
+        vec![
+            text("t0", "Agent visuals showed a page: Onboarding card, three treatments"),
+            super::pages::shared("chat-visuals", "m2", "Agent visuals"),
+        ],
+    ));
+    out
+}
+
 fn cjk(host: &str, now: i64) -> Vec<SessionMessageEntry> {
     vec![
         user(
@@ -1848,6 +1868,7 @@ pub(crate) fn fixture(chat_id: &str, host: &str, last_activity: i64) -> Vec<Sess
         "chat-cjk" => cjk(host, now),
         "chat-computer" => computer(host, now),
         "chat-visuals" => visuals(host, now),
+        "chat-hermes" => shared_page(host, now),
         super::tools::CHAT => super::tools::chat(host, now),
         super::tools::READS => super::tools::reads(host, now),
         "chat-deploy" => short(

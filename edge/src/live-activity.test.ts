@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { contentFor, finalState, liveActivityPayload, liveRows, newlyAsking, parseTarget, stepOf } from "./live-activity";
+import { contentFor, failedRows, finalState, liveActivityPayload, liveRows, newlyAsking, parseTarget, stepOf } from "./live-activity";
 import type { Row } from "./registry-core";
 
 const NOW = 1_800_000_000_000;
@@ -78,9 +78,9 @@ describe("contentFor", () => {
     expect(contentFor({ chatId: "zzz", which: "all", pinned: [] }, rows)).toBeNull();
   });
 
-  it("keeps at most three rows", () => {
+  it("keeps at most five rows", () => {
     const many = build(["a", "b", "e"].map((id) => session(id, "working", NOW)).concat(session("x", "working")));
-    expect(contentFor({ which: "all", pinned: [] }, [...many, ...many])?.rows).toHaveLength(3);
+    expect(contentFor({ which: "all", pinned: [] }, [...many, ...many])?.rows).toHaveLength(5);
   });
 });
 
@@ -101,6 +101,19 @@ describe("payloads", () => {
     expect(payload.aps["dismissal-date"]).toBe(1000);
     expect(payload.aps["content-state"].rows[0]).toMatchObject({ id: "a", state: "done" });
     expect(payload.aps["content-state"].rows[0]).not.toHaveProperty("since");
+  });
+
+  it("a run of the last card that failed stays failed, until the phone would drop it", () => {
+    const last = contentFor({ which: "all", pinned: [] }, build([session("a", "working", NOW - 60_000), session("e", "working", NOW)]));
+    const live = build([session("e", "working", NOW)]);
+    const errored = session("a", "errored", NOW - 60_000);
+    const failed = failedRows(last, live, () => errored, NOW, 900);
+    const next = contentFor({ which: "all", pinned: [] }, live, failed);
+    expect(next?.rows.map((r) => [r.id, r.state, r.took])).toEqual([["a", "failed", 60], ["e", "working", undefined]]);
+    expect(next).toMatchObject({ running: 1, failed: 1 });
+    expect(failedRows(next, live, () => errored, NOW + 5_000, 900)[0]?.took).toBe(60);
+    expect(failedRows(next, live, () => errored, NOW + 901_000, 900)).toEqual([]);
+    expect(finalState(next, failed, NOW).rows.map((r) => r.state)).toEqual(["failed", "done"]);
   });
 
   it("an update with an alert carries a sound", () => {

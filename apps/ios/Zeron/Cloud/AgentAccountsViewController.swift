@@ -1,13 +1,13 @@
 import AuthenticationServices
 import UIKit
 
-final class AgentAccountsViewController: UITableViewController {
+final class AgentAccountsViewController: SettingsListViewController {
     enum Target {
         case cloud(CloudStore.Agent)
         case device(id: String, name: String, harness: String, label: String)
     }
 
-    private struct Account {
+    private struct Account: Hashable {
         let id: String
         let title: String
         let detail: String?
@@ -19,11 +19,9 @@ final class AgentAccountsViewController: UITableViewController {
         let cloudProvider: String?
     }
 
-    private enum Item {
-        case account(Account)
-        case placeholder(String, String?)
-        case add(AddRow)
-        case waiting
+    private struct Shown: Hashable {
+        let account: Account
+        let state: AccountCell.State
     }
 
     private let app: AppModel
@@ -36,6 +34,7 @@ final class AgentAccountsViewController: UITableViewController {
     private let cloudSignIn = ProviderSignIn()
     private let deviceSignIn = DeviceSignIn()
     private var token: AnyObject?
+    private let accountCell = UICollectionView.CellRegistration<AccountCell, Shown> { _, _, _ in }
     var onChange: (([DeviceAccountInfo]) -> Void)?
 
     private struct SignInState {
@@ -56,7 +55,7 @@ final class AgentAccountsViewController: UITableViewController {
             rules = agentLoginRules(harness: harness)
         }
         deviceAccounts = accounts
-        super.init(style: .insetGrouped)
+        super.init(nibName: nil, bundle: nil)
         switch target {
         case let .cloud(agent): title = agent.name
         case let .device(_, _, _, label): title = rules.name.isEmpty ? label : rules.name
@@ -83,22 +82,18 @@ final class AgentAccountsViewController: UITableViewController {
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        tableView.backgroundColor = Palette.background
-        navigationItem.largeTitleDisplayMode = .never
         if navigationController?.viewControllers.first === self, presentingViewController != nil {
             navigationItem.rightBarButtonItem = UIBarButtonItem(systemItem: .done, primaryAction: UIAction { [weak self] _ in
                 self?.dismiss(animated: true)
             })
         }
-        tableView.sectionHeaderTopPadding = 8
-        tableView.register(AccountCell.self, forCellReuseIdentifier: "account")
-        tableView.register(UITableViewCell.self, forCellReuseIdentifier: "row")
-        refreshControl = UIRefreshControl(frame: .zero, primaryAction: UIAction { [weak self] _ in
+        list.refreshControl = UIRefreshControl(frame: .zero, primaryAction: UIAction { [weak self] _ in
             self?.load()
         })
         if case .cloud = target {
-            token = cloud.observe { [weak self] in self?.tableView.reloadData() }
+            token = cloud.observe { [weak self] in self?.reload() }
         }
+        reload()
         load()
     }
 
@@ -114,10 +109,10 @@ final class AgentAccountsViewController: UITableViewController {
         switch target {
         case .cloud:
             cloud.refreshAccounts()
-            refreshControl?.endRefreshing()
+            list.refreshControl?.endRefreshing()
         case let .device(id, _, _, _):
             Task { @MainActor in
-                defer { self.refreshControl?.endRefreshing() }
+                defer { self.list.refreshControl?.endRefreshing() }
                 guard let client = self.app.client else { return }
                 do {
                     self.apply(try await client.deviceAgentAccounts(deviceId: id))
@@ -125,7 +120,7 @@ final class AgentAccountsViewController: UITableViewController {
                 } catch {
                     self.loadError = CloudStore.message(error)
                 }
-                self.tableView.reloadData()
+                self.reload()
             }
         }
     }
@@ -186,133 +181,58 @@ final class AgentAccountsViewController: UITableViewController {
         return rows
     }
 
-    private var items: [Item] {
-        var items: [Item] = []
+    private var shown: [Shown] {
+        accounts.map { Shown(account: $0, state: busy == $0.id ? .busy : $0.active ? .inUse : $0.switchable ? .switchable : .fixed) }
+    }
+
+    private func reload() {
+        var rows: [SettingsRow] = []
         if case .device = target, deviceAccounts == nil {
-            items.append(.placeholder(loadError == nil ? "Loading accounts…" : "Couldn't load accounts", loadError))
+            rows.append(Self.placeholder(loadError == nil ? "Loading accounts…" : "Couldn't load accounts", loadError))
         } else if let loadError, accounts.isEmpty {
-            items.append(.placeholder("Couldn't load accounts", loadError))
+            rows.append(Self.placeholder("Couldn't load accounts", loadError))
         } else {
-            items += accounts.map(Item.account)
+            rows += shown.map { SettingsRow(id: "account-\($0.account.id)", title: $0.account.title, accessory: .none, payload: $0) }
         }
-        items += addRows.map(Item.add)
-        if signIn != nil { items.append(.waiting) }
-        return items
-    }
-
-    override func numberOfSections(in tableView: UITableView) -> Int { 1 }
-
-    override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
-        items.count
-    }
-
-    override func tableView(_ tableView: UITableView, viewForHeaderInSection section: Int) -> UIView? {
-        let header = UITableViewHeaderFooterView()
-        var c = UIListContentConfiguration.groupedHeader()
-        c.text = "Accounts on \(deviceName)"
-        header.contentConfiguration = c
-        return header
-    }
-
-    override func tableView(_ tableView: UITableView, viewForFooterInSection section: Int) -> UIView? {
-        let footer = UITableViewHeaderFooterView()
-        var c = UIListContentConfiguration.groupedFooter()
+        rows += addRows.map { SettingsRow(id: $0.id, title: $0.title, symbol: "plus", accessory: .action, disabled: signIn != nil || busy != nil) }
+        if signIn != nil {
+            var parts = [signIn?.message]
+            if case .device = target { parts.append("Tap to cancel") }
+            rows.append(SettingsRow(id: "sign-in-waiting", title: "Finish signing in in the browser…", subtitle: parts.compactMap { $0 }.joined(separator: " · ").nonEmpty, accessory: .busy))
+        }
         let where_: String = switch target {
         case .cloud:
             "Cloud sessions use the account in use. Sign-ins and keys are kept in Cloud, never on this phone."
         case let .device(_, name, _, _):
             "Account changes affect new sessions on \(name). Signing in runs on \(name); you finish in the browser here."
         }
-        c.text = [rules.note, where_].compactMap { $0 }.joined(separator: "\n\n")
-        footer.contentConfiguration = c
-        return footer
+        show([SettingsSection(id: "accounts", header: "Accounts on \(deviceName)", footer: [rules.note, where_].compactMap { $0 }.joined(separator: "\n\n"), rows: rows)])
     }
 
-    override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
-        switch items[indexPath.row] {
-        case let .placeholder(text, detail):
-            return plainCell(text: text, detail: detail, symbol: detail == nil ? nil : "exclamationmark.triangle", tint: Palette.secondary)
-        case let .account(account):
-            let cell = tableView.dequeueReusableCell(withIdentifier: "account", for: indexPath) as! AccountCell
-            cell.configure(
-                icon: account.isKey ? CloudUI.symbol("key.fill", 15) : BrandMarks.image(for: harness, side: 20),
-                title: account.title,
-                detail: account.detail,
-                usage: account.usage,
-                note: account.usageNote,
-                state: busy == account.id ? .busy : account.active ? .inUse : account.switchable ? .switchable : .fixed
-            ) { [weak self] in self?.activate(account) }
-            cell.accessibilityIdentifier = "account-\(account.id)"
-            return cell
-        case let .add(row):
-            let disabled = signIn != nil || busy != nil
-            let cell = UITableViewCell(style: .default, reuseIdentifier: nil)
-            var c = UIListContentConfiguration.cell()
-            c.text = row.title
-            c.textProperties.font = Fonts.ui(.sansMedium, 15)
-            c.textProperties.color = disabled ? Palette.tertiary : Palette.text
-            c.image = CloudUI.symbol("plus", 14, weight: .semibold)
-            c.imageProperties.tintColor = disabled ? Palette.tertiary : Palette.secondary
-            c.imageProperties.reservedLayoutSize = CGSize(width: 22, height: 22)
-            c.imageToTextPadding = 14
-            c.directionalLayoutMargins.top = 13
-            c.directionalLayoutMargins.bottom = 13
-            cell.contentConfiguration = c
-            cell.backgroundColor = Palette.elevated
-            cell.separatorInset = UIEdgeInsets(top: 0, left: 56, bottom: 0, right: 0)
-            cell.accessibilityIdentifier = row.id
-            return cell
-        case .waiting:
-            var parts = [signIn?.message]
-            if case .device = target { parts.append("Tap to cancel") }
-            let detail = parts.compactMap { $0 }.joined(separator: " · ")
-            let cell = plainCell(text: "Finish signing in in the browser…", detail: detail, symbol: nil, tint: Palette.secondary)
-            let spinner = UIActivityIndicatorView(style: .medium)
-            spinner.startAnimating()
-            cell.accessoryView = spinner
-            cell.accessibilityIdentifier = "sign-in-waiting"
-            return cell
-        }
+    private static func placeholder(_ text: String, _ detail: String?) -> SettingsRow {
+        SettingsRow(id: "placeholder", title: text, subtitle: detail, symbol: detail == nil ? nil : "exclamationmark.triangle", symbolTint: Palette.secondary, accessory: .none)
     }
 
-    private func plainCell(text: String, detail: String?, symbol: String?, tint: UIColor) -> UITableViewCell {
-        let cell = UITableViewCell(style: .subtitle, reuseIdentifier: nil)
-        var c = UIListContentConfiguration.subtitleCell()
-        c.text = text
-        c.textProperties.font = Fonts.ui(.sansMedium, 16)
-        c.textProperties.color = Palette.text
-        c.secondaryText = detail
-        c.secondaryTextProperties.font = Fonts.ui(.sans, 13)
-        c.secondaryTextProperties.color = Palette.secondary
-        c.secondaryTextProperties.numberOfLines = 0
-        if let symbol {
-            c.image = CloudUI.symbol(symbol, 17)
-            c.imageProperties.tintColor = tint
-        }
-        c.imageProperties.reservedLayoutSize = CGSize(width: 28, height: 28)
-        cell.contentConfiguration = c
-        cell.backgroundColor = Palette.elevated
+    override func ownCell(for row: SettingsRow, at path: IndexPath) -> UICollectionViewCell? {
+        guard let shown = row.payload as? Shown else { return nil }
+        let cell = list.dequeueConfiguredReusableCell(using: accountCell, for: path, item: shown)
+        let account = shown.account
+        cell.configure(
+            icon: account.isKey ? CloudUI.symbol("key.fill", SettingsStyle.rowSize) : BrandMarks.image(for: harness, side: SettingsStyle.rowSize + 5),
+            title: account.title,
+            detail: account.detail,
+            usage: account.usage,
+            note: account.usageNote,
+            state: shown.state
+        ) { [weak self] in self?.activate(account) }
+        cell.accessibilityIdentifier = row.id
         return cell
     }
 
-    override func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
-        tableView.deselectRow(at: indexPath, animated: true)
-        if case .waiting = items[indexPath.row] {
-            cancelSignIn()
-            return
-        }
-        guard case let .add(row) = items[indexPath.row], signIn == nil, busy == nil else { return }
-        if row.id == "add-key" {
-            askForKey()
-        } else if let option = row.option {
-            startSignIn(option)
-        }
-    }
-
-    override func tableView(_ tableView: UITableView, shouldHighlightRowAt indexPath: IndexPath) -> Bool {
-        if case .add = items[indexPath.row] { return signIn == nil && busy == nil }
-        if case .waiting = items[indexPath.row], case .device = target { return true }
-        return false
+    override func opened(_ row: SettingsRow, from cell: UICollectionViewCell?) {
+        if row.id == "sign-in-waiting" { return cancelSignIn() }
+        if row.id == "add-key" { return askForKey() }
+        if let option = addRows.first(where: { $0.id == row.id })?.option { startSignIn(option) }
     }
 
     private func cancelSignIn() {
@@ -324,8 +244,13 @@ final class AgentAccountsViewController: UITableViewController {
         if isMovingFromParent || isBeingDismissed { cancelSignIn() }
     }
 
-    override func tableView(_ tableView: UITableView, trailingSwipeActionsConfigurationForRowAt indexPath: IndexPath) -> UISwipeActionsConfiguration? {
-        guard case let .account(account) = items[indexPath.row], busy == nil, account.switchable else { return nil }
+    private func changeable(_ row: SettingsRow) -> Account? {
+        guard busy == nil, let account = (row.payload as? Shown)?.account, account.switchable else { return nil }
+        return account
+    }
+
+    override func swipeActions(for row: SettingsRow, from cell: UICollectionViewCell?) -> UISwipeActionsConfiguration? {
+        guard let account = changeable(row) else { return nil }
         let remove = UIContextualAction(style: .destructive, title: "Remove") { [weak self] _, _, done in
             self?.remove(account)
             done(true)
@@ -333,8 +258,8 @@ final class AgentAccountsViewController: UITableViewController {
         return UISwipeActionsConfiguration(actions: [remove])
     }
 
-    override func tableView(_ tableView: UITableView, contextMenuConfigurationForRowAt indexPath: IndexPath, point: CGPoint) -> UIContextMenuConfiguration? {
-        guard case let .account(account) = items[indexPath.row], busy == nil, account.switchable else { return nil }
+    override func contextMenu(for row: SettingsRow) -> UIContextMenuConfiguration? {
+        guard let account = changeable(row) else { return nil }
         return UIContextMenuConfiguration(actionProvider: { [weak self] _ in
             var actions: [UIMenuElement] = []
             if !account.active {
@@ -380,7 +305,7 @@ final class AgentAccountsViewController: UITableViewController {
     private func run(_ key: String, _ work: @escaping (CoreClient) async throws -> Void) {
         guard let client = app.client else { return }
         busy = key
-        tableView.reloadData()
+        reload()
         Task { @MainActor in
             do {
                 try await work(client)
@@ -389,14 +314,14 @@ final class AgentAccountsViewController: UITableViewController {
                 self.alert("Couldn't update the account", CloudStore.message(error))
             }
             self.busy = nil
-            self.tableView.reloadData()
+            self.reload()
         }
     }
 
     private func startSignIn(_ option: LoginOptionInfo) {
         guard let client = app.client else { return }
         signIn = SignInState(option: option.provider ?? "")
-        tableView.reloadData()
+        reload()
         Task { @MainActor in
             do {
                 switch target {
@@ -408,7 +333,7 @@ final class AgentAccountsViewController: UITableViewController {
                         client: client, device: id, harness: harness, provider: option.provider, host: self
                     ) { [weak self] message in
                         self?.signIn?.message = message
-                        self?.tableView.reloadData()
+                        self?.reload()
                     }
                     if let list { self.apply(list) } else { self.load() }
                 }
@@ -418,7 +343,7 @@ final class AgentAccountsViewController: UITableViewController {
                 self.alert("Couldn't sign in", CloudStore.message(error))
             }
             self.signIn = nil
-            self.tableView.reloadData()
+            self.reload()
         }
     }
 
@@ -549,7 +474,7 @@ final class DeviceSignIn: NSObject, ASWebAuthenticationPresentationContextProvid
     }
 }
 
-final class AccountCell: UITableViewCell {
+final class AccountCell: SettingsCardCell {
     enum State { case inUse, switchable, fixed, busy }
 
     private let icon = UIImageView()
@@ -557,25 +482,23 @@ final class AccountCell: UITableViewCell {
     private let detailLabel = UILabel()
     private let meters = UIStackView()
     private let trailing = UIView()
+    private var iconCenter: NSLayoutConstraint!
+    private var textLeading: NSLayoutConstraint!
     private var onSwitch: (() -> Void)?
 
-    override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
-        super.init(style: style, reuseIdentifier: reuseIdentifier)
-        backgroundColor = Palette.elevated
-        selectionStyle = .none
+    override init(frame: CGRect) {
+        super.init(frame: frame)
         icon.contentMode = .scaleAspectFit
         icon.tintColor = Palette.text
-        titleLabel.font = Fonts.ui(.sansMedium, 16)
         titleLabel.textColor = Palette.text
         titleLabel.lineBreakMode = .byTruncatingMiddle
-        detailLabel.font = Fonts.ui(.sans, 13)
         detailLabel.textColor = Palette.secondary
         detailLabel.numberOfLines = 2
         meters.axis = .vertical
         meters.spacing = 6
         let names = UIStackView(arrangedSubviews: [titleLabel, detailLabel])
         names.axis = .vertical
-        names.spacing = 1
+        names.spacing = 3
         names.setContentHuggingPriority(UILayoutPriority(1), for: .horizontal)
         trailing.setContentHuggingPriority(.required, for: .horizontal)
         trailing.setContentCompressionResistancePriority(.required, for: .horizontal)
@@ -589,23 +512,27 @@ final class AccountCell: UITableViewCell {
             v.translatesAutoresizingMaskIntoConstraints = false
             contentView.addSubview(v)
         }
+        iconCenter = icon.centerXAnchor.constraint(equalTo: contentView.leadingAnchor)
+        textLeading = column.leadingAnchor.constraint(equalTo: contentView.leadingAnchor)
         NSLayoutConstraint.activate([
-            icon.widthAnchor.constraint(equalToConstant: 22),
-            icon.heightAnchor.constraint(equalToConstant: 22),
-            icon.leadingAnchor.constraint(equalTo: contentView.layoutMarginsGuide.leadingAnchor),
+            iconCenter,
+            textLeading,
             icon.centerYAnchor.constraint(equalTo: titleLabel.centerYAnchor),
-            column.leadingAnchor.constraint(equalTo: icon.trailingAnchor, constant: 14),
-            column.trailingAnchor.constraint(equalTo: contentView.layoutMarginsGuide.trailingAnchor),
-            column.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 13),
-            column.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -13),
+            column.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -SettingsStyle.trailing),
+            column.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 17),
+            column.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -17),
         ])
-        separatorInset = UIEdgeInsets(top: 0, left: 56, bottom: 0, right: 0)
     }
 
     required init?(coder: NSCoder) { fatalError() }
 
     func configure(icon image: UIImage?, title: String, detail: String?, usage: [UsageWindowInfo], note: String?, state: State, onSwitch: @escaping () -> Void) {
+        iconCenter.constant = SettingsStyle.iconCenter
+        textLeading.constant = SettingsStyle.iconInset
+        lineInset = SettingsStyle.iconInset
         icon.image = image
+        titleLabel.font = SettingsStyle.rowFont
+        detailLabel.font = SettingsStyle.noteFont
         titleLabel.text = title
         titleLabel.textColor = state == .fixed ? Palette.tertiary : Palette.text
         detailLabel.text = detail
@@ -618,7 +545,7 @@ final class AccountCell: UITableViewCell {
         if let note {
             let label = UILabel()
             label.text = note
-            label.font = Fonts.ui(.sans, 12)
+            label.font = SettingsStyle.noteFont
             label.textColor = Palette.warning
             label.numberOfLines = 0
             meters.addArrangedSubview(label)
@@ -630,7 +557,7 @@ final class AccountCell: UITableViewCell {
         case .inUse:
             let badge = PaddedLabel(insets: UIEdgeInsets(top: 3, left: 8, bottom: 3, right: 8))
             badge.text = "In use"
-            badge.font = Fonts.ui(.sansMedium, 12)
+            badge.font = Fonts.ui(.sansMedium, TypeScale.size(14))
             badge.textColor = Palette.success
             badge.backgroundColor = Palette.success.withAlphaComponent(0.12)
             badge.layer.cornerRadius = 8
@@ -647,7 +574,7 @@ final class AccountCell: UITableViewCell {
             c.contentInsets = NSDirectionalEdgeInsets(top: 5, leading: 12, bottom: 5, trailing: 12)
             c.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { a in
                 var a = a
-                a.font = Fonts.ui(.sansMedium, 13)
+                a.font = Fonts.ui(.sansMedium, TypeScale.size(15))
                 return a
             }
             let button = UIButton(configuration: c, primaryAction: UIAction { [weak self] _ in self?.onSwitch?() })
@@ -682,7 +609,7 @@ final class UsageWindowMeter: UIView {
         super.init(frame: .zero)
         let label = UILabel()
         label.text = window.label
-        label.font = Fonts.ui(.sans, 12)
+        label.font = SettingsStyle.noteFont
         label.textColor = Palette.secondary
         let fraction = max(0, min(1, CGFloat(window.usedFraction)))
         let track = UIView()
@@ -699,7 +626,7 @@ final class UsageWindowMeter: UIView {
             text += " · \(span)"
         }
         value.text = text
-        value.font = Fonts.ui(.sans, 12).withMonospacedDigits()
+        value.font = SettingsStyle.noteFont.withMonospacedDigits()
         value.textColor = Palette.secondary
         value.textAlignment = .right
         for v in [label, track, value] {
@@ -710,7 +637,7 @@ final class UsageWindowMeter: UIView {
         track.addSubview(fill)
         NSLayoutConstraint.activate([
             label.leadingAnchor.constraint(equalTo: leadingAnchor),
-            label.widthAnchor.constraint(equalToConstant: 56),
+            label.widthAnchor.constraint(equalToConstant: 4.4 * TypeScale.size(14)),
             label.topAnchor.constraint(equalTo: topAnchor),
             label.bottomAnchor.constraint(equalTo: bottomAnchor),
             track.leadingAnchor.constraint(equalTo: label.trailingAnchor, constant: 6),
@@ -718,7 +645,7 @@ final class UsageWindowMeter: UIView {
             track.heightAnchor.constraint(equalToConstant: 4),
             value.leadingAnchor.constraint(equalTo: track.trailingAnchor, constant: 10),
             value.trailingAnchor.constraint(equalTo: trailingAnchor),
-            value.widthAnchor.constraint(equalToConstant: 76),
+            value.widthAnchor.constraint(equalToConstant: 6 * TypeScale.size(14)),
             value.firstBaselineAnchor.constraint(equalTo: label.firstBaselineAnchor),
             fill.leadingAnchor.constraint(equalTo: track.leadingAnchor),
             fill.topAnchor.constraint(equalTo: track.topAnchor),

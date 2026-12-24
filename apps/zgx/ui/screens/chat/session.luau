@@ -150,6 +150,9 @@ local function Session(id: Id?): Node
 		store.open(which())
 	end)
 	ui.effect(function()
+		Pages.heard(store.messages)
+	end)
+	ui.effect(function()
 		local id = which()
 		if id and Builtins.on("review") then
 			ui.after(0, function()
@@ -448,6 +451,7 @@ local function Session(id: Id?): Node
 							-- ⌘F's find (screens/chat/find): its matches marked.
 							find = Find.marks(),
 							over = function(t: any): Node
+								Pages.land(t, id)
 								return MessageRail.MessageRail { transcript = t, gate = true, refocus = function()
 									shared.focus:add(1)
 								end }
