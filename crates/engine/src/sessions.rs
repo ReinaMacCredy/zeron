@@ -8162,11 +8162,14 @@ impl Inner {
         {
             tracing::warn!(chat = %chat_id, %error, "couldn't wake a sleeping chat");
         }
-        if status == SessionStatus::Working
-            && (status != was || !known)
+        if (status != was || !known)
             && let Some(host) = self.doc_host()
         {
-            host.sync_for_turn(chat_id);
+            if status == SessionStatus::Working {
+                host.sync_for_turn(chat_id);
+            } else {
+                host.kick_sync();
+            }
         }
     }
 

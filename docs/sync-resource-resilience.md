@@ -27,8 +27,7 @@ registry row overtaking an old handle defers admission until cutover replaces it
 without retiring its wake.
 
 A single dispatcher per host admits at most 28 clients, up to four per 100 ms tick.
-It gives a background selection one in every four admissions, with oldest-service
-ordering within each class. The disk backlog is paged by chat ID, rather than
+The disk backlog is paged by chat ID, rather than
 materialized as thousands of documents or semaphore-waiting tasks. A served quiet
 background client releases its slot; a warm interactive client has a 10 s reuse
 grace after catch-up completes. Incomplete catch-up cannot be retired by that
@@ -38,26 +37,52 @@ bounded set of close tasks is tracked and joined before the host's final
 snapshot; actor ownership is retained throughout shutdown so a cancelled close
 cannot detach the actor.
 All session waits, including handshake, backfill and backpressured sends, are
-interruptible by shutdown. Local rotation requires all 28 slots to be occupied and an
-eligible chat without a client to be waiting. Pending batches on an existing
-client do not count as contention. Each rotation retires one client and waits
-for its teardown before another handoff. Transcript/queue views
+interruptible by shutdown. Pending batches on an existing
+client do not count as contention. A slot whose client is closing is already
+promised to the first chat in line, so nobody else gives way for it.
+Transcript/queue views
 and agent writer leases protect resident documents, but transport ownership is
 now scheduled separately.
 
-A leased or viewed chat needs its socket only while its turn runs or waits for
-an answer, while it is a leased sub-agent transcript, or when another device
-hosts it. The lease of an idle agent process keeps the document and nothing
-else. While 28 or fewer chats need a socket, none of them rotates: a chat whose
-turn starts takes the slot of an idle one at once. An idle chat that lost its
-slot, or found none free, leaves the line instead of queueing again. Its next
-write is a durable batch and a command or a waking peer is a durable wake job;
-either puts it back in line, and a wake goes ahead of background work. Only when
-chats in need hold all 28 slots does background work that waited 30 seconds take
-a turn from one of them. An idle chat keeps its slot for 15 seconds after a relay
-peer's last frame unless a running turn has no other slot to take, and one that
-still owes the room a checkpoint queues again until it has posted it. Reading a
-chat this device hosts, a thread summary included, asks for no socket at all.
+## Who has a slot
+
+`doc_host/slots.rs` holds the rules and nothing else, so its tests run them at any
+number of chats and slots. What a chat asks for decides:
+
+- **Followed**: a chat hosted here that another device shows. It is never taken
+  out while it is shown. All but four slots can go to these; past that, the ones
+  opened longest ago count as running.
+- **Live**: its turn runs or waits for an answer, or it is a leased sub-agent
+  transcript, or another device hosts it and it is open here.
+- **Errand**: it has a batch to send, a wake to answer or a checkpoint to post, and
+  is done once that is over.
+- **Spare**: an idle chat hosted here with nothing known to do. It is fetched once,
+  when a slot is free, and closes after its grace. The lease of an idle agent
+  process or a window on this computer keeps the document and nothing else.
+  Reading such a chat, a thread summary included, asks for no socket at all.
+
+The line is in that order, with a new visit to a chat another device hosts after
+the followed ones, a turn that just started before errands, and running chats that
+lost their slot after them. An errand gives its slot back as soon as it is over;
+while running chats fill all slots, four slots at most serve errands, so many short
+texts go out side by side and cost running chats seconds, not half a minute. One
+that takes longer than 30 seconds, such as a long catch-up, stops counting among
+those four and is not cut for up to five minutes.
+
+While 28 or fewer chats need a slot, no running one loses its own, except for the
+moment an errand borrows it. With more, the running ones that nobody follows take
+turns: every one keeps its slot for about 30 seconds and the one that had it longest
+goes, one at a time and at least five seconds apart when only one waits. At 37
+running chats in 28 slots each is without a socket for about 10 seconds in 40, close
+to the 24 % that is the least possible. A turn that starts does not wait for that
+rotation.
+
+A device that shows a chat keeps a token-rate watch open for it over the device
+link, which does not need the chat's own socket; desktop and phone apps have sent it
+since version 0.2.132. An older app is only noticed by what it sends into the room,
+for 15 seconds each time. The window of this computer sends the same watch locally
+and does not count: it reads the document. A phone that disappears without closing
+its link holds the slot until the edge drops the link.
 
 ## Focus and service turns
 
@@ -71,23 +96,18 @@ With spare slots, a new document connects without displacing another. At local
 capacity, a new focus first reclaims the connection of a chat that needs none,
 then a view-only connection, then an active writer's connection. The last two
 yield only when more than 28 chats need one. Within those classes,
-the least recently focused document yields first. One handoff reserves one
-released slot until teardown finishes; a displaced focus cannot immediately win
-it back merely by reconnecting. User navigation can request it again explicitly.
+the least recently focused document yields first. A displaced focus cannot
+immediately win its slot back merely by reconnecting. User navigation can request
+it again explicitly.
 Stopping sync never stops the agent or removes its writer lease, local document,
 durable outbox or publication subscription. Offline edits upload on its next turn.
 
-Documents waiting at least 30 seconds become eligible for service in
-oldest-service order. Three focus admissions are followed by one overdue service
-admission when both compete. An admitted service turn resists focus preemption
-for 30 seconds, so repeated navigation cannot continually cancel it. The latest
-focused resident stays connected while other protected connections rotate.
-Connections in need yield to fairness after 30 seconds of service and catch-up,
-or after five minutes if catch-up remains incomplete. Caught-up clients in no
-need and without outgoing updates can yield immediately. Pending
-outboxes can yield after 30 seconds; their durable batches remain queued.
-Cold-job age survives disk-page boundaries and teardown gaps. A full set of
-running turns therefore delays background work instead of starving it indefinitely.
+A chat that got its slot by waiting resists focus preemption for 30 seconds, so
+repeated navigation cannot continually cancel it. The latest focused resident stays
+connected while other connections rotate. A connection that has not caught up
+yields after five minutes. Work found only in the store is loaded when a slot is
+on its way to it, not before. A full set of running turns therefore delays
+background work instead of starving it indefinitely.
 These deadlines bound scheduling opportunities on a healthy transport, not
 completion time under an unavailable server or arbitrarily large backlog.
 
@@ -207,7 +227,10 @@ grace, verify durable snapshots after release, and admit an unrelated chat while
 a renewed wake waits on a peer stalled before ROWS_DONE without replacing it.
 The 48-chat regression runs three waves of wake receipts and local edits with
 eight viewed/writer clients, checking zero reconnects for those clients,
-the 28-client cap, and complete durable backlog drainage. Additional tests cover
+the 28-client cap, and complete durable backlog drainage. The tests in
+`doc_host/slots.rs` replay minutes of load on a simulated clock: the share of time
+running chats spend without a slot at every count, followed chats among 34 running
+ones, bursts of short texts, and a 40-second catch-up. Additional tests cover
 spare capacity, active outboxes at capacity, retiring only one client for one
 waiter, and stale socket/HTTP replies arriving after a newer wake.
 Another 48-chat case fills all 28 slots with fresh views and drains the waiting

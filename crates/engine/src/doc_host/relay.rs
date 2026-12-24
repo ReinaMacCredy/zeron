@@ -21,6 +21,7 @@ const SLEEP_CHECKPOINT_WAIT: Duration = Duration::from_secs(20);
 const CHECKPOINT_RETRY_MIN: Duration = Duration::from_secs(2);
 const CHECKPOINT_RETRY_MAX: Duration = Duration::from_secs(300);
 const LINGER_AFTER_PEER: Duration = Duration::from_secs(15);
+const READER_ANSWER: Duration = Duration::from_secs(1);
 const RELAY_SNAPSHOT_LIMIT: usize = 24 * 1024 * 1024;
 
 pub fn relay_layer_enabled() -> bool {
@@ -276,6 +277,36 @@ impl ChatDocHandle {
             .as_ref()
             .is_some_and(|state| state.relay.recently_active(LINGER_AFTER_PEER));
         !lingers && !self.owes_checkpoint()
+    }
+
+    pub(super) fn note_caught_up(&self, caught_up: bool) {
+        let mut since = lock(&self.sync_caught_up_at);
+        if caught_up {
+            since.get_or_insert_with(Instant::now);
+        } else {
+            *since = None;
+        }
+    }
+
+    /// Whether another device spoke in the room lately. Joining the room counts
+    /// as activity too, so only what came after this end had caught up tells.
+    pub(super) fn hears_a_peer(&self) -> bool {
+        let Some(caught_up) = *lock(&self.sync_caught_up_at) else {
+            return false;
+        };
+        let window = LINGER_AFTER_PEER.min(caught_up.elapsed());
+        lock(&self.relay)
+            .as_ref()
+            .is_some_and(|state| state.relay.recently_active(window))
+    }
+
+    /// A live room stores nothing: a reader in it has to ask this end, which it
+    /// does once it hears that this end is there.
+    pub(super) fn reader_had_time(&self) -> bool {
+        let live = lock(&self.relay)
+            .as_ref()
+            .is_some_and(|state| state.relaying());
+        !live || lock(&self.sync_caught_up_at).is_some_and(|at| at.elapsed() >= READER_ANSWER)
     }
 
     pub(super) fn owes_checkpoint(&self) -> bool {

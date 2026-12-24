@@ -6310,9 +6310,27 @@ impl EngineRpc {
             methods::WATCH_TOKEN_RATE => {
                 let p: ChatParams = parse_params(params)?;
                 let rx = self.sessions.watch_token_rate(&p.chat_id);
+                // A device keeps this open for as long as it shows the chat, so
+                // it also tells whose text has a reader there.
+                let follower = match zeron_rpc::caller() {
+                    zeron_rpc::Caller::Peer { .. } => {
+                        let docs = self.doc_host.clone();
+                        tokio::task::spawn_blocking(move || docs.follow(&p.chat_id))
+                            .await
+                            .map_err(|e| RpcError::Failed(e.to_string()))?
+                            .unwrap_or_else(|error| {
+                                tracing::warn!(%error, "a chat shown elsewhere stays without its socket");
+                                None
+                            })
+                    }
+                    _ => None,
+                };
                 Ok(RpcReply::Stream(
                     watch_stream(rx)
-                        .map(|rate| serde_json::json!({ "rate": rate }))
+                        .map(move |rate| {
+                            let _shown = &follower;
+                            serde_json::json!({ "rate": rate })
+                        })
                         .boxed(),
                 ))
             }

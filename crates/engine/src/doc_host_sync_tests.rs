@@ -1548,6 +1548,27 @@ async fn reading_chats_hosted_here_dials_no_room() {
         core.doc_host.chat_sync_state(beating),
         zeron_proto::ChatSyncState::Local
     );
+
+    let show = |caller| {
+        zeron_rpc::with_caller(
+            caller,
+            rpc.handle(
+                methods::WATCH_TOKEN_RATE,
+                serde_json::json!({ "chatId": beating }),
+            ),
+        )
+    };
+    let window = show(zeron_rpc::Caller::Local).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(joins(), 0, "the window on this computer took a socket");
+    let device = Some("phone".to_owned());
+    let phone = show(zeron_rpc::Caller::Peer { device }).await.unwrap();
+    let shown = core.doc_host.open_local(beating).unwrap();
+    until(|| synced(&shown)).await;
+    assert!(shown.followed_since().is_some());
+    drop(phone);
+    assert!(shown.followed_since().is_none());
+    drop(window);
     core.shutdown().await;
 }
 
@@ -1578,6 +1599,13 @@ async fn running_chats_keep_their_sockets_among_more_leases_than_slots() {
         .filter(|h| h.chat_id.starts_with("run"))
         .collect();
     until(|| running.iter().all(|h| synced(h))).await;
+    // An idle chat is fetched once: those that found no slot, when others have been idle for a while.
+    until(|| relay.joins.load(Ordering::SeqCst) >= ACTIVE_SYNC_CAP).await;
+    until(|| {
+        time_passes(&handles, SYNC_IDLE_MS);
+        relay.joins.load(Ordering::SeqCst) == ids.len()
+    })
+    .await;
     tokio::time::sleep(Duration::from_secs(1)).await;
     let joins = relay.joins.load(Ordering::SeqCst);
     let mut dark = HashSet::new();
@@ -1629,6 +1657,72 @@ async fn running_chats_keep_their_sockets_among_more_leases_than_slots() {
         "documents in use left no room for the one being read"
     );
     assert!(passes <= 5, "{passes} passes with nothing to do");
+    sessions.clear_doc_host();
+    host.shutdown_workers().await;
+}
+
+/// 34 running chats for 28 slots, and two chats that a phone shows.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_chat_shown_on_another_device_keeps_its_socket() {
+    let _budget_guard = SYNC_TEST_LOCK.lock().await;
+    let relay = relay(Hold::Backfill).await;
+    relay.release.send_replace(true);
+    let dir = tempfile::tempdir().unwrap();
+    let ids: Vec<String> = (0..34)
+        .map(|n| format!("run-{n:02}"))
+        .chain(["quiet".to_owned()])
+        .collect();
+    let (host, sessions, _store) = host_with_sessions(dir.path(), &relay, &ids);
+    let handles: Vec<_> = ids.iter().map(|id| host.open_local(id).unwrap()).collect();
+    let _leases: Vec<_> = handles.iter().map(|h| h.writer()).collect();
+    for id in &ids[..34] {
+        sessions.seed_status(id, SessionStatus::Working);
+    }
+    sessions.seed_status("quiet", SessionStatus::Idle);
+    let joins = |h: &ChatDocHandle| {
+        lock(&relay.joins_by_chat)
+            .get(&h.chat_id)
+            .copied()
+            .unwrap_or(0)
+    };
+    until(|| handles.iter().filter(|h| synced(h)).count() == ACTIVE_SYNC_CAP).await;
+
+    let shown = &handles[33..];
+    let phone: Vec<_> = shown
+        .iter()
+        .map(|h| host.follow(&h.chat_id).unwrap().unwrap())
+        .collect();
+    let asked = std::time::Instant::now();
+    until(|| shown.iter().all(|h| synced(h))).await;
+    eprintln!(
+        "both have a socket {:?} after the phone shows them",
+        asked.elapsed()
+    );
+    let before: Vec<_> = shown.iter().map(|h| joins(h)).collect();
+    for _ in 0..8 {
+        time_passes(&handles, SYNC_QUANTUM_MS);
+        for _ in 0..20 {
+            assert!(
+                shown.iter().all(|h| synced(h)),
+                "a chat on the phone went dark"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+    assert_eq!(before, shown.iter().map(|h| joins(h)).collect::<Vec<_>>());
+    assert!(
+        handles[..33].iter().all(|h| joins(h) > 0),
+        "a running chat never had a turn"
+    );
+
+    drop(phone);
+    until(|| {
+        time_passes(&handles, SYNC_IDLE_MS);
+        shown
+            .iter()
+            .all(|h| !h.sync_started.load(Ordering::Acquire))
+    })
+    .await;
     sessions.clear_doc_host();
     host.shutdown_workers().await;
 }
