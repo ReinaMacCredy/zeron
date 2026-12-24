@@ -1,7 +1,7 @@
--- Computer use's rows in the transcript on ui/chat_fixture.luau
--- (`computer_turn`), from the engine's records as src/chat.rs writes them:
--- gpui's consent and foreground cards and how they're answered, the row a
--- card settles to, and the engine's notes as rows and cards.
+-- Computer use on ui/chat_fixture.luau, from the engine's records as
+-- src/chat.rs writes them: what it asks, on the composer (`computer_asks`,
+-- `computer_asks_front`) and how that's answered; the row an answer settles
+-- to, and the engine's notes, in the transcript (`computer_turn`).
 
 local function computer(): any
 	local app = mount("chat_fixture.luau")
@@ -14,91 +14,99 @@ local function computer(): any
 	return app
 end
 
+local ASK = "#chat-composer >> #control-ask"
+local function asks(which: string): any
+	local app = computer()
+	app:command(which)
+	app:frames(30)
+	expect(app:error()).to_be(nil)
+	return app
+end
+
 local function x_of(app: any, sel: string): number
 	return tonumber(string.match(app:tree(sel), "^@%d+ [^\n]- (%d+),%d+ %d+x%d+")) or -1
 end
 
-test("computer: a consent card is gpui's: its title and what it would do, the risk, the first-use words, Deny, Always allow, then Allow this conversation filled", function()
-	local app = computer()
-	local card = "#computer-approval-ca1:c1"
-	expect(app:has(card)).to_be(true)
+test("computer: a question to use an app is a card on the composer: what for, the risk, the first-use words, Deny, Always allow, then Allow filled; the reply keeps only what one came to", function()
+	local app = asks("computer_asks")
 	for _, w in {
 		"Allow Zeron to use Ghostty?",
 		"Open a new tab and run the tests.",
-		"Elevated Risk",
 		"Zeron could run commands that change files and settings on this Mac.",
 		"Computer use lets Zeron use apps on your computer.",
 		"Deny",
 		"Always allow",
 		"Allow this conversation",
 	} do
-		expect(`{w}: {app:has(`{card} >> ~"{w}"`)}`).to_be(`{w}: true`)
+		expect(`{w}: {app:has(`{ASK} >> ~"{w}"`)}`).to_be(`{w}: true`)
 	end
-	local deny, always, allow = x_of(app, "#computer-deny-ca1:c1"), x_of(app, "#computer-always-ca1:c1"), x_of(app, "#computer-allow-ca1:c1")
+	local deny, always, allow = x_of(app, "#control-ask-deny"), x_of(app, "#control-ask-always"), x_of(app, "#control-ask-allow")
 	expect(deny < always and always < allow).to_be(true)
-	-- Answered before this window opened: the row it settled to.
-	expect(app:has("#computer-approval-ca1:c0")).to_be(false)
+	expect(app:has('#transcript >> "Allow Zeron to use Ghostty?"')).to_be(false)
 	expect(app:has('#transcript >> "Allowed once"')).to_be(true)
 end)
 
-test("computer: Allow answers the engine with its label, and the card is its row at once, kept while the rows go and come back", function()
+test("computer: the composer stays the person's while it asks: the draft stands, Enter sends it and answers nothing", function()
 	local app = computer()
-	app:set_state("settings_computer", { approvedOnce = false })
-	app:frames(5)
-	app:click("#computer-allow-ca1:c1")
-	app:frames(20)
-	expect(app:state("calls") .. ",").to_contain("computer:s2:req-c1:q1:Allow,")
-	expect(app:has("#computer-approval-ca1:c1")).to_be(false)
-	expect(app:has('#transcript >> "Allowed Ghostty for this task"')).to_be(true)
-	expect(app:state("settings_computer").approvedOnce).to_be(true)
-	app:command("kinds_rows_away")
-	app:frames(10)
-	app:command("kinds_rows_back")
+	app:type('role:textbox "Message"', "Use the staging tab")
+	app:command("computer_asks")
 	app:frames(30)
-	expect(app:has("#computer-approval-ca1:c1")).to_be(false)
-	expect(app:has('#transcript >> "Allowed Ghostty for this task"')).to_be(true)
+	expect(app:text('role:textbox "Message"')).to_be("Use the staging tab")
+	app:key("Enter")
+	app:frames(10)
+	expect(app:state("calls")).to_contain("Use the staging tab")
+	expect(app:state("calls")).never.to_contain("computer:s2")
+	expect(app:has(ASK)).to_be(true)
 end)
 
-test("computer: Always allow sends the app's own label; the first-use words go once one was allowed", function()
+test("computer: Allow answers the engine with its label, once; the first-use words go once one was allowed", function()
 	local app = computer()
-	app:set_state("settings_computer", { approvedOnce = true })
-	app:frames(10)
-	expect(app:has("#computer-disclosure-ca1:c1")).to_be(false)
-	app:click("#computer-always-ca1:c1")
+	app:set_state("settings_computer", { approvedOnce = false })
+	app:command("computer_asks")
+	app:frames(30)
+	app:click("#control-ask-allow")
+	app:frames(20)
+	app:click("#control-ask-deny")
+	app:frames(20)
+	expect(app:state("calls") .. ",").to_contain("computer:s2:req-c1:q1:Allow,")
+	expect(app:state("calls")).never.to_contain("req-c1:q1:Deny")
+	expect(app:state("settings_computer").approvedOnce).to_be(true)
+	expect(app:has("#control-ask-disclosure")).to_be(false)
+end)
+
+test("computer: Always allow sends the app's own label", function()
+	local app = asks("computer_asks")
+	app:click("#control-ask-always")
 	app:frames(20)
 	expect(app:state("calls")).to_contain("computer:s2:req-c1:q1:Always allow Ghostty")
-	expect(app:has('#transcript >> "Always allowed Ghostty"')).to_be(true)
 end)
 
 test("computer: an answer that fails says so on the card, and its buttons stay", function()
-	local app = computer()
+	local app = asks("computer_asks")
 	app:command("computer_fail_next")
-	app:click("#computer-deny-ca1:c1")
+	app:click("#control-ask-deny")
 	app:frames(20)
-	expect(app:has("#computer-approval-ca1:c1")).to_be(true)
-	expect(app:tree("#computer-approval-ca1:c1")).to_contain("Answer failed: offline")
-	app:click("#computer-deny-ca1:c1")
+	expect(app:tree(ASK)).to_contain("Answer failed: offline")
+	app:click("#control-ask-deny")
 	app:frames(20)
 	expect(app:state("calls")).to_contain("computer:s2:req-c1:q1:Deny")
-	expect(app:has('#transcript >> "Declined Ghostty"')).to_be(true)
 end)
 
-test("computer: the foreground card answers Allow for this turn once; the engine's answer turns it into its row", function()
-	local app = computer()
-	local card = "#computer-approval-ca1:f1"
-	expect(app:tree(card)).to_contain("Bring Safari to the front?")
-	expect(app:tree(card)).to_contain("Zeron needs it in front to type.")
-	expect(app:has("#computer-disclosure-ca1:f1")).to_be(false)
-	expect(x_of(app, "#computer-no-ca1:f1") < x_of(app, "#computer-allow-ca1:f1")).to_be(true)
-	app:click("#computer-allow-ca1:f1")
+test("computer: to bring an app to the front it asks there too, and the engine's answer turns it into its row", function()
+	local app = asks("computer_asks_front")
+	expect(app:tree(ASK)).to_contain("Bring Safari to the front?")
+	expect(app:tree(ASK)).to_contain("Zeron needs it in front to type.")
+	expect(app:has("#control-ask-disclosure")).to_be(false)
+	expect(x_of(app, "#control-ask-no") < x_of(app, "#control-ask-allow")).to_be(true)
+	app:click("#control-ask-allow")
 	app:frames(20)
-	app:click("#computer-allow-ca1:f1")
+	app:click("#control-ask-allow")
 	app:frames(20)
 	local _, sent = string.gsub(app:state("calls"), "computer:s2:req%-f1:qf:Allow for this turn", "")
 	expect(sent).to_be(1)
 	app:command("computer_settle")
-	app:frames(20)
-	expect(app:has(card)).to_be(false)
+	app:frames(40)
+	expect(app:has(ASK)).to_be(false)
 	expect(app:has('#transcript >> "You allowed Safari to come to the front"')).to_be(true)
 end)
 
@@ -137,8 +145,8 @@ test("computer: Use for this request puts /computer-use before the draft and tak
 	expect(app:state("chat.composer.text")).to_be("/computer-use open notes")
 end)
 
-test("computer: Find counts a card's words and a settled row's, as drawn", function()
-	local app = computer()
+test("computer: Find counts a settled row's words, and not the composer's question", function()
+	local app = asks("computer_asks")
 	local function tally(q: string): string
 		app:command("find_open")
 		for _ = 1, 4 do
@@ -152,7 +160,6 @@ test("computer: Find counts a card's words and a settled row's, as drawn", funct
 		end
 		return app:tree("#chat-find"):match('text "(%d+ of %d+)"') or app:tree("#chat-find"):match('text "(No results)"') or ""
 	end
-	expect(tally("Allow Zeron to use")).to_be("1 of 1")
+	expect(tally("Allow Zeron to use")).to_be("No results")
 	expect(tally("Allowed once")).to_be("1 of 1")
-	expect(tally("run the tests")).to_be("1 of 1")
 end)

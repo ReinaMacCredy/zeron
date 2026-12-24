@@ -15,6 +15,7 @@ mod carried_settings;
 mod chat;
 mod claude_panel;
 mod cloud;
+mod control_session;
 mod dev;
 mod dictation;
 mod completion;
@@ -816,6 +817,7 @@ fn script_host_at(cx: &mut WindowContext, path: PathBuf, entry: &str) -> ScriptH
         settings::install(cx, &host);
         // Settings → Device hub and a chat's Device tab (src/device.rs).
         device::install(cx, &host);
+        control_session::install(cx, &host);
         // Settings → Voice's Codex voice rows (src/voice.rs).
         voice::install(cx, &host);
         // The installed fonts, for Settings → Appearance's font pickers

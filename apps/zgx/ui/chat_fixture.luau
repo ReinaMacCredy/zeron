@@ -3551,13 +3551,53 @@ ui.command {
 		computer_fails = true
 	end,
 }
--- Computer use's rows, as src/chat.rs writes each (zeron_proto's words): a consent card for Ghostty, a foreground card for Safari, an answered call, the denied notice; the engine's notes.
-local function consent_choice(key: string, label: string, answer: string, settled_words: string, primary: boolean?): any
-	return { key = key, label = label, answer = answer, settled = settled_words, primary = primary == true }
+-- Computer use's rows, as src/chat.rs writes each (zeron_proto's words): an answered call, the denied notice; the engine's notes. What it asks is the composer's (`computer_asks`, `computer_asks_front`).
+local function consent_choice(key: string, label: string, answer: string, primary: boolean?): any
+	return { key = key, label = label, answer = answer, primary = primary == true }
+end
+local CONSENTS = {
+	computer_asks = {
+		request = "req-c1",
+		question = "q1",
+		place = "app",
+		title = "Allow Zeron to use Ghostty?",
+		detail = "Open a new tab and run the tests.",
+		risk = "Zeron could run commands that change files and settings on this Mac.",
+		disclosure = "Computer use lets Zeron use apps on your computer. It may take screenshots and act in the background. You can stop at any time from the menu bar.",
+		choices = {
+			consent_choice("deny", "Deny", "Deny"),
+			consent_choice("always", "Always allow", "Always allow Ghostty"),
+			consent_choice("allow", "Allow this conversation", "Allow", true),
+		},
+	},
+	computer_asks_front = {
+		request = "req-f1",
+		question = "qf",
+		place = "app",
+		title = "Bring Safari to the front?",
+		detail = "Zeron needs it in front to type. It will cover your screen until the turn ends.",
+		choices = {
+			consent_choice("no", "No", "No"),
+			consent_choice("allow", "Allow for this turn", "Allow for this turn", true),
+		},
+	},
+}
+local function consent_ask(which: string): any
+	local consent = (CONSENTS :: any)[which]
+	return { request = consent.request, kind = "consent", consent = consent, question = { text = consent.title, options = {}, multi = false, page = 1, pages = 1 } }
+end
+for which in CONSENTS do
+	ui.command {
+		id = which,
+		title = `The agent asks: {which}`,
+		run = function()
+			publish("s2", { ask = consent_ask(which) })
+		end,
+	}
 end
 ui.command {
 	id = "computer_turn",
-	title = "Computer use's cards and notes",
+	title = "Computer use's rows and notes",
 	run = function()
 		store.messages:push({ id = "cu1", role = "user", text = "/computer-use open Ghostty", at = "Sep 8, 2:00 PM", copy = "/computer-use open Ghostty" })
 		store.messages:push({
@@ -3568,39 +3608,7 @@ ui.command {
 			at = "Sep 8, 2:01 PM",
 			copy = "",
 			blocks = {
-				{
-					id = "c1",
-					kind = "line",
-					line = "computer_consent",
-					request = "req-c1",
-					question = "q1",
-					scope = "task",
-					app = "Ghostty",
-					title = "Allow Zeron to use Ghostty?",
-					detail = "Open a new tab and run the tests.",
-					risk = "Zeron could run commands that change files and settings on this Mac.",
-					disclosure_text = "Computer use lets Zeron use apps on your computer. It may take screenshots and act in the background. You can stop at any time from the menu bar.",
-					choices = {
-						consent_choice("deny", "Deny", "Deny", "Declined Ghostty"),
-						consent_choice("always", "Always allow", "Always allow Ghostty", "Always allowed Ghostty"),
-						consent_choice("allow", "Allow this conversation", "Allow", "Allowed Ghostty for this task", true),
-					},
-				},
-				{
-					id = "f1",
-					kind = "line",
-					line = "computer_foreground",
-					request = "req-f1",
-					question = "qf",
-					app = "Safari",
-					title = "Bring Safari to the front?",
-					detail = "Zeron needs it in front to type. It will cover your screen until the turn ends.",
-					choices = {
-						{ key = "no", label = "No", answer = "No", primary = false },
-						{ key = "allow", label = "Allow for this turn", answer = "Allow for this turn", primary = true },
-					},
-				},
-				{ id = "c0", kind = "line", line = "computer_consent", request = "req-c0", question = "q0", scope = "call", title = "Approve this tool call?", outcome = "allowed", text = "Allowed once", choices = {} },
+				{ id = "c0", kind = "line", line = "computer_consent", outcome = "allowed", text = "Allowed once" },
 				{ id = "d1", kind = "line", line = "computer_notice", notice = "control_denied", text = "Computer is off for ordinary turns", lines = { "Send this request with /computer-use to let the agent use the desktop once." }, action = "Use for this request" },
 			},
 		})
@@ -3611,16 +3619,59 @@ ui.command {
 		store.messages:push({ id = "cs5", role = "system", line = "computer_notice", notice = "setup", text = "Computer control needs setup", lines = {} })
 	end,
 }
--- The engine's answer lands: the foreground card becomes its row.
+-- The engine's answer lands: the question goes, and what it came to is a row.
 ui.command {
 	id = "computer_settle",
-	title = "The engine settles the foreground card",
+	title = "The engine settles the foreground question",
+	run = function()
+		publish("s2", { ask = ui.null })
+		store.messages:push({ id = "ca2", role = "assistant", text = "", copy = "", blocks = { { id = "f1", kind = "line", line = "computer_notice", notice = "foreground", text = "You allowed Safari to come to the front" } } })
+	end,
+}
+-- A turn in the browser (ds/control_card): its block, and the engine's record in the shared `control_sessions`, which a test sets.
+local function control_tool(id: string, verb: string): any
+	return { id = id, kind = "exec", verb = verb }
+end
+ui.command {
+	id = "control_turn",
+	title = "A turn in the browser",
+	run = function()
+		local ControlCard = (require :: any)("@ds/control_card")
+		ControlCard.host = {
+			turns = function(message: string): any
+				return { chat = "s2", turns = { "ctl-u" }, first = message == "ctl-a" }
+			end,
+			follow = function(chat: string, turns: { string }, place: string)
+				note(`control_follow:{chat}:{table.concat(turns, "+")}:{place}`)
+			end,
+			unfollow = function(chat: string)
+				note(`control_unfollow:{chat}`)
+			end,
+			picture = function(chat: string, turn: string, seq: number)
+				note(`control_picture:{chat}:{turn}:{seq}`)
+			end,
+			stop = function(chat: string)
+				note(`control_stop:{chat}`)
+			end,
+			hold = function(chat: string, held: boolean)
+				note(`control_hold:{chat}:{held}`)
+			end,
+		}
+		local calls = { control_tool("b1", "Opened shop.example"), control_tool("b2", "Clicked “Add to cart”") }
+		local block = { id = "c:b1", kind = "control", place = "browser", summary = "Browser · 2 steps", live = true, tools = calls }
+		store.messages:push({ id = "ctl-u", role = "user", text = "Order 3 mugs", at = "Sep 8, 2:10 PM", copy = "Order 3 mugs" })
+		store.messages:push({ id = "ctl-a", role = "assistant", text = "", copy = "", streaming = true, started = os.time(), blocks = { block } })
+	end,
+}
+ui.command {
+	id = "control_turn_ends",
+	title = "That turn's reply ends",
 	run = function()
 		for i, m in store.messages:peek() do
-			for j, b in m.blocks or {} do
-				if b.request == "req-f1" then
-					store.messages:set_key({ i, "blocks", j }, { id = "f1", kind = "line", line = "computer_notice", notice = "foreground", text = "You allowed Safari to come to the front" })
-				end
+			if m.id == "ctl-a" then
+				local done = table.clone(m)
+				done.streaming, done.at = false, "Sep 8, 2:11 PM"
+				store.messages:set_key({ i }, done)
 			end
 		end
 	end,

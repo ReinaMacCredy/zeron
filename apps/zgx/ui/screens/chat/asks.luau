@@ -25,6 +25,7 @@ local T = require("@ds/transcript")
 local HtmlPicks = require("@ds/html_picks")
 local Pages = require("@app/screens/chat/pages")
 local Outgoing = require("@app/screens/chat/outgoing")
+local Computer = require("@app/screens/settings/computer")
 
 local M = {}
 
@@ -207,7 +208,15 @@ function M.bind(b: Bind): { [string]: any }
 		return a.question
 	end)
 	local approval = ui.computed(function(): any
-		local a = ask:get()
+		local a = ask:get() :: any
+		if a and a.kind == "consent" then
+			local consent = table.clone(a.consent)
+			consent.request = a.request
+			if consent.disclosure and not Computer.shows_disclosure() then
+				consent.disclosure = nil
+			end
+			return consent
+		end
 		return if a and a.kind == "approval" then a.approval else nil
 	end)
 	-- A question has the composer for its answer: the draft written so far
@@ -432,11 +441,20 @@ function M.bind(b: Bind): { [string]: any }
 		end,
 		-- (The engine allows once, each time it's asked.)
 		can_always = false,
-		on_approve = function(scope: string)
-			local id, a = b.id(), ask:peek()
-			if id and a then
-				store.approve(id, a.request, scope)
+		on_approve = function(scope: string, choice: string?): any
+			local id, a = b.id(), ask:peek() :: any
+			if not (id and a) then
+				return nil
 			end
+			if a.kind ~= "consent" then
+				store.approve(id, a.request, scope)
+				return nil
+			end
+			local sent = store.answer_computer(id, a.request, a.consent.question, scope)
+			if choice ~= "deny" and a.consent.disclosure then
+				sent:after(Computer.mark_approved, function() end)
+			end
+			return sent
 		end,
 		on_deny = function(change: any?)
 			local id, a = b.id(), ask:peek()
