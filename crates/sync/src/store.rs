@@ -1873,7 +1873,10 @@ impl DocsStore {
                     "docs store: snapshot heads indexed"
                 );
             }
-            Err(err) => tracing::warn!(%err, "docs store: snapshot heads not indexed"),
+            Err(err) => {
+                crate::store_recovery::note_error(&err);
+                tracing::warn!(%err, "docs store: snapshot heads not indexed");
+            }
         }
         self.seal.follow();
     }
@@ -2160,6 +2163,7 @@ fn index_heads_at_open(conn: &Connection) -> bool {
         )
     })();
     indexed.unwrap_or_else(|err: rusqlite::Error| {
+        crate::store_recovery::note_error(&err);
         tracing::warn!(%err, "docs store: snapshot heads not indexed");
         false
     })
@@ -2226,7 +2230,10 @@ fn maintain_with(conn: &Connection, path: &Path, should_yield: impl Fn() -> bool
             }
         }
         Ok(false) => {}
-        Err(err) => tracing::warn!(%err, "docs store: VACUUM skipped"),
+        Err(err) => {
+            crate::store_recovery::note_error(&err);
+            tracing::warn!(%err, "docs store: VACUUM skipped");
+        }
     }
 }
 
@@ -2260,6 +2267,7 @@ fn checkpoint_truncate(conn: &Connection, path: &Path, reason: &str) -> bool {
             false
         }
         Err(err) => {
+            crate::store_recovery::note_error(&err);
             tracing::warn!(reason, %err, "docs store: WAL checkpoint failed");
             false
         }

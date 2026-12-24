@@ -1,7 +1,7 @@
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use rusqlite::types::Value;
@@ -12,14 +12,23 @@ const CHECK_EVERY: Duration = Duration::from_secs(24 * 60 * 60);
 const CHECK_AFTER_OPEN: Duration = Duration::from_secs(60);
 
 static CORRUPTIONS: AtomicU64 = AtomicU64::new(0);
+/// The stores open in this process: an error does not say which one it comes from.
+static OPEN: Mutex<Vec<Weak<SealInner>>> = Mutex::new(Vec::new());
 
 pub fn corruption_seen() -> bool {
     CORRUPTIONS.load(Ordering::SeqCst) > 0
 }
 
+/// Such an error breaks the seal at once: the process may be killed before its next commit.
 pub(crate) fn note_error(err: &rusqlite::Error) {
-    if is_corruption(err) && CORRUPTIONS.fetch_add(1, Ordering::SeqCst) == 0 {
+    if !is_corruption(err) {
+        return;
+    }
+    if CORRUPTIONS.fetch_add(1, Ordering::SeqCst) == 0 {
         tracing::error!(%err, "docs store: the database reports corruption");
+    }
+    for store in lock(&OPEN).iter().filter_map(Weak::upgrade) {
+        store.owe_check();
     }
 }
 
@@ -202,7 +211,7 @@ impl Seal {
     fn new(store: &Path, sealed: Option<Look>, checked_at: i64, closed: bool) -> Self {
         let age = Duration::from_millis(crate::store::now_millis().abs_diff(checked_at));
         let wait = CHECK_EVERY.saturating_sub(age).max(CHECK_AFTER_OPEN);
-        Self(Arc::new(SealInner {
+        let inner = Arc::new(SealInner {
             store: store.to_owned(),
             corruptions_at_open: CORRUPTIONS.load(Ordering::SeqCst),
             state: Mutex::new(SealState {
@@ -213,7 +222,11 @@ impl Seal {
                 checking: false,
             }),
             written: Mutex::new(sealed.map(|look| (look, checked_at, closed))),
-        }))
+        });
+        let mut open = lock(&OPEN);
+        open.retain(|store| store.strong_count() > 0);
+        open.push(Arc::downgrade(&inner));
+        Self(inner)
     }
 
     /// Called after every commit, since any of them can fold the WAL in.
@@ -247,12 +260,16 @@ impl SealInner {
         CORRUPTIONS.load(Ordering::SeqCst) != self.corruptions_at_open
     }
 
+    fn owe_check(&self) {
+        if !marker_path(&self.store).exists() {
+            request_check(&self.store);
+        }
+    }
+
     /// Whether the file changed since it was last looked at, and then whether a whole read is due.
     fn changed(&self) -> Option<bool> {
         if self.broken() {
-            if !marker_path(&self.store).exists() {
-                request_check(&self.store);
-            }
+            self.owe_check();
             return None;
         }
         let look = look(&self.store)?;
@@ -498,6 +515,28 @@ mod tests {
 
         let store = DocsStore::open(dir.path()).unwrap();
         assert!(store.recovery().is_some(), "the damage was rebuilt at the next open");
+    }
+
+    #[test]
+    fn a_statement_that_hits_damage_breaks_the_seal_before_anything_is_written() {
+        let _damage = lock(&DAMAGE);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("docs.sqlite3");
+        {
+            let store = DocsStore::open(dir.path()).unwrap();
+            for i in 0..60 {
+                store.save_snapshot(&format!("chat-{i}"), &[i as u8; 9000]).unwrap();
+            }
+        }
+        rot(&path);
+        let store = DocsStore::open(dir.path()).unwrap();
+        assert!(store.recovery().is_none());
+        assert!(Seal::intact(&path).is_some());
+        let refused = (0..60).find(|i| store.load_snapshot(&format!("chat-{i}")).is_err());
+        assert!(refused.is_some(), "no read met the damage");
+        assert!(Seal::intact(&path).is_none(), "a process killed now would open it unread again");
+        drop(store);
+        assert!(DocsStore::open(dir.path()).unwrap().recovery().is_some());
     }
 
     #[test]
