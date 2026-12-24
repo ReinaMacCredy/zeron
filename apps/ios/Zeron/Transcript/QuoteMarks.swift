@@ -10,7 +10,6 @@ struct Quote: Equatable {
 
     let id = UUID()
     let text: String
-    let user: Bool
     let whole: Bool
     let place: Place?
 
@@ -108,17 +107,16 @@ final class QuoteBadge: UIView {
 
     private let shape = CAShapeLayer()
     private let label = UILabel()
-    private let tail: CGFloat
+    private let tail: CGFloat = 4
 
-    init(edge: CGFloat = 1, tail: CGFloat = 4, size: CGFloat = 13) {
-        self.tail = tail
+    init() {
         super.init(frame: .zero)
         isUserInteractionEnabled = false
         shape.fillColor = Self.fill.cgColor
         shape.strokeColor = UIColor.white.cgColor
-        shape.lineWidth = edge
+        shape.lineWidth = 1
         layer.addSublayer(shape)
-        label.font = Fonts.ui(.sansSemibold, size)
+        label.font = Fonts.ui(.sansSemibold, 13)
         label.textColor = .white
         label.textAlignment = .center
         addSubview(label)
