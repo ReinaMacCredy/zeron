@@ -31,6 +31,8 @@ pub(crate) const JOIN_RETRY_CAP: Duration = Duration::from_secs(16);
 const PRESENCE_INTERVAL: Duration = Duration::from_secs(15);
 const REGISTRY_SAVE_DEBOUNCE: Duration = Duration::from_secs(1);
 const OFFLINE_PARK: Duration = Duration::from_secs(30);
+/// The first pull brings every row, which a slow link carries for longer than any other request.
+const WHOLE_REGISTRY_TIMEOUT: Duration = Duration::from_secs(180);
 
 pub(crate) async fn wait_backoff(cancel: &CancellationToken, wait: Duration) -> bool {
     let mut wake = zeron_sync::wake::subscribe();
@@ -123,12 +125,11 @@ impl RegistryTransport for RegistryHttp {
         let url = urls::registry_rows(&self.edge, &self.org_id, &self.device_id, since, self.relay);
         Box::pin(async move {
             let token = bearer.get().await?;
-            let response = crate::auth::http()
-                .get(url)
-                .bearer_auth(token)
-                .send()
-                .await
-                .map_err(http_err)?;
+            let mut request = crate::auth::http().get(url).bearer_auth(token);
+            if since == 0 {
+                request = request.timeout(WHOLE_REGISTRY_TIMEOUT);
+            }
+            let response = request.send().await.map_err(http_err)?;
             if !response.status().is_success() {
                 return Err(SyncError::Protocol(format!(
                     "registry pull http {}",
