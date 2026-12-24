@@ -25,6 +25,7 @@ final class BillingViewController: UIViewController, SFSafariViewControllerDeleg
         super.viewDidLoad()
         view.backgroundColor = Palette.background
         navigationItem.largeTitleDisplayMode = .never
+        navigationItem.backButtonDisplayMode = .minimal
         scroll.alwaysBounceVertical = true
         scroll.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(scroll)
@@ -78,15 +79,15 @@ final class BillingViewController: UIViewController, SFSafariViewControllerDeleg
     private func section(_ title: String, _ content: UIView) {
         let label = UILabel()
         label.text = title
-        label.font = Fonts.ui(.sansMedium, 13)
+        label.font = SettingsStyle.headerFont
         label.textColor = Palette.secondary
         let holder = UIView()
         label.translatesAutoresizingMaskIntoConstraints = false
         holder.addSubview(label)
         NSLayoutConstraint.activate([
-            label.topAnchor.constraint(equalTo: holder.topAnchor, constant: 20),
-            label.bottomAnchor.constraint(equalTo: holder.bottomAnchor, constant: -2),
-            label.leadingAnchor.constraint(equalTo: holder.leadingAnchor, constant: 4),
+            label.topAnchor.constraint(equalTo: holder.topAnchor, constant: stack.arrangedSubviews.isEmpty ? 16 : 24),
+            label.bottomAnchor.constraint(equalTo: holder.bottomAnchor, constant: -1),
+            label.leadingAnchor.constraint(equalTo: holder.leadingAnchor, constant: SettingsStyle.inset),
             label.trailingAnchor.constraint(equalTo: holder.trailingAnchor),
         ])
         stack.addArrangedSubview(holder)
@@ -97,7 +98,7 @@ final class BillingViewController: UIViewController, SFSafariViewControllerDeleg
         let total = max(b.creditsTotal, 0)
         let monthly = max(b.creditsMonthly, 0)
         let extra = max(b.creditsExtra, 0)
-        let figure = FigureRow(figure: CloudUI.credits(total), unit: total == 1 ? "credit" : "credits", size: 30)
+        let figure = FigureRow(figure: CloudUI.credits(total), unit: total == 1 ? "credit" : "credits", size: TypeScale.size(30))
         figure.trailing = total > 0 ? Self.hours(total) : "Choose a plan or buy credits to run Cloud"
         let summary = UIStackView(arrangedSubviews: [figure])
         summary.axis = .vertical
@@ -185,24 +186,24 @@ final class BillingViewController: UIViewController, SFSafariViewControllerDeleg
     private func line(_ title: String, _ detail: String, value: String? = nil, accessory: UIView? = nil) -> UIView {
         let t = UILabel()
         t.text = title
-        t.font = Fonts.ui(.sansMedium, 15)
+        t.font = SettingsStyle.rowFont
         t.textColor = Palette.text
         let d = UILabel()
         d.text = detail
-        d.font = Fonts.ui(.sans, 13)
+        d.font = SettingsStyle.noteFont
         d.textColor = Palette.secondary
         d.numberOfLines = 0
         d.tag = Self.captionTag
         let text = UIStackView(arrangedSubviews: [t, d])
         text.axis = .vertical
-        text.spacing = 2
+        text.spacing = 3
         let row = UIStackView(arrangedSubviews: [text])
         row.alignment = .center
         row.spacing = 12
         if let value {
             let v = UILabel()
             v.text = value
-            v.font = Fonts.ui(.sansMedium, 15).withMonospacedDigits()
+            v.font = SettingsStyle.rowFont.withMonospacedDigits()
             v.textColor = Palette.text
             v.setContentHuggingPriority(.required, for: .horizontal)
             v.setContentCompressionResistancePriority(.required, for: .horizontal)
@@ -213,18 +214,18 @@ final class BillingViewController: UIViewController, SFSafariViewControllerDeleg
             accessory.setContentCompressionResistancePriority(.required, for: .horizontal)
             row.addArrangedSubview(accessory)
         }
-        return padded(row, vertical: 12)
+        return padded(row, vertical: 15)
     }
 
-    private func padded(_ view: UIView, vertical: CGFloat, bottom: CGFloat? = nil) -> UIView {
+    private func padded(_ view: UIView, vertical: CGFloat, bottom: CGFloat? = nil, trailing: CGFloat = SettingsStyle.trailing) -> UIView {
         let holder = UIView()
         view.translatesAutoresizingMaskIntoConstraints = false
         holder.addSubview(view)
         NSLayoutConstraint.activate([
             view.topAnchor.constraint(equalTo: holder.topAnchor, constant: vertical),
             view.bottomAnchor.constraint(equalTo: holder.bottomAnchor, constant: -(bottom ?? vertical)),
-            view.leadingAnchor.constraint(equalTo: holder.leadingAnchor, constant: 16),
-            view.trailingAnchor.constraint(equalTo: holder.trailingAnchor, constant: -16),
+            view.leadingAnchor.constraint(equalTo: holder.leadingAnchor, constant: SettingsStyle.inset),
+            view.trailingAnchor.constraint(equalTo: holder.trailingAnchor, constant: -trailing),
         ])
         return holder
     }
@@ -233,25 +234,29 @@ final class BillingViewController: UIViewController, SFSafariViewControllerDeleg
         let card = UIStackView()
         card.axis = .vertical
         card.backgroundColor = Palette.elevated
-        card.layer.cornerRadius = 20
+        card.layer.cornerRadius = SettingsStyle.radius
         card.layer.cornerCurve = .continuous
         card.clipsToBounds = true
         for (i, row) in rows.enumerated() {
             if i > 0, separators {
                 let line = UIView()
-                line.backgroundColor = Palette.hairline
+                line.backgroundColor = SettingsStyle.separator
                 line.heightAnchor.constraint(equalToConstant: 1 / UIScreen.main.scale).isActive = true
-                card.addArrangedSubview(padded(line, vertical: 0))
+                card.addArrangedSubview(padded(line, vertical: 0, trailing: 0))
             }
             card.addArrangedSubview(row)
         }
+        let border = CardBorder()
+        border.frame = card.bounds
+        border.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        card.addSubview(border)
         return card
     }
 
     private func note(_ text: String) -> UIView {
         let l = UILabel()
         l.text = text
-        l.font = Fonts.ui(.sans, 14)
+        l.font = SettingsStyle.noteFont
         l.textColor = Palette.secondary
         l.numberOfLines = 0
         return padded(l, vertical: 8)
@@ -286,7 +291,7 @@ final class BillingViewController: UIViewController, SFSafariViewControllerDeleg
         }
         c.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { a in
             var a = a
-            a.font = Fonts.ui(.sansMedium, 14)
+            a.font = Fonts.ui(.sansMedium, TypeScale.size(16))
             return a
         }
         let button = UIButton(configuration: c, primaryAction: UIAction { _ in action() })
@@ -367,14 +372,11 @@ final class FigureRow: UIView {
         figureLabel.textColor = Palette.text
         figureLabel.accessibilityIdentifier = "cloud-credits"
         unitLabel.text = unit
-        unitLabel.font = Fonts.ui(.sans, 13)
+        unitLabel.font = SettingsStyle.noteFont
         unitLabel.textColor = Palette.secondary
-        trailingLabel.font = Fonts.ui(.sans, 13)
+        trailingLabel.font = SettingsStyle.noteFont
         trailingLabel.textColor = Palette.secondary
-        trailingLabel.textAlignment = .right
-        trailingLabel.numberOfLines = 1
-        trailingLabel.adjustsFontSizeToFitWidth = true
-        trailingLabel.minimumScaleFactor = 0.8
+        trailingLabel.numberOfLines = 0
         for l in [figureLabel, unitLabel, trailingLabel] {
             l.translatesAutoresizingMaskIntoConstraints = false
             addSubview(l)
@@ -385,14 +387,26 @@ final class FigureRow: UIView {
         unitLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
         NSLayoutConstraint.activate([
             figureLabel.topAnchor.constraint(equalTo: topAnchor),
-            figureLabel.bottomAnchor.constraint(equalTo: bottomAnchor),
             figureLabel.leadingAnchor.constraint(equalTo: leadingAnchor),
             unitLabel.leadingAnchor.constraint(equalTo: figureLabel.trailingAnchor, constant: 6),
             unitLabel.firstBaselineAnchor.constraint(equalTo: figureLabel.firstBaselineAnchor),
-            trailingLabel.leadingAnchor.constraint(greaterThanOrEqualTo: unitLabel.trailingAnchor, constant: 12),
             trailingLabel.trailingAnchor.constraint(equalTo: trailingAnchor),
-            trailingLabel.firstBaselineAnchor.constraint(equalTo: figureLabel.firstBaselineAnchor),
         ])
+        // Larger text leaves no room beside the figure.
+        if TypeScale.factor > 1 {
+            NSLayoutConstraint.activate([
+                trailingLabel.topAnchor.constraint(equalTo: figureLabel.bottomAnchor),
+                trailingLabel.leadingAnchor.constraint(equalTo: leadingAnchor),
+                trailingLabel.bottomAnchor.constraint(equalTo: bottomAnchor),
+            ])
+        } else {
+            trailingLabel.textAlignment = .right
+            NSLayoutConstraint.activate([
+                figureLabel.bottomAnchor.constraint(equalTo: bottomAnchor),
+                trailingLabel.leadingAnchor.constraint(greaterThanOrEqualTo: unitLabel.trailingAnchor, constant: 12),
+                trailingLabel.lastBaselineAnchor.constraint(equalTo: figureLabel.lastBaselineAnchor),
+            ])
+        }
     }
 
     required init?(coder: NSCoder) { fatalError() }
@@ -429,22 +443,23 @@ final class PlanCard: UIView {
     init(plan: BillingPlanInfo, current: Bool, hours: String, action: UIButton) {
         super.init(frame: .zero)
         backgroundColor = Palette.elevated
-        layer.cornerRadius = 20
+        layer.cornerRadius = SettingsStyle.radius
         layer.cornerCurve = .continuous
-        layer.borderWidth = current ? 1 : 0
-        layer.borderColor = Palette.text.withAlphaComponent(0.25).cgColor
+        layer.borderWidth = 1
+        let edge = current ? Palette.text.withAlphaComponent(0.25) : Palette.hairline
+        layer.borderColor = edge.cgColor
         registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (card: PlanCard, _) in
-            card.layer.borderColor = Palette.text.withAlphaComponent(0.25).resolvedColor(with: card.traitCollection).cgColor
+            card.layer.borderColor = edge.resolvedColor(with: card.traitCollection).cgColor
         }
         let name = UILabel()
         name.text = plan.name
-        name.font = Fonts.ui(.sansMedium, 14)
+        name.font = SettingsStyle.rowFont
         name.textColor = Palette.secondary
         let top = UIStackView(arrangedSubviews: [name, UIView()])
         if current {
             let badge = PaddedLabel(insets: UIEdgeInsets(top: 2, left: 7, bottom: 2, right: 7))
             badge.text = "Current"
-            badge.font = Fonts.ui(.sansMedium, 11)
+            badge.font = Fonts.ui(.sansMedium, TypeScale.size(13))
             badge.textColor = Palette.secondary
             badge.backgroundColor = Palette.controlFill
             badge.layer.cornerRadius = 6
@@ -452,14 +467,14 @@ final class PlanCard: UIView {
             top.addArrangedSubview(badge)
         }
         top.alignment = .center
-        let price = FigureRow(figure: CloudUI.price(plan.priceCents), unit: "/ month", size: 24)
+        let price = FigureRow(figure: CloudUI.price(plan.priceCents), unit: "/ month", size: TypeScale.size(26))
         let credits = UILabel()
         credits.text = "\(CloudUI.credits(plan.monthlyCredits)) credits a month"
-        credits.font = Fonts.ui(.sans, 14)
+        credits.font = SettingsStyle.rowFont
         credits.textColor = Palette.text
         let time = UILabel()
         time.text = hours
-        time.font = Fonts.ui(.sans, 13)
+        time.font = SettingsStyle.noteFont
         time.textColor = Palette.secondary
         let text = UIStackView(arrangedSubviews: [top, price, credits, time])
         text.axis = .vertical
@@ -474,8 +489,8 @@ final class PlanCard: UIView {
         NSLayoutConstraint.activate([
             column.topAnchor.constraint(equalTo: topAnchor, constant: 16),
             column.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -16),
-            column.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 16),
-            column.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -16),
+            column.leadingAnchor.constraint(equalTo: leadingAnchor, constant: SettingsStyle.inset),
+            column.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -SettingsStyle.trailing),
         ])
     }
 
@@ -501,7 +516,7 @@ final class PackStepper: UIView {
         }
         let value = UILabel()
         value.text = "\(count)"
-        value.font = Fonts.ui(.sansMedium, 14).withMonospacedDigits()
+        value.font = SettingsStyle.rowFont.withMonospacedDigits()
         value.textColor = Palette.text
         value.textAlignment = .center
         value.widthAnchor.constraint(greaterThanOrEqualToConstant: 22).isActive = true

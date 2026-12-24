@@ -7667,6 +7667,7 @@ name = "zeron-proto"
 version = "0.3.34"
 dependencies = [
  "chrono",
+ "icu_normalizer",
  "pulldown-cmark 0.12.2",
  "serde",
  "serde_json",

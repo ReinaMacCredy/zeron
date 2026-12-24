@@ -308,7 +308,7 @@ final class FilesViewController: UIViewController, UITableViewDelegate, UITextFi
             if item.retry, case let .note(folder) = row { load(folder) }
             return
         }
-        guard entry.isDir else { return openFile(entry) }
+        guard entry.isDir else { return openFile(entry, from: tableView.cellForRow(at: indexPath)) }
         if case .match = row { return reveal(entry.path) }
         if open.remove(entry.path) == nil {
             open.insert(entry.path)
@@ -328,11 +328,11 @@ final class FilesViewController: UIViewController, UITableViewDelegate, UITextFi
         endSearch()
     }
 
-    private func openFile(_ entry: FileEntry) {
+    private func openFile(_ entry: FileEntry, from cell: UIView?) {
         guard let client = app.client else { return }
         let place = place
         view.endEditing(true)
-        FilePreviewController.open(name: entry.name, path: entry.path, from: self, fetch: { path in
+        FilePreviewController.open(name: entry.name, path: entry.path, from: self, source: cell, fetch: { path in
             if let chat = place.chatId { return try await client.readChatFile(chatId: chat, path: path) }
             return try await client.readProjectFile(deviceId: place.deviceId, spaceId: place.projectId ?? "", path: path)
         }, showText: { [weak self] text in

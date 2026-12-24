@@ -122,11 +122,15 @@ final class AppModel {
     private(set) var live = LiveCounts()
     private(set) var tasks = TasksPage(needsYou: [], working: [], toDo: [], done: [], board: [], needsYouCount: 0)
     private(set) var needsYou: [NeedsYouAsk] = []
+    /// Answered here: the question closes before the host's row stops saying it waits.
+    private var answeredChats: Set<String> = []
     private(set) var today = TodayPage(greeting: "", summary: "", tasks: [], openTasks: 0, prompts: 0, digest: [], slots: [], usage: nil, pullRequests: nil, runsLoaded: false, updated: nil)
     private var needsYouObservers: [UUID: () -> Void] = [:]
     private var rows: [String: SessionRow] = [:]
     private var rawProjects: [ProjectView] = []
     private var lastHosts: [HostOption] = []
+    /// What each computer last said about its accounts, so the model sheet opens on numbers.
+    var deviceAccounts: [String: [DeviceAccountInfo]] = [:]
     private var workspaceRevision: UInt64 = 0
     private var observers: [UUID: () -> Void] = [:]
     private var sessionObservers: [String: [UUID: () -> Void]] = [:]
@@ -344,6 +348,7 @@ final class AppModel {
         rows = [:]
         rawProjects = []
         lastHosts = []
+        deviceAccounts = [:]
         connectivity = nil
         live = LiveCounts()
         workspaceRevision = 0
@@ -582,12 +587,13 @@ final class AppModel {
 
     private func waitingAsks() -> [NeedsYouAsk] {
         guard let client else { return [] }
-        return rows.values
-            .filter { !$0.archived && $0.indicator == .awaitingInput }
+        let waiting = rows.values.filter { !$0.archived && $0.indicator == .awaitingInput }
+        answeredChats.formIntersection(waiting.map(\.id))
+        return waiting
             .sorted { ($0.workingSinceMs ?? $0.lastActivityMs, $0.id) > ($1.workingSinceMs ?? $1.lastActivityMs, $1.id) }
             .compactMap { row -> NeedsYouAsk? in
                 let input = (try? client.openSession(chatId: row.id))?.composer().openInput
-                if input?.answered == true { return nil }
+                if input?.answered == true || input == nil && answeredChats.contains(row.id) { return nil }
                 return NeedsYouAsk(chatId: row.id, requestId: input?.requestId, questions: input?.questions ?? [], approval: input?.approval, destructive: input?.destructive ?? false, hostName: row.deviceName ?? "", atMs: row.workingSinceMs ?? row.lastActivityMs)
             }
     }
@@ -595,6 +601,7 @@ final class AppModel {
     private func setNeedsYou(_ next: [NeedsYouAsk]) {
         guard next != needsYou else { return }
         needsYou = next
+        live.awaiting = next.count
         needsYouObservers.values.forEach { $0() }
     }
 
@@ -819,7 +826,13 @@ final class AppModel {
             return false
         }
         noteDeliveryActivity()
+        answeredChats.insert(chatId)
         setNeedsYou(waitingAsks())
+        // It may be waiting again by then, on something that has no question to show.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 5) { [weak self] in
+            guard let self, self.answeredChats.remove(chatId) != nil else { return }
+            self.setNeedsYou(self.waitingAsks())
+        }
         return true
     }
 

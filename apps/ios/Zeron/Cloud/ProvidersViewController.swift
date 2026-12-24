@@ -1,9 +1,7 @@
 import UIKit
 
-final class ProvidersViewController: UIViewController, UICollectionViewDelegate {
+final class ProvidersViewController: SettingsListViewController {
     private let app: AppModel
-    private var collectionView: UICollectionView!
-    private var dataSource: UICollectionViewDiffableDataSource<String, Row>!
     private var appToken: AnyObject?
     private var cloudToken: AnyObject?
 
@@ -18,21 +16,6 @@ final class ProvidersViewController: UIViewController, UICollectionViewDelegate 
 
     static let cloud = "cloud"
     private static let lastTargetKey = "providersDevice"
-
-    struct Row: Hashable {
-        let id: String
-        let title: String
-        var subtitle: String?
-        var harness: String?
-        var symbol: String?
-        var toggle: Bool?
-        var toggleEnabled = true
-        var dimmed = false
-        var disclosure = false
-        var busy = false
-        var value: String?
-        var signIn = false
-    }
 
     init(app: AppModel, target: String? = nil) {
         self.app = app
@@ -65,104 +48,13 @@ final class ProvidersViewController: UIViewController, UICollectionViewDelegate 
         onCloud || app.hostOptions.first { $0.id == target }?.online == true
     }
 
+    override var rowPrefix: String { "providers" }
+
     override func viewDidLoad() {
         super.viewDidLoad()
-        view.backgroundColor = Palette.background
-        navigationItem.largeTitleDisplayMode = .never
-        var config = UICollectionLayoutListConfiguration(appearance: .insetGrouped)
-        config.backgroundColor = .clear
-        config.headerMode = .supplementary
-        config.footerMode = .supplementary
-        collectionView = UICollectionView(frame: view.bounds, collectionViewLayout: UICollectionViewCompositionalLayout.list(using: config))
-        collectionView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-        collectionView.backgroundColor = .clear
-        collectionView.delegate = self
-        collectionView.refreshControl = UIRefreshControl(frame: .zero, primaryAction: UIAction { [weak self] _ in
+        list.refreshControl = UIRefreshControl(frame: .zero, primaryAction: UIAction { [weak self] _ in
             self?.load()
         })
-        view.addSubview(collectionView)
-
-        let cell = UICollectionView.CellRegistration<UICollectionViewListCell, Row> { [weak self] cell, _, row in
-            guard let self else { return }
-            var c = UIListContentConfiguration.subtitleCell()
-            c.text = row.title
-            c.textProperties.font = Fonts.ui(.sansMedium, 16)
-            c.textProperties.color = row.dimmed ? Palette.tertiary : Palette.text
-            c.secondaryText = row.subtitle
-            c.secondaryTextProperties.font = Fonts.ui(.sans, 13)
-            c.secondaryTextProperties.color = Palette.secondary
-            if let harness = row.harness {
-                let mark = BrandMarks.image(for: harness, side: 20)
-                c.image = row.dimmed ? mark.flatMap { $0.withAlpha(0.45) } : mark
-            } else if let symbol = row.symbol {
-                c.image = UIImage(systemName: symbol)
-                c.imageProperties.tintColor = Palette.secondary
-            }
-            c.imageProperties.maximumSize = CGSize(width: 22, height: 22)
-            c.imageProperties.reservedLayoutSize = CGSize(width: 28, height: 28)
-            cell.contentConfiguration = c
-            var bg = UIBackgroundConfiguration.listGroupedCell()
-            bg.backgroundColor = Palette.elevated
-            cell.backgroundConfiguration = bg
-            var accessories: [UICellAccessory] = []
-            if row.id == "device" {
-                let menu = self.deviceMenu()
-                if !menu.children.isEmpty {
-                    accessories.append(.popUpMenu(menu, displayed: .always, options: .init(tintColor: Palette.text)))
-                }
-                let name = UILabel()
-                name.text = self.targetName
-                name.font = Fonts.ui(.sansMedium, 15)
-                name.textColor = Palette.secondary
-                accessories.insert(.customView(configuration: .init(customView: name, placement: .trailing(displayed: .always), reservedLayoutWidth: .actual)), at: 0)
-            } else if row.signIn, !row.busy {
-                let button = CloudRow.rowButton("Sign in") { [weak self] in
-                    guard let harness = row.harness, let agent = CloudStore.agents.first(where: { $0.harness == harness }) else { return }
-                    self?.startSignIn(agent)
-                }
-                button.accessibilityIdentifier = "providers-sign-in-\(row.harness ?? "")"
-                accessories.append(.customView(configuration: .init(customView: button, placement: .trailing())))
-            } else if row.busy {
-                let spinner = UIActivityIndicatorView(style: .medium)
-                spinner.startAnimating()
-                accessories.append(.customView(configuration: .init(customView: spinner, placement: .trailing())))
-            } else if let on = row.toggle {
-                let toggle = UISwitch()
-                toggle.isOn = on
-                toggle.isEnabled = row.toggleEnabled
-                toggle.onTintColor = Palette.accent
-                toggle.accessibilityIdentifier = "toggle-\(row.id)"
-                toggle.addAction(UIAction { [weak self, weak toggle] _ in
-                    guard let harness = row.harness else { return }
-                    self?.setEnabled(harness, toggle?.isOn ?? false)
-                }, for: .valueChanged)
-                accessories.append(.customView(configuration: .init(customView: toggle, placement: .trailing())))
-            }
-            if row.disclosure { accessories.append(.disclosureIndicator()) }
-            cell.accessories = accessories
-            cell.accessibilityIdentifier = "providers-\(row.id)"
-        }
-        let header = UICollectionView.SupplementaryRegistration<UICollectionViewListCell>(elementKind: UICollectionView.elementKindSectionHeader) { [weak self] view, _, path in
-            var c = UIListContentConfiguration.groupedHeader()
-            let id = self?.dataSource.snapshot().sectionIdentifiers[path.section]
-            c.text = id == "device" ? nil : id
-            view.contentConfiguration = c
-        }
-        let footer = UICollectionView.SupplementaryRegistration<UICollectionViewListCell>(elementKind: UICollectionView.elementKindSectionFooter) { [weak self] view, _, path in
-            guard let self else { return }
-            var c = UIListContentConfiguration.groupedFooter()
-            let id = self.dataSource.snapshot().sectionIdentifiers[path.section]
-            c.text = id == "Agents" ? self.footerText : nil
-            view.contentConfiguration = c
-        }
-        dataSource = UICollectionViewDiffableDataSource(collectionView: collectionView) { cv, path, row in
-            cv.dequeueConfiguredReusableCell(using: cell, for: path, item: row)
-        }
-        dataSource.supplementaryViewProvider = { cv, kind, path in
-            kind == UICollectionView.elementKindSectionHeader
-                ? cv.dequeueConfiguredReusableSupplementary(using: header, for: path)
-                : cv.dequeueConfiguredReusableSupplementary(using: footer, for: path)
-        }
         appToken = app.observe { [weak self] in self?.reload() }
         cloudToken = cloud.observe { [weak self] in self?.reload() }
         reload()
@@ -171,7 +63,7 @@ final class ProvidersViewController: UIViewController, UICollectionViewDelegate 
 
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
-        if dataSource != nil, !onCloud { loadAccounts() }
+        if !onCloud { loadAccounts() }
     }
 
     private var footerText: String {
@@ -188,7 +80,7 @@ final class ProvidersViewController: UIViewController, UICollectionViewDelegate 
         if onCloud {
             if cloud.info == nil { cloud.refresh() }
             cloud.refreshAccounts()
-            collectionView.refreshControl?.endRefreshing()
+            list.refreshControl?.endRefreshing()
             return
         }
         let device = target
@@ -198,7 +90,7 @@ final class ProvidersViewController: UIViewController, UICollectionViewDelegate 
             self.harnesses[device] = list
             self.reload()
             self.loadAccounts()
-            self.collectionView.refreshControl?.endRefreshing()
+            self.list.refreshControl?.endRefreshing()
         }
     }
 
@@ -216,23 +108,13 @@ final class ProvidersViewController: UIViewController, UICollectionViewDelegate 
         }
     }
 
-    private func deviceMenu() -> UIMenu {
-        var actions: [UIMenuElement] = app.hostOptions.map { host in
-            let action = UIAction(title: host.name, subtitle: host.online ? nil : "Offline", image: UIImage(systemName: "laptopcomputer")) { [weak self] _ in
-                self?.select(host.id)
-            }
-            action.state = host.id == target ? .on : .off
-            return action
-        }
-        if cloudOffered {
-            let cloud = UIAction(title: "Cloud", image: UIImage(systemName: "cloud")) { [weak self] _ in
-                self?.select(Self.cloud)
-            }
-            cloud.state = onCloud ? .on : .off
-            actions.append(cloud)
-        }
-        return UIMenu(title: "Devices", children: actions)
+    private var targets: [(id: String, option: SettingsRow.Option)] {
+        var all = app.hostOptions.map { (id: $0.id, option: SettingsRow.Option($0.name, note: $0.online ? nil : "Offline", symbol: "laptopcomputer")) }
+        if cloudOffered { all.append((id: Self.cloud, option: .init("Cloud", symbol: "cloud"))) }
+        return all
     }
+
+    override func picked(_ id: String, _ index: Int) { select(targets[index].id) }
 
     private func select(_ device: String) {
         guard device != target else { return }
@@ -243,17 +125,18 @@ final class ProvidersViewController: UIViewController, UICollectionViewDelegate 
     }
 
     private func reload() {
-        guard dataSource != nil else { return }
         if onCloud, !app.isDemo, cloud.info != nil, !cloud.available, let computer = app.hostOptions.first {
             target = computer.id
             load()
         }
-        var s = NSDiffableDataSourceSnapshot<String, Row>()
-        s.appendSections(["device"])
-        s.appendItems([Row(id: "device", title: "Device", subtitle: nil, symbol: onCloud ? "cloud" : "laptopcomputer", value: target)])
-        s.appendSections(["Agents"])
-        s.appendItems(onCloud ? cloudRows() : computerRows())
-        dataSource.apply(s, animatingDifferences: false)
+        let targets = self.targets
+        show([
+            SettingsSection(id: "device", rows: [SettingsRow(
+                id: "device", title: "Device", value: targetName,
+                accessory: targets.isEmpty ? .none : .menu(targets.map(\.option), targets.firstIndex { $0.id == target } ?? -1)
+            )]),
+            SettingsSection(id: "agents", header: "Agents", footer: footerText, rows: onCloud ? cloudRows() : computerRows()),
+        ])
         if onCloud, !cloudOffered {
             onSummary?("a computer", false, [])
             return
@@ -264,38 +147,39 @@ final class ProvidersViewController: UIViewController, UICollectionViewDelegate 
         onSummary?(targetName, onCloud, names)
     }
 
-    private func cloudRows() -> [Row] {
+    private static let loading = SettingsRow(id: "loading", title: "Loading…", tint: Palette.secondary, accessory: .none)
+
+    private static func mark(_ harness: String, dimmed: Bool = false) -> UIImage? {
+        let mark = BrandMarks.image(for: harness, side: SettingsStyle.rowSize + 5)
+        return dimmed ? mark.flatMap { $0.withAlpha(0.45) } : mark
+    }
+
+    private func cloudRows() -> [SettingsRow] {
         if !cloudOffered, !app.isDemo {
-            if cloud.info == nil {
-                return [Row(id: "loading", title: "Loading…", symbol: "ellipsis")]
-            }
-            return [Row(id: "no-computers", title: "No computers yet", subtitle: "Install Zeron on a computer to run agents and manage their accounts here.", symbol: "desktopcomputer")]
+            if cloud.info == nil { return [Self.loading] }
+            return [SettingsRow(id: "no-computers", title: "No computers yet", subtitle: "Install Zeron on a computer to run agents and manage their accounts here.", symbol: "desktopcomputer", accessory: .none)]
         }
         return CloudStore.agents.map { agent in
             let count = (cloud.accounts[agent.login] ?? []).count + (cloud.accounts[agent.key] ?? []).count
             let busy = signingIn == agent.login
-            return Row(
+            return SettingsRow(
                 id: "cloud:\(agent.harness)",
                 title: agent.name,
                 subtitle: busy ? "Finishing sign-in…" : Self.summary(active: cloud.activeAccount(agent).map { [$0.email ?? (($0.kind == "key") ? agent.keyName : nil), $0.plan].compactMap { $0 }.joined(separator: " · ") }, count: count),
-                harness: agent.harness,
-                disclosure: true,
-                busy: busy,
-                signIn: count == 0
+                image: Self.mark(agent.harness),
+                accessory: busy ? .busy : count == 0 ? .button("Sign in") : .none,
+                disclosure: true
             )
         }
     }
 
-    private func computerRows() -> [Row] {
-        guard let list = harnesses[target] else {
-            return [Row(id: "loading", title: "Loading…", symbol: "ellipsis")]
-        }
+    private func computerRows() -> [SettingsRow] {
+        guard let list = harnesses[target] else { return [Self.loading] }
         let online = targetOnline
         let enabledCount = list.filter(\.offered).count
         let logins = accounts[target] ?? []
         return list.sorted { ($0.installed ? 0 : 1, $0.label) < ($1.installed ? 0 : 1, $1.label) }.map { h in
             let mine = logins.filter { $0.harness == h.id }
-            let on = h.offered
             let subtitle: String?
             if !h.installed {
                 subtitle = "Not installed"
@@ -304,18 +188,26 @@ final class ProvidersViewController: UIViewController, UICollectionViewDelegate 
             } else {
                 subtitle = Self.summary(active: mine.first(where: \.active).map(Self.accountTitle), count: mine.count, showsNone: agentLoginRules(harness: h.id).signsIn)
             }
-            return Row(
+            return SettingsRow(
                 id: "\(target):\(h.id)",
                 title: h.label,
                 subtitle: subtitle,
-                harness: h.id,
-                toggle: h.installed ? on : false,
-                toggleEnabled: online && h.installed && !(on && enabledCount <= 1),
-                dimmed: !h.installed,
+                image: Self.mark(h.id, dimmed: !h.installed),
+                accessory: toggling.contains(h.id) ? .busy : .toggle(h.installed && h.offered),
                 disclosure: h.installed && (agentLoginRules(harness: h.id).signsIn || !mine.isEmpty),
-                busy: toggling.contains(h.id)
+                disabled: !h.installed,
+                locked: !online || (h.offered && enabledCount <= 1)
             )
         }
+    }
+
+    private func harness(_ id: String) -> String { String(id.dropFirst(target.count + 1)) }
+
+    override func toggled(_ id: String, _ on: Bool) { setEnabled(harness(id), on) }
+
+    override func pressed(_ id: String) {
+        guard let agent = CloudStore.agents.first(where: { $0.harness == harness(id) }) else { return }
+        startSignIn(agent)
     }
 
     static func accountTitle(_ a: DeviceAccountInfo) -> String {
@@ -383,9 +275,8 @@ final class ProvidersViewController: UIViewController, UICollectionViewDelegate 
         present(UINavigationController(rootViewController: vc), animated: true)
     }
 
-    func collectionView(_ cv: UICollectionView, didSelectItemAt path: IndexPath) {
-        cv.deselectItem(at: path, animated: true)
-        guard let row = dataSource.itemIdentifier(for: path), row.disclosure, let harness = row.harness else { return }
+    override func opened(_ row: SettingsRow, from cell: UICollectionViewCell?) {
+        let harness = harness(row.id)
         if onCloud {
             guard let agent = CloudStore.agents.first(where: { $0.harness == harness }) else { return }
             show(AgentAccountsViewController(app: app, target: .cloud(agent)))

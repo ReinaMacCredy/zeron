@@ -43,6 +43,8 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
     private let openedAt = CACurrentMediaTime()
     private var reportedOpen = false
     private var routedPanel = false
+    private var sought: MessagePlace?
+    private var landedOnSought = false
 
     init?(app: AppModel, chatId: String, embedded: Bool = false) {
         guard let source = app.sessionSource(chatId) else { return nil }
@@ -165,7 +167,6 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
             guard let self else { return }
             self.list.quotes = self.composer.quotes
         }
-        composer.onQuoteOpen = { [weak self] quote in self?.list.reveal(quote) }
         list.onVisualSend = { [weak self] text in self?.sendFromVisual(text) ?? false }
         view.addSubview(list)
         still.translatesAutoresizingMaskIntoConstraints = false
@@ -745,6 +746,7 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
         if embedded { app.markSeen(chatId) }
         if !isCompanion, !embedded { (splitViewController as? SplitRootController)?.sessionDidAppear(chatId) }
         list.settleEdgeEffect()
+        landOnSought()
         setPopGestures(enabled: drawerItem == nil)
         #if DEBUG
         // Screenshots: open a companion once.
@@ -1315,9 +1317,26 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
         render(animated: true)
     }
 
+    /// Opens on a message a search found, once the transcript has it.
+    func seek(_ place: MessagePlace) {
+        sought = place
+        landedOnSought = false
+        landOnSought()
+    }
+
+    private func landOnSought() {
+        guard let place = sought else { return }
+        // The person has scrolled off on their own.
+        guard landedOnSought || list.following else { return sought = nil }
+        guard list.land(on: place, flash: hasAppeared) else { return }
+        landedOnSought = true
+        if hasAppeared { sought = nil }
+    }
+
     private func applyFrame() {
         let frame = engine.frame()
         list.apply(frame)
+        landOnSought()
         if !reportedOpen, frame.rowCount() > 0 {
             reportedOpen = true
             showTranscriptIfReady()
@@ -1408,7 +1427,6 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
         composer.closed = c.closed
         composer.prediction = editingQueueId == nil ? c.prediction : nil
         composer.controls = c.controls
-        composer.speaker = app.row(chatId)?.harnessLabel ?? "The agent"
         composer.comments = c.comments
         composer.accessMenu = { [weak self] in self?.source.accessMenu() }
         if c.queue.isEmpty { queueOpen = false }
@@ -1482,10 +1500,10 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
     private func openNeedsYou() {
         let editing = composer.textView.isFirstResponder
         composer.resignFirstResponder()
-        NeedsYou.present(app: app, from: self, excluding: chatId) { [weak self] _ in
+        NeedsYou.present(app: app, from: self, excluding: chatId, source: needsYou, onClose: { [weak self] in
             guard let self, editing, self.view.window != nil, self.dock.shown != .question else { return }
             self.composer.becomeFirstResponder()
-        }
+        })
     }
 
     private func compactAction() -> UIAction {

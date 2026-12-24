@@ -33,6 +33,7 @@ use std::time::Instant;
 use zeron_doc::parts::MessagePart;
 use zeron_doc::parts::MessageStatus;
 use zeron_doc::schema::{MessageRole, SessionMessageEntry};
+use zeron_proto::fold::fold;
 use zeron_text::WidthCache;
 
 use display::{DisplayBuilder, MathFace, RowDisplay};
@@ -320,6 +321,20 @@ impl LayoutFrame {
 
     pub fn placement(&self, index: u32) -> Option<RowPlacement> {
         self.rows.get(index as usize).map(|r| self.placement_of(index as usize, r))
+    }
+
+    /// The row of a message that holds one of these words, or its first row.
+    pub fn row_saying(&self, entry_id: String, words: String) -> Option<u32> {
+        let terms: Vec<String> = words.split_whitespace().map(fold).collect();
+        let mut first = None;
+        for (i, r) in self.rows.iter().enumerate().filter(|(_, r)| *r.core.entry_id == *entry_id) {
+            let text = fold(&r.core.copy_text);
+            if terms.iter().any(|term| text.contains(term.as_str())) {
+                return Some(i as u32);
+            }
+            first.get_or_insert(i as u32);
+        }
+        first
     }
 
     pub fn index_of(&self, key: u64) -> Option<u32> {

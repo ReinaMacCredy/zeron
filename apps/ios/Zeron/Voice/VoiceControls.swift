@@ -7,6 +7,20 @@ final class VoiceAccessoryView: UIView {
     var onEnd: (() -> Void)?
 
     private(set) var live = false
+    /// On a search bar: the bare glyph, in the bar's own colour and size.
+    var bare = false {
+        didSet {
+            guard bare != oldValue else { return }
+            startButton.configuration?.image = Self.wave(bare)
+            startButton.configuration?.baseForegroundColor = bare ? Palette.text : Palette.accent
+            startButton.configuration?.baseBackgroundColor = bare ? .clear : Palette.accentSoft
+        }
+    }
+
+    static func wave(_ bare: Bool) -> UIImage? {
+        UIImage(systemName: "waveform", withConfiguration: UIImage.SymbolConfiguration(pointSize: bare ? 17 : 15, weight: bare ? .medium : .semibold))
+    }
+
     let startButton = UIButton(type: .system)
     private let strip = PressableControl()
     let orb = OrbView(preset: .avatar, orb: .connecting)
@@ -19,7 +33,7 @@ final class VoiceAccessoryView: UIView {
     override init(frame: CGRect) {
         super.init(frame: frame)
         var config = UIButton.Configuration.filled()
-        config.image = UIImage(systemName: "waveform", withConfiguration: UIImage.SymbolConfiguration(pointSize: 15, weight: .semibold))
+        config.image = Self.wave(false)
         config.baseForegroundColor = Palette.accent
         config.baseBackgroundColor = Palette.accentSoft
         config.cornerStyle = .capsule
