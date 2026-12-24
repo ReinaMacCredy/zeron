@@ -9276,34 +9276,50 @@ impl Inner {
         request.forked_at = self.forked_at(chat_id);
     }
 
-    /// A fork's journal opens with the instant it was made, before its first run.
     fn forked_at(&self, chat_id: &str) -> Option<String> {
         if let Some(at) = lock(&self.forked_at).get(chat_id) {
             return at.clone();
         }
-        let at = self
-            .journal
-            .events(chat_id)
-            .ok()?
-            .find_map(|item| match item {
-                Ok((
-                    _,
-                    AgentEvent::BranchPending {
-                        forked_at: Some(at),
-                        ..
-                    },
-                )) => Some(Ok(Some(at))),
-                Ok((_, AgentEvent::SessionStarted { .. })) => Some(Ok(None)),
-                Ok(_) => None,
-                Err(err) => Some(Err(err)),
-            })
-            .transpose()
-            .ok()?
-            .flatten();
+        let at = self.journaled_fork_instant(chat_id).ok()?;
         lock(&self.forked_at)
             .entry(chat_id.to_string())
             .or_insert(at)
             .clone()
+    }
+
+    /// A fork's journal opens with the instant it was made, unless a message ran before the fork
+    /// was finished: then only the whole journal tells, and only a possible fork's is searched.
+    fn journaled_fork_instant(
+        &self,
+        chat_id: &str,
+    ) -> Result<Option<String>, crate::run_journal::JournalError> {
+        let opening = self
+            .journal
+            .events(chat_id)?
+            .find_map(|item| match item {
+                Ok((_, AgentEvent::BranchPending { forked_at, .. })) => {
+                    forked_at.map(|at| Ok(Some(at)))
+                }
+                Ok((_, AgentEvent::SessionStarted { .. })) => Some(Ok(None)),
+                Ok(_) => None,
+                Err(err) => Some(Err(err)),
+            })
+            .transpose()?
+            .flatten();
+        let row = self
+            .workspace()
+            .and_then(|workspace| workspace.chat(chat_id).ok()?);
+        if opening.is_some() || row.is_some_and(|chat| chat.forked_from_chat_id.is_none()) {
+            return Ok(opening);
+        }
+        self.journal
+            .events_rev_with(chat_id, &["forkedAt"])?
+            .find_map(|item| match item {
+                Ok((_, AgentEvent::BranchPending { forked_at, .. })) => forked_at.map(Ok),
+                Ok(_) => None,
+                Err(err) => Some(Err(err)),
+            })
+            .transpose()
     }
 
     /// The branch the chat's next run must apply: the live map, else the
@@ -15533,8 +15549,8 @@ mod tests {
         assert!(!engine().agent_compact_waiting("chat"));
     }
 
-    #[test]
-    fn pending_branch_caches_misses_and_tracks_lifecycle_updates() {
+    #[tokio::test]
+    async fn pending_branch_caches_misses_and_tracks_lifecycle_updates() {
         use super::*;
         let dir = tempfile::tempdir().unwrap();
         let sessions = SessionsEngine::new(
@@ -15589,6 +15605,43 @@ mod tests {
         }
         journal.append("long", &started).unwrap();
         say(100);
+        let store = Arc::new(zeron_sync::DocsStore::open(dir.path().join("docs")).unwrap());
+        let workspace = crate::workspace_host::WorkspaceHost::open(
+            store.clone(),
+            crate::workspace_host::WorkspaceHostConfig {
+                settle_after_days: zeron_proto::SETTLE_AFTER_DAYS_DEFAULT,
+                device_id: "host".into(),
+                device_name: "Host".into(),
+                platform: "test".into(),
+                org_id: "org".into(),
+                user_id: "user".into(),
+                edge: None,
+                local_only: true,
+            },
+        )
+        .unwrap();
+        workspace
+            .create_chat("long", None, Some("host"), None, None)
+            .unwrap();
+        workspace.create_fork_chat("long", "fork").unwrap();
+        let doc_host = DocHost::new(
+            store,
+            crate::doc_host::DocHostConfig {
+                device_id: "host".into(),
+                default_harness: HarnessId::Mock,
+                edge: None,
+            },
+        );
+        doc_host.set_workspace(workspace);
+        // A message sent to the fork before it was finished ran ahead of its mark.
+        journal.append("fork", &started).unwrap();
+        let mark = AgentEvent::BranchPending {
+            keep: None,
+            drop: None,
+            forked_at: Some("2026-12-24T00:00:00.000Z".into()),
+        };
+        journal.append("fork", &mark).unwrap();
+        journal.append("fork", &started).unwrap();
         let rewound = SessionBranch {
             keep: Some("reply-9".into()),
             drop: Some("prompt-10".into()),
@@ -15610,6 +15663,11 @@ mod tests {
                 "host".into(),
                 journal.clone(),
                 Arc::new(HarnessRegistry::new()),
+            );
+            restarted.set_doc_host(doc_host.clone());
+            assert_eq!(
+                restarted.inner.forked_at("fork").as_deref(),
+                Some("2026-12-24T00:00:00.000Z")
             );
             let read = crate::run_journal::BLOCKS_READ.get();
             assert_eq!(restarted.inner.pending_branch("long"), branch);
