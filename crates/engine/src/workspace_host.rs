@@ -1200,6 +1200,7 @@ impl WorkspaceHost {
                 created_by_chat_id: created_by_chat_id.map(str::to_string),
                 child_kind,
                 watching: Vec::new(),
+                order: None,
                 forked_from_chat_id: None,
                 previous_harnesses: Vec::new(),
                 delegation,
@@ -1228,6 +1229,24 @@ impl WorkspaceHost {
         let chat = source.thread_from(new_chat_id.to_string(), Utc::now());
         self.mutate(|doc| doc.upsert_chat(&chat))?;
         Ok(chat)
+    }
+
+    /// Which of these landed on their chat's row, on disk before this returns. Each entry: the chat,
+    /// the lead that writes, and its order (none takes it back).
+    pub(crate) fn set_chat_orders(&self, changed: &[(String, String, Option<zeron_proto::Order>)]) -> Vec<bool> {
+        let landed = self.mutate(|doc| {
+            changed
+                .iter()
+                .map(|(chat, by, order)| doc.set_chat_order(chat, order.as_ref(), by).unwrap_or_default())
+                .collect::<Vec<bool>>()
+        });
+        match self.inner.persist(false) {
+            Ok(_) => landed,
+            Err(error) => {
+                tracing::warn!(%error, "delegated tasks weren't saved on their chats");
+                vec![false; changed.len()]
+            }
+        }
     }
 
     pub fn set_chat_watching(&self, chat_id: &str, watching: &[String]) -> Result<bool, EngineError> {
@@ -1307,6 +1326,7 @@ impl WorkspaceHost {
             created_by_chat_id: None,
             child_kind: None,
             watching: Vec::new(),
+            order: None,
             forked_from_chat_id: Some(source.id.clone()),
             previous_harnesses: Vec::new(),
             delegation: None,
@@ -1425,6 +1445,7 @@ impl WorkspaceHost {
             created_by_chat_id: None,
             child_kind: None,
             watching: Vec::new(),
+            order: None,
             forked_from_chat_id: None,
             previous_harnesses,
             delegation: None,

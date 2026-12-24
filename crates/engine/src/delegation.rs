@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use zeron_doc::{MessagePart, MessageRole, MessageStatus, SessionCommandPayload};
 use zeron_proto::{
     Chat, CohortDisposition, CompletionWake, DelegatedInput, DelegatedStatus, DelegatedTask, DelegatedTaskView,
-    DelegationBaseline, DelegationMode, DeliveryState, DoneStatus, HarnessId, Session, SessionStatus, WaitingKind,
+    DelegationBaseline, DelegationMode, DeliveryState, DoneStatus, HarnessId, Order, Session, SessionStatus, WaitingKind,
     WaitingOn, WakeItem, WakeKind, WakeNotice, delegation,
 };
 
@@ -22,7 +22,6 @@ pub use commands::{CommandEnd, CommandOutcome, CommandWait};
 const RESULT_LIMIT: usize = 12_000;
 const KEEP_SETTLED: chrono::Duration = chrono::Duration::days(3);
 const KEEP_PER_PARENT: usize = 100;
-const KEEP_HANDED: usize = 500;
 const HOLDS_MACHINE: chrono::Duration = chrono::Duration::minutes(30);
 const QUESTION_RETRY: Duration = Duration::from_millis(500);
 const MAX_WAKE_TRIES: u32 = 8;
@@ -66,14 +65,26 @@ pub struct NewTask {
     pub baseline: DelegationBaseline,
 }
 
+/// The last task of each chat is kept on that chat's row (`Order`); the file holds the rest: how
+/// it was answered, what came before it, a task whose chat is gone, stopped turns and commands.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 struct State {
     tasks: Vec<DelegatedTask>,
+    /// By task, for those on rows: a reply is too long for a row every device holds.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    results: BTreeMap<String, String>,
     stopped: Vec<(String, String)>,
     commands: Vec<CommandWait>,
-    /// First messages of the threads the person handed over that were taken in, so none is twice.
+    /// First messages of handed threads an older build took in, before the row said so.
     handed: Vec<String>,
+    on_rows: bool,
+}
+
+#[derive(Default)]
+struct Saved {
+    orders: HashMap<String, Order>,
+    file: Vec<u8>,
 }
 
 #[derive(Clone)]
@@ -84,6 +95,9 @@ pub struct Delegations {
 struct Store {
     path: PathBuf,
     state: Mutex<State>,
+    rows: std::sync::OnceLock<(WorkspaceHost, HarnessId)>,
+    /// Held from a change until it is saved, so the last one made is the last one written.
+    saved: Mutex<Saved>,
     changed: tokio::sync::watch::Sender<u64>,
     timing: Mutex<Timing>,
     finalizing: Mutex<HashSet<String>>,
@@ -116,15 +130,13 @@ impl Delegations {
                 }
             })
             .unwrap_or_default();
-        for task in &mut state.tasks {
-            if task.is_open() {
-                task.mode = DelegationMode::Async;
-            }
-        }
+        nobody_blocks(&mut state.tasks);
         Self {
             inner: Arc::new(Store {
                 path,
                 state: Mutex::new(state),
+                rows: std::sync::OnceLock::new(),
+                saved: Mutex::default(),
                 changed: tokio::sync::watch::channel(0).0,
                 timing: Mutex::new(Timing::default()),
                 finalizing: Mutex::default(),
@@ -153,25 +165,129 @@ impl Delegations {
         *lock(&self.inner.timing)
     }
 
+    /// Reads back what is on the rows, and moves there what an older build left in the file.
+    pub(crate) fn attach(&self, rows: &WorkspaceHost, default_harness: HarnessId) {
+        let mut found = orders_of(rows, default_harness, |_| true);
+        let mut saved = lock(&self.inner.saved);
+        let _ = self.inner.rows.set((rows.clone(), default_harness));
+        let state = {
+            let mut state = lock(&self.inner.state);
+            if !state.on_rows && !state.tasks.is_empty() {
+                let aside = self.inner.path.with_extension("before-rows.json");
+                if let Err(error) = std::fs::copy(&self.inner.path, aside) {
+                    tracing::warn!(%error, "delegated tasks weren't copied aside");
+                }
+            }
+            state.on_rows = true;
+            let mut results = std::mem::take(&mut state.results);
+            // (Still in the file's own tasks when the move to rows was cut off half way.)
+            for task in &mut found {
+                let in_file = state.tasks.iter_mut().find(|t| t.task_id == task.task_id);
+                task.result = results.remove(&task.task_id).or_else(|| in_file?.result.take());
+            }
+            state.tasks.retain(|task| found.iter().all(|t| t.task_id != task.task_id));
+            state.tasks.append(&mut found);
+            state.tasks.sort_by_key(|task| task.created_at);
+            nobody_blocks(&mut state.tasks);
+            prune(&mut state);
+            state.clone()
+        };
+        saved.orders = rows
+            .read_chats()
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|chat| chat.order.map(|order| (chat.id, order)))
+            .filter(|(_, order)| state.tasks.iter().any(|task| task.task_id == order.id))
+            .collect();
+        self.save(&mut saved, state);
+    }
+
+    /// Orders that reached this device after the start, as its own rows do after a reinstall.
+    fn take_in_late(&self, chats: &[Chat]) {
+        let Some((rows, default_harness)) = self.inner.rows.get() else { return };
+        let known = |id: &str| lock(&self.inner.state).tasks.iter().any(|task| task.task_id == id);
+        if !chats.iter().filter_map(|chat| chat.order.as_ref()).any(|order| holds(order) && !known(&order.id)) {
+            return;
+        }
+        // (Read again under the lock: `chats` may be from before a task was taken back.)
+        let mut saved = lock(&self.inner.saved);
+        let mut late = orders_of(rows, *default_harness, |order| holds(order) && !known(&order.id));
+        if late.is_empty() {
+            return;
+        }
+        nobody_blocks(&mut late);
+        for task in &late {
+            saved.orders.insert(task.child_chat_id.clone(), task.order());
+        }
+        let mut state = lock(&self.inner.state);
+        state.tasks.extend(late);
+        state.tasks.sort_by_key(|task| task.created_at);
+        drop(state);
+        drop(saved);
+        self.inner.changed.send_modify(|n| *n += 1);
+    }
+
     fn update<T>(&self, change: impl FnOnce(&mut State) -> T) -> T {
-        let out = {
+        let mut saved = lock(&self.inner.saved);
+        let (out, state) = {
             let mut state = lock(&self.inner.state);
             let out = change(&mut state);
             prune(&mut state);
-            let written = serde_json::to_vec(&*state)
-                .map_err(std::io::Error::other)
-                .and_then(|bytes| {
-                    let tmp = self.inner.path.with_extension("json.tmp");
-                    std::fs::write(&tmp, bytes)?;
-                    std::fs::rename(&tmp, &self.inner.path)
-                });
-            if let Err(error) = written {
-                tracing::error!(%error, "delegated tasks weren't saved");
-            }
-            out
+            (out, state.clone())
         };
+        self.save(&mut saved, state);
+        drop(saved);
         self.inner.changed.send_modify(|n| *n += 1);
         out
+    }
+
+    fn save(&self, saved: &mut Saved, mut state: State) {
+        if let Some((rows, _)) = self.inner.rows.get() {
+            let last: HashMap<&str, &DelegatedTask> =
+                state.tasks.iter().map(|task| (task.child_chat_id.as_str(), task)).collect();
+            let mut changed: Vec<(String, String, Option<Order>)> = last
+                .iter()
+                .map(|(chat, task)| (*chat, task.order()))
+                .filter(|(chat, order)| saved.orders.get(*chat) != Some(order))
+                .map(|(chat, order)| (chat.to_owned(), order.by.clone(), Some(order)))
+                .collect();
+            // What still held its lead was taken back; the rest only grew old, and its row keeps it.
+            let gone: Vec<(String, Order)> =
+                saved.orders.iter().filter(|(chat, _)| !last.contains_key(chat.as_str())).map(|(c, o)| (c.clone(), o.clone())).collect();
+            for (chat, order) in gone {
+                saved.orders.remove(&chat);
+                if holds(&order) {
+                    changed.push((chat, order.by, None));
+                }
+            }
+            if !changed.is_empty() {
+                let landed = rows.set_chat_orders(&changed);
+                for ((chat, _, order), landed) in changed.into_iter().zip(landed) {
+                    match order.filter(|_| landed) {
+                        Some(order) => saved.orders.insert(chat, order),
+                        None => saved.orders.remove(&chat),
+                    };
+                }
+            }
+            let (on_rows, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut state.tasks)
+                .into_iter()
+                .partition(|task| saved.orders.get(&task.child_chat_id).is_some_and(|order| order.id == task.task_id));
+            state.tasks = rest;
+            state.results = on_rows.into_iter().filter_map(|task| Some((task.task_id, task.result?))).collect();
+        }
+        let written = serde_json::to_vec(&state).map_err(std::io::Error::other).and_then(|bytes| {
+            if bytes == saved.file {
+                return Ok(());
+            }
+            let tmp = self.inner.path.with_extension("json.tmp");
+            std::fs::write(&tmp, &bytes)?;
+            std::fs::rename(&tmp, &self.inner.path)?;
+            saved.file = bytes;
+            Ok(())
+        });
+        if let Err(error) = written {
+            tracing::error!(%error, "delegated tasks weren't saved");
+        }
     }
 
     fn update_task<T>(&self, task_id: &str, change: impl FnOnce(&mut DelegatedTask) -> T) -> Option<T> {
@@ -230,18 +346,13 @@ impl Delegations {
 
     /// Records a thread the person handed to `new.parent_chat_id`, once.
     fn take_in(&self, new: NewTask) {
-        let anchor = new.message_id.clone();
-        if lock(&self.inner.state).handed.contains(&anchor) {
-            return;
-        }
-        if let Err(error) = self.register(new) {
+        let taken = {
+            let state = lock(&self.inner.state);
+            state.handed.contains(&new.message_id) || state.tasks.iter().any(|t| t.parent_turn_id == new.parent_turn_id)
+        };
+        if !taken && let Err(error) = self.register(new) {
             tracing::warn!(%error, "a thread handed over was not taken in");
         }
-        self.update(|state| {
-            state.handed.push(anchor);
-            let old = state.handed.len().saturating_sub(KEEP_HANDED);
-            state.handed.drain(..old);
-        });
     }
 
     pub fn of_parent(&self, parent: &str) -> Vec<DelegatedTask> {
@@ -429,6 +540,29 @@ impl Delegations {
     }
 }
 
+/// The call that waited for a task ended with the engine it ran in.
+fn nobody_blocks(tasks: &mut [DelegatedTask]) {
+    for task in tasks.iter_mut().filter(|task| task.is_open()) {
+        task.mode = DelegationMode::Async;
+    }
+}
+
+fn holds(order: &Order) -> bool {
+    matches!(order.delivery, DeliveryState::Pending | DeliveryState::Delivered)
+}
+
+/// The tasks on the rows that a chat of this device gave.
+fn orders_of(rows: &WorkspaceHost, default_harness: HarnessId, wanted: impl Fn(&Order) -> bool) -> Vec<DelegatedTask> {
+    let chats = rows.read_chats().unwrap_or_default();
+    let here: HashSet<&str> =
+        chats.iter().filter(|chat| chat.device_id == rows.device_id()).map(|chat| chat.id.as_str()).collect();
+    chats
+        .iter()
+        .filter(|chat| chat.order.as_ref().is_some_and(|order| here.contains(order.by.as_str()) && wanted(order)))
+        .filter_map(|chat| DelegatedTask::of(chat, default_harness))
+        .collect()
+}
+
 fn prune(state: &mut State) {
     let cutoff = Utc::now() - KEEP_SETTLED;
     state.tasks.retain(|t| t.holds_parent() || t.updated_at > cutoff);
@@ -587,10 +721,13 @@ impl Supervisor {
         let mut next: Option<Duration> = None;
         self.doc_host.adopt_handed(chats).await;
         for child in chats.iter().filter(|c| c.delegation.as_ref().is_some_and(|d| d.handed)) {
-            if let Some(task) = self.doc_host.handed_task(child, chats) {
+            if let Some(task) = self.doc_host.handed_task(child, chats)
+                && child.order.as_ref().is_none_or(|order| order.turn != task.parent_turn_id)
+            {
                 self.tasks.take_in(task);
             }
         }
+        self.tasks.take_in_late(chats);
         let owners = chats.iter().filter_map(|chat| {
             chat.delegation
                 .as_ref()

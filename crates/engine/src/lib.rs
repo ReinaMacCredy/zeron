@@ -379,6 +379,7 @@ impl EngineCore {
             },
         )?;
         doc_host.set_workspace(workspace.clone());
+        sessions.delegations().attach(&workspace, default_harness);
         if runner::is_cloud_platform() {
             let workspace = workspace.clone();
             registry.follow_cloud_choices(move |harness| workspace.cloud_agent_choices(harness));
