@@ -1,6 +1,6 @@
 The iPhone's **Settings** has two kinds of settings: the phone's own, and each Mac's. A Mac's settings are the same ones you change in **Settings** on that Mac; a change from the phone applies there.
 
-![A Mac's settings page, and What's New on the phone](ios-settings.jpg)
+![Settings on the phone, and a Mac's settings page](ios-settings.jpg)
 
 ## A Mac's settings
 
@@ -9,6 +9,7 @@ Open **Settings** > **Devices** and tap a Mac. Its page lists:
 - **Accounts and usage**: each provider's accounts, with the active one's meters (such as the 5-hour and weekly windows and when they reset) and its plan. Tap an account to switch to it; swipe it for **Remove account**. **Add account** under a provider opens its sign-in.
 - **Usage**: "Plan limits and token spend". **Plan limits** from your accounts, then **Token usage** over the last 24 hours, 7, 30 or 90 days, with **Totals**, **By provider** and **Top models**, estimated from public API prices. See [Usage](zeron://docs/usage).
 - **Providers**, **Agent profiles**, **Routing** and **Tools**, below.
+- **Code review**: the default **Reviewer** and the **Review instructions**. See [Code review](zeron://docs/review).
 - **Limits**: **Auto-resume after usage limits**, so chats on that Mac continue on their own when a limit resets.
 - **Stop computer use** stops every chat on that Mac from using apps (see [Devices and computer use on iPhone](zeron://docs/mobile-devices)).
 

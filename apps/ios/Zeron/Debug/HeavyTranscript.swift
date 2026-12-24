@@ -203,6 +203,23 @@ final class HeavyTranscript: @unchecked Sendable {
     }
 }
 
+final class HeavyPage: FileLoad, @unchecked Sendable {
+    private var sent = false
+
+    init() { super.init(noHandle: NoHandle()) }
+
+    required init(unsafeFromHandle handle: UInt64) { fatalError() }
+
+    override func next() async throws -> Data? {
+        defer { sent = true }
+        return sent ? nil : Data(HeavyTranscript.page.utf8)
+    }
+
+    override func original() async throws -> Data { Data(HeavyTranscript.page.utf8) }
+    override func progress() -> Double? { nil }
+    override func cancel() {}
+}
+
 final class HeavyFrame: LayoutFrame, @unchecked Sendable {
     struct Row {
         let place: RowPlacement

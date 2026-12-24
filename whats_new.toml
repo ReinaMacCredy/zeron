@@ -58,6 +58,9 @@ text = "On iPhone, the sidebar begins with Home, your Bot and More as plain, lar
 text = "On iPhone, Settings opens on top of the sidebar and closes back to it, and a thread you open from Activity, or New from the sidebar, comes up at once instead of after a look at the chat you were in."
 
 [[entry.improvements]]
+text = "On iPhone, Settings is one short list: your account, your computers and agents, the phone itself, and Sign Out. A setting with a few choices, such as Theme or Effect, shows the one in use and opens a small menu on its row."
+
+[[entry.improvements]]
 text = "On iPhone and Android, Move Up and Move Down on a group you made move it again, and it stays where you put it."
 
 [[entry.improvements]]
@@ -68,6 +71,9 @@ text = "On iPhone, a tile on More grows into its page and the page shrinks back 
 
 [[entry.improvements]]
 text = "On iPhone and iPad, a picture you copied pastes straight into the message, from the Paste menu or from the suggestion above the keyboard."
+
+[[entry.improvements]]
+text = "On iPhone, a picture you open from a chat or from Files closes when you swipe it down, and goes back to where you tapped it. Zoomed in, the same drag moves the picture."
 
 [[entry.improvements]]
 text = "On iPhone, dragging a thread out of its group into Pinned pins that thread alone, as on your computer. It used to pin the whole group."

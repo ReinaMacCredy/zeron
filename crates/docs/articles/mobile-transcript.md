@@ -14,7 +14,7 @@ Tap a session on the iPhone to open its transcript. It shows the same rows as th
 - A page that reads **From** and a thread's name belongs to that thread. Tap the name to open the thread at the page. When you pick one of its options on iPhone, the composer reads **Goes to** and the thread's name, and your message goes there.
 - Charts, tables, diagrams and quizzes an agent writes into its reply are drawn in place as the reply arrives, and take touches once they are complete. An app older than 0.3.35 shows their code.
 - A skill's name shows in violet; tap it to read its SKILL.md.
-- Tap a file in the transcript to open it. A Markdown file opens rendered, with a switch to its source; other text files open highlighted, with line numbers. Pictures, HTML, SVG and other files open in Quick Look. Android opens files the same way.
+- Tap a file in the transcript to open it. A Markdown file opens rendered, with a switch to its source; other text files open highlighted, with line numbers. A picture opens over the chat: pinch or double-tap to zoom, and swipe down to close it. HTML, SVG, GIF and other files open in Quick Look. Android opens text files and pictures the same way.
 - Messages carrying a pull request's context, or review comments, show a pill such as **PR context**; tap it to read what was attached.
 - When you scroll up, **Jump to latest** takes you back to the bottom.
 
