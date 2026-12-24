@@ -1286,6 +1286,65 @@ async fn a_picture_shows_as_a_lighter_copy_until_somebody_looks_closer() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_open_chats_newest_pages_are_on_their_way_before_their_rows() {
+    let edge = MockEdge::start().await;
+    let _host = HostRegistry::start(&edge).await;
+    let service = Arc::new(HostService::default());
+    let _relay = reachable_host(&edge, &service).await;
+    let path = |name: &str| format!("/Users/dev/.zeron/uploads/html/chat-live/{name}.html");
+    let host_doc = LoroDoc::new();
+    let publish = |name: &str| {
+        let before = host_doc.oplog_vv();
+        let entry = serde_json::json!({ "id": name, "role": "assistant", "createdAt": 1000, "deviceId": HOST,
+            "status": "complete", "parts": [{ "kind": "tool", "id": "h1", "resolved": true, "isError": false,
+                "call": { "kind": "mcp", "server": "zeron", "tool": "html_render", "input": {} },
+                "htmlRender": { "path": path(name), "title": name, "height": 400 } }] });
+        SessionDoc::from_doc(host_doc.clone())
+            .push_message(&serde_json::from_value(entry).unwrap())
+            .unwrap();
+        host_doc.commit();
+        let update = host_doc.export(ExportMode::updates(&before)).unwrap();
+        edge.inject(CHAT, HOST, update);
+    };
+    let asked = |name: &str| service.pieces_of(&path(name)).len();
+    let whole = host_page().len().div_ceil(48 * 1024);
+    let until = async |what: &str, done: &dyn Fn() -> bool| {
+        let start = Instant::now();
+        while !done() {
+            assert!(start.elapsed() < Duration::from_secs(10), "{what}");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    for name in ["first", "second", "third"] {
+        publish(name);
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let client = phone(&edge, dir.path());
+    await_chat(&client, CHAT).await;
+    let session = client.open_session(CHAT).unwrap();
+    session.set_view_attached(true);
+    until("the newest two", &|| {
+        asked("second") + asked("third") == 2 * whole
+    })
+    .await;
+    assert_eq!(asked("first"), 0);
+    publish("fourth");
+    until("one published meanwhile", &|| asked("fourth") == whole).await;
+    let row = client.open_attachment(HOST, &path("fourth"), false, None);
+    assert_eq!(**row.next().await.unwrap().unwrap(), host_page());
+    assert_eq!(asked("fourth"), whole, "its row finds it here");
+
+    session.set_view_attached(false);
+    publish("fifth");
+    until("the chat goes on", &|| {
+        session.snapshot().entry("fifth").is_some()
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(asked("fifth"), 0, "nobody is in the chat");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_pr_watch_waits_for_its_hosts_presence_instead_of_dialing() {
     async fn until(what: &str, secs: u64, mut f: impl FnMut() -> bool) {
         let start = Instant::now();

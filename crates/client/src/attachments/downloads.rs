@@ -67,6 +67,16 @@ impl Remote {
     }
 }
 
+/// Who a download is for.
+#[derive(Clone, Copy)]
+enum For<'a> {
+    /// Nobody yet: it leaves the way free for what the chat says.
+    Later,
+    Row,
+    /// Until it closes.
+    Viewer(&'a CancellationToken),
+}
+
 #[derive(Default)]
 pub(super) struct Downloads(Mutex<Files>);
 
@@ -114,24 +124,25 @@ async fn kept(client: &Client, file: &Remote) -> Option<HostFile> {
 /// One read before shows as it was then; a change is looked for after.
 pub(crate) async fn read(client: &Client, file: &Remote) -> Result<HostFile> {
     let Some(kept) = kept(client, file).await else {
-        return download(client, file, None, None).await;
+        return download(client, file, None, For::Row).await;
     };
     let (client, file, known) = (client.clone(), file.clone(), kept.clone());
-    crate::runtime::shared().spawn(async move { newer(&client, &file, &known, None).await });
+    crate::runtime::shared().spawn(async move { newer(&client, &file, &known, For::Row).await });
     Ok(kept)
 }
 
+pub(super) async fn read_ahead(client: &Client, file: &Remote) {
+    if kept(client, file).await.is_none() {
+        let _ = download(client, file, None, For::Later).await;
+    }
+}
+
 /// What the file holds now, if that is something else.
-async fn newer(
-    client: &Client,
-    file: &Remote,
-    known: &HostFile,
-    closed: Option<&CancellationToken>,
-) -> Option<HostFile> {
+async fn newer(client: &Client, file: &Remote, known: &HostFile, who: For<'_>) -> Option<HostFile> {
     if !matches!(known.revision, Revision::At(_)) || !client.may_have_changed(file, known).await {
         return None;
     }
-    let now = download(client, file, Some(&known.revision), closed).await;
+    let now = download(client, file, Some(&known.revision), who).await;
     now.ok().filter(|now| now.bytes != known.bytes)
 }
 
@@ -139,7 +150,7 @@ async fn download(
     client: &Client,
     file: &Remote,
     outdated: Option<&Revision>,
-    closed: Option<&CancellationToken>,
+    who: For<'_>,
 ) -> Result<HostFile> {
     let key = file.key();
     let cache = &client.inner.attachment_cache;
@@ -154,19 +165,23 @@ async fn download(
                 return Ok(held);
             }
             let started = start(client, file, &key, &mut files);
+            started.arrived.set_ahead(true);
             files.running.insert(key.clone(), started);
         }
         let running = files.running.get_mut(&key).expect("just started");
-        match closed {
-            Some(_) => running.viewers += 1,
-            None => running.goes_on = true,
+        match who {
+            For::Viewer(_) => running.viewers += 1,
+            For::Row | For::Later => running.goes_on = true,
+        }
+        if !matches!(who, For::Later) {
+            running.arrived.set_ahead(false);
         }
         (running.outcome.clone(), running.arrived.clone())
     };
     let left = async {
-        match closed {
-            Some(closed) => closed.cancelled().await,
-            None => std::future::pending().await,
+        match who {
+            For::Viewer(closed) => closed.cancelled().await,
+            For::Row | For::Later => std::future::pending().await,
         }
     };
     tokio::select! {
@@ -271,6 +286,10 @@ impl FileLoad {
         }
     }
 
+    fn who(&self) -> For<'_> {
+        self.closed.as_ref().map_or(For::Row, For::Viewer)
+    }
+
     /// A picture's first look: a fraction of the bytes, so it is there in one answer.
     fn glance(&self) -> Option<Remote> {
         let [width, height] = self.file.fit?;
@@ -285,12 +304,12 @@ impl FileLoad {
     /// be asked again and goes on from there.
     pub async fn next(&self) -> Result<Option<Arc<Vec<u8>>>> {
         let mut shown = self.shown.lock().await;
-        let (client, closed) = (&self.client, self.closed.as_ref());
+        let (client, who) = (&self.client, self.who());
         let (next, then) = match (&shown.then, &shown.file) {
             (Then::First, _) => match (kept(client, &self.file).await, self.glance()) {
                 (Some(kept), _) => (Some(kept), Then::Newer),
                 (None, Some(glance)) => {
-                    let first = download(client, &glance, None, closed).await?;
+                    let first = download(client, &glance, None, who).await?;
                     let then = if first.reduced {
                         Then::Sharper
                     } else {
@@ -299,16 +318,16 @@ impl FileLoad {
                     (Some(first), then)
                 }
                 (None, None) => (
-                    Some(download(client, &self.file, None, closed).await?),
+                    Some(download(client, &self.file, None, who).await?),
                     Then::Nothing,
                 ),
             },
             (Then::Sharper, _) => (
-                Some(download(client, &self.file, None, closed).await?),
+                Some(download(client, &self.file, None, who).await?),
                 Then::Nothing,
             ),
             (Then::Newer, Some(kept)) => {
-                (newer(client, &self.file, kept, closed).await, Then::Nothing)
+                (newer(client, &self.file, kept, who).await, Then::Nothing)
             }
             _ => (None, Then::Nothing),
         };
@@ -336,8 +355,7 @@ impl FileLoad {
             }
             kept => {
                 let outdated = kept.map(|kept| kept.revision);
-                let closed = self.closed.as_ref();
-                download(&self.client, &whole, outdated.as_ref(), closed).await?
+                download(&self.client, &whole, outdated.as_ref(), self.who()).await?
             }
         };
         let bytes = file.bytes.clone();

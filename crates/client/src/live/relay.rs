@@ -236,6 +236,8 @@ pub(crate) struct Arrived(Mutex<Pieces>);
 
 #[derive(Default)]
 struct Pieces {
+    /// Nobody waits for it yet.
+    ahead: bool,
     by_offset: BTreeMap<u64, Vec<u8>>,
     /// How much the host sends at a time.
     stride: u64,
@@ -306,8 +308,16 @@ impl Arrived {
         lock(&self.0).by_offset.is_empty()
     }
 
+    pub(crate) fn set_ahead(&self, ahead: bool) {
+        lock(&self.0).ahead = ahead;
+    }
+
     fn clear(&self) {
-        *lock(&self.0) = Pieces::default();
+        let mut pieces = lock(&self.0);
+        *pieces = Pieces {
+            ahead: pieces.ahead,
+            ..Pieces::default()
+        };
     }
 
     fn whole(&self) -> HostFile {
@@ -361,7 +371,9 @@ where
     let (mut failures, mut restarts) = (0, 0);
     let mut trouble = None;
     while have.missing(&[]).is_some() {
-        while trouble.is_none() && flying.len() < window {
+        // What a chat says and what a person does wait behind one piece at most.
+        let most = if lock(&have.0).ahead { 1 } else { window };
+        while trouble.is_none() && flying.len() < most {
             let Some(offset) = have.missing(&asked) else {
                 break;
             };
@@ -1334,23 +1346,28 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn chunks_after_the_first_are_asked_a_window_at_a_time() {
         let page = page(1000);
-        let in_flight = Cell::new(0);
-        let most = Cell::new(0);
-        let started = tokio::time::Instant::now();
-        let read = read_chunks(&Arrived::default(), |offset| {
-            let (page, in_flight, most) = (&page, &in_flight, &most);
-            async move {
-                in_flight.set(in_flight.get() + 1);
-                most.set(most.get().max(in_flight.get()));
-                tokio::time::sleep(Duration::from_millis(500)).await;
-                in_flight.set(in_flight.get() - 1);
-                serve(page, offset, 100)
-            }
-        })
-        .await;
-        assert_eq!(*read.unwrap().bytes, page);
-        assert_eq!(most.get(), READ_WINDOW);
-        assert!(started.elapsed() <= Duration::from_secs(2));
+        // (While nobody waits for the file, one at a time.)
+        for (ahead, window, longest) in [(false, READ_WINDOW, 2), (true, 1, 5)] {
+            let have = Arrived::default();
+            have.set_ahead(ahead);
+            let in_flight = Cell::new(0);
+            let most = Cell::new(0);
+            let started = tokio::time::Instant::now();
+            let read = read_chunks(&have, |offset| {
+                let (page, in_flight, most) = (&page, &in_flight, &most);
+                async move {
+                    in_flight.set(in_flight.get() + 1);
+                    most.set(most.get().max(in_flight.get()));
+                    tokio::time::sleep(Duration::from_millis(500)).await;
+                    in_flight.set(in_flight.get() - 1);
+                    serve(page, offset, 100)
+                }
+            })
+            .await;
+            assert_eq!(*read.unwrap().bytes, page);
+            assert_eq!(most.get(), window);
+            assert!(started.elapsed() <= Duration::from_secs(longest));
+        }
     }
 
     #[tokio::test(start_paused = true)]

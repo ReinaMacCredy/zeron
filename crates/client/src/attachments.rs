@@ -2,16 +2,19 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
 
 use sha2::{Digest, Sha256};
+use tokio_util::sync::CancellationToken;
 
 use crate::config::{ClientConfig, Credentials};
 use crate::lock;
 
 mod downloads;
 mod kept;
+mod pages;
 use downloads::Downloads;
 pub use downloads::FileLoad;
 pub(crate) use downloads::{Place, Remote, in_foreground, read};
 use kept::Kept;
+pub(crate) use pages::follow_pages;
 
 pub use zeron_proto::attachment_mentions::{
     ATTACHMENT_MARKER, ATTACHMENT_ONLY_TEXT, FILE_ATTACHMENT_ONLY_TEXT, attachment_only_text,
@@ -245,6 +248,8 @@ pub(crate) struct AttachmentCache {
     inner: Mutex<CacheInner>,
     kept: Option<Arc<Kept>>,
     downloads: Downloads,
+    /// What follows each open chat's pages.
+    open_chats: Mutex<HashMap<String, CancellationToken>>,
 }
 
 #[derive(Default)]
@@ -263,7 +268,12 @@ impl AttachmentCache {
             kept: (!credentials.is_demo())
                 .then(|| Arc::new(Kept::open(&config.data_dir, &account))),
             downloads: Downloads::default(),
+            open_chats: Mutex::default(),
         }
+    }
+
+    fn opened(&self, chat_id: &str, stop: CancellationToken) -> Option<CancellationToken> {
+        lock(&self.open_chats).insert(chat_id.to_owned(), stop)
     }
 
     /// From memory or this device's disk.

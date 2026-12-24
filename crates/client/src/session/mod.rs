@@ -1742,6 +1742,7 @@ impl SessionHandle {
             *lock(&self.core.prediction_watch) = prediction::start(&self.core);
             if let Ok(client) = self.core.client() {
                 self.core.hear_host_session(&client);
+                crate::attachments::follow_pages(&client, &self.core);
             }
         }
         if !attached && was {
