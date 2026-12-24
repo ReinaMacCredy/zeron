@@ -6794,6 +6794,29 @@ impl EngineRpc {
                 let done = Box::pin(self.doc_host.merge_queue_action(p)).await;
                 RpcReply::value(&done.map_err(RpcError::Failed)?)
             }
+            methods::GET_MERGE_QUEUE | methods::ANSWER_MERGE_QUEUE => {
+                // The person's page: an agent, a peer or a relayed device never reaches it.
+                if !zeron_rpc::caller().is_local() {
+                    return Err(RpcError::Failed(
+                        "Only the person answers the merge queue, on this device's Git page".into(),
+                    ));
+                }
+                if method == methods::ANSWER_MERGE_QUEUE {
+                    let p: crate::doc_host::PersonParams = parse_params(params)?;
+                    let done = Box::pin(self.doc_host.merge_queue_person(p)).await;
+                    return RpcReply::value(&done.map_err(RpcError::Failed)?);
+                }
+                let space = params["spaceId"]
+                    .as_str()
+                    .filter(|space| !space.is_empty())
+                    .ok_or_else(|| RpcError::BadParams("spaceId".into()))?;
+                if params.get("seen").is_some() {
+                    let seen = params["seen"].as_str();
+                    let page = Box::pin(self.doc_host.wait_merge_queue(space, seen)).await;
+                    return RpcReply::value(&page.map_err(RpcError::Failed)?);
+                }
+                RpcReply::value(&self.doc_host.merge_queue_page(space).await.map_err(RpcError::Failed)?)
+            }
             methods::GET_TAKEOVER => RpcReply::value(&self.doc_host.takeover_view()),
             methods::WATCH_TAKEOVER => {
                 let takeover = self
