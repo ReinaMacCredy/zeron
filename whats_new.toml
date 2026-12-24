@@ -49,7 +49,7 @@ text = "On iPhone, a thread you open from the sidebar goes back to the sidebar, 
 text = "On iPhone, the sidebar and the pane on the right of a chat come in under your finger. The page stays where it is and blurs from the edge you pull, and you can catch either one on its way and turn it back."
 
 [[entry.improvements]]
-text = "Threads is one list in order of what matters: waiting on you, ready for review, stopped, working, and last your own threads: the ones you started from the chat, forks and the ones an agent opened for you. A batch of threads with numbered names folds into one row, and Select all turns into Unselect all."
+text = "Threads is one list in order of what matters: waiting on you, ready for review, stopped, working, and last your own threads: the ones you started from the chat, forks and the ones an agent opened for you. A batch of threads with numbered names folds into one row, and Select all turns into Unselect all. Press a group's title to fold it, here and in Activity on iPhone, and a long group you opened has Show less."
 
 [[entry.improvements]]
 text = "A thread an agent opened for you now tells you when it finishes, asks something or fails, like one you opened yourself."

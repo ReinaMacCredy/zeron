@@ -333,7 +333,8 @@ final class CompanionsViewController: UIViewController, UICollectionViewDelegate
 
     func collectionView(_ collectionView: UICollectionView, shouldSelectItemAt indexPath: IndexPath) -> Bool {
         switch dataSource.itemIdentifier(for: indexPath) {
-        case .summary, .calm, .search, .noMatch, .room, .heading, nil: false
+        case .summary, .calm, .search, .noMatch, .room, nil: false
+        case let .heading(key): folds(.heading(key))
         case let .thread(key): lines[key].map { $0.chatId != nil || !$0.batch.isEmpty } ?? false
         case let .run(id): runs[id].map(opens) ?? false
         case let .agent(id): transcripts[id]?.docId != nil

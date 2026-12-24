@@ -657,22 +657,40 @@ final class ActivitySummaryCell: ActivityCell {
 }
 
 final class ActivityHeadingCell: ActivityCell {
+    private let row = UIView()
     private let title = UILabel()
+    private let chevron = UIImageView(image: Metrics.symbol("chevron.right", 10))
+    private var open: Bool?
     private var add: UIButton?
     override var height: CGFloat { 20 + Metrics.line(13.5) }
+    override var pressable: UIView? { open == nil ? nil : row }
 
     override init(frame: CGRect) {
         super.init(frame: frame)
         title.textColor = Palette.secondary
-        title.accessibilityTraits = .header
-        contentView.addSubview(title)
+        chevron.contentMode = .center
+        chevron.tintColor = Palette.tertiary
+        contentView.addSubview(row)
+        for v in [title, chevron] { row.addSubview(v) }
     }
 
     required init?(coder: NSCoder) { fatalError() }
 
-    func configure(_ text: String, add button: UIButton?) {
+    override func prepareForReuse() {
+        super.prepareForReuse()
+        open = nil
+    }
+
+    func configure(_ text: String, id: String, open next: Bool?, add button: UIButton?) {
         title.font = Metrics.font(.sansSemibold, 13.5)
         title.text = text
+        title.accessibilityTraits = next == nil ? .header : [.header, .button]
+        title.accessibilityValue = next.map { $0 ? "Expanded" : "Collapsed" }
+        accessibilityIdentifier = id
+        let turn = { self.chevron.transform = next == true ? CGAffineTransform(rotationAngle: .pi / 2) : .identity }
+        if window != nil, let open, open != next { ActivityMotion.run(0.24, turn) } else { turn() }
+        open = next
+        chevron.isHidden = next == nil
         add?.removeFromSuperview()
         add = button
         if let button { contentView.addSubview(button) }
@@ -682,7 +700,12 @@ final class ActivityHeadingCell: ActivityCell {
     override func layoutSubviews() {
         super.layoutSubviews()
         let h = Metrics.line(13.5), w = contentView.bounds.width
-        title.frame = CGRect(x: 18, y: 16, width: w - 80, height: h)
+        let room = w - 80 - 18, wide = min(room, ceil(title.sizeThatFits(CGSize(width: room, height: h)).width))
+        row.bounds = CGRect(x: 0, y: 0, width: wide + 18, height: h)
+        row.center = CGPoint(x: 18 + row.bounds.midX, y: 16 + h / 2)
+        title.frame = CGRect(x: 0, y: 0, width: wide, height: h)
+        chevron.bounds = CGRect(x: 0, y: 0, width: 12, height: 12)
+        chevron.center = CGPoint(x: wide + 11, y: h / 2)
         add?.frame = CGRect(x: w - 14 - 44, y: 16 + h / 2 - 20, width: 44, height: 40)
     }
 }

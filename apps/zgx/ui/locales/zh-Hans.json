@@ -5768,6 +5768,7 @@
       "select": "选择 {title}",
       "picked": "{n, plural, other {已选 # 个}}",
       "show_more": "{n, plural, other {再显示 # 个}}",
+      "show_less": "收起",
       "none_here": "这里没有线程。",
       "menu_head": "{n, plural, other {# 个线程进行中}}",
       "show_all": "在线程中查看",

@@ -5768,6 +5768,7 @@
       "select": "Select {title}",
       "picked": "{n, plural, one {# selected} other {# selected}}",
       "show_more": "{n, plural, one {Show # more} other {Show # more}}",
+      "show_less": "Show less",
       "none_here": "No threads here.",
       "menu_head": "{n, plural, one {# thread working} other {# threads working}}",
       "show_all": "Show in Threads",

@@ -162,7 +162,7 @@ final class ReviewFlowTests: XCTestCase {
         button.tap()
         let row = app.cells.matching(NSPredicate(format: "identifier BEGINSWITH 'companion-thread-'")).containing(NSPredicate(format: "label == 'Review changes'")).firstMatch
         XCTAssertTrue(row.waitForExistence(timeout: 10))
-        XCTAssertTrue(app.staticTexts["Ready for review \u{00B7} 1"].exists)
+        XCTAssertTrue(app.buttons["Ready for review \u{00B7} 1"].exists)
         snapshot(app, "review-ios-activity-sheet")
         row.tap()
         XCTAssertTrue(app.tables["review-findings"].waitForExistence(timeout: 10))
