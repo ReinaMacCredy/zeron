@@ -43,19 +43,19 @@ final class FilePreviewController: QLPreviewController, QLPreviewControllerDataS
 
     func previewController(_ controller: QLPreviewController, previewItemAt index: Int) -> QLPreviewItem { item }
 
-    static func open(_ url: URL, from vc: UIViewController, fetch: ((String) async throws -> Data)?) {
+    static func open(_ url: URL, from vc: UIViewController, source: UIView? = nil, fetch: ((String) async throws -> Data)?) {
         let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
         guard let path = items.first(where: { $0.name == "path" })?.value,
               let name = items.first(where: { $0.name == "name" })?.value,
               let fetch
         else { return }
-        open(name: name, path: path, from: vc, fetch: fetch) { [weak vc] text in
+        open(name: name, path: path, from: vc, source: source, fetch: fetch) { [weak vc] text in
             guard let vc else { return }
             FileViewerController.present(title: name, path: path, text: text, from: vc)
         }
     }
 
-    static func open(name: String, path: String, from vc: UIViewController, fetch: @escaping (String) async throws -> Data, showText: @escaping (String) -> Void) {
+    static func open(name: String, path: String, from vc: UIViewController, source: UIView? = nil, fetch: @escaping (String) async throws -> Data, showText: @escaping (String) -> Void) {
         Toast.show("Opening \(name)", in: vc.view.window)
         Task { @MainActor [weak vc] in
             do {
@@ -63,7 +63,9 @@ final class FilePreviewController: QLPreviewController, QLPreviewControllerDataS
                 guard let vc, vc.presentedViewController == nil else { return }
                 // Quick Look shows these as a page or a picture, as the desktop's panel does.
                 let quickLook = ["html", "htm", "svg"].contains((name as NSString).pathExtension.lowercased())
-                if !quickLook, UIImage(data: data) == nil, let text = String(data: data, encoding: .utf8) {
+                if !quickLook, let image = UIImage(data: data) {
+                    vc.present(ImageViewer(image: image, source: source, file: (name, data)), animated: true)
+                } else if !quickLook, let text = String(data: data, encoding: .utf8) {
                     showText(text)
                 } else {
                     vc.present(try FilePreviewController(name: name, data: data), animated: true)

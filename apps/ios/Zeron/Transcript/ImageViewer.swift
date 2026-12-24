@@ -2,13 +2,21 @@ import UIKit
 
 final class ImageViewer: UIViewController, UIScrollViewDelegate {
     private let image: UIImage
+    private let file: (name: String, data: Data)?
     private let scroll = UIScrollView()
     private let imageView = UIImageView()
 
-    init(image: UIImage, source: UIView) {
+    init(image: UIImage, source: UIView?, file: (name: String, data: Data)? = nil) {
         self.image = image
+        self.file = file
         super.init(nibName: nil, bundle: nil)
-        preferredTransition = .zoom { [weak source] _ in source }
+        let zoom = UIViewController.Transition.ZoomOptions()
+        // The zoom's swipe down closes the picture; zoomed in, the drag pans it.
+        zoom.interactiveDismissShouldBegin = { [weak self] _ in
+            guard let scroll = self?.scroll else { return true }
+            return scroll.zoomScale <= scroll.minimumZoomScale
+        }
+        preferredTransition = .zoom(options: zoom) { [weak source] _ in source }
         modalPresentationStyle = .fullScreen
     }
 
@@ -65,7 +73,23 @@ final class ImageViewer: UIViewController, UIScrollViewDelegate {
     }
 
     private func share() {
-        let vc = UIActivityViewController(activityItems: [image], applicationActivities: nil)
+        var item: Any = image
+        var folder: URL?
+        if let file {
+            let dir = FileManager.default.temporaryDirectory.appendingPathComponent("share-\(UUID().uuidString)", isDirectory: true)
+            let name = (file.name as NSString).lastPathComponent.replacingOccurrences(of: ":", with: "-")
+            let url = dir.appendingPathComponent(name.isEmpty || name.hasPrefix(".") ? "image" : name)
+            do {
+                try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+                try file.data.write(to: url, options: .withoutOverwriting)
+                item = url
+                folder = dir
+            } catch {}
+        }
+        let vc = UIActivityViewController(activityItems: [item], applicationActivities: nil)
+        vc.completionWithItemsHandler = { _, _, _, _ in
+            if let folder { try? FileManager.default.removeItem(at: folder) }
+        }
         vc.popoverPresentationController?.sourceView = view
         present(vc, animated: true)
     }
