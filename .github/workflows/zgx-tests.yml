@@ -22,6 +22,7 @@ on:
       - 'rust-toolchain.toml'
       - 'scripts/ci/test-zgx.sh'
       - 'scripts/ci/zgx-known-failures.txt'
+      - '.github/actions/zgx-cli/**'
       - '.github/workflows/zgx-tests.yml'
   push:
     branches: [main]
@@ -33,6 +34,7 @@ on:
       - 'rust-toolchain.toml'
       - 'scripts/ci/test-zgx.sh'
       - 'scripts/ci/zgx-known-failures.txt'
+      - '.github/actions/zgx-cli/**'
       - '.github/workflows/zgx-tests.yml'
   workflow_dispatch:
   workflow_call:
@@ -83,41 +85,9 @@ jobs:
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
           key: zgx-tests
-          workspaces: |
-            . -> target
-            apps/zgx -> target
+          workspaces: apps/zgx -> target
           save-if: ${{ github.ref == 'refs/heads/main' }}
           cache-on-failure: true
-      - name: Install cargo-nextest
-        run: |
-          version=0.9.146
-          sha256=39785160b3c2f6ed9a765049cf4fa79f3b39aa02eb7598a5a0e2a1a0b9ffb9a8
-          curl --proto '=https' --tlsv1.2 -fsSL --retry 5 -o "$RUNNER_TEMP/nextest.tar.gz" \
-            "https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-$version/cargo-nextest-$version-universal-apple-darwin.tar.gz"
-          echo "$sha256  $RUNNER_TEMP/nextest.tar.gz" | shasum -a 256 -c -
-          bin="$RUNNER_TEMP/nextest-bin"
-          mkdir -p "$bin"
-          tar -xzf "$RUNNER_TEMP/nextest.tar.gz" -C "$bin" cargo-nextest
-          echo "$bin" >> "$GITHUB_PATH"
-      - id: zgx-rev
-        name: The zgx repository and rev apps/zgx pins
-        run: |
-          echo "rev=$(sed -n 's/^zgx = .*rev = "\([0-9a-f]*\)".*/\1/p' apps/zgx/Cargo.toml)" >> "$GITHUB_OUTPUT"
-          echo "git=$(sed -n 's/^zgx = .*git = "\([^"]*\)".*/\1/p' apps/zgx/Cargo.toml)" >> "$GITHUB_OUTPUT"
-      - id: zgx-cli
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
-        with:
-          path: ~/zgx-cli
-          key: zgx-cli-i18n-${{ runner.os }}-${{ runner.arch }}-${{ steps.zgx-rev.outputs.rev }}
-      - name: zgx CLI
-        if: steps.zgx-cli.outputs.cache-hit != 'true'
-        env:
-          REV: ${{ steps.zgx-rev.outputs.rev }}
-          GIT: ${{ steps.zgx-rev.outputs.git }}
-        run: |
-          test -n "$REV" && test -n "$GIT"
-          CARGO_TARGET_DIR="$RUNNER_TEMP/zgx-cli-target" cargo install --locked \
-            --git "$GIT" --rev "$REV" zgx-script --bin zgx --features inspect,i18n --root ~/zgx-cli
       # Built apart from the runs, so a slow or failed build shows as that.
       # Ghostty's Zig build downloads its packages from deps.files.ghostty.org,
       # which now and then resets a connection. What it has fetched stays in the
@@ -142,11 +112,46 @@ jobs:
       - name: apps/zgx integration tests
         if: ${{ !cancelled() }}
         run: scripts/ci/test-zgx.sh tests
-      - name: apps/zgx Luau UI tests
-        if: ${{ !cancelled() }}
-        run: scripts/ci/test-zgx.sh ui ~/zgx-cli/bin/zgx
+      - name: Compiler cache stats
+        if: always()
+        run: sccache --show-stats || true
+      - name: Record the pass (CI skips this job while its inputs stay the same)
+        if: inputs.pass-key != ''
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: rust-toolchain.toml
+          key: ${{ inputs.pass-key }}-zgx-macos
+
+  # The root workspace, which shares no build with apps/zgx: beside it, not after it.
+  zgx-macos-engine:
+    runs-on: macos-latest
+    environment: ${{ github.ref == 'refs/heads/main' && 'ci-cache' || '' }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Rust toolchain
+        run: |
+          rustup update stable --no-self-update
+          rustup show active-toolchain || rustup toolchain install
+      - uses: ./.github/actions/setup-sccache
+        with:
+          write-token: ${{ secrets.CI_CACHE_WRITE_TOKEN }}
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+          cache-on-failure: true
+      - name: Install cargo-nextest
+        run: |
+          version=0.9.146
+          sha256=39785160b3c2f6ed9a765049cf4fa79f3b39aa02eb7598a5a0e2a1a0b9ffb9a8
+          curl --proto '=https' --tlsv1.2 -fsSL --retry 5 -o "$RUNNER_TEMP/nextest.tar.gz" \
+            "https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-$version/cargo-nextest-$version-universal-apple-darwin.tar.gz"
+          echo "$sha256  $RUNNER_TEMP/nextest.tar.gz" | shasum -a 256 -c -
+          bin="$RUNNER_TEMP/nextest-bin"
+          mkdir -p "$bin"
+          tar -xzf "$RUNNER_TEMP/nextest.tar.gz" -C "$bin" cargo-nextest
+          echo "$bin" >> "$GITHUB_PATH"
       - name: Engine plugin tests
-        if: ${{ !cancelled() }}
         run: |
           cargo nextest run --config-file scripts/ci/nextest.toml --locked --no-fail-fast \
             -p zeron-engine --lib --test plugin_services \
@@ -159,7 +164,25 @@ jobs:
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: rust-toolchain.toml
-          key: ${{ inputs.pass-key }}-zgx-macos
+          key: ${{ inputs.pass-key }}-zgx-macos-engine
+
+  # These need the zgx CLI alone, not the app's build.
+  zgx-macos-ui:
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: ./.github/actions/zgx-cli
+      - name: apps/zgx Luau UI tests
+        env:
+          ZGX_UI_SHARDS: 3
+        run: scripts/ci/test-zgx.sh ui ~/zgx-cli/bin/zgx
+      - name: Record the pass (CI skips this job while its inputs stay the same)
+        if: inputs.pass-key != ''
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: rust-toolchain.toml
+          key: ${{ inputs.pass-key }}-zgx-macos-ui
 
   zgx-linux:
     runs-on: ubuntu-24.04
@@ -201,25 +224,6 @@ jobs:
           workspaces: apps/zgx -> target
           save-if: ${{ github.ref == 'refs/heads/main' }}
           cache-on-failure: true
-      - id: zgx-rev
-        name: The zgx repository and rev apps/zgx pins
-        run: |
-          echo "rev=$(sed -n 's/^zgx = .*rev = "\([0-9a-f]*\)".*/\1/p' apps/zgx/Cargo.toml)" >> "$GITHUB_OUTPUT"
-          echo "git=$(sed -n 's/^zgx = .*git = "\([^"]*\)".*/\1/p' apps/zgx/Cargo.toml)" >> "$GITHUB_OUTPUT"
-      - id: zgx-cli
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
-        with:
-          path: ~/zgx-cli
-          key: zgx-cli-i18n-${{ runner.os }}-${{ runner.arch }}-${{ steps.zgx-rev.outputs.rev }}
-      - name: zgx CLI
-        if: steps.zgx-cli.outputs.cache-hit != 'true'
-        env:
-          REV: ${{ steps.zgx-rev.outputs.rev }}
-          GIT: ${{ steps.zgx-rev.outputs.git }}
-        run: |
-          test -n "$REV" && test -n "$GIT"
-          CARGO_TARGET_DIR="$RUNNER_TEMP/zgx-cli-target" cargo install --locked \
-            --git "$GIT" --rev "$REV" zgx-script --bin zgx --features inspect,i18n --root ~/zgx-cli
       # Built apart from the runs, so a slow or failed build shows as that.
       - name: Build apps/zgx tests
         working-directory: apps/zgx
@@ -229,9 +233,6 @@ jobs:
       - name: apps/zgx integration tests
         if: ${{ !cancelled() }}
         run: scripts/ci/test-zgx.sh tests
-      - name: apps/zgx Luau UI tests
-        if: ${{ !cancelled() }}
-        run: scripts/ci/test-zgx.sh ui ~/zgx-cli/bin/zgx
       - name: Compiler cache stats
         if: always()
         run: sccache --show-stats || true
@@ -241,3 +242,33 @@ jobs:
         with:
           path: rust-toolchain.toml
           key: ${{ inputs.pass-key }}-zgx-linux
+
+  zgx-linux-ui:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Restore apt packages
+        id: apt-cache
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/apt-debs/*.deb
+          key: apt-debs-v2-desktop-${{ hashFiles('scripts/ci/apt-install.sh') }}
+      - name: System packages (zgx-beta.yml's)
+        run: >-
+          bash scripts/ci/apt-install.sh
+          libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libx11-dev libxcb1-dev
+          libx11-xcb-dev libfontconfig1-dev libfreetype-dev libasound2-dev libvulkan-dev
+          pkg-config cmake libwebkit2gtk-4.1-dev libjson-glib-dev
+          mesa-vulkan-drivers mold
+      - uses: ./.github/actions/zgx-cli
+      - name: apps/zgx Luau UI tests
+        env:
+          ZGX_UI_SHARDS: 4
+        run: scripts/ci/test-zgx.sh ui ~/zgx-cli/bin/zgx
+      - name: Record the pass (CI skips this job while its inputs stay the same)
+        if: inputs.pass-key != ''
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: rust-toolchain.toml
+          key: ${{ inputs.pass-key }}-zgx-linux-ui
