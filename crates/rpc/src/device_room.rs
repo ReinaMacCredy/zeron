@@ -539,7 +539,7 @@ fn make_virtual_conn(
             };
             match frames {
                 Ok(frames) => {
-                    if !outbox.push(&conn_id, frames, answers).await {
+                    if !outbox.push(&conn_id, frames, answers, of.is_some()).await {
                         return;
                     }
                 }
