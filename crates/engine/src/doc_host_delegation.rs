@@ -1894,7 +1894,7 @@ impl DocHost {
         result_from(self.child_entries(&child.id).as_deref(), delegation)
     }
 
-    fn task_wake_text(&self, task_ids: &[String]) -> String {
+    pub(super) fn task_wake_text(&self, task_ids: &[String]) -> String {
         let chats = self
             .workspace()
             .and_then(|workspace| workspace.read_chats().ok())
@@ -2307,41 +2307,6 @@ impl DocHost {
         self.drop_from_wakes(owner, &[task_id.to_string()]).await
     }
 
-    async fn drop_from_wakes(&self, owner: &str, task_ids: &[String]) -> Result<(), EngineError> {
-        let handle = self.open(owner)?;
-        let _drain = handle.drain_lock.lock().await;
-        let mut changed = false;
-        for (index, row) in handle.doc.read_queue()?.into_iter().enumerate().rev() {
-            if !row.delegated_tasks.iter().any(|id| task_ids.contains(id)) {
-                continue;
-            }
-            handle.doc.take_queued(&row.id)?;
-            changed = true;
-            let rest: Vec<String> = row
-                .delegated_tasks
-                .iter()
-                .filter(|id| !task_ids.contains(id))
-                .cloned()
-                .collect();
-            if !rest.is_empty() {
-                let text = self.task_wake_text(&rest);
-                handle.doc.insert_queued(
-                    index,
-                    &QueuedMessage {
-                        text,
-                        delegated_tasks: rest,
-                        ..row
-                    },
-                )?;
-            }
-        }
-        if changed {
-            handle.publish_queue();
-            self.save_snapshot(&handle);
-        }
-        Ok(())
-    }
-
     pub(super) async fn dispose_turn_wakes(
         &self,
         owner: &str,
@@ -2415,62 +2380,29 @@ impl DocHost {
 
     async fn offer_wake(&self, owner: &str, task_id: &str) -> Result<(), EngineError> {
         let handle = self.open(owner)?;
-        let row_id = {
-            let _drain = handle.drain_lock.lock().await;
-            let queue = handle.doc.read_queue()?;
-            if let Some((index, row)) = queue
-                .iter()
-                .enumerate()
-                .find(|(_, row)| !row.delegated_tasks.is_empty() && row.delivery_gate.is_none())
-            {
-                if row.delegated_tasks.iter().any(|id| id == task_id) {
-                    return Ok(());
-                }
-                let mut row = row.clone();
-                row.delegated_tasks.push(task_id.to_string());
-                row.text = self.task_wake_text(&row.delegated_tasks);
-                handle.doc.take_queued(&row.id)?;
-                handle.doc.insert_queued(index, &row)?;
-                handle.publish_queue();
-                self.save_snapshot(&handle);
-                return Ok(());
-            }
-            let row = QueuedMessage {
-                issued_at: now_ms(),
-                computer_generation: Some(handle.doc.computer_generation()),
-                delegated_tasks: vec![task_id.to_string()],
-                ..QueuedMessage::new(
-                    new_id(),
-                    self.task_wake_text(&[task_id.to_string()]),
-                    self.inner.config.device_id.clone(),
-                )
-            };
-            let slot = handle.steer_slot(&row.id)?;
-            handle.hold_handback(&row.id);
-            handle.doc.insert_queued(slot, &row)?;
-            handle.publish_queue();
-            self.save_snapshot(&handle);
-            row.id
+        let joins = |row: &QueuedMessage| {
+            (!row.delegated_tasks.is_empty() && row.delivery_gate.is_none())
+                .then(|| row.delegated_tasks.clone())
         };
-        self.deliver_settled(handle, row_id);
-        Ok(())
-    }
-
-    fn deliver_settled(&self, handle: Arc<ChatDocHandle>, row_id: String) {
-        let host = self.clone();
-        self.spawn_worker(async move {
-            tokio::time::sleep(handback_settle()).await;
-            if let Err(err) = host.deliver_queued_wake(&handle, &row_id).await {
-                tracing::warn!(chat = %handle.chat_id, error = %err, "delivering a wake failed");
-            }
-        });
+        self.post_with_others(handle, task_id, joins, |tasks| Post {
+            text: self.task_wake_text(tasks),
+            tasks: tasks.to_vec(),
+            ..Post::default()
+        })
+        .await
     }
 
     async fn offer_report(&self, owner: &str, child: &Chat) -> Result<(), EngineError> {
         let handle = self.open(owner)?;
         let chats = self.workspace_or_fail()?.read_chats()?;
-        let text = |ids: &[String]| {
-            let reports: Vec<(&Chat, &str)> = ids
+        let held = handle.clone();
+        let joins = |row: &QueuedMessage| {
+            let reports = zeron_proto::transcript::progress_reports(&row.text);
+            (row.from_chat_id.is_some() && !reports.is_empty() && held.handback_held(&row.id))
+                .then(|| reports.into_iter().map(|(id, _)| id).collect())
+        };
+        self.post_with_others(handle, &child.id, joins, |children| {
+            let reports: Vec<(&Chat, &str)> = children
                 .iter()
                 .filter_map(|id| {
                     let chat = chats.iter().find(|chat| &chat.id == id)?;
@@ -2478,62 +2410,13 @@ impl DocHost {
                     Some((chat, progress.note.as_str()))
                 })
                 .collect();
-            progress_text(&reports)
-        };
-        let row_id = {
-            let _drain = handle.drain_lock.lock().await;
-            let queue = handle.doc.read_queue()?;
-            let waiting = queue.iter().enumerate().find_map(|(index, row)| {
-                let reports = zeron_proto::transcript::progress_reports(&row.text);
-                (row.from_chat_id.is_some() && !reports.is_empty() && handle.handback_held(&row.id))
-                    .then_some((index, row, reports))
-            });
-            if let Some((index, row, reports)) = waiting {
-                let mut ids: Vec<String> = reports.into_iter().map(|(id, _)| id).collect();
-                ids.retain(|id| id != &child.id);
-                ids.push(child.id.clone());
-                let mut row = row.clone();
-                row.text = text(&ids);
-                handle.doc.take_queued(&row.id)?;
-                handle.doc.insert_queued(index, &row)?;
-                handle.publish_queue();
-                self.save_snapshot(&handle);
-                return Ok(());
+            Post {
+                text: progress_text(&reports),
+                from: children.first().cloned(),
+                ..Post::default()
             }
-            let row = QueuedMessage {
-                issued_at: now_ms(),
-                computer_generation: Some(handle.doc.computer_generation()),
-                from_chat_id: Some(child.id.clone()),
-                ..QueuedMessage::new(
-                    new_id(),
-                    text(std::slice::from_ref(&child.id)),
-                    self.inner.config.device_id.clone(),
-                )
-            };
-            let slot = handle.steer_slot(&row.id)?;
-            handle.hold_handback(&row.id);
-            handle.doc.insert_queued(slot, &row)?;
-            handle.publish_queue();
-            self.save_snapshot(&handle);
-            row.id
-        };
-        self.deliver_settled(handle, row_id);
-        Ok(())
-    }
-
-    async fn deliver_queued_wake(
-        &self,
-        handle: &Arc<ChatDocHandle>,
-        row_id: &str,
-    ) -> Result<(), EngineError> {
-        if handle.queue_paused.load(Ordering::Acquire) {
-            return self.wake_paused_owner(handle, row_id).await;
-        }
-        match self.steer_queued_now(&handle.chat_id, row_id).await {
-            Ok(true) => {}
-            Ok(false) | Err(_) => self.drain_queue(handle).await,
-        }
-        Ok(())
+        })
+        .await
     }
 
     /// A thread's host wakes only the watchers beside it: a watcher here of
@@ -2592,7 +2475,7 @@ impl DocHost {
                 let (host, noted, from) = (self.clone(), noted.clone(), asker.id.clone());
                 self.spawn_worker(async move {
                     if let Err(err) = host
-                        .queue_wake_note(&watcher, Some(&from), Some(&key.1), &[], text)
+                        .post(&watcher, Post { text, from: Some(from.clone()), request: Some(key.1.clone()), ..Post::default() })
                         .await
                     {
                         lock(&noted).remove(&key);
@@ -2687,7 +2570,7 @@ impl DocHost {
             let causes = observed.causes.remove(&watcher).unwrap_or_default();
             let host = self.clone();
             self.spawn_worker(async move {
-                if let Err(err) = host.queue_wake_note(&watcher, None, None, &causes, text).await {
+                if let Err(err) = host.post(&watcher, Post { text, causes, ..Post::default() }).await {
                     tracing::warn!(chat = %watcher, error = %err, "finish wake failed");
                 }
             });
@@ -2866,7 +2749,7 @@ impl DocHost {
                     input_wake_text(&asker, task, &request_id, &questions)
                 };
                 if let Err(err) = host
-                    .queue_wake_note(&target, Some(&asker.id), Some(&request_id), &[], text)
+                    .post(&target, Post { text, from: Some(asker.id.clone()), request: Some(request_id.clone()), ..Post::default() })
                     .await {
                     tracing::warn!(chat = %target, from = %asker.id, error = %err, "input wake failed");
                 }
@@ -2920,7 +2803,7 @@ impl DocHost {
                 }
                 let task = owner.as_deref() == Some(target.as_str());
                 let text = person_message_text(&child, task, &message);
-                if let Err(err) = host.queue_wake_note(&target, Some(&child.id), None, &[], text).await {
+                if let Err(err) = host.post(&target, Post { text, from: Some(child.id.clone()), ..Post::default() }).await {
                     tracing::warn!(chat = %target, from = %child.id, error = %err, "person-message note failed");
                 }
             }
@@ -3036,41 +2919,6 @@ impl DocHost {
         })
     }
 
-    /// `causes`: a finish wake's, kept with its row in the synced transcript.
-    pub(super) async fn queue_wake_note(
-        &self,
-        target: &str,
-        from: Option<&str>,
-        request_id: Option<&str>,
-        causes: &[String],
-        text: String,
-    ) -> Result<(), EngineError> {
-        let handle = self.open(target)?;
-        let row_id = {
-            let _drain = handle.drain_lock.lock().await;
-            let row = QueuedMessage {
-                issued_at: now_ms(),
-                computer_generation: Some(handle.doc.computer_generation()),
-                from_chat_id: from.map(str::to_owned),
-                engine_sent: from.is_none(),
-                input_request: request_id.map(str::to_owned),
-                ..QueuedMessage::new(new_id(), text, self.inner.config.device_id.clone())
-            };
-            let slot = handle.steer_slot(&row.id)?;
-            handle.doc.insert_queued(slot, &row)?;
-            if !causes.is_empty() {
-                let by = serde_json::json!({ "watch": causes, "at": now_ms() });
-                if let Err(err) = handle.doc.mark_sent_by(&row.id, by) {
-                    tracing::warn!(chat = %target, error = %err, "finish wake's causes not kept");
-                }
-            }
-            handle.publish_queue();
-            self.save_snapshot(&handle);
-            row.id
-        };
-        self.deliver_queued_wake(&handle, &row_id).await
-    }
-
     pub fn set_thread_watches_for(
         &self,
         watcher: &str,
@@ -3099,36 +2947,25 @@ impl DocHost {
                 "cannot watch {id}: it must be another live thread in this workspace"
             )));
         }
-        watches.change(watcher, add, remove, live)
+        let watched = watches.change(watcher, add, remove, live)?;
+        self.publish_watching();
+        Ok(watched)
     }
 
-    /// A Stop paused the owner's queue for the person's own rows; a wake from
-    /// a turn that was not stopped still reaches an idle owner.
-    async fn wake_paused_owner(
-        &self,
-        handle: &Arc<ChatDocHandle>,
-        row_id: &str,
-    ) -> Result<(), EngineError> {
-        let Some(sessions) = self.sessions() else {
-            return Ok(());
+    /// Every device lists what a chat here watches, read from the chat's own row.
+    pub(super) fn publish_watching(&self) {
+        let (Some(watches), Some(workspace)) = (self.thread_watches(), self.workspace()) else {
+            return;
         };
-        let _drain = handle.drain_lock.lock().await;
-        if sessions.turn_in_flight(&handle.chat_id) {
-            return Ok(());
+        let chats = workspace.read_chats().unwrap_or_default();
+        for chat in chats.iter().filter(|chat| chat.device_id == self.inner.config.device_id) {
+            let watched = watches.watched_by(&chat.id);
+            if watched != chat.watching
+                && let Err(err) = workspace.set_chat_watching(&chat.id, &watched)
+            {
+                tracing::warn!(chat = %chat.id, error = %err, "saving what a chat watches on its row failed");
+            }
         }
-        let Some(row) = handle.doc.take_queued(row_id)? else {
-            return Ok(());
-        };
-        handle.publish_queue();
-        if let Err(err) = self
-            .dispatch_queued(handle, &row, QueueSend::NextTurn)
-            .await
-        {
-            handle.doc.insert_queued(0, &row)?;
-            handle.publish_queue();
-            return Err(err);
-        }
-        Ok(())
     }
 
     pub(super) fn spawn_delegation_watcher(
@@ -3396,7 +3233,7 @@ impl DocHost {
         let text = quiet_text(child, step, minutes);
         let (host, from) = (self.clone(), child.id.clone());
         self.spawn_worker(async move {
-            if let Err(err) = host.queue_wake_note(&owner, Some(&from), None, &[], text).await {
+            if let Err(err) = host.post(&owner, Post { text, from: Some(from.clone()), ..Post::default() }).await {
                 tracing::warn!(chat = %owner, from = %from, error = %err, "quiet notice failed");
             }
         });

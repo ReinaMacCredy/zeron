@@ -43,6 +43,12 @@ text = "Threads is one list in order of what matters: waiting on you, ready for 
 text = "A thread an agent opened for you now tells you when it finishes, asks something or fails, like one you opened yourself."
 
 [[entry.improvements]]
+text = "On a phone, and on your other computers, the thread list now has Watching too: the chats an agent is waiting to hear from."
+
+[[entry.improvements]]
+text = "A delegated result, or the end of a command an agent left running, no longer counts as you writing in that chat. Before, chats that watch it were not told when it finished within the next 10 minutes, and its lead could read that you had written to it."
+
+[[entry.improvements]]
 text = "Tabs have room for longer names. A tab shows the chat's state, its name and how many chats it delegated; the close button comes when you hover it. Pin tab and Mark done are in its right-click menu."
 
 [[entry.improvements]]

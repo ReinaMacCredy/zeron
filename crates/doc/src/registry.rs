@@ -1660,6 +1660,14 @@ impl RegistryDoc {
         Ok(true)
     }
 
+    pub fn set_chat_watching(&mut self, chat_id: &str, watching: &[String]) -> Result<bool, DocError> {
+        if !self.row_exists(KIND_CHATS, chat_id) {
+            return Ok(false);
+        }
+        self.write(KIND_CHATS, chat_id, OpKind::Update, fields([("watching", json!(watching))]));
+        Ok(true)
+    }
+
     /// Takes a thread over, hands it over, keeps it in the sidebar or puts it back. False where the
     /// change does not apply. What it worked on is dropped: its host and its lead's act on the row.
     pub fn change_thread(&mut self, chat_id: &str, change: ThreadChange) -> Result<bool, DocError> {

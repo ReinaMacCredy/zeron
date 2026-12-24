@@ -76,6 +76,7 @@ fn chat_row(id: &str, generation: u32, has_messages: bool) -> Chat {
         sidechat_source_chat_id: None,
         created_by_chat_id: None,
         child_kind: None,
+        watching: Vec::new(),
         forked_from_chat_id: None,
         previous_harnesses: Vec::new(),
         delegation: None,
