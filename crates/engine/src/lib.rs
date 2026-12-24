@@ -543,13 +543,6 @@ impl EngineCore {
             uploads.add_read_only_root(&root);
         }
         doc_host.set_uploads(uploads.clone());
-        previews.serve_streams(
-            zeron_rpc::DIRECT_UPLOADS,
-            Arc::new(direct_uploads::UploadReceiver {
-                uploads: uploads.clone(),
-                doc_host: doc_host.clone(),
-            }),
-        );
         let agent_accounts_config = AgentAccountsConfig::detect(data_dir);
         let codex_home = if runner::is_cloud_platform() {
             credentials::managed_codex_home(data_dir)
@@ -767,6 +760,9 @@ impl EngineCore {
     }
 
     pub fn set_links(&self, links: Arc<zeron_rpc::LinkCache>) {
+        links.set_direct(Arc::new(zeron_term_link::files::DirectDevices::new(Arc::new(
+            self.previews.clone(),
+        ))));
         self.doc_host.set_links(links.clone());
         self.plugins.set_links(links.clone());
         *self
@@ -846,6 +842,13 @@ impl EngineCore {
         if let Some(activity) = self.relay_activity() {
             service = activity.wrap(service);
         }
+        self.previews.serve_streams(
+            zeron_rpc::DIRECT_UPLOADS,
+            Arc::new(direct_uploads::DirectFiles {
+                service: Arc::downgrade(&service),
+                account: self.auth().watch_state(),
+            }),
+        );
         zeron_rpc::HostRelay::spawn(config, service, on_nudge)
     }
 

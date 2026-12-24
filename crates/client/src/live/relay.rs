@@ -1,5 +1,5 @@
 use std::collections::{HashMap, HashSet};
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::Duration;
 
 use futures::StreamExt;
@@ -7,6 +7,7 @@ use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 use zeron_proto::{CheckoutChangeRequestStatus, LimitResumes, Session, SidebarSettings};
 use zeron_rpc::{LinkCache, LinkCacheConfig, PeerLiveness, RpcError, methods};
+use zeron_term_link::files::{DirectDevices, left_for_the_relay};
 
 use super::direct_upload::DirectUpload;
 use super::{Bearer, b64};
@@ -319,6 +320,8 @@ pub(crate) struct Relay {
     /// Folders their host no longer has.
     gone: Mutex<HashSet<WatchKey>>,
     host_sessions: Mutex<HashMap<String, CancellationToken>>,
+    inner: Weak<ClientInner>,
+    pub(super) direct: OnceLock<DirectDevices>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -396,6 +399,8 @@ impl Relay {
             unsupported: Mutex::new(HashSet::new()),
             gone: Mutex::new(HashSet::new()),
             host_sessions: Mutex::new(HashMap::new()),
+            inner: Arc::downgrade(inner),
+            direct: OnceLock::new(),
         }
     }
 
@@ -427,8 +432,36 @@ impl Relay {
         self.alive.send_modify(|beats| *beats = beats.wrapping_add(1));
     }
 
+    /// Past the edge, once the two devices reach each other. The first call has them try, so a file that starts
+    /// on the relay moves over.
+    async fn call_direct(
+        &self,
+        device_id: &str,
+        method: &str,
+        params: &Value,
+    ) -> Option<std::result::Result<Value, RpcError>> {
+        let direct = match self.direct.get() {
+            Some(direct) => direct,
+            None => {
+                let peers = self.inner.upgrade()?.live()?.direct()?.clone();
+                self.direct.get_or_init(|| DirectDevices::new(Arc::new(peers)))
+            }
+        };
+        direct.call(device_id, method, params).await
+    }
+
     pub(crate) async fn call(&self, device_id: &str, method: &str, params: Value) -> Result<Value> {
-        let timeout = deadline(method);
+        let asked = tokio::time::Instant::now();
+        if matches!(
+            method,
+            methods::READ_ATTACHMENT_CHUNK
+                | methods::READ_WORKSPACE_FILE
+                | methods::READ_WORKSPACE_IMAGE
+        ) && let Some(answer) = self.call_direct(device_id, method, &params).await
+        {
+            return answer.map_err(|e| map_rpc(device_id, method, e));
+        }
+        let timeout = left_for_the_relay(deadline(method), asked);
         for attempt in 0..2 {
             let client = self
                 .links

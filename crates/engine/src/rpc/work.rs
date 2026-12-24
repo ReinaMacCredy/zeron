@@ -441,30 +441,21 @@ impl EngineRpc {
         into: &Path,
     ) -> Result<(), RpcError> {
         let mut file = tokio::fs::File::create(into).await.map_err(failed)?;
-        let mut offset = 0u64;
-        while offset < bytes {
-            let reply = self
-                .forward(
-                    from_device_id,
-                    methods::READ_MOVE_BUNDLE,
-                    serde_json::json!({ "moveId": id, "offset": offset }),
-                )
-                .await?;
-            let data = match &reply {
-                RpcReply::Value(value) => value["data"]
-                    .as_str()
-                    .and_then(|data| base64::engine::general_purpose::STANDARD.decode(data).ok()),
-                _ => None,
+        let read = |offset: u64| async move {
+            let params = serde_json::json!({ "moveId": id, "offset": offset });
+            match self
+                .forward(from_device_id, methods::READ_MOVE_BUNDLE, params)
+                .await?
+            {
+                RpcReply::Value(value) => Ok(value),
+                RpcReply::Stream(_) => Ok(serde_json::Value::Null),
             }
-            .filter(|data| !data.is_empty())
-            .ok_or_else(|| {
-                failed(format!(
-                    "{} stopped sending the code.",
-                    self.device_named(from_device_id)
-                ))
-            })?;
-            file.write_all(&data).await.map_err(failed)?;
-            offset += data.len() as u64;
+        };
+        if !crate::direct_uploads::read_in_order(bytes, &mut file, read).await? {
+            return Err(failed(format!(
+                "{} stopped sending the code.",
+                self.device_named(from_device_id)
+            )));
         }
         file.flush().await.map_err(failed)
     }
@@ -773,6 +764,9 @@ impl EngineRpc {
         harness: Option<HarnessId>,
     ) -> Result<(Vec<String>, Option<String>, Option<String>, bool), RpcError> {
         self.work_device(device_id)?;
+        if let Some(previews) = &self.previews {
+            previews.warm_peer(device_id);
+        }
         let offer = serde_json::to_value(WorkOfferParams {
             source: source.cloned(),
             ensure,

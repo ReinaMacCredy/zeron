@@ -3430,7 +3430,28 @@ impl EngineRpc {
                 "cannot reach device {target}: remote routing unavailable (offline)"
             )));
         };
-        let client = links.client(target).await?;
+        let deadline = forward_deadline(method);
+        let asked = tokio::time::Instant::now();
+        if matches!(
+            method,
+            methods::READ_MOVE_BUNDLE
+                | methods::READ_WORKSPACE_FILE
+                | methods::UPLOAD_CHUNK
+                | methods::UPLOAD_COMMIT
+        ) && let Some(answer) = links.call_direct(target, method, &params).await
+        {
+            return answer.map(RpcReply::Value);
+        }
+        let left = zeron_term_link::files::left_for_the_relay(deadline, asked);
+        let by = tokio::time::Instant::now() + left;
+        let client = tokio::time::timeout_at(by, links.client(target))
+            .await
+            .map_err(|_| {
+                RpcError::Transport(format!(
+                    "peer {target}: no link within {}s",
+                    deadline.as_secs()
+                ))
+            })??;
         if is_stream_method(method) {
             if matches!(
                 method,
@@ -3468,21 +3489,35 @@ impl EngineRpc {
             });
             return Ok(RpcReply::Stream(stream.boxed()));
         }
-        let deadline = forward_deadline(method);
-        match tokio::time::timeout(deadline, client.call(method, params)).await {
-            Ok(Ok(value)) => Ok(RpcReply::Value(value)),
-            Ok(Err(err)) => {
+        let answer = if answers_big(method) {
+            client
+                .call_while_arriving(method, params, left, BIG_ANSWER_MOST)
+                .await
+        } else {
+            tokio::time::timeout_at(by, client.call(method, params))
+                .await
+                .ok()
+        };
+        match answer {
+            Some(Ok(value)) => Ok(RpcReply::Value(value)),
+            Some(Err(err)) => {
                 if should_invalidate_link(&err) {
                     links.invalidate(target);
                 }
                 Err(err)
             }
-            Err(_) if method == methods::APPLY_HARNESS_UPDATE => {
+            None if method == methods::APPLY_HARNESS_UPDATE => {
                 Err(RpcError::Failed(
                     "The update is still running on that device. Its row shows how it ends.".into(),
                 ))
             }
-            Err(_) => {
+            None => {
+                tracing::info!(
+                    device = %target,
+                    method,
+                    after_s = deadline.as_secs(),
+                    "a call to another device got no answer in time"
+                );
                 links.invalidate(target);
                 Err(RpcError::Transport(format!(
                     "no reply from device {target} for {method} within {}s",
@@ -4637,6 +4672,28 @@ fn refresh_harnesses(params: &serde_json::Value) -> bool {
         .or_else(|| params.get("force"))
         .and_then(serde_json::Value::as_bool)
         .unwrap_or(false)
+}
+
+const BIG_ANSWER_MOST: Duration = Duration::from_secs(10 * 60);
+
+/// Answers that can run to megabytes. On a slow link their deadline counts from the last piece that arrived.
+fn answers_big(method: &str) -> bool {
+    matches!(
+        method,
+        methods::READ_WORKSPACE_FILE
+            | methods::READ_WORKSPACE_IMAGE
+            | methods::READ_ATTACHMENT_CHUNK
+            | methods::READ_CHAT_IMAGE_CHUNK
+            | methods::READ_TOOL_OUTPUT
+            | methods::FETCH_TOOL_BLOB
+            | methods::READ_SUBAGENT_TRANSCRIPT
+            | methods::GET_CHECKOUT_DIFF
+            | methods::GET_CHECKOUT_FILE_DIFF_TEXT
+            | methods::GET_WORKING_TREE
+            | methods::GET_WORKING_TREE_FILE_DIFF
+            | methods::GET_CHANGE_REQUEST
+            | methods::GET_CHANGE_REQUEST_DIFF
+    )
 }
 
 fn forward_deadline(method: &str) -> std::time::Duration {

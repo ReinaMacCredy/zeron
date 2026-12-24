@@ -7680,6 +7680,7 @@ name = "zeron-rpc"
 version = "0.3.34"
 dependencies = [
  "async-trait",
+ "flate2",
  "futures",
  "getrandom 0.4.3",
  "serde",
