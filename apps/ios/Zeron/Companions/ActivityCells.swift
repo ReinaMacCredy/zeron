@@ -363,13 +363,15 @@ final class ActivityRowCell: ActivityCell {
 }
 
 final class ActivityAskCell: ActivityCell {
-    var onAnswer: ((DelegatedAsk.Answer) -> Void)?
+    /// False: it could not be sent.
+    var onAnswer: ((DelegatedAsk.Answer) -> Bool)?
     private let card = UIView()
     private let row = ActivityRowView(inset: UIEdgeInsets(top: 0, left: 14, bottom: 0, right: 14))
     private let question = UILabel()
     private let code = UILabel()
     private let codeWash = UIView()
-    private var buttons: [ActivityPillButton] = []
+    private var buttons: [AskButton] = []
+    private var sent: AskButton?
     private var quiet: ActivityPillButton?
     private var shown: ActivityAsk?
 
@@ -418,10 +420,10 @@ final class ActivityAskCell: ActivityCell {
         code.font = Metrics.font(.mono, 13)
         code.text = value.ask?.code
         codeWash.isHidden = value.ask?.code == nil
-        if shown == nil || shown?.ask != value.ask || shown?.row.id != value.row.id { rebuild(value.ask) }
+        if shown == nil || shown?.ask != value.ask || shown?.row.id != value.row.id || sent != nil && !value.held { rebuild(value.ask) }
         for b in buttons {
-            b.isEnabled = !value.held
-            b.alpha = value.held ? 0.5 : 1
+            b.isUserInteractionEnabled = !value.held
+            b.alpha = value.held && b !== sent ? 0.5 : 1
         }
         shown = value
         setNeedsLayout()
@@ -431,40 +433,50 @@ final class ActivityAskCell: ActivityCell {
         buttons.forEach { $0.removeFromSuperview() }
         quiet?.removeFromSuperview()
         quiet = nil
+        sent = nil
         if ask?.isApproval == true {
             buttons = [
-                button("Allow", id: "delegated-allow", primary: true, .allow),
-                button("Deny", id: "delegated-deny", primary: false, .deny),
+                button("Deny", id: "delegated-deny", .soft, .deny),
+                button("Allow", id: "delegated-allow", .solid, .allow),
             ]
         } else {
-            buttons = (ask?.options ?? []).map { button($0, id: "delegated-option", primary: false, .option($0)) }
-            let open = button("Answer in its chat", id: "delegated-open", primary: buttons.isEmpty, .openChat)
-            if buttons.isEmpty {
-                buttons = [open]
-            } else {
-                open.backgroundColor = .clear
-                open.setTitleColor(Palette.secondary, for: .normal)
-                quiet = open
-            }
+            buttons = (ask?.options ?? []).map { button($0, id: "delegated-option", .soft, .option($0)) }
+            if buttons.isEmpty { buttons = [button("Open thread", id: "delegated-open", .solid, .openChat)] } else { quiet = openThread() }
         }
         (buttons + [quiet].compactMap { $0 }).forEach(card.addSubview)
     }
 
-    private func button(_ title: String, id: String, primary: Bool, _ answer: DelegatedAsk.Answer) -> ActivityPillButton {
-        let b = ActivityPillButton(type: .custom)
-        b.setTitle(title, for: .normal)
-        b.titleLabel?.font = Metrics.font(.sansSemibold, 15)
-        b.titleLabel?.lineBreakMode = .byTruncatingTail
-        b.contentEdgeInsets = UIEdgeInsets(top: 0, left: 12, bottom: 0, right: 12)
-        b.setTitleColor(primary ? Palette.background : Palette.text, for: .normal)
-        b.backgroundColor = primary ? Palette.text : Palette.text.withAlphaComponent(0.13)
-        b.layer.cornerRadius = 20
+    private func button(_ title: String, id: String, _ look: AskButton.Look, _ answer: DelegatedAsk.Answer) -> AskButton {
+        weak var pressed: AskButton?
+        let b = AskButton(look, radius: 14) { [weak self] in self?.send(answer, from: pressed) }
+        pressed = b
+        b.setTitle(title, size: 15)
+        b.configuration?.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: 12, bottom: 0, trailing: 12)
         b.accessibilityIdentifier = id
-        b.addAction(UIAction { [weak self] _ in
-            UISelectionFeedbackGenerator().selectionChanged()
-            self?.onAnswer?(answer)
-        }, for: .touchUpInside)
         return b
+    }
+
+    private func openThread() -> ActivityPillButton {
+        let b = ActivityPillButton(type: .custom)
+        b.setTitle("Open thread", for: .normal)
+        b.titleLabel?.font = Metrics.font(.sansMedium, 14.5)
+        b.setTitleColor(Palette.secondary, for: .normal)
+        b.accessibilityIdentifier = "delegated-open"
+        b.addAction(UIAction { [weak self] _ in _ = self?.onAnswer?(.openChat) }, for: .touchUpInside)
+        return b
+    }
+
+    private func send(_ answer: DelegatedAsk.Answer, from button: AskButton?) {
+        if case .openChat = answer { _ = onAnswer?(answer); return }
+        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        sent = button
+        guard onAnswer?(answer) == true else {
+            sent = nil
+            UINotificationFeedbackGenerator().notificationOccurred(.error)
+            button?.shake()
+            return
+        }
+        button?.confirm()
     }
 
     @discardableResult
@@ -490,16 +502,15 @@ final class ActivityAskCell: ActivityCell {
             y += ch + 20 + 12
         }
         let inner = w - 28
-        let bh: CGFloat = max(40, Metrics.line(15) + 14)
+        let bh: CGFloat = max(46, Metrics.line(15) + 14)
         let across = CGFloat(max(1, buttons.count))
         let share = (inner - 8 * (across - 1)) / across
-        let side = buttons.count <= 3 && buttons.allSatisfy { ceil($0.titleLabel?.intrinsicContentSize.width ?? 0) + 24 <= share }
+        let side = buttons.count <= 3 && buttons.allSatisfy { ceil($0.intrinsicContentSize.width) <= share }
         for (i, b) in buttons.enumerated() where apply {
             b.bounds = CGRect(x: 0, y: 0, width: side ? share : inner, height: bh)
             b.center = side
                 ? CGPoint(x: 14 + share / 2 + CGFloat(i) * (share + 8), y: y + bh / 2)
                 : CGPoint(x: w / 2, y: y + bh / 2 + CGFloat(i) * (bh + 8))
-            b.layer.cornerRadius = bh / 2
         }
         y += side ? bh : CGFloat(buttons.count) * (bh + 8) - 8
         if let quiet {
