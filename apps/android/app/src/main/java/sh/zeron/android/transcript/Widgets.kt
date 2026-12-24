@@ -36,6 +36,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -83,20 +84,24 @@ import kotlin.math.max
 
 @Composable
 fun RowWidgets(state: TranscriptState, model: RowModel, scroller: UInt?, palette: TranscriptPalette, actions: TranscriptActions) {
-    val d = model.display
-    val live = d.widgets.any { it.kind is WidgetKind.Shimmer }
-    for (w in d.widgets) {
-        if (w.scroller != scroller) continue
-        Box(Modifier.offset(w.x.dp, w.y.dp).size(max(w.w, 0f).dp, max(w.h, 0f).dp)) {
-            Widget(state, model, w, palette, actions, live)
-        }
+    val slots = remember { WidgetSlots() }
+    val widgets = remember(model) { slots.next(model.display.widgets.filter { it.scroller == scroller }) }
+    for ((slot, w) in widgets) {
+        val readsRow = w.kind is WidgetKind.Shimmer || w.kind is WidgetKind.Visual
+        key(slot) { Widget(state, model.display.key, w, if (readsRow) model else null, palette, actions) }
+    }
+}
+
+@Composable
+private fun Widget(state: TranscriptState, key: ULong, w: Widget, model: RowModel?, palette: TranscriptPalette, actions: TranscriptActions) {
+    Box(Modifier.offset(w.x.dp, w.y.dp).size(max(w.w, 0f).dp, max(w.h, 0f).dp)) {
+        WidgetContent(state, key, w, model, palette, actions)
     }
 }
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-private fun Widget(state: TranscriptState, model: RowModel, w: Widget, palette: TranscriptPalette, actions: TranscriptActions, live: Boolean) {
-    val key = model.display.key
+private fun WidgetContent(state: TranscriptState, key: ULong, w: Widget, model: RowModel?, palette: TranscriptPalette, actions: TranscriptActions) {
     val haptics = LocalHapticFeedback.current
     when (val kind = w.kind) {
         WidgetKind.CopyCode -> CopyButton(w.payload ?: "", palette)
@@ -129,8 +134,8 @@ private fun Widget(state: TranscriptState, model: RowModel, w: Widget, palette: 
             haptics.performHapticFeedback(HapticFeedbackType.SegmentTick)
             state.toggleDetail(key, kind.detail, kind.open)
         }
-        WidgetKind.Shimmer -> Shimmer(state, model, w, palette)
-        is WidgetKind.Visual -> VisualWidget(state, model, kind.id, actions.openUrl)
+        WidgetKind.Shimmer -> if (model != null) Shimmer(state, model, w, palette)
+        is WidgetKind.Visual -> if (model != null) VisualWidget(state, model, kind.id, actions.openUrl)
         is WidgetKind.Subagent -> SubagentCard(kind, palette) { doc ->
             haptics.performHapticFeedback(HapticFeedbackType.ContextClick)
             actions.openSubagent(doc, kind.title, kind.running)
