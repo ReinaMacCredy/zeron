@@ -136,7 +136,7 @@ impl zeron_preview::mux::Connector for DirectFiles {
     }
 }
 
-/// A bundle's pieces, two on their way at once. `false` when one is not as long as the first says they are.
+/// A bundle's pieces, two on their way at once up to the last. `false` when one is not as long as the first says they are.
 pub(crate) async fn read_in_order<F>(
     bytes: u64,
     into: &mut (impl AsyncWrite + Unpin),
@@ -165,9 +165,15 @@ where
     }
     into.write_all(&first).await.map_err(failed)?;
     let step = first.len();
-    let mut rest = futures::stream::iter((step as u64..bytes).step_by(step))
-        .map(piece)
-        .buffered(2);
+    let last = (bytes - 1) / step as u64 * step as u64;
+    // Alone at the end: hosts up to v0.3.34 take the end of the piece they read last for how far it all came.
+    let ending = futures::stream::iter((last > 0).then_some(last))
+        .map(&piece)
+        .buffered(1);
+    let mut rest = futures::stream::iter((step as u64..last).step_by(step))
+        .map(&piece)
+        .buffered(2)
+        .chain(ending);
     while let Some(piece) = rest.next().await {
         let (offset, data) = piece?;
         if data.len() as u64 != (step as u64).min(bytes - offset) {
@@ -270,6 +276,31 @@ mod tests {
             let to = (from + crate::chat_move::BUNDLE_CHUNK_BYTES).min(self.0.len());
             let data = base64::engine::general_purpose::STANDARD.encode(&self.0[from..to]);
             Ok(RpcReply::Value(json!({ "data": data })))
+        }
+    }
+
+    /// Until v0.3.34 a host keeps the end of the piece it read last, and calls the work off when that stays short of
+    /// the bundle for 3 minutes.
+    #[tokio::test(start_paused = true)]
+    async fn an_older_host_sees_that_its_whole_bundle_was_read() {
+        const PIECE: u64 = crate::chat_move::BUNDLE_CHUNK_BYTES as u64;
+        for size in [1, PIECE, PIECE + 1, 2 * PIECE + 1_000, 10 * PIECE + 1_000] {
+            let read_to = std::sync::atomic::AtomicU64::new(0);
+            let read = |offset: u64| {
+                let read_to = &read_to;
+                async move {
+                    let data = vec![7u8; (size - offset).min(PIECE) as usize];
+                    // 256 KB take longer to read than the few bytes at the end.
+                    tokio::time::sleep(Duration::from_millis(data.len() as u64 / 1_000)).await;
+                    read_to.store(offset + data.len() as u64, Ordering::SeqCst);
+                    let data = base64::engine::general_purpose::STANDARD.encode(&data);
+                    Ok::<Value, RpcError>(json!({ "data": data }))
+                }
+            };
+            let mut into = Vec::new();
+            assert!(read_in_order(size, &mut into, read).await.unwrap());
+            assert_eq!(into.len() as u64, size);
+            assert_eq!(read_to.into_inner(), size);
         }
     }
 
