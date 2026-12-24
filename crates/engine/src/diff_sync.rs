@@ -14,6 +14,7 @@ use tokio_util::sync::CancellationToken;
 use zeron_proto::{Chat, CheckoutDiff, DiffFileSummary};
 
 use crate::EngineError;
+use crate::change_requests::{common_dir, git_config_files, user_git_dir};
 use crate::doc_host::EdgeConfig;
 use crate::fs_watch::{FsWatch, FsWatchHub};
 use crate::repos::{CheckoutIdentity, Repos};
@@ -90,21 +91,12 @@ struct CheckoutEntry {
     captures: std::sync::atomic::AtomicUsize,
 }
 
-impl CheckoutEntry {
-    fn watched_live(&self) -> bool {
-        self.watched_whole.load(Ordering::Acquire) && {
-            let watchers = lock(&self.watchers);
-            !watchers.is_empty() && watchers.iter().all(FsWatch::is_live)
-        }
-    }
-}
-
 /// The folders of a watched checkout Git ignores whole: what happens below them
 /// is in no diff, and a build writes there all the time.
 #[derive(Default)]
 struct IgnoredFolders {
     folders: Mutex<HashSet<PathBuf>>,
-    learned: Mutex<Option<(String, Instant)>>,
+    learned_at: Mutex<Option<String>>,
 }
 
 impl IgnoredFolders {
@@ -121,18 +113,22 @@ impl IgnoredFolders {
 
     /// Asks Git again when the answer may have changed. Returns whether a
     /// folder is no longer ignored, so events in it were missed until now.
-    async fn refresh(&self, root: &Path, state: &CheckoutState) -> bool {
+    async fn refresh(&self, identity: &CheckoutIdentity, state: &CheckoutState) -> bool {
         let known = lock(&self.folders).clone();
-        let watched = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
-        let fresh = lock(&self.learned)
-            .as_ref()
-            .is_some_and(|(head, at)| *head == state.head && at.elapsed() < REPAIR_INTERVAL);
+        let spelled = |path: &Path| std::fs::canonicalize(path).unwrap_or_else(|_| path.into());
+        let watched = spelled(&identity.root);
+        let fresh = lock(&self.learned_at).as_ref() == Some(&state.head);
         let listed = |path: PathBuf| Self::below(&known, &watched.join(path));
         if fresh && !state.paths().any(listed) {
             return false;
         }
-        *lock(&self.learned) = Some((state.head.clone(), Instant::now()));
-        let folders = ignored_folders(root, &watched).await.unwrap_or_default();
+        *lock(&self.learned_at) = Some(state.head.clone());
+        let mut folders = ignored_folders(&identity.root, &watched)
+            .await
+            .unwrap_or_default();
+        // A commit shows in the Git folder, wherever that lies.
+        let git_dir = spelled(&identity.git_dir);
+        folders.retain(|folder| !git_dir.starts_with(folder));
         let missed = !known.is_subset(&folders);
         *lock(&self.folders) = folders;
         missed
@@ -711,6 +707,13 @@ fn watch_targets(identity: &CheckoutIdentity) -> Vec<PathBuf> {
     if !git_covered && !exceeds_watch_budget(&identity.git_dir) {
         targets.push(identity.git_dir.clone());
     }
+    // A linked worktree reads `info/exclude` and `info/attributes` of the main checkout.
+    let common = common_dir(&identity.git_dir);
+    if common != identity.git_dir
+        && let Ok(info) = std::fs::canonicalize(common.join("info"))
+    {
+        targets.push(info);
+    }
     targets
 }
 
@@ -779,7 +782,7 @@ fn build_watchers(
                     .iter()
                     .any(|path| path.ends_with(".gitignore") || path.ends_with("info/exclude"))
                 {
-                    *lock(&ignored.learned) = None;
+                    *lock(&ignored.learned_at) = None;
                 }
                 let _ = tx.send(());
             }),
@@ -789,7 +792,10 @@ fn build_watchers(
 }
 
 fn is_checkout_change(event: &notify::Event) -> bool {
+    // With `core.fsmonitor` every `git status` leaves a file there.
+    let own = |path: &PathBuf| path.iter().any(|part| part == "fsmonitor--daemon");
     !matches!(event.kind, notify::EventKind::Access(_))
+        && (event.paths.is_empty() || !event.paths.iter().all(own))
 }
 
 async fn entry_task(
@@ -849,11 +855,12 @@ async fn sync_entry(inner: &Arc<DiffSyncInner>, entry: &Arc<CheckoutEntry>) {
     let captured = gated(&inner.capture_gate, CAPTURE_GATE_HOLD, async {
         let root = root.as_path();
         let state = CheckoutState::read(&inner.repos, root).await?;
-        if entry.watched_whole.load(Ordering::Acquire) && entry.ignored.refresh(root, &state).await
+        if entry.watched_whole.load(Ordering::Acquire)
+            && entry.ignored.refresh(&entry.identity, &state).await
         {
             let _ = entry.kick_tx.send(());
         }
-        let key = state.key(root).await;
+        let key = state.key(&entry.identity).await;
         if key.is_some() && *lock(&entry.captured) == key {
             return Ok(None);
         }
@@ -1011,9 +1018,9 @@ async fn diff_sync_task(
                 let chats = chats_rx.borrow().clone();
                 reconcile(&inner, chats, true).await;
                 for entry in lock(&inner.entries).values() {
-                    if !entry.watched_live() {
-                        let _ = entry.kick_tx.send(());
-                    }
+                    // The user's own ignore list is watched by nobody.
+                    *lock(&entry.ignored.learned_at) = None;
+                    let _ = entry.kick_tx.send(());
                 }
             }
         }
@@ -1476,7 +1483,7 @@ impl CheckoutState {
 
     /// What the working diff is made from, or `None` where a change could
     /// leave no trace in it. Two reads with one key have one diff.
-    async fn key(&self, root: &Path) -> Option<String> {
+    async fn key(&self, identity: &CheckoutIdentity) -> Option<String> {
         if self.status.truncated || has_non_utf8_status_path(&self.status.stdout) {
             return None;
         }
@@ -1489,11 +1496,22 @@ impl CheckoutState {
             hasher.update(part);
             hasher.update([0u8]);
         }
-        let paths: Vec<PathBuf> = self.paths().map(|path| root.join(path)).collect();
+        let paths: Vec<PathBuf> = self.paths().map(|path| identity.root.join(path)).collect();
+        let git_dir = identity.git_dir.clone();
         tokio::task::spawn_blocking(move || {
-            for path in paths {
-                match std::fs::symlink_metadata(path) {
-                    Ok(meta) => hash_file_state(&mut hasher, &meta)?,
+            let settings = git_config_files(&git_dir).into_iter().chain([
+                common_dir(&git_dir).join("info/attributes"),
+                user_git_dir().join("attributes"),
+            ]);
+            // Settings are often links into a folder of dotfiles.
+            let settings = settings.map(|path| std::fs::canonicalize(&path).unwrap_or(path));
+            for path in paths.into_iter().chain(settings) {
+                match std::fs::symlink_metadata(&path) {
+                    Ok(meta) => {
+                        hash_file_state(&mut hasher, &meta)?;
+                        #[cfg(windows)]
+                        hasher.update(change_time(&path)?.to_le_bytes());
+                    }
                     Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
                         hasher.update([0u8]);
                     }
@@ -1508,12 +1526,17 @@ impl CheckoutState {
 }
 
 fn hash_file_state(hasher: &mut Sha256, meta: &std::fs::Metadata) -> Option<()> {
-    let modified = meta.modified().ok()?;
-    // A second write right after this one can carry the same time.
-    if meta.is_dir() || modified.elapsed().ok()? < WATCH_DEBOUNCE {
+    let written = meta.modified().ok()?;
+    let modified = written.duration_since(std::time::UNIX_EPOCH).ok()?;
+    // A second write right after this one can carry the same time, on FAT for two seconds.
+    let one_time = if modified.subsec_nanos() == 0 {
+        Duration::from_secs(2)
+    } else {
+        WATCH_DEBOUNCE
+    };
+    if meta.is_dir() || written.elapsed().ok()? < one_time {
         return None;
     }
-    let modified = modified.duration_since(std::time::UNIX_EPOCH).ok()?;
     hasher.update(modified.as_nanos().to_le_bytes());
     hasher.update(meta.len().to_le_bytes());
     #[cfg(unix)]
@@ -1524,6 +1547,32 @@ fn hash_file_state(hasher: &mut Sha256, meta: &std::fs::Metadata) -> Option<()> 
         }
     }
     Some(())
+}
+
+/// Moves with every change, also when a tool puts the file's own time back.
+#[cfg(windows)]
+fn change_time(path: &Path) -> Option<i64> {
+    use std::os::windows::fs::OpenOptionsExt as _;
+    use std::os::windows::io::AsRawHandle as _;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_BASIC_INFO, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+        FILE_READ_ATTRIBUTES, FileBasicInfo, GetFileInformationByHandleEx,
+    };
+    let file = std::fs::OpenOptions::new()
+        .access_mode(FILE_READ_ATTRIBUTES)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)
+        .ok()?;
+    let mut info: FILE_BASIC_INFO = unsafe { std::mem::zeroed() };
+    let read = unsafe {
+        GetFileInformationByHandleEx(
+            file.as_raw_handle(),
+            FileBasicInfo,
+            (&raw mut info).cast(),
+            std::mem::size_of::<FILE_BASIC_INFO>() as u32,
+        )
+    };
+    (read != 0).then_some(info.ChangeTime)
 }
 
 async fn capture_state(
@@ -2220,15 +2269,15 @@ mod watch_budget_tests {
 
         let repos = crate::Repos::new(tmp.path(), "device-1");
         let ignored = std::sync::Arc::new(super::IgnoredFolders::default());
+        let checkout = identity(&root, &root.join(".git"));
         let refresh = async || {
             let state = super::CheckoutState::read(&repos, &root).await.unwrap();
-            ignored.refresh(&root, &state).await
+            ignored.refresh(&checkout, &state).await
         };
         assert!(!refresh().await);
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         let hub = crate::fs_watch::FsWatchHub::new();
-        let (_watchers, _) =
-            super::build_watchers(&hub, &identity(&root, &root.join(".git")), &ignored, &tx);
+        let (_watchers, _) = super::build_watchers(&hub, &checkout, &ignored, &tx);
         hub.apply();
         let mut kicked = async |write: &dyn Fn()| {
             tokio::time::sleep(Duration::from_millis(500)).await;
@@ -2249,6 +2298,40 @@ mod watch_budget_tests {
         git(&root, &["add", "-f", "target/debug/out"]);
         assert!(refresh().await, "a file of the folder is tracked now");
         assert!(kicked(&build).await);
+    }
+
+    #[tokio::test]
+    async fn a_commit_kicks_when_the_git_folder_lies_in_an_ignored_one() {
+        use std::time::Duration;
+        let tmp = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(tmp.path()).unwrap().join("repo");
+        std::fs::create_dir(&root).unwrap();
+        std::fs::write(root.join(".gitignore"), "gitdata/\n").unwrap();
+        std::fs::write(root.join("a.txt"), "one\n").unwrap();
+        git(
+            &root,
+            &["init", "-q", "-b", "main", "--separate-git-dir=gitdata"],
+        );
+        git(&root, &["add", "."]);
+        git(&root, &["commit", "-q", "-m", "initial"]);
+        std::fs::write(root.join("a.txt"), "two\n").unwrap();
+
+        let repos = crate::Repos::new(tmp.path(), "device-1");
+        let checkout = identity(&root, &root.join("gitdata"));
+        let ignored = std::sync::Arc::new(super::IgnoredFolders::default());
+        let state = super::CheckoutState::read(&repos, &root).await.unwrap();
+        ignored.refresh(&checkout, &state).await;
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let hub = crate::fs_watch::FsWatchHub::new();
+        let (_watchers, _) = super::build_watchers(&hub, &checkout, &ignored, &tx);
+        hub.apply();
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        while rx.try_recv().is_ok() {}
+        git(&root, &["commit", "-q", "-am", "second"]);
+        tokio::time::timeout(Duration::from_secs(5), rx.recv())
+            .await
+            .expect("the commit emptied the diff")
+            .expect("kick channel open");
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
