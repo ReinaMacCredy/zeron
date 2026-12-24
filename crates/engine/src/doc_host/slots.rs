@@ -1,5 +1,6 @@
 //! Which chats hold a socket when more of them want one than there are slots.
 use std::cmp::Reverse;
+use std::collections::HashMap;
 
 use super::{SYNC_CATCH_UP_QUANTUM_MS, SYNC_QUANTUM_MS};
 
@@ -70,6 +71,9 @@ pub(super) struct Plan {
 #[derive(Default)]
 pub(super) struct Rotation {
     swapped_at: Option<i64>,
+    /// Since when each short thing now being done runs: a chat may have held its
+    /// slot for hours before the text it sends now.
+    errands: HashMap<String, i64>,
 }
 
 fn rank(w: &Waiter) -> u8 {
@@ -120,8 +124,20 @@ impl Rotation {
             *claim = Claim::Live;
         }
 
-        let had_turn = |h: &Holder| now - h.started >= SYNC_QUANTUM_MS;
         let errand = |h: &Holder| !h.claim.keeps() && !h.settled;
+        self.errands = holders
+            .iter()
+            .filter(|h| errand(h))
+            .map(|h| {
+                (
+                    h.id.clone(),
+                    self.errands.get(&h.id).copied().unwrap_or(now),
+                )
+            })
+            .collect();
+        let errands = &self.errands;
+        let runs_for = |h: &Holder| now - errands.get(&h.id).copied().unwrap_or(h.started);
+        let had_turn = |h: &Holder| runs_for(h) >= SYNC_QUANTUM_MS;
         // One that runs long counts like a chat that keeps its slot, so the short ones go on.
         let long = holders.iter().filter(|h| errand(h) && had_turn(h)).count();
         let short = holders.iter().filter(|h| errand(h) && !had_turn(h)).count();
@@ -194,7 +210,8 @@ impl Rotation {
             let victim = (now - swapped_at >= pace)
                 .then(|| served(holders, 0))
                 .flatten()?;
-            swapped_at = now;
+            // What a pass came late by counts for the next swap.
+            swapped_at = (swapped_at + pace).max(now - pace);
             Some(victim)
         };
 
@@ -212,7 +229,7 @@ impl Rotation {
                     !h.claim.keeps()
                         && (h.settled
                             || h.claim == Claim::Spare
-                            || now - h.started >= SYNC_CATCH_UP_QUANTUM_MS)
+                            || runs_for(h) >= SYNC_CATCH_UP_QUANTUM_MS)
                 },
                 |h| (!h.settled, h.writer, h.focus, h.started),
             );
