@@ -194,7 +194,7 @@ pub fn init_logging(long_running: bool, mode: &str, stderr_only: bool) {
     use tracing_subscriber::layer::SubscriberExt;
     use tracing_subscriber::util::SubscriberInitExt;
     let default_filter = if long_running {
-        "info,loro_internal=warn,loro=warn"
+        "info,loro_internal=warn,loro=warn,fff_search=warn"
     } else {
         "warn"
     };
