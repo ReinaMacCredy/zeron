@@ -11016,7 +11016,10 @@ mod tests {
     fn settings_groups_cover_the_catalog() {
         let mut grouped: Vec<&str> = zeron_proto::tools::TOOL_GROUPS
             .iter()
-            .filter(|info| info.group != zeron_proto::tools::ToolGroup::Computer)
+            .filter(|info| {
+                use zeron_proto::tools::ToolGroup;
+                !matches!(info.group, ToolGroup::Browser | ToolGroup::Computer)
+            })
             .flat_map(|info| info.tools())
             .map(|tool| {
                 zeron_proto::tools::ACTION_TOOLS
@@ -11039,7 +11042,9 @@ mod tests {
                 .iter()
                 .map(|tool| tool.name)
                 .collect();
-        assert_eq!(computer, ZERON_COMPUTER_TOOL_NAMES);
+        let mut expected = ZERON_COMPUTER_TOOL_NAMES.to_vec();
+        expected.retain(|tool| *tool != zeron_proto::tools::BROWSER_TOOL);
+        assert_eq!(computer, expected);
     }
 
     #[tokio::test]

@@ -25,6 +25,7 @@ pub mod js_tool;
 pub mod manager;
 pub mod model_desktop_observation;
 pub mod pane_host;
+pub mod permission_wait;
 pub mod screenshot_frames;
 #[cfg(any(test, feature = "test-support"))]
 pub mod scripted_backend;

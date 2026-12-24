@@ -1,11 +1,11 @@
 use crate::HarnessError;
 use std::{
-    collections::{BTreeMap, HashSet},
+    collections::{BTreeMap, HashSet, VecDeque},
     path::{Path, PathBuf},
 };
 use zeron_proto::{HarnessId, invocation::Skill};
 
-const MAX_DISCOVERY_ENTRIES: usize = 4096;
+const MAX_ENTRIES_PER_ROOT: usize = 4096;
 
 #[derive(Default)]
 pub(crate) struct CommandDiscovery {
@@ -242,11 +242,8 @@ fn discover_at(
         }
     }
     let mut found = BTreeMap::new();
-    let mut remaining = MAX_DISCOVERY_ENTRIES;
     for (root, namespace) in roots {
-        if remaining == 0 {
-            break;
-        }
+        let mut remaining = MAX_ENTRIES_PER_ROOT;
         scan_root(&root, &namespace, harness, &mut found, &mut remaining)?;
     }
     Ok(found.into_values().collect())
@@ -259,9 +256,11 @@ fn scan_root(
     found: &mut BTreeMap<String, Skill>,
     remaining: &mut usize,
 ) -> Result<(), HarnessError> {
-    let mut pending = vec![(root.to_path_buf(), 0usize)];
+    // Nearest first: one skill's deep folder can't spend the budget before its neighbours are read.
+    let mut pending = VecDeque::from([(root.to_path_buf(), 0usize)]);
     let mut seen = HashSet::new();
-    while let Some((dir, depth)) = pending.pop() {
+    let mut in_root = BTreeMap::new();
+    while let Some((dir, depth)) = pending.pop_front() {
         if *remaining == 0 {
             break;
         }
@@ -301,7 +300,9 @@ fn scan_root(
         for entry in children {
             let path = entry.path();
             if path.is_dir() {
-                pending.push((path, depth + 1));
+                if entry.file_name() != "node_modules" {
+                    pending.push_back((path, depth + 1));
+                }
                 continue;
             }
             let legacy_commands = root.file_name().is_some_and(|name| name == "commands");
@@ -326,11 +327,12 @@ fn scan_root(
                 }
                 skill.name = format!("{namespace}{}", skill.name);
                 if zeron_proto::invocation::valid_invocation_name(&skill.name) {
-                    found.insert(skill.name.clone(), skill);
+                    in_root.entry(skill.name.clone()).or_insert(skill);
                 }
             }
         }
     }
+    found.extend(in_root);
     Ok(())
 }
 
@@ -471,7 +473,7 @@ mod tests {
     }
 
     #[test]
-    fn discovery_caps_large_directories_across_roots() {
+    fn discovery_caps_each_root_without_starving_the_others() {
         let temp = tempfile::tempdir().unwrap();
         let home = temp.path().join("home");
         let repo = temp.path().join("repo");
@@ -481,8 +483,35 @@ mod tests {
             write(&repo, &format!(".pi/skills/skill-{index}.md"), "Body");
         }
         let skills = discover_at(HarnessId::Pi, &repo, &home, &Default::default()).unwrap();
-        assert_eq!(skills.len(), MAX_DISCOVERY_ENTRIES);
+        assert_eq!(skills.len(), MAX_ENTRIES_PER_ROOT + 1);
         assert!(skills.iter().any(|skill| skill.name == "global"));
+        let skills = discover_at(HarnessId::Pi, &home, &repo, &Default::default()).unwrap();
+        assert!(skills.iter().any(|skill| skill.name == "global"));
+
+        let crowded = temp.path().join("crowded");
+        write(&crowded, "keep/SKILL.md", "Body");
+        write(&crowded, "large/SKILL.md", "Body");
+        for index in 0..4200 {
+            write(&crowded, &format!("large/assets/{index}.txt"), "");
+        }
+        write(&crowded, "tools/SKILL.md", "Body");
+        write(&crowded, "tools/node_modules/dependency/SKILL.md", "Body");
+        write(&crowded, "tools/nested/keep/SKILL.md", "Body");
+        let mut found = BTreeMap::new();
+        let mut remaining = MAX_ENTRIES_PER_ROOT;
+        scan_root(
+            &crowded,
+            "",
+            HarnessId::ClaudeCode,
+            &mut found,
+            &mut remaining,
+        )
+        .unwrap();
+        assert_eq!(found.keys().collect::<Vec<_>>(), ["keep", "large", "tools"]);
+        assert_eq!(
+            Path::new(&found["keep"].path),
+            crowded.join("keep/SKILL.md")
+        );
 
         let mut found = BTreeMap::new();
         let mut remaining = 1;
@@ -531,7 +560,7 @@ mod tests {
         symlink("/dev/zero", root.join("device.md")).unwrap();
         let _socket = UnixListener::bind(root.join("socket.md")).unwrap();
         let mut found = BTreeMap::new();
-        let mut remaining = MAX_DISCOVERY_ENTRIES;
+        let mut remaining = MAX_ENTRIES_PER_ROOT;
         scan_root(root, "", HarnessId::Pi, &mut found, &mut remaining).unwrap();
         assert_eq!(
             found.keys().map(String::as_str).collect::<Vec<_>>(),
@@ -700,7 +729,7 @@ mod tests {
         write(&root, "bad folder/review.md", "---\nname: valid\n---\nBody");
         write(&root, "good/review.md", "Body");
         let mut found = BTreeMap::new();
-        let mut remaining = MAX_DISCOVERY_ENTRIES;
+        let mut remaining = MAX_ENTRIES_PER_ROOT;
         scan_root(&root, "", HarnessId::ClaudeCode, &mut found, &mut remaining).unwrap();
         assert_eq!(
             found.keys().map(String::as_str).collect::<Vec<_>>(),
@@ -821,7 +850,7 @@ mod tests {
             HarnessId::Opencode,
         ] {
             let mut found = BTreeMap::new();
-            let mut remaining = MAX_DISCOVERY_ENTRIES;
+            let mut remaining = MAX_ENTRIES_PER_ROOT;
             scan_root(&root, "", harness, &mut found, &mut remaining).unwrap();
             assert_eq!(
                 found.keys().map(String::as_str).collect::<Vec<_>>(),
@@ -1000,7 +1029,7 @@ mod tests {
         std::os::unix::fs::symlink(path.parent().unwrap(), root.join("review")).unwrap();
         std::os::unix::fs::symlink(&root, root.join("cycle")).unwrap();
         let mut found = BTreeMap::new();
-        let mut remaining = MAX_DISCOVERY_ENTRIES;
+        let mut remaining = MAX_ENTRIES_PER_ROOT;
         scan_root(
             &root,
             "plugin:",

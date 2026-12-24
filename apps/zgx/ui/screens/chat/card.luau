@@ -38,13 +38,18 @@ local WHY = "the mockup's sidecar card"
 
 M.open = ui.persist("chat_card_open", false)
 M.room = ui.shared("chat.card.room", 0)
+-- The corner's toggles: how far under the page's top they end, and whether
+-- what reaches `right` points across the page meets them.
+M.TOGGLES_FOOT = 40
+function M.meets_toggles(right: number): boolean
+	return right > M.room:get() - 104 - 8
+end
 
-M.shift = motion.tween(
-	ui.computed(function(): number
-		return if M.open:get() and route.session:get() ~= nil and M.room:get() >= ROOM then M.W + GAP else 0
-	end),
-	{ duration = SHIFT_MS, ease = EASE }
-)
+-- The width the open card takes from the conversation, and its way there.
+M.taken = ui.computed(function(): number
+	return if M.open:get() and route.session:get() ~= nil and M.room:get() >= ROOM then M.W + GAP else 0
+end)
+M.shift = motion.tween(M.taken, { duration = SHIFT_MS, ease = EASE })
 
 local function chat_of(id: string?): sessions.Chat?
 	for _, c in sessions.now:get().chats do

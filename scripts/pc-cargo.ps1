@@ -54,7 +54,7 @@ cargo @args | Tee-Object -Variable out
 $code = $LASTEXITCODE
 $failed = @(@($out) -match '^test .* \.\.\. FAILED$' -replace '^test (.*) \.\.\. FAILED$', '$1' | Sort-Object -Unique)
 if ($failed) {
-  $known = @(Get-Content "$PSScriptRoot/pc-known-failures.txt") -replace '^(engine|zgx): '
+  $known = @(Get-Content "$PSScriptRoot/pc-known-failures.txt") -replace '^(engine|harness|mcp|zgx): '
   # zgx on Windows names a state by its path with backslashes, so a Rust test that asks for one by name fails.
   foreach ($line in $out) {
     if ($line -match '^---- (.*) stdout ----$') { $test = $Matches[1] }

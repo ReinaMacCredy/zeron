@@ -2090,7 +2090,7 @@ async fn asks_one_profile_card_per_browser_and_reuses_it_for_the_turn() {
     let question = crate::consent_cards::consent_question(&cards[0]);
     assert_eq!(
         question.question,
-        "Allow Zeron to use your Google Chrome profile? It can read and act in your signed-in tabs."
+        "Let the agent use your Google Chrome profile? It reads and acts in the tabs you are signed in to."
     );
     assert!(
         question

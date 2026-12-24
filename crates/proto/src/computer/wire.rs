@@ -209,22 +209,6 @@ pub struct ComputerRevokeDesktopParams {
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
-pub enum ComputerPreviewSize {
-    #[default]
-    Compact,
-    Large,
-}
-
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum ComputerPreviewPlacement {
-    Card,
-    #[default]
-    Rail,
-}
-
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
 pub enum AgentCursorColorMode {
     #[default]
     Stock,
@@ -236,12 +220,10 @@ pub enum AgentCursorColorMode {
 pub struct ComputerSettings {
     pub computer_control_enabled: bool,
     pub browser_developer_access: bool,
-    pub auto_open_computer_pane: bool,
-    pub computer_preview_size: ComputerPreviewSize,
-    pub computer_preview_placement: ComputerPreviewPlacement,
     pub agent_cursor_color_mode: AgentCursorColorMode,
     pub agent_cursor_fill_color: String,
     pub agent_cursor_rim_color: String,
+    /// Sites too, each behind `cards::COMPUTER_ALLOWED_SITE_PREFIX`.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub always_allowed_apps: Vec<ComputerAllowedApp>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
@@ -261,9 +243,6 @@ impl Default for ComputerSettings {
         Self {
             computer_control_enabled: false,
             browser_developer_access: false,
-            auto_open_computer_pane: true,
-            computer_preview_size: ComputerPreviewSize::Compact,
-            computer_preview_placement: ComputerPreviewPlacement::Rail,
             agent_cursor_color_mode: AgentCursorColorMode::Stock,
             agent_cursor_fill_color: String::new(),
             agent_cursor_rim_color: String::new(),
@@ -415,9 +394,6 @@ mod tests {
             json!({
                 "computerControlEnabled": false,
                 "browserDeveloperAccess": false,
-                "autoOpenComputerPane": true,
-                "computerPreviewSize": "compact",
-                "computerPreviewPlacement": "rail",
                 "agentCursorColorMode": "stock",
                 "agentCursorFillColor": "",
                 "agentCursorRimColor": "",
@@ -426,39 +402,20 @@ mod tests {
     }
 
     #[test]
-    fn settings_without_placement_read_as_rail() {
-        let old: ComputerSettings = serde_json::from_value(
-            json!({ "computerControlEnabled": true, "computerPreviewSize": "large" }),
-        )
-        .unwrap();
-        assert_eq!(
-            old.computer_preview_placement,
-            ComputerPreviewPlacement::Rail
-        );
-        let card: ComputerSettings =
-            serde_json::from_value(json!({ "computerPreviewPlacement": "card" })).unwrap();
-        assert_eq!(
-            card.computer_preview_placement,
-            ComputerPreviewPlacement::Card
-        );
-        assert_eq!(
-            serde_json::to_value(&card).unwrap()["computerPreviewPlacement"],
-            "card"
-        );
-    }
-
-    #[test]
     fn always_allowed_apps_round_trip_and_old_files_load_without_them() {
-        let old: ComputerSettings =
-            serde_json::from_value(json!({ "computerControlEnabled": true })).unwrap();
+        let old: ComputerSettings = serde_json::from_value(json!({
+            "computerControlEnabled": true,
+            "autoOpenComputerPane": false,
+            "computerPreviewSize": "large",
+            "computerPreviewPlacement": "card",
+        }))
+        .unwrap();
+        assert!(old.computer_control_enabled);
         assert!(old.always_allowed_apps.is_empty());
         assert!(!old.browser_developer_access);
         let wire = json!({
             "browserDeveloperAccess": true,
             "computerControlEnabled": true,
-            "autoOpenComputerPane": true,
-            "computerPreviewSize": "compact",
-            "computerPreviewPlacement": "rail",
             "agentCursorColorMode": "stock",
             "agentCursorFillColor": "",
             "agentCursorRimColor": "",

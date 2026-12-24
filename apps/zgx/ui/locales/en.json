@@ -2071,6 +2071,35 @@
       "from_agent": "From {name}",
       "stopped": "Stopped",
       "none_done": "No answer to keep"
+    },
+    "sign_in_card": {
+      "title": "Sign in to {site}",
+      "password": "Password for {site}",
+      "code": "Code for {site}",
+      "as": "Zeron types it into that page only, as {account}. The agent never sees it.",
+      "only": "Zeron types it into that page only. The agent never sees your password.",
+      "only_account": "Zeron types it into that page only.",
+      "only_code": "Zeron types it into that page only. The agent never sees it.",
+      "sends_to": "This form sends what you type to {site}.",
+      "field": {
+        "account": "Email or username",
+        "password": "Password",
+        "code": "Code",
+        "digits": "{n}-digit code"
+      },
+      "fill": "Fill in",
+      "on_page": "Sign in on the page",
+      "not_now": "Not now",
+      "filled": "Filled in on {site}",
+      "not_filled": "Nothing was filled in on {site}",
+      "why": {
+        "rejected": "The page didn't take it. Try again, or sign in on the page.",
+        "elsewhere": "Fill it in from the window that shows this tab.",
+        "moved": "The page changed, so nothing was filled in.",
+        "unknown": "The page didn't answer. Look at it before you try again.",
+        "offline": "Zeron's engine can't be reached.",
+        "failed": "Nothing was filled in. Try again, or sign in on the page."
+      }
     }
   },
   "settings": {
@@ -3841,18 +3870,54 @@
       }
     },
     "computer": {
-      "title": "Computer use",
-      "terms": "computer use, desktop, cursor, permission",
-      "note": "Let an agent see and drive this computer's apps.",
+      "title": "Browser and computer",
+      "terms": "browser, computer use, desktop, sites, cursor, permission",
+      "note": "What agents may do on real web pages and in this Mac's apps.",
       "unread": "Couldn't read Computer use's settings",
       "loading": "Loading…",
       "checking": "Checking the desktop host…",
+      "browser": {
+        "title": "Browser",
+        "label": "Let agents use the browser in any chat",
+        "description": "Agents open real pages in the chat's own browser, in every access mode. A new site asks once per chat; localhost does not.",
+        "terms": "browser, web, pages, sites"
+      },
+      "developer": {
+        "title": "Developer access",
+        "label": "Developer access for Zeron browser",
+        "description": "Allow all tasks to run JavaScript in their Zeron browser tabs. Console errors and failed requests come with every step without it. Page scripts can access sensitive site data. This does not enable full CDP.",
+        "terms": "developer, javascript, browser, diagnostics"
+      },
+      "sites": {
+        "title": "Always-allowed sites",
+        "description": "Agents open these without asking, in any chat. Remove one and new chats ask again.",
+        "empty": "No sites yet. Choose Always when an agent asks for a site, and no chat asks for it again.",
+        "remove": "Remove {name} from always-allowed sites",
+        "terms": "always allow, sites, consent"
+      },
       "control": {
-        "title": "Computer control",
+        "title": "Computer",
         "label": "Let the agent use the desktop in any chat",
-        "description": "Enable Computer by default in any chat. Leave this off and use /computer-use for one request without adding Computer tools to ordinary turns.",
+        "description": "Agents see and control this Mac's apps in chats with Full access. Leave this off and type /computer-use to allow it for one request.",
         "elsewhere": "Computer control is set on the Mac that runs this engine.",
         "terms": "computer control, desktop, agent, any chat"
+      },
+      "permissions": {
+        "title": "macOS permissions",
+        "open": "Open System Settings",
+        "open_label": "Open System Settings: {name}",
+        "on": "On",
+        "text": "Lets the agent click and type in your apps.",
+        "input": "Lets Zeron notice when you take over, so the agent stops at once.",
+        "capture": "Lets the agent see the screen. The rest works without it.",
+        "terms": "accessibility, input monitoring, screen recording, permission, system settings"
+      },
+      "allowed": {
+        "title": "Always-allowed apps",
+        "description": "Where Zeron asks before an agent uses an app, these skip the question.",
+        "empty": "No apps yet. Choose Always when an agent asks for an app, and it skips that question from then on.",
+        "remove": "Remove {name} from always-allowed apps",
+        "terms": "always allow, apps, consent"
       },
       "cursor": {
         "label": "Cursor colors",
@@ -3864,23 +3929,6 @@
         "reset": "Reset cursor colors to default",
         "terms": "cursor, pointer, color, fill, rim"
       },
-      "preview": {
-        "label": "Preview",
-        "description": "Show the live preview the first time an agent acts on the desktop in a chat. Compact keeps it small and glanceable; Large gives it the full wide card.",
-        "auto": "Show the computer preview automatically when an agent drives the desktop",
-        "compact": "Compact",
-        "large": "Large",
-        "reset": "Reset preview to default",
-        "terms": "preview, live, compact, large"
-      },
-      "placement": {
-        "label": "Placement",
-        "description": "Floating card sits over the transcript. Rail puts a small thumbnail under Computer in the right rail; click it to pop out.",
-        "card": "Floating card",
-        "rail": "Rail + thumbnail",
-        "reset": "Reset placement to default",
-        "terms": "placement, floating card, rail, thumbnail"
-      },
       "sounds": {
         "label": "Click sounds",
         "description": "Play a soft click when the agent clicks in an app.",
@@ -3888,19 +3936,6 @@
         "all": "Foreground and background clicks",
         "off": "Off",
         "terms": "click, sound"
-      },
-      "developer": {
-        "title": "Developer access",
-        "label": "Developer access for Zeron browser",
-        "description": "Allow all tasks to run JavaScript in their Zeron browser tabs. Console errors and failed requests come with every step without it. Page scripts can access sensitive site data. This does not enable full CDP.",
-        "terms": "developer, javascript, browser, diagnostics"
-      },
-      "allowed": {
-        "title": "Always-allowed apps",
-        "description": "In Ask mode these apps skip the per-app consent card. Other apps still ask.",
-        "empty": "No apps yet. Choose Always allow on a Computer consent card to skip that app's card in future tasks.",
-        "remove": "Remove {app} from always-allowed apps",
-        "terms": "always allow, apps, consent"
       },
       "guide": {
         "title": "Getting started",
@@ -3910,15 +3945,15 @@
         "appshots": "Appshots is separate: it attaches a window image without giving the agent control.",
         "ask": {
           "title": "Ask for a task",
-          "body": "Type /computer-use followed by your task, for example: “/computer-use open Calculator and calculate 123 × 45.” This enables Computer for that request only. The Computer control switch above can enable it on every turn."
+          "body": "Type /computer-use followed by your task, for example: “/computer-use open Calculator and calculate 123 × 45.” This enables Computer for that request only. The Computer switch above can enable it on every turn."
         },
         "approve": {
-          "title": "Approve the task",
-          "body": "If asked, approve Computer for the task. Use the permission guide when desktop access is missing. Zeron may still ask before consequential actions."
+          "title": "Answer what it asks",
+          "body": "A macOS permission that is off is asked for in the chat, with a button that opens System Settings. The agent goes on by itself once it is on. Zeron may still ask before consequential actions."
         },
         "follow": {
           "title": "Follow and stop",
-          "body": "Watch the preview while the agent works. Press Escape or click in the app the agent is using to interrupt its input. The chat's Stop button ends the turn. Closing the preview only hides it."
+          "body": "Watch the card in the chat while the agent works. Click in the app it is using to take over. Stop on the card ends its use of apps for that turn; the chat's Stop button ends the turn. Hiding the card stops nothing."
         },
         "terms": "getting started, guide, how to"
       },
@@ -3991,7 +4026,7 @@
       "all_off": "Turn all off",
       "all_terms": "turn all on off every tool",
       "groups": "Tool groups",
-      "groups_terms": "groups threads workspace delegation pages devices computer plugins",
+      "groups_terms": "groups threads workspace delegation pages devices browser computer plugins",
       "couldnt_save": "Could not save: {error}",
       "count": "{n} TOOLS",
       "count_one": "{n} TOOL",
@@ -4012,7 +4047,8 @@
       },
       "needs": "Off while {tool} is off",
       "linked": {
-        "computer": "Same switch as Settings > Computer use",
+        "browser": "Same switch as Settings > Browser and computer",
+        "computer": "Same switch as Settings > Browser and computer",
         "devices": "Same switch as agent access in Settings > Device hub"
       },
       "show_tools": "Show {group}'s tools",

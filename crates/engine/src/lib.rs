@@ -108,6 +108,7 @@ pub mod secret_requests;
 pub mod wake_trace;
 pub mod wake_update;
 pub mod self_schedule;
+pub mod sign_in;
 pub mod sign_in_catalog;
 pub mod sessions;
 pub mod source_control;

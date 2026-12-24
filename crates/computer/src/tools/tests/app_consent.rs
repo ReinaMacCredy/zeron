@@ -74,7 +74,7 @@ async fn approving_one_app_raises_a_new_card_naming_the_next_app_in_the_same_tur
     assert!(
         question
             .question
-            .starts_with("Allow Computer to use Calculator?"),
+            .starts_with("Let the agent use Calculator?"),
         "{}",
         question.question
     );
