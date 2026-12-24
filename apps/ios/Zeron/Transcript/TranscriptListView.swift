@@ -461,7 +461,7 @@ final class TranscriptListView: UIScrollView, RowViewDelegate, UIScrollViewDeleg
         }
         let y0 = contentOffset.y - overscan
         let y1 = contentOffset.y + bounds.height + overscan
-        let placements = TranscriptPerf.time(.rowsIn) { frame.rowsIn(y0: Float(y0), y1: Float(y1)) }
+        let placements = rows(of: frame, Float(y0), Float(y1))
         var seen = Set<UInt64>(minimumCapacity: placements.count)
         let width = frame.width()
         for p in placements {
@@ -527,6 +527,19 @@ final class TranscriptListView: UIScrollView, RowViewDelegate, UIScrollViewDeleg
             for (badge, origin) in badges { badge.frame.origin = origin }
         }
         prefetch(frame: frame, around: y0...y1)
+    }
+
+    /// The rows around the last look. A scroll asks for nearly the same ones at every frame, and each question to the core
+    /// copies all of them.
+    private var around: (frame: LayoutFrame, from: Float, to: Float, rows: [RowPlacement])?
+
+    private func rows(of frame: LayoutFrame, _ y0: Float, _ y1: Float) -> ArraySlice<RowPlacement> {
+        if around.map({ $0.frame !== frame || y0 < $0.from || y1 > $0.to }) ?? true {
+            let room = Float(bounds.height) * 1.5 + 600
+            around = (frame, y0 - room, y1 + room, TranscriptPerf.time(.rowsIn) { frame.rowsIn(y0: y0 - room, y1: y1 + room) })
+        }
+        guard let rows = around?.rows, let first = rows.firstIndex(where: { $0.y + $0.height > y0 }) else { return [] }
+        return rows[first...].prefix { $0.y < y1 }
     }
 
     private func placeMarks(_ frame: LayoutFrame) -> [(badge: UIView, origin: CGPoint)] {
@@ -640,9 +653,10 @@ final class TranscriptListView: UIScrollView, RowViewDelegate, UIScrollViewDeleg
             ? [(band.upperBound, band.upperBound + ahead), (band.lowerBound - ahead / 2, band.lowerBound)]
             : [(band.lowerBound - ahead, band.lowerBound), (band.upperBound, band.upperBound + ahead / 2)]
         var todo: [RowPlacement] = []
+        let width = frame.width()
         for (a, b) in ranges where b > 0 {
-            for p in TranscriptPerf.time(.rowsIn, { frame.rowsIn(y0: Float(a), y1: Float(b)) }) {
-                let k = ModelKey(key: p.key, version: p.version, width: frame.width())
+            for p in rows(of: frame, Float(a), Float(b)) {
+                let k = ModelKey(key: p.key, version: p.version, width: width)
                 if cache[k] == nil, !inflight.contains(k) {
                     inflight.insert(k)
                     todo.append(p)
