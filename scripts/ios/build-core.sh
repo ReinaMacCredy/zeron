@@ -39,7 +39,7 @@ run_cargo() {
 
 cd "$ROOT"
 CORE_ENV="$LUAU_ENV" run_cargo build --locked -p zeron-mobile --lib --profile "$PROFILE" --target "$TARGET"
-run_cargo build --locked -p zeron-mobile --bin uniffi-bindgen --features bindgen --profile mobile
+run_cargo build --locked -p zeron-mobile-bindgen --profile mobile
 
 LIB="$ROOT/target/$TARGET/$PROFILE/libzeron_mobile.a"
 if [[ "$PROFILE" == "mobile-dist" ]] && LC_ALL=C grep -aqE 'VM[\\/]src[\\/]l[a-z]+\.cpp' "$LIB"; then
