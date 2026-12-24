@@ -9,8 +9,6 @@ pub(crate) struct Post {
     pub from: Option<String>,
     /// The question it carries: once that is answered, the post is dropped.
     pub request: Option<String>,
-    /// The delegated tasks whose results it brings.
-    pub tasks: Vec<String>,
     /// The threads whose ends led to it, kept with its row in the synced transcript.
     pub causes: Vec<String>,
 }
@@ -23,7 +21,6 @@ impl DocHost {
             engine_sent: post.from.is_none(),
             from_chat_id: post.from,
             input_request: post.request,
-            delegated_tasks: post.tasks,
             ..QueuedMessage::new(id, post.text, self.inner.config.device_id.clone())
         }
     }
@@ -204,42 +201,6 @@ impl DocHost {
             handle.doc.insert_queued(0, &row)?;
             handle.publish_queue();
             return Err(err);
-        }
-        Ok(())
-    }
-
-    /// Takes tasks back out of the results still waiting for `owner`.
-    pub(super) async fn drop_from_wakes(&self, owner: &str, task_ids: &[String]) -> Result<(), EngineError> {
-        let handle = self.open(owner)?;
-        let _drain = handle.drain_lock.lock().await;
-        let mut changed = false;
-        for (index, row) in handle.doc.read_queue()?.into_iter().enumerate().rev() {
-            if !row.delegated_tasks.iter().any(|id| task_ids.contains(id)) {
-                continue;
-            }
-            handle.doc.take_queued(&row.id)?;
-            changed = true;
-            let rest: Vec<String> = row
-                .delegated_tasks
-                .iter()
-                .filter(|id| !task_ids.contains(id))
-                .cloned()
-                .collect();
-            if !rest.is_empty() {
-                let text = self.task_wake_text(&rest);
-                handle.doc.insert_queued(
-                    index,
-                    &QueuedMessage {
-                        text,
-                        delegated_tasks: rest,
-                        ..row
-                    },
-                )?;
-            }
-        }
-        if changed {
-            handle.publish_queue();
-            self.save_snapshot(&handle);
         }
         Ok(())
     }

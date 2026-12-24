@@ -31,6 +31,7 @@ pub struct QueuedMessage {
     pub from_chat_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub computer_generation: Option<u64>,
+    /// Whose results the row brings, in the queue of an older build; nothing writes it now.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub delegated_tasks: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

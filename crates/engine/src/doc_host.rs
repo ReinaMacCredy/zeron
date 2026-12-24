@@ -7132,9 +7132,6 @@ impl DocHost {
             }
         }
         if !item.delegated_tasks.is_empty() {
-            if self.wake_owner_gone(chat_id, &item.delegated_tasks) {
-                return Ok(());
-            }
             handle.write_user_message_from(
                 &message_id,
                 &item.text,
@@ -7177,7 +7174,6 @@ impl DocHost {
                     if item.engine_sent {
                         sessions.relay_taken(chat_id, &message_id);
                     }
-                    self.wake_delivered(&item.delegated_tasks);
                     if from_person {
                         self.offer_person_message_wake(chat_id, Some(&item.id), &item.text);
                     }
@@ -7273,7 +7269,6 @@ impl DocHost {
                 tracing::warn!(chat = %chat_id, error = %err, "queued row chat config update failed");
             }
         }
-        self.wake_delivered(&item.delegated_tasks);
         if from_person {
             self.offer_person_message_wake(chat_id, Some(&item.id), &item.text);
         }
@@ -8895,15 +8890,8 @@ impl DocHost {
                 if let Some(computer) = sessions.computer() {
                     computer.stop_chat(chat_id, handle.doc.computer_generation());
                 }
-                let turn = sessions
-                    .session_status(chat_id)
-                    .and_then(|session| session.started_at);
-                let stopped = self
-                    .interrupt_and_pause_queue(sessions, handle, *teardown)
+                self.interrupt_and_pause_queue(sessions, handle, *teardown)
                     .await?;
-                if stopped && *teardown && let Some(turn) = turn {
-                    self.dispose_turn_wakes(chat_id, turn).await;
-                }
                 Ok((SessionCommandStatus::Applied, None))
             }
             SessionCommandPayload::RespondInput {

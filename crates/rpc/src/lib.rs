@@ -200,8 +200,7 @@ pub mod methods {
     // Delegated child tasks (d67-d70), IPC-only like the thread tools.
     /// `DelegateTaskParams` → `TaskView`. Failures read `"<code>: <message>"`.
     pub const DELEGATE_TASK: &str = "DelegateTask";
-    /// `{chatId, taskId, acknowledge?}` → `TaskView`; acknowledging a finished
-    /// task settles its wake.
+    /// `{chatId, taskId}` → `TaskView`.
     pub const TASK_STATUS: &str = "TaskStatus";
     /// `{chatId, taskId}` → `{status}`: `cancel_requested` or the final status.
     pub const TASK_CANCEL: &str = "TaskCancel";
@@ -225,9 +224,6 @@ pub mod methods {
     /// `{botId, key, first, notes, schedules?}` → `{adopted}`: a batch of a
     /// moving Bot's notes; the one carrying `schedules` is the last.
     pub const ADOPT_BOT_FILES: &str = "AdoptBotFiles";
-    /// `{chatId, taskId}` → `{}`: a timed-out `mode: wait` hands the result
-    /// back to the wake.
-    pub const TASK_WAKE_ALWAYS: &str = "TaskWakeAlways";
     pub const REPORT_PROGRESS: &str = "ReportProgress";
     pub const RESOLVE_REVIEW_FINDINGS: &str = "ResolveReviewFindings";
     pub const HAND_REVIEW_FINDINGS: &str = "HandReviewFindings";
@@ -899,7 +895,6 @@ pub fn fork_agent_allowed(method: &str) -> bool {
             | methods::TANDEM_RETURN
             | methods::TASK_CANCEL
             | methods::TASK_STATUS
-            | methods::TASK_WAKE_ALWAYS
             | methods::UPSERT_AGENT_PROFILE
             | methods::UPSERT_PROJECT_ACTION
             | methods::WATCH_QUEUE

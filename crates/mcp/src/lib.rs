@@ -4208,7 +4208,7 @@ impl ThreadTools {
         let mut view = self
             .call_engine(
                 methods::TASK_STATUS,
-                json!({ "chatId": self.chat_id, "taskId": task_id, "acknowledge": true }),
+                json!({ "chatId": self.chat_id, "taskId": task_id }),
             )
             .await?;
         view["waitTimedOut"] = json!(false);
@@ -4229,7 +4229,7 @@ impl ThreadTools {
         let mut view = self
             .call_engine(
                 methods::TASK_STATUS,
-                json!({ "chatId": owner, "taskId": task_id, "acknowledge": false }),
+                json!({ "chatId": owner, "taskId": task_id }),
             )
             .await?;
         view["waitTimedOut"] = json!(false);
@@ -4281,7 +4281,7 @@ impl ThreadTools {
         if let Ok(fork) = self
             .call_engine(
                 methods::TASK_STATUS,
-                json!({ "chatId": self.chat_id, "taskId": task.child_chat_id, "acknowledge": false }),
+                json!({ "chatId": self.chat_id, "taskId": task.child_chat_id }),
             )
             .await
         {
@@ -8433,7 +8433,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn task_status_reads_another_chats_child_without_acknowledging_its_wake() {
+    async fn task_status_reads_another_chats_child_as_that_chats() {
         let mut fake = fixture();
         for (id, owner) in [("kid", "a"), ("theirs", "c")] {
             let mut child = chat(id, Some("s1"), false, None);
@@ -8455,14 +8455,7 @@ mod tests {
             .await
             .unwrap();
         let reads = logged(&rig.calls, methods::TASK_STATUS);
-        assert_eq!(
-            (&reads[0]["chatId"], &reads[0]["acknowledge"]),
-            (&json!("c"), &json!(false))
-        );
-        assert_eq!(
-            (&reads[1]["chatId"], &reads[1]["acknowledge"]),
-            (&json!("a"), &json!(true))
-        );
+        assert_eq!((&reads[0]["chatId"], &reads[1]["chatId"]), (&json!("c"), &json!("a")));
     }
 
     #[tokio::test]
