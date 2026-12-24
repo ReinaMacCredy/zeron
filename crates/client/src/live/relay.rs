@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 use zeron_proto::{CheckoutChangeRequestStatus, LimitResumes, Session, SidebarSettings};
 use zeron_rpc::{LinkCache, LinkCacheConfig, PeerLiveness, RpcError, methods};
-use zeron_term_link::files::DirectDevices;
+use zeron_term_link::files::{DirectDevices, left_for_the_relay};
 
 use super::direct_upload::DirectUpload;
 use super::{Bearer, b64};
@@ -436,6 +436,7 @@ impl Relay {
     }
 
     pub(crate) async fn call(&self, device_id: &str, method: &str, params: Value) -> Result<Value> {
+        let asked = tokio::time::Instant::now();
         if matches!(
             method,
             methods::READ_ATTACHMENT_CHUNK
@@ -445,7 +446,7 @@ impl Relay {
         {
             return answer.map_err(|e| map_rpc(device_id, method, e));
         }
-        let timeout = deadline(method);
+        let timeout = left_for_the_relay(deadline(method), asked);
         for attempt in 0..2 {
             let client = self
                 .links

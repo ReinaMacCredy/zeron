@@ -3422,6 +3422,8 @@ impl EngineRpc {
                 "cannot reach device {target}: remote routing unavailable (offline)"
             )));
         };
+        let deadline = forward_deadline(method);
+        let asked = tokio::time::Instant::now();
         if matches!(
             method,
             methods::READ_MOVE_BUNDLE
@@ -3432,8 +3434,8 @@ impl EngineRpc {
         {
             return answer.map(RpcReply::Value);
         }
-        let deadline = forward_deadline(method);
-        let by = tokio::time::Instant::now() + deadline;
+        let left = zeron_term_link::files::left_for_the_relay(deadline, asked);
+        let by = tokio::time::Instant::now() + left;
         let client = tokio::time::timeout_at(by, links.client(target))
             .await
             .map_err(|_| {
@@ -3481,7 +3483,7 @@ impl EngineRpc {
         }
         let answer = if answers_big(method) {
             client
-                .call_while_arriving(method, params, deadline, BIG_ANSWER_MOST)
+                .call_while_arriving(method, params, left, BIG_ANSWER_MOST)
                 .await
         } else {
             tokio::time::timeout_at(by, client.call(method, params))

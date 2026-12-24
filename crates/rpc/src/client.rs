@@ -226,6 +226,12 @@ impl RpcClient {
         self.shared.lock().len()
     }
 
+    /// Whether anything came in that time, on a direct connection: there each answer holds up the next.
+    pub fn heard_within(&self, time: Duration) -> bool {
+        let line = *self.shared.line.lock().unwrap_or_else(PoisonError::into_inner);
+        line.is_some_and(|line| line.at.elapsed() < time)
+    }
+
     pub fn close_reason(&self) -> Option<String> {
         self.close_reason.get().cloned()
     }
