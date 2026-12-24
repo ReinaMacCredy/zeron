@@ -38,6 +38,7 @@ pub mod chat_wallpaper;
 pub mod claude_cards;
 pub mod claude_config;
 pub mod claude_panel;
+pub mod clear_out;
 pub mod command_catalog;
 pub mod comments;
 pub mod compaction;
@@ -51,6 +52,7 @@ pub mod entities;
 pub mod error_reports;
 pub mod annotation;
 pub mod file_mentions;
+pub mod fold;
 pub mod git_graph;
 pub mod git_tab;
 pub mod handoff;
@@ -101,7 +103,7 @@ pub use agent::*;
 pub use cloud::*;
 pub use delegation::{
     CohortDisposition, CompletionWake, DelegatedInput, DelegatedStatus, DelegatedTask,
-    DelegatedTaskView, DelegationBaseline, DelegationMode, DeliveryState, TaskWork, WakeItem,
+    DelegatedTaskView, DelegationBaseline, DelegationMode, DeliveryState, Order, TaskWork, WakeItem,
     WakeKind, WakeNotice,
 };
 pub use entities::*;

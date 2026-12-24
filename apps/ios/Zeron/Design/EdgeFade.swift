@@ -75,6 +75,28 @@ class FadingScrollView: UIScrollView {
     }
 }
 
+/// What scrolls away under a header is faint before it reaches it.
+final class TopFadeScrollView: UIScrollView {
+    private let fade = CAGradientLayer()
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let hidden = contentOffset.y + adjustedContentInset.top
+        guard hidden > 0.5 else {
+            if layer.mask != nil { layer.mask = nil }
+            return
+        }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        // Longer than the view, so that one shrinking in an animation is not cut at its foot.
+        fade.frame = CGRect(x: bounds.minX, y: bounds.minY, width: bounds.width, height: bounds.height + 1000)
+        fade.colors = [UIColor.clear.cgColor, UIColor.black.cgColor]
+        fade.locations = [0, NSNumber(value: Double(min(hidden, 16) / fade.frame.height))]
+        if layer.mask !== fade { layer.mask = fade }
+        CATransaction.commit()
+    }
+}
+
 final class EdgeFadeOverlay: UIView {
     override class var layerClass: AnyClass { CAGradientLayer.self }
     private var gradient: CAGradientLayer { layer as! CAGradientLayer }

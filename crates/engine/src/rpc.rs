@@ -11,7 +11,7 @@
 //! - `WatchSessions` → stream of `Session[]`: this engine's live statuses merged with
 //!   remote devices' workspace session rows
 //! - `Mutate {op, …}` → `{ok}` — workspace entity mutations (createChat, renameChat,
-//!   setChatArchived, deleteChat, renameDevice, removeDevice, markChatSeen)
+//!   setChatArchived, archiveChats, deleteChat, renameDevice, removeDevice, markChatSeen)
 //! - `EngineInfo` → `{deviceId, workspaceScope}` — this runtime's fixed identity
 //!   and data boundary (never forwarded)
 //! - `LocalDevice` → `{deviceId}` — legacy engine identity (never forwarded)
@@ -38,8 +38,8 @@
 //! - Uploads (§3.7): `UploadChunk {uploadId, data, seq?}`,
 //!   `UploadCommit {uploadId, fileName, chunks?, bytes?}` → `{path}`, or
 //!   `{missing: [seq]}` when fewer than the sender's `chunks` are staged,
-//!   `ReadAttachmentChunk {path, offset}` → `{name, mimeType, data, nextOffset,
-//!   done}` (path-jailed to the uploads dir + workspace-known chat cwds),
+//!   `ReadAttachmentChunk {path, offset, limit?, fit?}` → `{name, mimeType, data, nextOffset,
+//!   done, size, revision, reduced?}` (path-jailed to the uploads dir + workspace-known chat cwds),
 //!   `ReadChatImageChunk {chatId, path, offset}` → the same reply, for an image
 //!   a reply names in Markdown (jailed to that one chat's working folder, no
 //!   link followed).
@@ -70,7 +70,9 @@ mod plan;
 mod bots;
 mod tasks;
 mod device_stats;
+mod pages;
 mod remote_plugins;
+mod side_chat;
 mod voice_chat;
 mod voice_remote;
 
@@ -288,8 +290,6 @@ struct ReportProgressParams {
 struct TaskParams {
     chat_id: String,
     task_id: String,
-    #[serde(default)]
-    acknowledge: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -1100,6 +1100,12 @@ struct ReadAttachmentChunkParams {
     path: String,
     #[serde(default)]
     offset: u64,
+    /// The most bytes to answer with; a device that names none gets the largest piece.
+    #[serde(default)]
+    limit: Option<u64>,
+    /// The width and height in pixels a picture is wanted to fit.
+    #[serde(default)]
+    fit: Option<[u32; 2]>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -1296,6 +1302,14 @@ enum MutateParams {
     SetChatHost { chat_id: String, device_id: String },
     #[serde(rename_all = "camelCase")]
     SetChatArchived { chat_id: String, archived: bool },
+    /// Many at once, with the groups they were cleared out of (`zeron_proto::clear_out`).
+    #[serde(rename_all = "camelCase")]
+    ArchiveChats {
+        chat_ids: Vec<String>,
+        #[serde(default)]
+        section_ids: Vec<String>,
+        archived: bool,
+    },
     #[serde(rename_all = "camelCase")]
     KeepChat { chat_id: String, reason: String },
     #[serde(rename_all = "camelCase")]
@@ -3147,7 +3161,7 @@ impl EngineRpc {
     fn featured_file_paths(&self, chat_id: &str) -> Vec<String> {
         let mut paths = Vec::new();
         let mut seen = HashSet::new();
-        if let Ok(handle) = self.doc_host.open(chat_id)
+        if let Ok(handle) = self.doc_host.open_to_read(chat_id)
             && let Ok(entries) = handle.doc().read_entries()
         {
             for entry in entries.into_iter().rev() {
@@ -3422,7 +3436,28 @@ impl EngineRpc {
                 "cannot reach device {target}: remote routing unavailable (offline)"
             )));
         };
-        let client = links.client(target).await?;
+        let deadline = forward_deadline(method);
+        let asked = tokio::time::Instant::now();
+        if matches!(
+            method,
+            methods::READ_MOVE_BUNDLE
+                | methods::READ_WORKSPACE_FILE
+                | methods::UPLOAD_CHUNK
+                | methods::UPLOAD_COMMIT
+        ) && let Some(answer) = links.call_direct(target, method, &params).await
+        {
+            return answer.map(RpcReply::Value);
+        }
+        let left = zeron_term_link::files::left_for_the_relay(deadline, asked);
+        let by = tokio::time::Instant::now() + left;
+        let client = tokio::time::timeout_at(by, links.client(target))
+            .await
+            .map_err(|_| {
+                RpcError::Transport(format!(
+                    "peer {target}: no link within {}s",
+                    deadline.as_secs()
+                ))
+            })??;
         if is_stream_method(method) {
             if matches!(
                 method,
@@ -3460,21 +3495,35 @@ impl EngineRpc {
             });
             return Ok(RpcReply::Stream(stream.boxed()));
         }
-        let deadline = forward_deadline(method);
-        match tokio::time::timeout(deadline, client.call(method, params)).await {
-            Ok(Ok(value)) => Ok(RpcReply::Value(value)),
-            Ok(Err(err)) => {
+        let answer = if answers_big(method) {
+            client
+                .call_while_arriving(method, params, left, BIG_ANSWER_MOST)
+                .await
+        } else {
+            tokio::time::timeout_at(by, client.call(method, params))
+                .await
+                .ok()
+        };
+        match answer {
+            Some(Ok(value)) => Ok(RpcReply::Value(value)),
+            Some(Err(err)) => {
                 if should_invalidate_link(&err) {
                     links.invalidate(target);
                 }
                 Err(err)
             }
-            Err(_) if method == methods::APPLY_HARNESS_UPDATE => {
+            None if method == methods::APPLY_HARNESS_UPDATE => {
                 Err(RpcError::Failed(
                     "The update is still running on that device. Its row shows how it ends.".into(),
                 ))
             }
-            Err(_) => {
+            None => {
+                tracing::info!(
+                    device = %target,
+                    method,
+                    after_s = deadline.as_secs(),
+                    "a call to another device got no answer in time"
+                );
                 links.invalidate(target);
                 Err(RpcError::Transport(format!(
                     "no reply from device {target} for {method} within {}s",
@@ -4214,18 +4263,18 @@ impl EngineRpc {
                     .map_err(failed)
                     .map(drop)
             }
-            MutateParams::SetChatArchived { chat_id, archived } => {
-                if !archived {
-                    // Brought back: its owner's next turn must not put it away again.
-                    self.workspace
-                        .update_chat_delegation(&chat_id, |d| std::mem::take(&mut d.auto_archive))
-                        .map_err(failed)?;
-                }
-                self.workspace
-                    .set_chat_archived(&chat_id, archived)
-                    .map_err(failed)
-                    .map(drop)
-            }
+            MutateParams::SetChatArchived { chat_id, archived } => self
+                .workspace
+                .archive_chats(&[chat_id], &[], archived)
+                .map_err(failed),
+            MutateParams::ArchiveChats {
+                chat_ids,
+                section_ids,
+                archived,
+            } => self
+                .workspace
+                .archive_chats(&chat_ids, &section_ids, archived)
+                .map_err(failed),
             MutateParams::KeepChat { chat_id, reason } => self
                 .workspace
                 .keep_chat(&chat_id, &reason)
@@ -4629,6 +4678,28 @@ fn refresh_harnesses(params: &serde_json::Value) -> bool {
         .or_else(|| params.get("force"))
         .and_then(serde_json::Value::as_bool)
         .unwrap_or(false)
+}
+
+const BIG_ANSWER_MOST: Duration = Duration::from_secs(10 * 60);
+
+/// Answers that can run to megabytes. On a slow link their deadline counts from the last piece that arrived.
+fn answers_big(method: &str) -> bool {
+    matches!(
+        method,
+        methods::READ_WORKSPACE_FILE
+            | methods::READ_WORKSPACE_IMAGE
+            | methods::READ_ATTACHMENT_CHUNK
+            | methods::READ_CHAT_IMAGE_CHUNK
+            | methods::READ_TOOL_OUTPUT
+            | methods::FETCH_TOOL_BLOB
+            | methods::READ_SUBAGENT_TRANSCRIPT
+            | methods::GET_CHECKOUT_DIFF
+            | methods::GET_CHECKOUT_FILE_DIFF_TEXT
+            | methods::GET_WORKING_TREE
+            | methods::GET_WORKING_TREE_FILE_DIFF
+            | methods::GET_CHANGE_REQUEST
+            | methods::GET_CHANGE_REQUEST_DIFF
+    )
 }
 
 fn forward_deadline(method: &str) -> std::time::Duration {
@@ -5967,7 +6038,7 @@ impl EngineRpc {
                 };
                 let entries = self
                     .doc_host
-                    .open(&p.chat_id)
+                    .open_to_read(&p.chat_id)
                     .map_err(|e| RpcError::Failed(e.to_string()))?
                     .watch_messages()
                     .borrow()
@@ -6310,9 +6381,27 @@ impl EngineRpc {
             methods::WATCH_TOKEN_RATE => {
                 let p: ChatParams = parse_params(params)?;
                 let rx = self.sessions.watch_token_rate(&p.chat_id);
+                // A device keeps this open for as long as it shows the chat, so
+                // it also tells whose text has a reader there.
+                let follower = match zeron_rpc::caller() {
+                    zeron_rpc::Caller::Peer { .. } => {
+                        let docs = self.doc_host.clone();
+                        tokio::task::spawn_blocking(move || docs.follow(&p.chat_id))
+                            .await
+                            .map_err(|e| RpcError::Failed(e.to_string()))?
+                            .unwrap_or_else(|error| {
+                                tracing::warn!(%error, "a chat shown elsewhere stays without its socket");
+                                None
+                            })
+                    }
+                    _ => None,
+                };
                 Ok(RpcReply::Stream(
                     watch_stream(rx)
-                        .map(|rate| serde_json::json!({ "rate": rate }))
+                        .map(move |rate| {
+                            let _shown = &follower;
+                            serde_json::json!({ "rate": rate })
+                        })
                         .boxed(),
                 ))
             }
@@ -6433,6 +6522,7 @@ impl EngineRpc {
                     .sessions
                     .fork_chat(&p.source_chat_id, &p.entry_id, &p.chat_id)
                     .map_err(|e| RpcError::Failed(e.to_string()))?;
+                self.doc_host.share_with_copy(&p.chat_id);
                 RpcReply::value(&chat)
             }
             methods::REWIND_CHAT => {
@@ -6442,6 +6532,7 @@ impl EngineRpc {
                     .rewind_chat(&p.chat_id, &p.entry_id)
                     .await
                     .map_err(|e| RpcError::Failed(e.to_string()))?;
+                self.doc_host.page_news(&p.chat_id);
                 RpcReply::value(&outcome)
             }
             methods::CREATE_SIDECHAT => {
@@ -6537,8 +6628,7 @@ impl EngineRpc {
                 let p: TaskParams = parse_params(params)?;
                 let view = self
                     .doc_host
-                    .task_status(&p.chat_id, &p.task_id, p.acknowledge)
-                    .await
+                    .task_status(&p.chat_id, &p.task_id)
                     .map_err(|e| RpcError::Failed(e.to_string()))?;
                 RpcReply::value(&view)
             }
@@ -6576,14 +6666,6 @@ impl EngineRpc {
                     .map_err(|e| RpcError::Failed(e.to_string()))?;
                 RpcReply::value(&report)
             }
-            methods::TASK_WAKE_ALWAYS => {
-                let p: TaskParams = parse_params(params)?;
-                self.doc_host
-                    .task_wake_always(&p.chat_id, &p.task_id)
-                    .await
-                    .map_err(|e| RpcError::Failed(e.to_string()))?;
-                RpcReply::value(&serde_json::json!({}))
-            }
             methods::GET_USAGE_SUMMARY => {
                 let p: UsageSummaryParams = parse_params(params)?;
                 let config = self.agent_accounts.config();
@@ -6618,19 +6700,9 @@ impl EngineRpc {
             methods::GET_THREAD_SUMMARY => {
                 let p: ChatParams = parse_params(params)?;
                 let host = self.doc_host.clone();
+                // A list of chats must not open and sync each one.
                 let summary = tokio::task::spawn_blocking(move || {
-                    // A list of another device's chats must not open and sync each one.
-                    if !host.is_host(&p.chat_id) {
-                        return host
-                            .peek_thread_summary(&p.chat_id)
-                            .map_err(|e| RpcError::Failed(e.to_string()));
-                    }
-                    let handle = host
-                        .open(&p.chat_id)
-                        .map_err(|e| RpcError::Failed(e.to_string()))?;
-                    handle
-                        .doc()
-                        .thread_summary()
+                    host.peek_thread_summary(&p.chat_id)
                         .map_err(|e| RpcError::Failed(e.to_string()))
                 })
                 .await
@@ -6794,6 +6866,29 @@ impl EngineRpc {
                 let done = Box::pin(self.doc_host.merge_queue_action(p)).await;
                 RpcReply::value(&done.map_err(RpcError::Failed)?)
             }
+            methods::GET_MERGE_QUEUE | methods::ANSWER_MERGE_QUEUE => {
+                // The person's page: an agent, a peer or a relayed device never reaches it.
+                if !zeron_rpc::caller().is_local() {
+                    return Err(RpcError::Failed(
+                        "Only the person answers the merge queue, on this device's Git page".into(),
+                    ));
+                }
+                if method == methods::ANSWER_MERGE_QUEUE {
+                    let p: crate::doc_host::PersonParams = parse_params(params)?;
+                    let done = Box::pin(self.doc_host.merge_queue_person(p)).await;
+                    return RpcReply::value(&done.map_err(RpcError::Failed)?);
+                }
+                let space = params["spaceId"]
+                    .as_str()
+                    .filter(|space| !space.is_empty())
+                    .ok_or_else(|| RpcError::BadParams("spaceId".into()))?;
+                if params.get("seen").is_some() {
+                    let seen = params["seen"].as_str();
+                    let page = Box::pin(self.doc_host.wait_merge_queue(space, seen)).await;
+                    return RpcReply::value(&page.map_err(RpcError::Failed)?);
+                }
+                RpcReply::value(&self.doc_host.merge_queue_page(space).await.map_err(RpcError::Failed)?)
+            }
             methods::GET_TAKEOVER => RpcReply::value(&self.doc_host.takeover_view()),
             methods::WATCH_TAKEOVER => {
                 let takeover = self
@@ -6902,6 +6997,7 @@ impl EngineRpc {
                 if let Some((request_id, actions)) = for_run {
                     self.sessions.allow_for_run(&p.chat_id, actions, &request_id);
                 }
+                self.doc_host.page_news(&p.chat_id);
                 RpcReply::value(&serde_json::json!({ "commandId": command_id }))
             }
             methods::WARM_START => {
@@ -6976,156 +7072,7 @@ impl EngineRpc {
                     .map_err(|e| RpcError::Failed(e.to_string()))?;
                 RpcReply::value(&serde_json::json!({ "outcome": outcome }))
             }
-            methods::FORK_SIDE_CHAT => {
-                #[derive(Deserialize)]
-                #[serde(rename_all = "camelCase")]
-                struct ForkParams {
-                    chat_id: String,
-                    source_chat_id: String,
-                    /// Where the fork hangs in the tree. Defaults to the
-                    /// source; a thread's own fork button passes the
-                    /// thread's parent so the copy lists as a sibling.
-                    #[serde(default, alias = "parentChatId")]
-                    created_by_chat_id: Option<String>,
-                    #[serde(default)]
-                    entry_id: Option<String>,
-                }
-                let p: ForkParams = parse_params(params)?;
-                let created_by_chat_id = p
-                    .created_by_chat_id
-                    .clone()
-                    .filter(|id| !id.trim().is_empty())
-                    .unwrap_or_else(|| p.source_chat_id.clone());
-                let failed = |e: crate::EngineError| RpcError::Failed(e.to_string());
-                let source = self
-                    .workspace
-                    .chat(&p.source_chat_id)
-                    .map_err(failed)?
-                    .ok_or_else(|| RpcError::Failed("Source chat no longer exists".into()))?;
-                if source.device_id != self.doc_host.device_id() {
-                    return Err(RpcError::Failed(
-                        "Fork must be created on the source device".into(),
-                    ));
-                }
-                if let Some(existing) = self.workspace.chat(&p.chat_id).map_err(failed)? {
-                    if existing.created_by_chat_id.as_deref() == Some(created_by_chat_id.as_str()) {
-                        return RpcReply::value(&existing);
-                    }
-                    return Err(RpcError::Failed("Chat id already exists".into()));
-                }
-                let source_doc = self.doc_host.open(&p.source_chat_id).map_err(failed)?;
-                let entries = source_doc
-                    .doc()
-                    .read_entries()
-                    .map_err(|e| RpcError::Failed(e.to_string()))?;
-                let complete = |entry: &zeron_doc::SessionMessageEntry| {
-                    entry.role == zeron_doc::MessageRole::Assistant
-                        && entry.status == Some(zeron_doc::MessageStatus::Complete)
-                };
-                let boundary = match p.entry_id.as_deref() {
-                    Some(entry_id) => {
-                        let ix = entries
-                            .iter()
-                            .position(|entry| entry.id == entry_id)
-                            .ok_or_else(|| {
-                                RpcError::Failed("That reply is no longer in the chat.".into())
-                            })?;
-                        if !complete(&entries[ix]) {
-                            return Err(RpcError::Failed("Wait for the reply to finish.".into()));
-                        }
-                        ix
-                    }
-                    None => entries.iter().rposition(complete).ok_or_else(|| {
-                        RpcError::Failed(
-                            "Wait for a completed response before forking this chat".into(),
-                        )
-                    })?,
-                };
-                let mut chat = source.clone();
-                chat.id = p.chat_id;
-                let record = zeron_proto::threads::ThreadRecord {
-                    started_with: zeron_proto::threads::StartedWith::Copy,
-                    ..zeron_proto::threads::ThreadRecord::opened_from(&created_by_chat_id)
-                };
-                record.mirror(&mut chat);
-                chat.forked_from_chat_id = Some(source.id.clone());
-                chat.thread = Some(record);
-                chat.title = None; // Its first turn receives its own generated title.
-                chat.archived = false;
-                chat.created_at = chrono::Utc::now();
-                chat.last_message_at = None;
-                chat.last_message_preview = None;
-                chat.last_reply_preview = None;
-                chat.last_seen_at = None;
-                chat.harness_session_id = None;
-                chat.harness_session_cwd = None;
-                chat.room_gen = Some(2);
-                let target = self.doc_host.open(&chat.id).map_err(failed)?;
-                let existing = target
-                    .doc()
-                    .read_entries()
-                    .map_err(|e| RpcError::Failed(e.to_string()))?;
-                for entry in entries[..=boundary]
-                    .iter()
-                    .filter(|entry| !existing.iter().any(|e| e.id == entry.id))
-                {
-                    let mut entry = entry.clone();
-                    for part in &mut entry.parts {
-                        match part {
-                            zeron_doc::MessagePart::Input {
-                                resolved, answers, ..
-                            } => {
-                                if !*resolved {
-                                    *answers = Some(Vec::new());
-                                }
-                                *resolved = true;
-                            }
-                            zeron_doc::MessagePart::Tool {
-                                subagent_status, ..
-                            } if *subagent_status == Some(zeron_doc::SubagentStatus::Running) => {
-                                *subagent_status = Some(zeron_doc::SubagentStatus::Failed);
-                            }
-                            _ => {}
-                        }
-                    }
-                    crate::html_render::adopt_pages(&self.uploads, &chat.id, &mut entry);
-                    target
-                        .doc()
-                        .push_message(&entry)
-                        .map_err(|e| RpcError::Failed(e.to_string()))?;
-                }
-                let marker_id = format!("fork:{}", chat.id);
-                if !existing.iter().any(|e| e.id == marker_id) {
-                    let source_title = source
-                        .title
-                        .clone()
-                        .or_else(|| source.last_message_preview.clone())
-                        .unwrap_or_else(|| "New session".into());
-                    target
-                        .doc()
-                        .push_message(&zeron_doc::SessionMessageEntry {
-                            duration_ms: None,
-                            id: marker_id.clone(),
-                            role: zeron_doc::MessageRole::System,
-                            parts: vec![zeron_doc::MessagePart::Fork {
-                                id: marker_id,
-                                source_chat_id: source.id.clone(),
-                                source_title,
-                            }],
-                            created_at: chrono::Utc::now().timestamp_millis(),
-                            device_id: self.doc_host.device_id().to_owned(),
-                            status: Some(zeron_doc::MessageStatus::Complete),
-                            continuation_of: None,
-                            from_chat_id: None,
-                            fork_import: false,
-                            answers_request_id: None,
-                        })
-                        .map_err(|e| RpcError::Failed(e.to_string()))?;
-                }
-                self.doc_host.persist_fork(&target).map_err(failed)?;
-                self.workspace.import_chat_row(&chat).map_err(failed)?;
-                RpcReply::value(&chat)
-            }
+            methods::FORK_SIDE_CHAT => self.fork_side_chat(params),
             methods::POST_NOTIFICATION => {
                 #[derive(serde::Deserialize)]
                 struct Params {
@@ -7265,6 +7212,7 @@ impl EngineRpc {
                 if p.steer_now {
                     self.doc_host.steer_queued_on_submit(&p.chat_id, &id).await;
                 }
+                self.doc_host.page_news(&p.chat_id);
                 RpcReply::value(&serde_json::json!({ "id": id }))
             }
             methods::UPDATE_QUEUED_MESSAGE => {
@@ -7350,6 +7298,7 @@ impl EngineRpc {
                     .remove_queued_message(&p.chat_id, &p.id)
                     .await
                     .map_err(|e| RpcError::Failed(e.to_string()))?;
+                self.doc_host.page_news(&p.chat_id);
                 RpcReply::value(&serde_json::json!({ "removed": removed }))
             }
             methods::STOP_BACKGROUND_TASK => {
@@ -7464,16 +7413,14 @@ impl EngineRpc {
             }
             methods::CLOSE_PICK_PAGE => {
                 let p: zeron_proto::html_render::ClosePickPageParams = parse_params(params)?;
-                let handle = self
+                let closed = self
                     .doc_host
-                    .open(&p.chat_id)
-                    .map_err(|e| RpcError::Failed(e.to_string()))?;
-                let closed = handle
-                    .writer()
-                    .close_html_pages(std::slice::from_ref(&p.title))
+                    .close_pages(&p.chat_id, std::slice::from_ref(&p.title))
                     .map_err(|e| RpcError::Failed(e.to_string()))?;
                 RpcReply::value(&serde_json::json!({ "closed": closed }))
             }
+            methods::SHARE_PAGE => self.share_page(params),
+            methods::PAGE_NEWS => self.deep(method, params).await,
             methods::READ_BACKGROUND_TASK_OUTPUT => {
                 let p: BackgroundTaskParams = parse_params(params)?;
                 if let Some((id, device)) = crate::commands::CommandTask::parse(&p.task_id) {
@@ -9799,24 +9746,27 @@ impl EngineRpc {
             }
             methods::READ_ATTACHMENT_CHUNK => {
                 let p: ReadAttachmentChunkParams = parse_params(params)?;
-                // Path jail: the uploads dir, the ACP registry icons, and every
-                // workspace-known chat cwd.
-                let roots: Vec<std::path::PathBuf> = self
-                    .workspace
-                    .read_chats()
-                    .unwrap_or_default()
-                    .into_iter()
-                    .filter_map(|chat| chat.cwd)
-                    .map(std::path::PathBuf::from)
-                    .chain(
-                        self.provider_instances
-                            .as_ref()
-                            .map(|store| store.data_dir().join("registry-icons")),
-                    )
-                    .collect();
+                let piece = crate::uploads::Piece {
+                    offset: p.offset,
+                    limit: p.limit,
+                    fit: p.fit,
+                };
                 let uploads = self.uploads.clone();
+                let workspace = self.workspace.clone();
+                let icons = self
+                    .provider_instances
+                    .as_ref()
+                    .map(|store| store.data_dir().join("registry-icons"));
                 let chunk = tokio::task::spawn_blocking(move || {
-                    uploads.read_chunk(&p.path, p.offset, &roots)
+                    let read = |roots: &[_]| uploads.read_piece(&p.path, piece, roots);
+                    // Path jail: the uploads dir, the ACP registry icons, and every
+                    // workspace-known chat cwd. The list of chats is long, and most
+                    // files need none of it.
+                    read(&[]).or_else(|_| {
+                        let chats = workspace.read_chats().unwrap_or_default().into_iter();
+                        let folders = chats.filter_map(|chat| chat.cwd).map(std::path::PathBuf::from);
+                        read(&folders.chain(icons).collect::<Vec<_>>())
+                    })
                 })
                 .await
                 .map_err(|e| RpcError::Failed(e.to_string()))?
@@ -10247,99 +10197,7 @@ impl EngineRpc {
                         .boxed(),
                 ))
             }
-            methods::PUBLISH_HTML_RENDER => {
-                let p: zeron_proto::html_render::PublishHtmlRenderParams = parse_params(params)?;
-                if self.sessions.computer_run(&p.chat_id, &p.run_secret).is_none() {
-                    return Err(RpcError::Failed(
-                        "html_render needs this chat's live Zeron run".into(),
-                    ));
-                }
-                let close: Vec<String> = p
-                    .close
-                    .iter()
-                    .map(|t| t.trim().to_owned())
-                    .filter(|t| !t.is_empty())
-                    .collect();
-                let input = zeron_proto::html_render::render_request(
-                    p.html.as_deref(),
-                    p.path.as_deref(),
-                    p.url.as_deref(),
-                    &close,
-                )
-                .map_err(RpcError::BadParams)?;
-                let failed = |e: zeron_doc::DocError| RpcError::Failed(e.to_string());
-                let handle = self
-                    .doc_host
-                    .open(&p.chat_id)
-                    .map_err(|e| RpcError::Failed(e.to_string()))?;
-                if !close.is_empty() {
-                    let entries = handle.doc().read_entries().map_err(failed)?;
-                    crate::html_render::check_close(&entries, &close)
-                        .map_err(RpcError::BadParams)?;
-                }
-                let Some(input) = input else {
-                    handle.writer().close_html_pages(&close).map_err(failed)?;
-                    let entries = handle.doc().read_entries().map_err(failed)?;
-                    let open = crate::html_render::open_pages(&entries);
-                    return RpcReply::value(&serde_json::json!({
-                        "message": format!("Closed. {}", crate::html_render::open_pages_words(&open)),
-                        "openPages": open,
-                    }));
-                };
-                let mut message = zeron_proto::html_render::RENDERED_MESSAGE.to_owned();
-                let page = match input {
-                    zeron_proto::html_render::RenderInput::Url(url) => {
-                        crate::html_render::live_page(url, &p.title, p.height)
-                            .map_err(|e| RpcError::Failed(e.to_string()))?
-                    }
-                    zeron_proto::html_render::RenderInput::Html(_)
-                    | zeron_proto::html_render::RenderInput::Path(_) => {
-                        let html = match input {
-                            zeron_proto::html_render::RenderInput::Path(path) => {
-                                self.chat_page(&p.chat_id, path.to_owned()).await?
-                            }
-                            _ => p.html.clone().unwrap_or_default(),
-                        };
-                        message = zeron_proto::html_render::rendered_message(&html);
-                        let uploads = self.uploads.clone();
-                        let (chat_id, title, height) = (p.chat_id.clone(), p.title.clone(), p.height);
-                        tokio::task::spawn_blocking(move || {
-                            crate::html_render::publish(&uploads, &chat_id, &html, &title, height)
-                        })
-                        .await
-                        .map_err(|e| RpcError::Failed(e.to_string()))?
-                        .map_err(|e| RpcError::Failed(e.to_string()))?
-                    }
-                };
-                let key = match input {
-                    zeron_proto::html_render::RenderInput::Html(html) => html,
-                    zeron_proto::html_render::RenderInput::Path(_) => {
-                        p.path.as_deref().unwrap_or_default()
-                    }
-                    zeron_proto::html_render::RenderInput::Url(_) => {
-                        p.url.as_deref().unwrap_or_default()
-                    }
-                };
-                if !close.is_empty() {
-                    handle.writer().close_html_pages(&close).map_err(failed)?;
-                }
-                let entries = handle.doc().read_entries().map_err(failed)?;
-                let shown = zeron_proto::html_render::title_key(&page.title);
-                let mut open = crate::html_render::open_pages(&entries);
-                open.retain(|p| zeron_proto::html_render::title_key(&p.title) != shown);
-                if !page.groups.is_empty() {
-                    open.push(crate::html_render::OpenPage {
-                        title: page.title.clone(),
-                        groups_left: page.groups.clone(),
-                    });
-                }
-                self.sessions.bind_html_render(&p.chat_id, key, page.clone());
-                RpcReply::value(&serde_json::json!({
-                    "htmlRender": page,
-                    "message": message,
-                    "openPages": open,
-                }))
-            }
+            methods::PUBLISH_HTML_RENDER => self.deep(method, params).await,
             methods::HTML_PREVIEW => {
                 let p: zeron_proto::html_render::HtmlPreviewParams = parse_params(params)?;
                 if self.sessions.computer_run(&p.chat_id, &p.run_secret).is_none() {

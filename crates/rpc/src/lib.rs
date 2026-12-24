@@ -20,7 +20,7 @@ pub use client::{
 pub use computer_host::ComputerHost;
 pub use device_room::{
     CallerProof, CallerProofFn, DeviceFrameHeader, DeviceLink, HostRelay, HostRelayConfig,
-    LinkCache, LinkCacheConfig, caller_proof_message,
+    DirectWay, LinkCache, LinkCacheConfig, caller_proof_message,
     NudgeHandler, PeerLiveness, PeerLivenessProbe, StaticToken, TokenError, TokenSource,
     decode_device_frame, device_room_ws_url, encode_device_frame, is_liveness_probe,
 };
@@ -192,6 +192,14 @@ pub mod methods {
     pub const SET_THREAD_WATCHES: &str = "SetThreadWatches";
     pub const SET_TAKEOVER: &str = "SetTakeover";
     pub const MERGE_QUEUE: &str = "MergeQueue";
+    /// A project's merge queue as the person's Git page shows it.
+    /// `{spaceId}` → the queue, or null when the project has none. With
+    /// `seen` (a stamp it gave, or null) it waits for a change:
+    /// `{queue, stamp}`.
+    pub const GET_MERGE_QUEUE: &str = "GetMergeQueue";
+    /// The person's own decisions on the page (approve, send back, undo):
+    /// the local person only, never an agent or another device.
+    pub const ANSWER_MERGE_QUEUE: &str = "AnswerMergeQueue";
     pub const GET_TAKEOVER: &str = "GetTakeover";
     pub const WATCH_TAKEOVER: &str = "WatchTakeover";
     pub const CLOSE_TAKEOVER_TABS: &str = "CloseTakeoverTabs";
@@ -200,8 +208,7 @@ pub mod methods {
     // Delegated child tasks (d67-d70), IPC-only like the thread tools.
     /// `DelegateTaskParams` → `TaskView`. Failures read `"<code>: <message>"`.
     pub const DELEGATE_TASK: &str = "DelegateTask";
-    /// `{chatId, taskId, acknowledge?}` → `TaskView`; acknowledging a finished
-    /// task settles its wake.
+    /// `{chatId, taskId}` → `TaskView`.
     pub const TASK_STATUS: &str = "TaskStatus";
     /// `{chatId, taskId}` → `{status}`: `cancel_requested` or the final status.
     pub const TASK_CANCEL: &str = "TaskCancel";
@@ -225,9 +232,6 @@ pub mod methods {
     /// `{botId, key, first, notes, schedules?}` → `{adopted}`: a batch of a
     /// moving Bot's notes; the one carrying `schedules` is the last.
     pub const ADOPT_BOT_FILES: &str = "AdoptBotFiles";
-    /// `{chatId, taskId}` → `{}`: a timed-out `mode: wait` hands the result
-    /// back to the wake.
-    pub const TASK_WAKE_ALWAYS: &str = "TaskWakeAlways";
     pub const REPORT_PROGRESS: &str = "ReportProgress";
     pub const RESOLVE_REVIEW_FINDINGS: &str = "ResolveReviewFindings";
     pub const HAND_REVIEW_FINDINGS: &str = "HandReviewFindings";
@@ -307,8 +311,8 @@ pub mod methods {
     pub const WATCH_BOTS: &str = "WatchBots";
     /// Entity mutations against the workspace doc (feature-inventory §2 DataRpc).
     /// Params are tagged `{op: createChat|createSpace|renameSpace|setSpaceIcon|
-    /// deleteSpace|renameChat|setChatArchived|deleteChat|renameDevice|removeDevice|
-    /// markChatSeen, …}`.
+    /// deleteSpace|renameChat|setChatArchived|archiveChats|deleteChat|renameDevice|
+    /// removeDevice|markChatSeen, …}`.
     pub const MUTATE: &str = "Mutate";
     pub const LOCAL_DEVICE: &str = "LocalDevice";
     pub const ENGINE_INFO: &str = "EngineInfo";
@@ -450,6 +454,9 @@ pub mod methods {
     /// `html_render`: store an agent's page in its chat (run-secret gated).
     pub const PUBLISH_HTML_RENDER: &str = "PublishHtmlRender";
     pub const CLOSE_PICK_PAGE: &str = "ClosePickPage";
+    /// Between the person's devices: a thread's page for another chat to show, and news of one it shows.
+    pub const SHARE_PAGE: &str = "SharePage";
+    pub const PAGE_NEWS: &str = "PageNews";
     /// `html_preview`: lay a page out in the desktop app and return a
     /// screenshot (run-secret gated, never relay-forwarded).
     pub const HTML_PREVIEW: &str = "HtmlPreview";
@@ -755,6 +762,8 @@ pub fn local_only(method: &str) -> bool {
             | methods::CLOSE_TAKEOVER_TABS
             // It merges into this device's checkout and runs its project's commands.
             | methods::MERGE_QUEUE
+            | methods::GET_MERGE_QUEUE
+            | methods::ANSWER_MERGE_QUEUE
             | methods::REPORT_TABS
             | methods::REPORT_PERSON_TYPING
     )
@@ -768,6 +777,18 @@ pub fn peer_refused(method: &str, params: &serde_json::Value) -> bool {
         methods::INSTALL_PLUGIN => params.get("path").is_some_and(|path| !path.is_null()),
         _ => false,
     }
+}
+
+/// The answer to a request [`peer_refused`] keeps here, the same on every way another device can reach this one.
+pub fn refuse_peer(method: &str, params: &serde_json::Value) -> Result<(), RpcError> {
+    if !peer_refused(method, params) {
+        return Ok(());
+    }
+    Err(RpcError::Failed(if local_only(method) {
+        format!("{method} is only answered over this device's local IPC")
+    } else {
+        format!("{method}: only this device's own window can do that")
+    }))
 }
 
 pub fn app_forward_only(method: &str, params: &serde_json::Value) -> bool {
@@ -899,7 +920,6 @@ pub fn fork_agent_allowed(method: &str) -> bool {
             | methods::TANDEM_RETURN
             | methods::TASK_CANCEL
             | methods::TASK_STATUS
-            | methods::TASK_WAKE_ALWAYS
             | methods::UPSERT_AGENT_PROFILE
             | methods::UPSERT_PROJECT_ACTION
             | methods::WATCH_QUEUE
@@ -925,6 +945,14 @@ pub enum RpcError {
     Transport(String),
     #[error("connection closed")]
     Closed,
+}
+
+/// Nobody waits for that request's answer any more. Its handler goes on, unlike after a `cancel`: it may be
+/// half way through a commit.
+#[derive(Serialize, Deserialize)]
+pub(crate) struct Unwanted {
+    pub id: u64,
+    pub unwanted: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

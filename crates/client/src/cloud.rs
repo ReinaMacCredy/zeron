@@ -11,6 +11,7 @@ use crate::client::SessionTarget;
 use crate::error::{ClientError, Result};
 
 const CLOUD_HOME: &str = "/home/user";
+pub(crate) const CLOUD_CATALOG: &str = "cloud";
 
 enum Failure {
     Missing(ClientError),
@@ -616,6 +617,8 @@ impl Client {
             sidechat_source_chat_id: Default::default(),
             created_by_chat_id: Default::default(),
             child_kind: None,
+            watching: Vec::new(),
+            order: None,
             forked_from_chat_id: Default::default(),
             previous_harnesses: Default::default(),
             delegation: Default::default(),
@@ -632,7 +635,6 @@ impl Client {
     }
 
     pub async fn cloud_models(&self, harness: &str) -> Vec<crate::catalog::ModelInfo> {
-        const CLOUD_CATALOG: &str = "cloud";
         #[derive(Deserialize)]
         struct Models {
             #[serde(default)]

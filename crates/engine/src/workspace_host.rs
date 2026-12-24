@@ -4,7 +4,9 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use chrono::Utc;
 use tokio::sync::watch;
 
-use zeron_doc::{DeletedSpace, REGISTRY_DOC_ID, RegistryDoc, WorkspaceDoc};
+#[cfg(test)]
+use zeron_doc::REGISTRY_DOC_ID;
+use zeron_doc::{DeletedSpace, RegistryDoc, WorkspaceDoc};
 use zeron_proto::projectless;
 use zeron_proto::{
     Chat, ChatConfig, ChatPlan, Device, HarnessId, Session, SidebarPreferencesState, Space, Task,
@@ -143,7 +145,7 @@ struct WorkspaceHostInner {
     presence_watch: Mutex<PresenceWatch>,
     room_joined_at: std::sync::atomic::AtomicI64,
     local_unsaved: AtomicBool,
-    registry_base: Mutex<Option<RegistryBase>>,
+    saver: zeron_sync::RegistrySaver,
     published: Mutex<Option<PublishedVersions>>,
     #[cfg(test)]
     snapshot_saves: std::sync::atomic::AtomicUsize,
@@ -151,19 +153,11 @@ struct WorkspaceHostInner {
     whole_saves: std::sync::atomic::AtomicUsize,
 }
 
-struct RegistryBase {
-    token: u64,
-    base_bytes: usize,
-    delta_bytes: usize,
-    delta_rows: usize,
-}
-
-const REGISTRY_DELTA_MIN_BUDGET: usize = 1024 * 1024;
-const REGISTRY_DELTA_ROWS: usize = 512;
+// Longer than the 30 s that can pass between two heartbeats, or one working chat has the whole list written at every beat.
 const REGISTRY_COMPACT_WHEN_QUIET: std::time::Duration =
-    std::time::Duration::from_secs(if cfg!(test) { 2 } else { 30 });
+    std::time::Duration::from_secs(if cfg!(test) { 2 } else { 60 });
 const REGISTRY_COMPACT_AT_MOST_EVERY: std::time::Duration =
-    std::time::Duration::from_secs(if cfg!(test) { 5 } else { 300 });
+    std::time::Duration::from_secs(if cfg!(test) { 5 } else { 3600 });
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct PublishedVersions {
@@ -177,15 +171,8 @@ struct PublishedVersions {
 }
 
 pub(crate) fn load_registry(store: &DocsStore, device_id: &str) -> Result<Option<RegistryDoc>, EngineError> {
-    let Some((base, chain, tail)) = store.load_row_deltas(REGISTRY_DOC_ID)? else {
-        return Ok(None);
-    };
-    let (doc, clean) = RegistryDoc::from_saved(&base, &chain, &tail, device_id)
-        .map_err(|e| EngineError::Other(format!("registry snapshot load failed: {e}")))?;
-    if !clean {
-        tracing::warn!("registry deltas stop early; the next save is whole");
-    }
-    Ok(Some(doc))
+    zeron_sync::load_registry(store, device_id)
+        .map_err(|e| EngineError::Other(format!("registry snapshot load failed: {e}")))
 }
 
 pub type PeerAliveHook = Arc<dyn Fn(&str) + Send + Sync>;
@@ -357,7 +344,7 @@ impl WorkspaceHost {
                 presence_watch: Mutex::new(PresenceWatch::default()),
                 room_joined_at: std::sync::atomic::AtomicI64::new(0),
                 local_unsaved: AtomicBool::new(false),
-                registry_base: Mutex::new(None),
+                saver: zeron_sync::RegistrySaver::default(),
                 published: Mutex::new(None),
                 #[cfg(test)]
                 snapshot_saves: std::sync::atomic::AtomicUsize::new(0),
@@ -956,9 +943,15 @@ impl WorkspaceHost {
         }
     }
 
-    pub fn touch_session(&self, session: &Session) {
-        if let Err(err) = self.mutate_lazy(|doc| doc.upsert_session(session)) {
-            tracing::warn!(chat = %session.chat_id, error = %err, "registry session touch failed");
+    #[cfg(test)]
+    pub(crate) fn snapshot_saves_for_tests(&self) -> usize {
+        self.inner.snapshot_saves.load(Ordering::Relaxed)
+    }
+
+    /// The chats whose session says nothing new but that it still runs.
+    pub fn touch_sessions(&self, sessions: &[Session]) {
+        if let Err(err) = self.mutate_lazy(|doc| doc.touch_sessions(sessions)) {
+            tracing::warn!(chats = sessions.len(), error = %err, "registry session touch failed");
         }
     }
 
@@ -1199,6 +1192,8 @@ impl WorkspaceHost {
                 sidechat_source_chat_id: None,
                 created_by_chat_id: created_by_chat_id.map(str::to_string),
                 child_kind,
+                watching: Vec::new(),
+                order: None,
                 forked_from_chat_id: None,
                 previous_harnesses: Vec::new(),
                 delegation,
@@ -1227,6 +1222,28 @@ impl WorkspaceHost {
         let chat = source.thread_from(new_chat_id.to_string(), Utc::now());
         self.mutate(|doc| doc.upsert_chat(&chat))?;
         Ok(chat)
+    }
+
+    /// Which of these landed on their chat's row, on disk before this returns. Each entry: the chat,
+    /// the lead that writes, and its order (none takes it back).
+    pub(crate) fn set_chat_orders(&self, changed: &[(String, String, Option<zeron_proto::Order>)]) -> Vec<bool> {
+        let landed = self.mutate(|doc| {
+            changed
+                .iter()
+                .map(|(chat, by, order)| doc.set_chat_order(chat, order.as_ref(), by).unwrap_or_default())
+                .collect::<Vec<bool>>()
+        });
+        match self.inner.persist(false) {
+            Ok(_) => landed,
+            Err(error) => {
+                tracing::warn!(%error, "delegated tasks weren't saved on their chats");
+                vec![false; changed.len()]
+            }
+        }
+    }
+
+    pub fn set_chat_watching(&self, chat_id: &str, watching: &[String]) -> Result<bool, EngineError> {
+        Ok(self.mutate(|doc| doc.set_chat_watching(chat_id, watching))?)
     }
 
     /// False where the change does not apply to the thread as it is now.
@@ -1301,6 +1318,8 @@ impl WorkspaceHost {
             sidechat_source_chat_id: None,
             created_by_chat_id: None,
             child_kind: None,
+            watching: Vec::new(),
+            order: None,
             forked_from_chat_id: Some(source.id.clone()),
             previous_harnesses: Vec::new(),
             delegation: None,
@@ -1418,6 +1437,8 @@ impl WorkspaceHost {
             sidechat_source_chat_id: None,
             created_by_chat_id: None,
             child_kind: None,
+            watching: Vec::new(),
+            order: None,
             forked_from_chat_id: None,
             previous_harnesses,
             delegation: None,
@@ -1829,6 +1850,15 @@ impl WorkspaceHost {
 
     pub fn set_chat_archived(&self, chat_id: &str, archived: bool) -> Result<bool, EngineError> {
         Ok(self.mutate(|doc| doc.set_chat_archived(chat_id, archived))?)
+    }
+
+    pub fn archive_chats(
+        &self,
+        chat_ids: &[String],
+        section_ids: &[String],
+        archived: bool,
+    ) -> Result<(), EngineError> {
+        Ok(self.mutate(|doc| doc.archive_chats(chat_ids, section_ids, archived))?)
     }
 
     /// Leaves a finished child in the person's lists, with its owner's reason.
@@ -2258,10 +2288,6 @@ impl WorkspaceHostInner {
         }
     }
 
-    fn row_deltas_outstanding(&self) -> bool {
-        lock(&self.registry_base).as_ref().is_some_and(|base| base.delta_rows > 0)
-    }
-
     fn save_compacted(&self) {
         if let Err(error) = self.persist(true) {
             tracing::warn!(%error, "registry snapshot save failed");
@@ -2269,54 +2295,25 @@ impl WorkspaceHostInner {
     }
 
     fn persist(&self, compact: bool) -> Result<usize, EngineError> {
-        let mut doc = lock(&self.reg);
         let had_local = self.local_unsaved.swap(false, Ordering::AcqRel);
-        let mut base = lock(&self.registry_base);
-        let failed = |error: zeron_sync::StoreError| {
-            EngineError::Other(format!("registry snapshot save failed: {error}"))
-        };
-        let saved = (|| -> Result<usize, EngineError> {
-            if !compact
-                && let Some(state) = base.as_mut()
-                && state.delta_bytes < state.base_bytes.max(REGISTRY_DELTA_MIN_BUDGET)
-                && state.delta_rows < REGISTRY_DELTA_ROWS
-                && let Some(delta) = doc.delta_bytes()?
-            {
-                if self
-                    .store
-                    .append_row_delta(REGISTRY_DOC_ID, state.token, &delta)
-                    .map_err(failed)?
-                {
-                    state.delta_bytes += delta.len();
-                    state.delta_rows += 1;
-                    doc.mark_saved();
-                    return Ok(delta.len());
+        let saved = match self.saver.save(&self.store, &self.reg, compact) {
+            Ok(saved) => saved,
+            Err(error) => {
+                if had_local {
+                    self.local_unsaved.store(true, Ordering::Release);
                 }
+                return Err(EngineError::Other(format!(
+                    "registry snapshot save failed: {error}"
+                )));
             }
-            let bytes = doc.to_bytes()?;
-            let token = self
-                .store
-                .save_snapshot_base(REGISTRY_DOC_ID, &bytes)
-                .map_err(failed)?;
-            *base = Some(RegistryBase {
-                token,
-                base_bytes: bytes.len(),
-                delta_bytes: 0,
-                delta_rows: 0,
-            });
-            doc.mark_saved();
-            #[cfg(test)]
-            self.whole_saves.fetch_add(1, Ordering::Relaxed);
-            Ok(bytes.len())
-        })();
-        if saved.is_err() && had_local {
-            self.local_unsaved.store(true, Ordering::Release);
-        }
+        };
         #[cfg(test)]
-        if saved.is_ok() {
+        {
             self.snapshot_saves.fetch_add(1, Ordering::Relaxed);
+            self.whole_saves
+                .fetch_add(usize::from(saved.whole), Ordering::Relaxed);
         }
-        saved
+        Ok(saved.bytes)
     }
 
     fn presence_tick(&self) {
@@ -2487,7 +2484,7 @@ async fn workspace_task(weak: Weak<WorkspaceHostInner>, mut changed_rx: watch::R
                 let Some(inner) = weak.upgrade() else { break };
                 inner.publish();
                 let local = inner.local_unsaved.load(Ordering::Acquire)
-                    || lock(&inner.reg).pending_len() > 0;
+                    || lock(&inner.reg).urgent_pending_len() > 0;
                 let delay = if local { SNAPSHOT_DEBOUNCE_MS } else { REMOTE_SNAPSHOT_DEBOUNCE_MS };
                 let wanted = tokio::time::Instant::now() + std::time::Duration::from_millis(delay);
                 save_deadline = Some(save_deadline.map_or(wanted, |due| due.min(wanted)));
@@ -2499,7 +2496,7 @@ async fn workspace_task(weak: Weak<WorkspaceHostInner>, mut changed_rx: watch::R
                 if let Err(error) = tokio::task::spawn_blocking(move || saving.save_snapshot()).await {
                     tracing::warn!(%error, "registry snapshot worker failed");
                 }
-                oldest_delta = match (oldest_delta, inner.row_deltas_outstanding()) {
+                oldest_delta = match (oldest_delta, inner.saver.deltas_outstanding()) {
                     (_, false) => None,
                     (Some(oldest), true) => Some(oldest),
                     (None, true) => Some(tokio::time::Instant::now()),
@@ -2511,7 +2508,7 @@ async fn workspace_task(weak: Weak<WorkspaceHostInner>, mut changed_rx: watch::R
                 if let Err(error) = tokio::task::spawn_blocking(move || saving.save_compacted()).await {
                     tracing::warn!(%error, "registry compaction failed");
                 }
-                if !inner.row_deltas_outstanding() {
+                if !inner.saver.deltas_outstanding() {
                     oldest_delta = None;
                 }
             }
@@ -3327,7 +3324,7 @@ mod tests {
         settle(1_500).await;
         assert_eq!(saved_at(), Some(start.timestamp_millis()));
 
-        host.touch_session(&running_session(touched));
+        host.touch_sessions(&[running_session(touched)]);
         settle(5_000).await;
         assert_eq!(saved_at(), Some(start.timestamp_millis()));
         settle(REMOTE_SNAPSHOT_DEBOUNCE_MS).await;

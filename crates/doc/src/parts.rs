@@ -405,6 +405,18 @@ pub enum MessagePart {
         id: String,
         record: zeron_proto::tandem::TandemStart,
     },
+    /// A page another thread shows in this chat, on a system entry whose text part is the label older readers show.
+    #[serde(rename_all = "camelCase")]
+    Page {
+        id: String,
+        html_render: zeron_proto::html_render::HtmlRenderRef,
+    },
+    /// The person answered such a page (`from.sent` is that answer), on a system entry as `Page` is.
+    #[serde(rename_all = "camelCase")]
+    PageAnswer {
+        id: String,
+        page_from: zeron_proto::html_render::PageFrom,
+    },
     #[serde(rename_all = "camelCase")]
     Tool {
         id: String,
@@ -510,11 +522,26 @@ impl MessagePart {
             | MessagePart::Compaction { id, .. }
             | MessagePart::Tandem { id, .. }
             | MessagePart::TandemStart { id, .. }
+            | MessagePart::Page { id, .. }
+            | MessagePart::PageAnswer { id, .. }
             | MessagePart::Tool { id, .. }
             | MessagePart::Input { id, .. }
             | MessagePart::Error { id, .. }
             | MessagePart::Fork { id, .. }
             | MessagePart::Switch { id, .. } => id,
+        }
+    }
+
+    /// The agent page this part shows.
+    pub fn html_page(&self) -> Option<&zeron_proto::html_render::HtmlRenderRef> {
+        match self {
+            MessagePart::Page { html_render, .. } => Some(html_render),
+            MessagePart::Tool {
+                html_render: Some(page),
+                is_error: false,
+                ..
+            } => Some(page),
+            _ => None,
         }
     }
 
@@ -534,6 +561,12 @@ impl MessagePart {
             }
             MessagePart::TandemStart { record, .. } => {
                 serde_json::to_vec(record).map_or(0, |v| v.len())
+            }
+            MessagePart::Page { html_render, .. } => {
+                serde_json::to_vec(html_render).map_or(0, |v| v.len())
+            }
+            MessagePart::PageAnswer { page_from, .. } => {
+                serde_json::to_vec(page_from).map_or(0, |v| v.len())
             }
             MessagePart::Tool {
                 call,

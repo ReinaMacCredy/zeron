@@ -34,11 +34,17 @@ mod compare_host;
 mod delegation;
 #[path = "doc_host_merge_queue.rs"]
 mod merge_queue_host;
-pub use merge_queue_host::MergeQueueParams;
+pub use merge_queue_host::{MergeQueueParams, PersonParams};
+#[path = "doc_host_pages.rs"]
+mod pages;
+pub use pages::ShownPages;
+#[path = "doc_host_post.rs"]
+mod post;
 #[path = "doc_host_steps.rs"]
 mod steps;
 #[path = "doc_host_takeover.rs"]
 mod takeover_host;
+pub(crate) use post::Post;
 pub use takeover_host::SettleDays;
 pub use delegation::{DelegateTaskParams, ProfileParams, ResolveFindingsParams, TaskView};
 
@@ -70,9 +76,12 @@ const DOC_RESIDENT_FLOOR_BYTES: usize = 512 * 1024;
 
 const SYNC_IDLE_MS: i64 = 10_000;
 const SYNC_QUANTUM_MS: i64 = 30_000;
+#[cfg(test)]
 const ACTIVE_SYNC_CAP: usize = 28;
 const SYNC_ADMISSION_BATCH: usize = 4;
 const SYNC_PASS_SPACING: std::time::Duration = std::time::Duration::from_millis(100);
+/// Between passes when only a grace period has to run out.
+const SYNC_REST_SPACING: std::time::Duration = std::time::Duration::from_secs(1);
 const SYNC_CATCH_UP_QUANTUM_MS: i64 = 300_000;
 const REOPEN_REFRESH_SPACING_MS: i64 = 15_000;
 const REOPEN_REFRESH_DEADLINE_MS: i64 = 20_000;
@@ -87,7 +96,13 @@ enum SyncAdmission {
     Seed,
 }
 
-const TRANSFER_CHUNK_B64: usize = 60_000;
+/// Only ever shrink it: a retry under a larger slice leaves an earlier try's higher seqs staged on the host.
+const TRANSFER_CHUNK_B64: usize = 30_000;
+/// Slices on their way at once: two keep a slow link busy with no more ahead of a keystroke than one slice
+/// of 60 KB was, and four a link that answers quickly.
+const TRANSFER_START: usize = 2;
+const TRANSFER_PARALLEL: usize = 4;
+const TRANSFER_QUICK: std::time::Duration = std::time::Duration::from_secs(1);
 const TRANSFER_CHUNK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 const TRANSFER_COMMIT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
 const TRANSFER_BACKOFF_BASE: std::time::Duration = std::time::Duration::from_secs(2);
@@ -201,7 +216,9 @@ impl zeron_sync::UrlProvider for EdgeRoomUrl {
 }
 
 mod relay;
+mod slots;
 pub use relay::relay_layer_enabled;
+use slots::Claim;
 
 #[derive(Debug, Clone)]
 pub struct DocHostConfig {
@@ -314,6 +331,7 @@ struct DocHostInner {
     repos: OnceLock<crate::repos::Repos>,
     project_action_runtime: OnceLock<(ProjectActionsStore, Terminals)>,
     thread_watches: OnceLock<crate::thread_watches::ThreadWatches>,
+    shown_pages: OnceLock<ShownPages>,
     takeover: OnceLock<(crate::takeover::Takeover, SettleDays)>,
     merge_queue: OnceLock<(crate::merge_queue::MergeQueue, crate::commands::Commands)>,
     /// Cancels every worker spawned through `spawn_worker` — the loops'
@@ -398,6 +416,38 @@ fn command_transfers(entry: &SessionCommandEntry) -> Vec<crate::uploads::Attachm
             },
         )
         .collect()
+}
+
+/// `taken` hears of the slices in their order, so what it has counted is there without a gap whatever becomes
+/// of the later ones already on their way.
+async fn some_at_once<F, E>(
+    mut slices: std::ops::Range<u64>,
+    send: impl Fn(u64) -> F,
+    mut taken: impl FnMut(F::Output) -> Result<(), E>,
+) -> Result<(), E>
+where
+    F: Future,
+{
+    use futures::{StreamExt, stream::FuturesOrdered};
+    let mut on_their_way = FuturesOrdered::new();
+    let mut most = TRANSFER_START;
+    loop {
+        while on_their_way.len() < most
+            && let Some(seq) = slices.next()
+        {
+            let (sent, slice) = (tokio::time::Instant::now(), send(seq));
+            on_their_way.push_back(async move { (sent, slice.await) });
+        }
+        let Some((sent, answer)) = on_their_way.next().await else {
+            return Ok(());
+        };
+        taken(answer)?;
+        most = if sent.elapsed() < TRANSFER_QUICK {
+            TRANSFER_PARALLEL
+        } else {
+            TRANSFER_START
+        };
+    }
 }
 
 struct TransferProgressGuard<'a> {
@@ -743,6 +793,7 @@ pub struct ChatDocHandle {
     sync_background: AtomicBool,
     sync_last_started: AtomicI64,
     sync_wait_since: AtomicI64,
+    sync_displaced: AtomicBool,
     sync_service_until: AtomicI64,
     sync_wake_version: AtomicI64,
     sync_wake_ticket: AtomicU64,
@@ -761,6 +812,9 @@ pub struct ChatDocHandle {
     relay: Mutex<Option<Arc<relay::ChatRelayState>>>,
     reopen: Mutex<ReopenRefresh>,
     sync_caught_up_logged: AtomicBool,
+    sync_caught_up_at: Mutex<Option<tokio::time::Instant>>,
+    followers: AtomicUsize,
+    followed_since: AtomicI64,
     _sub: loro::Subscription,
 }
 
@@ -852,6 +906,15 @@ impl Drop for DocWriter {
         if self.writers.fetch_sub(1, Ordering::AcqRel) == 1 {
             self.sync_kick.notify_one();
         }
+    }
+}
+
+/// Another device shows this chat, until dropped.
+pub(crate) struct ChatFollower(Arc<ChatDocHandle>);
+impl Drop for ChatFollower {
+    fn drop(&mut self) {
+        self.0.followers.fetch_sub(1, Ordering::AcqRel);
+        self.0.sync_kick.notify_one();
     }
 }
 impl Drop for DocHostInner {
@@ -1513,6 +1576,20 @@ impl ChatDocHandle {
             || self.writers.load(Ordering::Acquire) > 0
     }
 
+    /// Since when another device shows this chat. An app too old to say so is
+    /// only noticed by what it sends into the room.
+    fn followed_since(&self) -> Option<i64> {
+        if self.followers.load(Ordering::Acquire) == 0 && !self.hears_a_peer() {
+            self.followed_since.store(0, Ordering::Release);
+            return None;
+        }
+        let now = now_ms();
+        let known =
+            self.followed_since
+                .compare_exchange(0, now, Ordering::AcqRel, Ordering::Acquire);
+        Some(known.map_or_else(|since| since, |_| now))
+    }
+
     pub fn chat_id(&self) -> &str {
         &self.chat_id
     }
@@ -2055,6 +2132,7 @@ impl DocHost {
                 repos: OnceLock::new(),
                 project_action_runtime: OnceLock::new(),
                 thread_watches: OnceLock::new(),
+                shown_pages: OnceLock::new(),
                 takeover: OnceLock::new(),
                 merge_queue: OnceLock::new(),
                 shutdown: CancellationToken::new(),
@@ -2365,6 +2443,7 @@ impl DocHost {
 
     pub fn set_thread_watches(&self, watches: crate::thread_watches::ThreadWatches) {
         let _ = self.inner.thread_watches.set(watches);
+        self.publish_watching();
     }
 
     pub(crate) fn thread_watches(&self) -> Option<&crate::thread_watches::ThreadWatches> {
@@ -2559,6 +2638,16 @@ impl DocHost {
         Ok(handle)
     }
 
+    /// For a caller that only reads: this engine writes the chats it hosts, so
+    /// their copy here is current without a socket.
+    pub(crate) fn open_to_read(&self, doc_id: &str) -> Result<Arc<ChatDocHandle>, EngineError> {
+        if self.hosted_here(doc_id) {
+            self.open_local(doc_id)
+        } else {
+            self.open(doc_id)
+        }
+    }
+
     // No open: a search over every chat must not cache handles or start their sync.
     pub fn transcript_prose(&self, chat_id: &str) -> Option<Vec<zeron_doc::EntryProse>> {
         let live = lock(&self.inner.handles).get(chat_id).cloned();
@@ -2597,12 +2686,28 @@ impl DocHost {
         let live = lock(&self.inner.handles).get(chat_id).cloned();
         let summary = match live {
             Some(handle) => handle.doc().thread_summary(),
-            None => match self.inner.store.peek_doc(chat_id)? {
-                Some(doc) => zeron_doc::SessionDoc::from_doc(doc).thread_summary(),
-                None => {
+            None => {
+                let store = &self.inner.store;
+                let saved = store.peek_doc(chat_id)?;
+                // What a crash left out of the snapshot.
+                let mut unsaved = store.pending_chat_inbox(chat_id)?.0;
+                unsaved.extend(
+                    store
+                        .pending_chat_updates(chat_id)?
+                        .into_iter()
+                        .map(|(_, bytes)| bytes),
+                );
+                if saved.is_none() && unsaved.is_empty() {
                     return Ok(serde_json::json!({"entryCount": 0, "lastRole": null, "lastText": null}));
                 }
-            },
+                let doc = saved.unwrap_or_default();
+                for bytes in &unsaved {
+                    if let Err(error) = doc.import(bytes) {
+                        tracing::warn!(chat = %chat_id, %error, "summary skips an unsaved update");
+                    }
+                }
+                zeron_doc::SessionDoc::from_doc(doc).thread_summary()
+            }
         };
         summary.map_err(|e| EngineError::Other(e.to_string()))
     }
@@ -2932,6 +3037,7 @@ impl DocHost {
             sync_background: AtomicBool::new(false),
             sync_last_started: AtomicI64::new(0),
             sync_wait_since: AtomicI64::new(0),
+            sync_displaced: AtomicBool::new(false),
             sync_service_until: AtomicI64::new(0),
             sync_wake_version: AtomicI64::new(0),
             sync_wake_ticket: AtomicU64::new(0),
@@ -2958,6 +3064,9 @@ impl DocHost {
             relay: Mutex::new(None),
             reopen: Mutex::new(ReopenRefresh::default()),
             sync_caught_up_logged: AtomicBool::new(false),
+            sync_caught_up_at: Mutex::new(None),
+            followers: AtomicUsize::new(0),
+            followed_since: AtomicI64::new(0),
             _sub: sub,
         });
         self.arm_existing_queue_edit_expiries(&handle);
@@ -3048,6 +3157,116 @@ impl DocHost {
         self.inner.sync_kick.notify_one();
     }
 
+    /// A steer or a wake starts a turn without opening the chat, so nothing has
+    /// asked for its socket yet.
+    pub(crate) fn sync_for_turn(&self, chat_id: &str) {
+        let loaded = lock(&self.inner.handles).get(chat_id).cloned();
+        if let Some(handle) = loaded {
+            handle.sync_displaced.store(false, Ordering::Release);
+            self.activate_sync(&handle);
+        }
+    }
+
+    /// Another device shows this chat: its socket is kept while the result
+    /// lives. None for a chat hosted elsewhere.
+    pub(crate) fn follow(&self, chat_id: &str) -> Result<Option<ChatFollower>, EngineError> {
+        if !self.hosted_here(chat_id) {
+            return Ok(None);
+        }
+        let handle = self.open_local(chat_id)?;
+        handle.followers.fetch_add(1, Ordering::AcqRel);
+        handle.followed_since.store(now_ms(), Ordering::Release);
+        self.activate_sync(&handle);
+        Ok(Some(ChatFollower(handle)))
+    }
+
+    /// A lease or a view keeps the document. Only a running turn, or a chat
+    /// another device hosts, also needs its socket: whatever an idle chat gets
+    /// to send later, and any wake for it, puts it in line by itself.
+    fn needs_socket(&self, handle: &ChatDocHandle) -> bool {
+        let Some(sessions) = self.sessions() else {
+            return handle.sync_protected();
+        };
+        let running = sessions
+            .session_status(&handle.chat_id)
+            .is_some_and(|session| {
+                matches!(
+                    session.status,
+                    zeron_proto::SessionStatus::Working | zeron_proto::SessionStatus::AwaitingInput
+                )
+            });
+        // A sub-agent's transcript has no session row: its lease says it runs.
+        let sub_runs =
+            || handle.chat_id.contains("--sub--") && handle.writers.load(Ordering::Acquire) > 0;
+        running || (handle.sync_protected() && (sub_runs() || !self.hosted_here(&handle.chat_id)))
+    }
+
+    fn is_own(&self, handle: &ChatDocHandle) -> bool {
+        self.sessions().is_some() && self.hosted_here(&handle.chat_id)
+    }
+
+    fn has_errand(&self, handle: &ChatDocHandle) -> bool {
+        let store = &self.inner.store;
+        handle.owes_checkpoint()
+            || store
+                .has_pending_chat_updates(&handle.chat_id)
+                .unwrap_or(true)
+            || store
+                .sync_job_version(&handle.chat_id, "wake")
+                .map_or(true, |wake| wake.is_some())
+    }
+
+    fn slot_claim(&self, handle: &ChatDocHandle) -> Claim {
+        let own = self.is_own(handle);
+        if own && let Some(since) = handle.followed_since() {
+            Claim::Followed(since)
+        } else if self.needs_socket(handle) {
+            Claim::Live
+        } else if own && handle.room_gen >= 2 && !self.has_errand(handle) {
+            Claim::Spare
+        } else {
+            Claim::Errand
+        }
+    }
+
+    fn slot_waiter(&self, handle: &ChatDocHandle, now: i64) -> slots::Waiter {
+        let _ =
+            handle
+                .sync_wait_since
+                .compare_exchange(0, now, Ordering::AcqRel, Ordering::Acquire);
+        let focus = self.sync_focus(handle);
+        slots::Waiter {
+            id: handle.chat_id.clone(),
+            claim: self.slot_claim(handle),
+            focus: if focus > handle.sync_focus_served.load(Ordering::Acquire) {
+                focus
+            } else {
+                0
+            },
+            displaced: handle.sync_displaced.load(Ordering::Acquire),
+            started: handle.sync_last_started.load(Ordering::Acquire),
+            since: handle.sync_wait_since.load(Ordering::Acquire),
+        }
+    }
+
+    /// The window on this computer reads an own chat from its document.
+    fn sync_focus(&self, handle: &ChatDocHandle) -> u64 {
+        if self.is_own(handle) {
+            0
+        } else {
+            handle.last_focus.load(Ordering::Acquire)
+        }
+    }
+
+    fn leave_sync_line(&self, handle: &Arc<ChatDocHandle>) {
+        handle.sync_requested.store(false, Ordering::Release);
+        handle.sync_wait_since.store(0, Ordering::Release);
+        // A turn or a follower that came since the pass looked has already asked.
+        if self.slot_claim(handle).keeps() {
+            self.activate_sync(handle);
+        }
+    }
+
     fn prepare_sync_admission(
         &self,
         handle: &ChatDocHandle,
@@ -3107,6 +3326,21 @@ impl DocHost {
         }
     }
 
+    /// A chat known only by its stored work stands in line like a loaded one.
+    fn line_up_stored(&self, chat_id: &str) -> Option<Arc<ChatDocHandle>> {
+        match self.open_local(chat_id) {
+            Ok(handle) => {
+                handle.sync_background.store(true, Ordering::Release);
+                handle.sync_requested.store(true, Ordering::Release);
+                Some(handle)
+            }
+            Err(error) => {
+                tracing::warn!(chat = %chat_id, %error, "durable sync work deferred");
+                None
+            }
+        }
+    }
+
     fn spawn_sync_scheduler(&self) {
         let weak = Arc::downgrade(&self.inner);
         let kick = self.inner.sync_kick.clone();
@@ -3118,17 +3352,18 @@ impl DocHost {
             let mut registry_chats: Option<watch::Receiver<Vec<zeron_proto::Chat>>> = None;
             let mut registry_synced: Option<watch::Receiver<bool>> = None;
             let mut busy = true;
+            let mut resting = false;
             let mut last_pass: Option<tokio::time::Instant> = None;
-            let mut turn = 0u64;
             let mut disk_cursor = String::new();
-            let mut handoff: Option<(String, bool)> = None;
-            let mut contention_since = None;
+            let mut rotation = slots::Rotation::default();
+            let mut lined_up = false;
             let mut stopping = FuturesUnordered::<tokio::task::JoinHandle<String>>::new();
             let mut stopping_ids = HashSet::new();
             loop {
                 if let Some(last) = last_pass {
                     tokio::select! {
                         _ = tokio::time::sleep_until(last + SYNC_PASS_SPACING), if busy => {}
+                        _ = tokio::time::sleep_until(last + SYNC_REST_SPACING), if resting => {}
                         _ = kick.notified() => {}
                         Ok(()) = jobs.changed() => {}
                         Ok(()) = outbox.changed() => {
@@ -3185,6 +3420,7 @@ impl DocHost {
                     rx.borrow_and_update();
                 }
                 busy = host.evict_over_budget();
+                resting = false;
                 if host.inner.edge_disconnected.load(Ordering::Acquire) {
                     continue;
                 }
@@ -3261,11 +3497,6 @@ impl DocHost {
                 if !durable_more {
                     disk_cursor.clear();
                 }
-                if let Some((id, _)) = &handoff {
-                    if !candidates.iter().any(|(chat, _)| chat == id) {
-                        candidates.push((id.clone(), handles.iter().find(|h| &h.chat_id == id).cloned()));
-                    }
-                }
                 let mut waiting = Vec::new();
                 for (id, handle) in candidates {
                     let wake_version = match host.inner.store.sync_job_version(&id, "wake") {
@@ -3289,10 +3520,7 @@ impl DocHost {
                         }
                     }
                 }
-                if handoff.as_ref().is_some_and(|(id, _)| !waiting.iter().any(|(chat, _, _)| chat == id)) {
-                    handoff = None;
-                }
-                let mut unsettled = false;
+                let mut holders = Vec::new();
                 for handle in &handles {
                     if !handle.sync_started.load(Ordering::Acquire)
                         || stopping_ids.contains(&handle.chat_id)
@@ -3300,7 +3528,7 @@ impl DocHost {
                         continue;
                     }
                     handle.sync_focus_served.fetch_max(handle.last_focus.load(Ordering::Acquire), Ordering::AcqRel);
-                    unsettled |= host.serve_reopen(handle);
+                    busy |= host.serve_reopen(handle);
                     let mut captured = handle.sync_wake_version.load(Ordering::Acquire);
                     let pending_wake = host
                         .inner
@@ -3338,138 +3566,116 @@ impl DocHost {
                             elapsed_ms = now_ms() - handle.sync_last_started.load(Ordering::Acquire),
                             "chat2 client caught up");
                     }
-                    let idle = caught_up
+                    handle.note_caught_up(caught_up);
+                    let claim = host.slot_claim(handle);
+                    let settled = caught_up
                         && !owes_receipt
-                        && !handle.sync_protected()
+                        && !claim.keeps()
+                        && (claim == Claim::Spare || !host.has_errand(handle));
+                    if settled
                         && handle.relay_lets_socket_close()
                         && (now_ms() - handle.last_access.load(Ordering::Relaxed) >= SYNC_IDLE_MS
-                            || (handle.sync_background.load(Ordering::Acquire) && caught_up))
-                        && !host
-                            .inner
-                            .store
-                            .has_pending_chat_updates(&handle.chat_id)
-                            .unwrap_or(true);
-                    if idle {
-                        handle.sync_requested.store(false, Ordering::Release);
+                            || handle.sync_background.load(Ordering::Acquire))
+                    {
+                        host.leave_sync_line(handle);
                         stopping_ids.insert(handle.chat_id.clone());
                         stopping.push(host.inner.tasks.spawn(host.stop_sync_owned(handle.clone())));
-                    } else if !(caught_up && pending_wake.is_none() && handle.sync_protected()) {
-                        unsettled = true;
+                        continue;
                     }
-                }
-                let running = handles.iter().filter(|h|
-                    h.sync_started.load(Ordering::Acquire) || stopping_ids.contains(&h.chat_id)
-                ).count();
-                let available = ACTIVE_SYNC_CAP.saturating_sub(running);
-                let now = now_ms();
-                let contended = available == 0 && !waiting.is_empty();
-                let budget = zeron_sync::budget::shared().stats();
-                let global_contended = !budget.resource_paused && budget.sockets >= budget.socket_limit && budget.socket_waiting > 0;
-                busy |= global_contended
-                    || (budget.resource_paused
-                        && budget.sockets >= budget.socket_limit
-                        && budget.socket_waiting > 0);
-                if available > 0 && waiting.is_empty() {
-                    contention_since = None;
-                }
-                let since = if !waiting.is_empty() { *contention_since.get_or_insert(now) } else { now };
-                for (_, h, _) in &waiting {
-                    if let Some(h) = h {
-                        let _ = h.sync_wait_since.compare_exchange(0, now, Ordering::AcqRel, Ordering::Acquire);
+                    if claim.keeps() {
+                        busy |= !caught_up || pending_wake.is_some();
+                        // What a follower sent wears off by itself.
+                        resting |= matches!(claim, Claim::Followed(_))
+                            && handle.followers.load(Ordering::Acquire) == 0;
+                    } else {
+                        busy |= !settled;
+                        resting = true;
                     }
-                }
-                let newest_focus = waiting.iter().filter_map(|(id, h, _)| {
-                    let h = h.as_ref()?;
-                    let focus = h.last_focus.load(Ordering::Acquire);
-                    (focus > h.sync_focus_served.load(Ordering::Acquire)).then(|| (focus, id.clone()))
-                }).max();
-                let oldest_waiter = waiting.iter().filter(|(_, h, _)| {
-                    now - h.as_ref().map_or(since, |h| h.sync_wait_since.load(Ordering::Acquire)) >= SYNC_QUANTUM_MS
-                }).min_by_key(|(id, h, _)| (
-                    h.as_ref().map_or(0, |h| h.sync_last_started.load(Ordering::Acquire)), id.clone(),
-                ));
-                let fair = oldest_waiter.is_some() && (newest_focus.is_none() || (turn + 1) % 4 == 0);
-                let winner = if fair {
-                    oldest_waiter.map(|(id, _, _)| id.clone())
-                } else {
-                    newest_focus.as_ref().map(|(_, id)| id.clone())
-                };
-                let latest_focus = handles.iter().map(|h| h.last_focus.load(Ordering::Acquire)).max().unwrap_or(0);
-                if disk_healthy && (contended || global_contended) && handoff.is_none() && stopping_ids.is_empty() {
-                    let mut victims = Vec::new();
-                    for h in &handles {
-                        if !h.sync_started.load(Ordering::Acquire)
-                            || h.sync_service_until.load(Ordering::Acquire) > now {
-                            continue;
-                        }
-                        let protected = h.sync_protected();
-                        let focus = h.last_focus.load(Ordering::Acquire);
-                        let caught_up = lock(&h.chat2).as_ref().is_some_and(|c| c.caught_up());
-                        if !contended && !caught_up { continue; }
-                        let pending = host.inner.store.has_pending_chat_updates(&h.chat_id).unwrap_or(true);
-                        let age = now - h.sync_last_started.load(Ordering::Acquire);
-                        let service_complete = (caught_up && age >= SYNC_QUANTUM_MS) || age >= SYNC_CATCH_UP_QUANTUM_MS;
-                        let eligible = if !protected {
-                            (caught_up && !pending) || service_complete
-                        } else if fair || !contended {
-                            service_complete && (focus == 0 || focus != latest_focus || running == 1)
-                        } else {
-                            newest_focus.as_ref().is_some_and(|(newest, _)| *newest > focus)
-                        };
-                        if eligible {
-                            victims.push((protected, h.writers.load(Ordering::Acquire) > 0, focus,
-                                h.sync_last_started.load(Ordering::Acquire), h.clone(), caught_up, pending));
-                        }
-                    }
-                    victims.sort_by_key(|(protected, writer, focus, started, h, _, _)|
-                        (*protected, *writer, *focus, *started, h.chat_id.clone()));
-                    if let Some((protected, _, _, _, handle, caught_up, pending)) = victims.into_iter().next() {
-                        let unfinished = protected || !caught_up || pending
-                            || host.inner.store.sync_job_version(&handle.chat_id, "wake").map_or(true, |v| v.is_some());
-                        handle.sync_requested.store(unfinished, Ordering::Release);
-                        handle.sync_wait_since.store(now, Ordering::Release);
-                        handoff = winner.map(|id| (id, fair));
-                        stopping_ids.insert(handle.chat_id.clone());
-                        stopping.push(host.inner.tasks.spawn(host.stop_sync_owned(handle)));
-                    }
-                }
-                let admission_limit = if disk_healthy {
-                    available.min(SYNC_ADMISSION_BATCH)
-                } else {
-                    0
-                };
-                let mut admitted = 0;
-                while admitted < admission_limit && !waiting.is_empty() {
-                    turn += 1;
-                    waiting.sort_by_key(|(id, h, _)| {
-                        let protected = h.as_ref().is_some_and(|h| h.sync_protected());
-                        let focus = h.as_ref().map_or(0, |h| {
-                            let focus = h.last_focus.load(Ordering::Acquire);
-                            if focus > h.sync_focus_served.load(Ordering::Acquire) { focus } else { 0 }
-                        });
-                        (
-                            handoff.as_ref().map(|(chat, _)| chat) != Some(id),
-                            if turn % 4 == 0 { protected } else { !protected },
-                            std::cmp::Reverse(if turn % 4 == 0 { 0 } else { focus }),
-                            h.as_ref().map_or(0, |h| h.sync_last_started.load(Ordering::Acquire)),
-                            id.clone(),
-                        )
+                    holders.push(slots::Holder {
+                        id: handle.chat_id.clone(),
+                        claim,
+                        caught_up,
+                        settled: settled && handle.reader_had_time(),
+                        writer: handle.writers.load(Ordering::Acquire) > 0,
+                        focus: host.sync_focus(handle),
+                        started: handle.sync_last_started.load(Ordering::Acquire),
+                        service_until: handle.sync_service_until.load(Ordering::Acquire),
                     });
-                    let (id, cached, wake_version) = waiting.remove(0);
-                    let handle = match cached {
-                        Some(h) => h,
-                        None => match host.open_local(&id) {
-                            Ok(h) => {
-                                h.sync_background.store(true, Ordering::Release);
-                                h.sync_requested.store(true, Ordering::Release);
-                                h
-                            }
-                            Err(error) => {
-                                tracing::warn!(chat = %id, %error, "durable sync work deferred");
-                                busy = true;
-                                continue;
-                            }
-                        },
+                }
+                let now = now_ms();
+                let waiters: Vec<_> = waiting
+                    .iter()
+                    .map(|(id, cached, _)| {
+                        let loaded = cached
+                            .as_ref()
+                            .or_else(|| handles.iter().find(|h| &h.chat_id == id));
+                        loaded.map_or_else(
+                            || slots::Waiter {
+                                id: id.clone(),
+                                claim: Claim::Errand,
+                                focus: 0,
+                                displaced: false,
+                                started: 0,
+                                since: now,
+                            },
+                            |h| host.slot_waiter(h, now),
+                        )
+                    })
+                    .collect();
+                // Stored work shows up a page at a time, so only a whole sweep
+                // without a waiter says that nobody waits.
+                lined_up |= waiters.iter().any(|w| w.claim != Claim::Spare);
+                if !durable_more {
+                    busy |= std::mem::take(&mut lined_up);
+                }
+                let budget = zeron_sync::budget::shared().stats();
+                let saturated = budget.sockets >= budget.socket_limit && budget.socket_waiting > 0;
+                busy |= saturated;
+                let mut stop = Vec::new();
+                let mut plan = slots::Plan::default();
+                if disk_healthy {
+                    if saturated && !budget.resource_paused && stopping_ids.is_empty() {
+                        stop.extend(slots::yields(now, &mut holders));
+                    }
+                    plan = rotation.plan(
+                        now,
+                        zeron_sync::budget::chat_slots(),
+                        stopping_ids.len() + stop.len(),
+                        SYNC_ADMISSION_BATCH,
+                        holders,
+                        waiters,
+                    );
+                }
+                for victim in stop.into_iter().chain(plan.stop) {
+                    let Some(handle) = handles.iter().find(|h| h.chat_id == victim.id) else {
+                        continue;
+                    };
+                    if victim.settled {
+                        host.leave_sync_line(handle);
+                    } else {
+                        handle.sync_requested.store(true, Ordering::Release);
+                        handle.sync_wait_since.store(now, Ordering::Release);
+                        handle.sync_displaced.store(victim.claim.keeps(), Ordering::Release);
+                    }
+                    stopping_ids.insert(victim.id);
+                    stopping.push(host.inner.tasks.spawn(host.stop_sync_owned(handle.clone())));
+                }
+                for id in plan.next {
+                    let cold = waiting.iter().any(|(chat, cached, _)| *chat == id && cached.is_none());
+                    busy |= cold && host.line_up_stored(&id).is_none();
+                }
+                let mut admitted = 0;
+                for (id, whole_turn) in plan.line {
+                    if admitted == plan.admit {
+                        break;
+                    }
+                    let Some(ix) = waiting.iter().position(|(chat, _, _)| *chat == id) else {
+                        continue;
+                    };
+                    let (_, cached, wake_version) = waiting.swap_remove(ix);
+                    let Some(handle) = cached.or_else(|| host.line_up_stored(&id)) else {
+                        busy = true;
+                        continue;
                     };
                     let action = match host.prepare_sync_admission(&handle, wake_version) {
                         Ok(Some(action)) => action,
@@ -3484,18 +3690,16 @@ impl DocHost {
                         continue;
                     }
                     admitted += 1;
-                    let fair_turn = handoff.as_ref().is_some_and(|(chat, fair)| chat == &id && *fair);
-                    if handoff.as_ref().is_some_and(|(chat, _)| chat == &id) {
-                        handoff = None;
-                    }
                     handle.sync_wait_since.store(0, Ordering::Release);
-                    handle.sync_service_until.store(if fair_turn { now_ms() + SYNC_QUANTUM_MS } else { 0 }, Ordering::Release);
+                    handle.sync_displaced.store(false, Ordering::Release);
+                    handle.sync_service_until.store(if whole_turn { now_ms() + SYNC_QUANTUM_MS } else { 0 }, Ordering::Release);
                     handle.sync_focus_served.fetch_max(handle.last_focus.load(Ordering::Acquire), Ordering::AcqRel);
                     handle.sync_last_started.store(now_ms(), Ordering::Release);
                     handle.sync_wake_version.store(wake_version.unwrap_or(0), Ordering::Release);
                     handle.wake_durable_mark.store(0, Ordering::Release);
                     handle.sync_wake_ticket.store(0, Ordering::Release);
                     handle.sync_caught_up_logged.store(false, Ordering::Release);
+                    handle.note_caught_up(false);
                     *lock(&handle.reopen) = ReopenRefresh { asked_at: now_ms(), ..Default::default() };
                     match action {
                         SyncAdmission::Join => {
@@ -3507,11 +3711,8 @@ impl DocHost {
                         }
                     }
                 }
-                busy |= !waiting.is_empty()
-                    || admitted > 0
-                    || handoff.is_some()
+                busy |= admitted > 0
                     || !stopping.is_empty()
-                    || unsettled
                     || handles.iter().any(|h| h.publication_failed.load(Ordering::Acquire));
                 drop(waiting);
                 busy |= host.evict_over_budget();
@@ -4503,50 +4704,43 @@ impl DocHost {
 
     fn evict_over_budget(&self) -> bool {
         let _opening = lock(&self.inner.opening);
-        let mut by_age: Vec<(i64, String)> = {
-            let handles = lock(&self.inner.handles);
-            handles
-                .values()
-                .map(|h| (h.last_access.load(Ordering::Relaxed), h.chat_id.clone()))
-                .collect()
-        };
-        by_age.sort_unstable();
-        for (_, chat_id) in by_age {
-            let (count, estimate) = {
-                let handles = lock(&self.inner.handles);
+        // A document in use can't be freed, so it takes no room from the idle ones.
+        let evictable = |h: &Arc<ChatDocHandle>| !self.pinned(h) && !h.awaits_sync_admission();
+        let mut idle: Vec<(i64, String, usize)> = lock(&self.inner.handles)
+            .values()
+            .filter(|h| evictable(h))
+            .map(|h| {
                 (
-                    handles.len(),
-                    handles
-                        .values()
-                        .map(|h| h.resident_estimate())
-                        .sum::<usize>(),
+                    h.last_access.load(Ordering::Relaxed),
+                    h.chat_id.clone(),
+                    h.resident_estimate(),
                 )
-            };
+            })
+            .collect();
+        idle.sort_unstable();
+        let mut count = idle.len();
+        let mut estimate = idle.iter().map(|(_, _, bytes)| bytes).sum::<usize>();
+        for (_, chat_id, bytes) in idle {
             if count <= WARM_DOC_CAP && estimate <= zeron_doc::DOC_LRU_BYTE_BUDGET {
                 return false;
             }
             let evicted = {
                 let mut handles = lock(&self.inner.handles);
                 match handles.get(&chat_id) {
-                    Some(handle)
-                        if !self.pinned(handle)
-                            && !handle.awaits_sync_admission()
-                            && Arc::strong_count(handle) == 1 =>
-                    {
+                    Some(handle) if evictable(handle) && Arc::strong_count(handle) == 1 => {
                         handles.remove(&chat_id)
                     }
                     _ => None,
                 }
             };
             if let Some(handle) = evicted {
+                count -= 1;
+                estimate -= bytes;
                 self.save_snapshot_compacted(&handle);
                 tracing::debug!(chat = %handle.chat_id, "doc evicted (LRU)");
             }
         }
-        let handles = lock(&self.inner.handles);
-        handles.len() > WARM_DOC_CAP
-            || handles.values().map(|h| h.resident_estimate()).sum::<usize>()
-                > zeron_doc::DOC_LRU_BYTE_BUDGET
+        count > WARM_DOC_CAP || estimate > zeron_doc::DOC_LRU_BYTE_BUDGET
     }
 
     fn seed_blocked(&self, handle: &Arc<ChatDocHandle>) -> bool {
@@ -4791,7 +4985,7 @@ impl DocHost {
             return S::Local;
         }
         if !snapshot.sync_started {
-            return if snapshot.sync_requested {
+            return if snapshot.sync_requested && self.slot_claim(handle) != Claim::Spare {
                 S::Waiting
             } else {
                 S::Local
@@ -4843,7 +5037,7 @@ impl DocHost {
         let fd_limit: Option<u64> = None;
         serde_json::json!({
             "budget": zeron_sync::budget::shared().stats(),
-            "activeClientLimit": ACTIVE_SYNC_CAP,
+            "activeClientLimit": zeron_sync::budget::chat_slots(),
             "openDocuments": handles.len(), "waitingDocuments": waiting,
             "documentLoads": self.inner.document_loads.load(Ordering::Relaxed),
             "oldestWaitingAccessAgeMs": oldest, "retainedBy": reasons,
@@ -4885,7 +5079,7 @@ impl DocHost {
     }
 
     pub(crate) fn pending_input(&self, chat_id: &str) -> Result<Option<String>, EngineError> {
-        let handle = self.open(chat_id)?;
+        let handle = self.open_to_read(chat_id)?;
         let entries = handle.doc.read_entries_shared()?;
         Ok(entries.iter().rev().flat_map(|e| e.parts.iter().rev()).find_map(|part| match part {
             zeron_doc::MessagePart::Input { request_id, resolved: false, .. } => Some(request_id.clone()),
@@ -4960,7 +5154,10 @@ impl DocHost {
 
     /// Whether the chat's open question `request_id` asks for a secret.
     pub(crate) fn input_is_secret(&self, chat_id: &str, request_id: &str) -> bool {
-        let Ok(entries) = self.open(chat_id).and_then(|handle| Ok(handle.doc.read_entries()?)) else {
+        let Ok(entries) = self
+            .open_to_read(chat_id)
+            .and_then(|handle| Ok(handle.doc.read_entries()?))
+        else {
             return false;
         };
         entries.iter().flat_map(|e| &e.parts).any(|part| {
@@ -5283,7 +5480,7 @@ impl DocHost {
 
     pub fn last_person_message(&self, chat_id: &str) -> Result<Option<String>, EngineError> {
         Ok(self
-            .open(chat_id)?
+            .open_to_read(chat_id)?
             .doc
             .read_entries()?
             .into_iter()
@@ -5303,7 +5500,7 @@ impl DocHost {
 
     pub fn last_user_entry(&self, chat_id: &str) -> Result<Option<String>, EngineError> {
         Ok(self
-            .open(chat_id)?
+            .open_to_read(chat_id)?
             .doc
             .read_entries()?
             .into_iter()
@@ -5733,7 +5930,7 @@ impl DocHost {
             return;
         };
         let running = self
-            .open(chat_id)
+            .open_to_read(chat_id)
             .ok()
             .and_then(|lead| lead.doc.read_entries().ok())
             .is_some_and(|entries| {
@@ -6441,7 +6638,7 @@ impl DocHost {
     }
 
     pub(crate) fn sends_once_files_land(&self, chat_id: &str, id: &str) -> bool {
-        self.open(chat_id)
+        self.open_to_read(chat_id)
             .and_then(|handle| Ok(handle.doc.read_queue()?))
             .is_ok_and(|queue| {
                 queue
@@ -6654,68 +6851,6 @@ impl DocHost {
                 return;
             }
         }
-    }
-
-    pub(crate) async fn deliver_wake(
-        &self,
-        chat_id: &str,
-        message_id: &str,
-        text: &str,
-        dividers: &[zeron_proto::tandem::TandemRecord],
-    ) -> Result<bool, EngineError> {
-        let Some(_dispatch) = self.dispatch_guard() else {
-            return Ok(false);
-        };
-        let Some(sessions) = self.sessions() else {
-            return Ok(false);
-        };
-        if !self.is_host(chat_id) {
-            return Err(EngineError::Other(format!("this device no longer hosts chat {chat_id}")));
-        }
-        let handle = self.open(chat_id)?;
-        let _drain = handle.drain_lock.lock().await;
-        // Between two legs of a Tandem pair the chat is as busy as in a turn.
-        if sessions.turn_in_flight(chat_id) || sessions.tandem().holds(chat_id) {
-            return Ok(false);
-        }
-        // A wake that failed to dispatch comes here again under a new id: an
-        // executor's chat gets one hand-back divider after each hand-off to it.
-        let entries = if dividers.is_empty() {
-            Vec::new()
-        } else {
-            handle.doc.read_entries().unwrap_or_default()
-        };
-        let handed_back = |chat: Option<&str>| {
-            entries
-                .iter()
-                .rev()
-                .find_map(|entry| {
-                    entry.parts.iter().find_map(|part| match part {
-                        MessagePart::Tandem { record, .. } if record.chat.as_deref() == chat => {
-                            Some(record.leg == zeron_proto::tandem::TandemLeg::Planner)
-                        }
-                        _ => None,
-                    })
-                })
-                .unwrap_or(false)
-        };
-        for (at, record) in dividers.iter().enumerate() {
-            let id = format!("{message_id}-from-{at}");
-            if handed_back(record.chat.as_deref()) {
-                continue;
-            }
-            if let Err(err) = handle.write_tandem(&id, record, now_ms()) {
-                tracing::warn!(chat = %chat_id, error = %err, "tandem divider write failed");
-            }
-        }
-        let item = QueuedMessage::new(message_id, text, self.inner.config.device_id.clone());
-        if zeron_proto::is_client_chat(chat_id) {
-            handle.doc.push_queued(&item)?;
-            handle.publish_queue();
-            return Ok(true);
-        }
-        self.dispatch_queued(&handle, &item, QueueSend::NextTurn).await?;
-        Ok(true)
     }
 
     async fn await_earlier_prompts(
@@ -7201,9 +7336,6 @@ impl DocHost {
             }
         }
         if !item.delegated_tasks.is_empty() {
-            if self.wake_owner_gone(chat_id, &item.delegated_tasks) {
-                return Ok(());
-            }
             handle.write_user_message_from(
                 &message_id,
                 &item.text,
@@ -7246,7 +7378,6 @@ impl DocHost {
                     if item.engine_sent {
                         sessions.relay_taken(chat_id, &message_id);
                     }
-                    self.wake_delivered(&item.delegated_tasks);
                     if from_person {
                         self.offer_person_message_wake(chat_id, Some(&item.id), &item.text);
                     }
@@ -7342,7 +7473,6 @@ impl DocHost {
                 tracing::warn!(chat = %chat_id, error = %err, "queued row chat config update failed");
             }
         }
-        self.wake_delivered(&item.delegated_tasks);
         if from_person {
             self.offer_person_message_wake(chat_id, Some(&item.id), &item.text);
         }
@@ -7762,6 +7892,15 @@ impl DocHost {
             .client(target)
             .await
             .map_err(|e| Transient(format!("peer link: {e}")))?;
+        let call = |method: &'static str, params: serde_json::Value| {
+            let client = &client;
+            async move {
+                match links.call_direct(target, method, &params).await {
+                    Some(answer) => answer,
+                    None => client.call(method, params).await,
+                }
+            }
+        };
         for transfer in transfers {
             if delivered.contains(&transfer.upload_id) {
                 continue;
@@ -7785,9 +7924,12 @@ impl DocHost {
                 .filter(|(_, sent)| zeron_rpc::upload_acks_fresh(*sent, now_ms()))
                 .unwrap_or((0, now_ms()));
             let resumed = seq > 0;
-            let mut start = (seq as usize * TRANSFER_CHUNK_B64).min(b64.len());
-            let done = ((start as u64) * 3 / 4).min(total);
-            self.transfer_progress_set(&transfer.upload_id, &transfer.file_name, done, total);
+            let start_of = |seq: u64| (seq as usize * TRANSFER_CHUNK_B64).min(b64.len());
+            let progress = |seq: u64| {
+                let done = ((start_of(seq) as u64) * 3 / 4).min(total);
+                self.transfer_progress_set(&transfer.upload_id, &transfer.file_name, done, total);
+            };
+            progress(seq);
             let _progress = TransferProgressGuard {
                 host: self,
                 upload_id: &transfer.upload_id,
@@ -7802,14 +7944,17 @@ impl DocHost {
                     ))
                 }
             };
-            while seq == 0 || start < b64.len() {
-                let end = (start + TRANSFER_CHUNK_B64).min(b64.len());
+            let count = b64.len().div_ceil(TRANSFER_CHUNK_B64).max(1) as u64;
+            let push = |seq: u64| {
                 let params = serde_json::json!({
-                    "uploadId": transfer.upload_id, "seq": seq, "data": &b64[start..end],
+                    "uploadId": transfer.upload_id, "seq": seq,
+                    "data": &b64[start_of(seq)..start_of(seq + 1)],
                 });
-                let sent = now_ms();
-                let call = client.call(zeron_rpc::methods::UPLOAD_CHUNK, params);
-                match tokio::time::timeout(TRANSFER_CHUNK_TIMEOUT, call).await {
+                let call = call(zeron_rpc::methods::UPLOAD_CHUNK, params);
+                async move { (now_ms(), tokio::time::timeout(TRANSFER_CHUNK_TIMEOUT, call).await) }
+            };
+            some_at_once(seq..count, push, |(sent, reply)| {
+                match reply {
                     Err(_) => {
                         links.invalidate(target);
                         return Err(Transient("chunk push timed out; peer link suspect".into()));
@@ -7825,18 +7970,18 @@ impl DocHost {
                 }
                 still_staged(last_sent)?;
                 last_sent = sent;
-                start = end;
                 seq += 1;
-                let done = ((start as u64) * 3 / 4).min(total);
-                self.transfer_progress_set(&transfer.upload_id, &transfer.file_name, done, total);
+                progress(seq);
                 reached(Some((seq, last_sent)));
-            }
+                Ok(())
+            })
+            .await?;
             still_staged(last_sent)?;
             let params = serde_json::json!({
                 "uploadId": transfer.upload_id, "fileName": transfer.file_name,
                 "chunks": seq, "bytes": total,
             });
-            let call = client.call(zeron_rpc::methods::UPLOAD_COMMIT, params);
+            let call = call(zeron_rpc::methods::UPLOAD_COMMIT, params);
             match tokio::time::timeout(TRANSFER_COMMIT_TIMEOUT, call).await {
                 Err(_) => {
                     links.invalidate(target);
@@ -8303,6 +8448,17 @@ impl DocHost {
         self.workspace().is_none_or(|ws| ws.is_host(chat_id))
     }
 
+    /// Unlike `is_host`, false for a chat the registry has no row for. A
+    /// sub-agent's transcript goes with its chat.
+    fn hosted_here(&self, doc_id: &str) -> bool {
+        let chat_id = doc_id
+            .split_once("--sub--")
+            .map_or(doc_id, |(chat, _)| chat);
+        self.workspace()
+            .and_then(|ws| ws.chat(chat_id).ok().flatten())
+            .is_some_and(|chat| chat.device_id == self.inner.config.device_id)
+    }
+
     /// Whether this device's copy of the chat holds all the relay has, once
     /// opened and synced for at most `within`.
     pub async fn caught_up_within(
@@ -8311,7 +8467,7 @@ impl DocHost {
         within: std::time::Duration,
     ) -> Result<bool, EngineError> {
         let (host, id) = (self.clone(), chat_id.to_owned());
-        let handle = tokio::task::spawn_blocking(move || host.open(&id))
+        let handle = tokio::task::spawn_blocking(move || host.open_to_read(&id))
             .await
             .map_err(|e| EngineError::Other(e.to_string()))??;
         if self.inner.config.edge.is_none() || self.is_host(chat_id) {
@@ -8964,15 +9120,8 @@ impl DocHost {
                 if let Some(computer) = sessions.computer() {
                     computer.stop_chat(chat_id, handle.doc.computer_generation());
                 }
-                let turn = sessions
-                    .session_status(chat_id)
-                    .and_then(|session| session.started_at);
-                let stopped = self
-                    .interrupt_and_pause_queue(sessions, handle, *teardown)
+                self.interrupt_and_pause_queue(sessions, handle, *teardown)
                     .await?;
-                if stopped && *teardown && let Some(turn) = turn {
-                    self.dispose_turn_wakes(chat_id, turn).await;
-                }
                 Ok((SessionCommandStatus::Applied, None))
             }
             SessionCommandPayload::RespondInput {
@@ -10051,7 +10200,10 @@ fn encode_part_segment(part_id: &str) -> String {
 
 #[cfg(test)]
 mod transfer_progress_tests {
-    use super::{DocHost, DocHostConfig, TransferProgressGuard};
+    use super::{
+        DocHost, DocHostConfig, TRANSFER_PARALLEL, TRANSFER_START, TransferProgressGuard,
+        some_at_once,
+    };
     use std::sync::Arc;
 
     fn host() -> (tempfile::TempDir, DocHost) {
@@ -10253,6 +10405,44 @@ mod transfer_progress_tests {
             1,
             "offline reopen rebuilds from local content"
         );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn slices_go_a_few_at_once_and_count_only_without_a_gap() {
+        use std::cell::Cell;
+        let (out, most) = (Cell::new(0), Cell::new(0));
+        let send = |takes_ms: u64| {
+            let (out, most) = (&out, &most);
+            move |seq: u64| async move {
+                out.set(out.get() + 1);
+                most.set(most.get().max(out.get()));
+                tokio::time::sleep(std::time::Duration::from_millis(takes_ms)).await;
+                out.set(out.get() - 1);
+                if seq == 7 { Err("lost") } else { Ok(seq) }
+            }
+        };
+        let mut reached = 0;
+        let taken = |answer: Result<u64, _>, reached: &mut u64| {
+            assert_eq!(answer?, *reached);
+            *reached += 1;
+            Ok(())
+        };
+        let ended = some_at_once(0..20, send(50), |answer| taken(answer, &mut reached)).await;
+        assert_eq!((ended, reached), (Err("lost"), 7), "the later ones on their way don't count");
+
+        reached = 8;
+        most.set(0);
+        out.set(0);
+        let began = tokio::time::Instant::now();
+        some_at_once(8..48, send(220), |answer| taken(answer, &mut reached)).await.unwrap();
+        println!("40 slices, each answered after 220 ms: {:?}", began.elapsed());
+        assert_eq!((reached, most.get()), (48, TRANSFER_PARALLEL));
+        assert!(began.elapsed() < std::time::Duration::from_millis(220 * 40 / 3));
+
+        most.set(0);
+        out.set(0);
+        some_at_once(48..60, send(2_000), |answer| taken(answer, &mut reached)).await.unwrap();
+        assert_eq!(most.get(), TRANSFER_START, "a slow link has no more than two ahead of a keystroke");
     }
 
     #[test]
@@ -11384,7 +11574,9 @@ mod publication_eviction_tests {
         .unwrap();
         assert!(lock(&handle.chat2).as_ref().unwrap().stats().pending_pushes > 0);
         for i in 0..WARM_DOC_CAP {
-            host.open(&format!("other-{i}")).unwrap();
+            let id = format!("other-{i}");
+            store.initialize_chat_outbox(&id, &[]).unwrap();
+            host.open_local(&id).unwrap();
         }
 
         host.stop_sync(&handle).await;

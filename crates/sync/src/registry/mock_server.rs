@@ -35,6 +35,8 @@ struct Shared {
     /// Close every new connection before its upgrade (a network that won't
     /// pass the socket, while plain HTTPS gets through).
     refuse_joins: bool,
+    /// Times every row went out, over either transport.
+    whole_lists: u64,
 }
 
 pub struct MockRegistryServer {
@@ -128,6 +130,10 @@ impl MockRegistryServer {
         lock(&self.state).push_bytes
     }
 
+    pub fn whole_lists(&self) -> u64 {
+        lock(&self.state).whole_lists
+    }
+
     pub fn refusals(&self) -> u64 {
         lock(&self.state).refusals
     }
@@ -174,8 +180,7 @@ impl MockRegistryServer {
     }
 
     pub fn pull(&self, since: u64) -> String {
-        let state = lock(&self.state);
-        let mut reply = state_frame(&state, Some(since));
+        let mut reply = state_frame(&mut lock(&self.state), Some(since));
         if let Value::Object(fields) = &mut reply {
             fields.remove("t");
         }
@@ -202,11 +207,14 @@ impl Drop for MockRegistryServer {
 
 /// The hello's answer to `cursor`: every row past it, or all of them when
 /// it can't be served a delta.
-fn state_frame(state: &Shared, cursor: Option<u64>) -> Value {
+fn state_frame(state: &mut Shared, cursor: Option<u64>) -> Value {
     let full = match cursor {
         None => true,
         Some(c) => c < state.gc_floor || c > state.seq,
     };
+    if full || cursor == Some(0) {
+        state.whole_lists += 1;
+    }
     let rows: Vec<&RegistryRow> = state
         .rows
         .values()
@@ -318,7 +326,7 @@ async fn serve(
                             .unwrap_or("")
                             .to_string();
                         ready = true;
-                        let reply = state_frame(&lock(&state), cursor).to_string();
+                        let reply = state_frame(&mut lock(&state), cursor).to_string();
                         if sink.send(WsMessage::Text(reply)).await.is_err() {
                             return;
                         }

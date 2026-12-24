@@ -476,6 +476,8 @@ fn http_client_with_timeouts(connect: Duration, read: Duration) -> anyhow::Resul
     reqwest::Client::builder()
         .connect_timeout(connect)
         .read_timeout(read)
+        // An unpacked answer hides its Content-Length, which the size checks read.
+        .no_gzip()
         .user_agent(concat!("zeron/", env!("CARGO_PKG_VERSION")))
         .redirect(reqwest::redirect::Policy::custom(|attempt| {
             if attempt.previous().len() >= 10 {

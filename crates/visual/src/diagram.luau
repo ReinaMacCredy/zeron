@@ -3,17 +3,21 @@
 -- each rank across the width it gets.
 local ui, phone_text = ...
 
-local NARROW, MAX_HEIGHT = 320, 720
+local WIDE, MAX_HEIGHT = 706, 720
 local PAD_X, PAD_Y = 12, 8
-local TEXT, MORE, CHAR, CHAR_XS, LINE, NOTE_LINE, MIN_CELLS, MIN_GAP
+local TEXT, MORE, CHAR, CHAR_XS, LINE, NOTE_LINE, NARROW, MIN_CELLS, MIN_GAP
 local function size(text)
 	TEXT, MORE = text, 22 * text
 	CHAR, CHAR_XS = 6.6 * text, 5.9 * text
 	LINE, NOTE_LINE = 18 * text, 16 * text
-	MIN_CELLS, MIN_GAP = if text > 1 then 5 else 10, 20 * text
+	NARROW, MIN_CELLS, MIN_GAP = if text > 1 then 300 else 320, if text > 1 then 5 else 10, 20 * text
 end
 size(phone_text or 1)
 local COL_GAP, MAX_NODES, MAX_EDGES = 20, 40, 80
+-- Boxes on two lines: between the lines, between two boxes of one line, and beside a box's words.
+local STEP_GAP, STEP_COL, STEP_PAD = 12, 12, 8
+-- What a box keeps free, both sides together, before its words break or end in "…".
+local BESIDE = 4
 local PROPS = { nodes = true, edges = true, width = true, grow = true, key = true }
 local NODE = { "id", "label", "note", "color" }
 local EDGE = { "from", "to", "label", "dashed" }
@@ -21,7 +25,7 @@ local EDGE = { "from", "to", "label", "dashed" }
 local function cells(text)
 	local n = 0
 	for _, c in utf8.codes(text) do
-		if c >= 0x1100 then
+		if c >= 0x1100 and (c < 0x1E00 or c > 0x1FFF) then
 			n += 2
 		elseif c < 0x300 or c > 0x36F then
 			n += 1
@@ -49,14 +53,14 @@ local function clip(text, limit)
 	return string.sub(text, 1, fit(text, math.max(limit - 1, 1))) .. "…"
 end
 
-local function wrap(text, limit, max_lines)
+local function wrap(text, limit, max_lines, longest)
 	local lines, line, used = {}, "", 0
 	local function flush()
 		table.insert(lines, line)
 		line, used = "", 0
 	end
 	for word in string.gmatch(text, "%S+") do
-		while cells(word) > limit do
+		while cells(word) > (longest or limit + 1) do
 			if used > 0 then
 				flush()
 			end
@@ -165,6 +169,7 @@ local function lay_out(props)
 		}
 		labelled = labelled or edge.label ~= nil
 		if edge.from == edge.to then
+			edge.lines = { edge.label }
 			table.insert(loops, edge)
 		else
 			table.insert(edges, edge)
@@ -288,45 +293,112 @@ local function lay_out(props)
 		end
 	end
 
-	local widest = 0
+	-- Too many boxes for a phone's width stand on two lines, every other one lower: each has twice the
+	-- room, and an arrow to or from the far line runs between two boxes of the near one.
+	local function stepped(n, w)
+		return (2 * w - STEP_COL * (n - 1)) / (n + 1)
+	end
 	for _, rank in ranks do
 		local n = #rank.items
 		local room = (NARROW + COL_GAP) / n - COL_GAP - 2 * PAD_X
-		local limit = math.clamp(math.floor(room / CHAR), MIN_CELLS, 30)
-		rank.h = 0
-		for _, item in rank.items do
-			if not item.pass then
-				item.lines = wrap(item.label, limit, 3)
-				item.notes = if item.note then wrap(item.note, math.floor(limit * CHAR / CHAR_XS), 2) else {}
-				local w = 0
-				for _, line in item.lines do
-					w = math.max(w, cells(line) * CHAR)
+		rank.steps = if phone_text and n > 2 and room < 10 * CHAR then 2 else 1
+		rank.pad = if rank.steps == 2 then STEP_PAD else PAD_X
+		if rank.steps == 2 then
+			room = stepped(n, NARROW) - 2 * STEP_PAD
+		end
+		local least = if rank.steps == 2 then 5 else MIN_CELLS
+		if not phone_text then
+			-- A row too crowded for a narrow pane is settled for the full column: whole words, and no wider than its boxes.
+			local word = MIN_CELLS
+			for _, item in rank.items do
+				for part in string.gmatch(item.label or "", "%S+") do
+					word = math.max(word, cells(part))
 				end
-				for _, line in item.notes do
-					w = math.max(w, cells(line) * CHAR_XS)
-				end
-				item.w = math.max(w + 2 * PAD_X, 56)
-				widest = math.max(widest, item.w)
-				rank.h = math.max(rank.h, #item.lines * LINE + #item.notes * NOTE_LINE)
 			end
+			least = math.clamp(math.floor(((WIDE + COL_GAP) / n - COL_GAP - 2 * PAD_X) / CHAR), 5, math.min(word, 30))
+		end
+		rank.limit = math.clamp(math.floor(room / CHAR), least, 30)
+		rank.longest = math.max(math.floor((room + 2 * rank.pad - BESIDE) / CHAR), rank.limit + 1)
+		for i, item in rank.items do
+			item.step = if rank.steps == 2 and i % 2 == 0 then 2 else 1
+		end
+	end
+	local widest, least
+	local function write(note_lines)
+		widest, least = 0, 0
+		for _, rank in ranks do
+			local limit = rank.limit
+			rank.heights, rank.widest = { 0, 0 }, 0
+			for _, item in rank.items do
+				if not item.pass then
+					item.lines = wrap(item.label, limit, if rank.steps == 2 then 8 elseif note_lines > 2 then 4 else 3, rank.longest)
+					item.notes = if item.note
+						then wrap(item.note, math.floor(limit * CHAR / CHAR_XS), note_lines * rank.steps)
+						else {}
+					local w = 0
+					for _, line in item.lines do
+						w = math.max(w, cells(line) * CHAR)
+					end
+					for _, line in item.notes do
+						w = math.max(w, cells(line) * CHAR_XS)
+					end
+					item.w = math.max(w + 2 * rank.pad, 56)
+					rank.widest = math.max(rank.widest, item.w)
+					rank.heights[item.step] = math.max(rank.heights[item.step], #item.lines * LINE + #item.notes * NOTE_LINE)
+				end
+			end
+			widest = math.max(widest, rank.widest)
+			least = math.max(least, if rank.steps == 2 then NARROW else #rank.items * (rank.widest + COL_GAP) - COL_GAP)
+		end
+	end
+	write(4)
+
+	-- What an arrow says may take two lines on a phone, and its gap grows by what that needs.
+	local natural = if labelled then 44 * TEXT else 32
+	local extra, at_end = {}, {}
+	for _, edge in edges do
+		if edge.label then
+			local r = if edge.by_start then edge.a.rank else edge.b.rank - 1
+			local beside = math.max(#ranks[r].items, #ranks[r + 1].items, 2)
+			local limit = math.max(math.floor((NARROW / beside - 12) / CHAR_XS), 8)
+			edge.lines = if phone_text then wrap(edge.label, limit, 2) else { edge.label }
+			local tall = #edge.lines * NOTE_LINE
+			if edge.by_start then
+				edge.a.says = #edge.lines
+				tall += 12
+			else
+				at_end[edge.b] = (at_end[edge.b] or natural * 0.42) + tall
+				tall = at_end[edge.b]
+			end
+			extra[r] = math.max(extra[r] or 0, tall + 2 - natural)
 		end
 	end
 
-	-- Taller than a canvas may be: tighten the gaps, then the boxes, then leave the last ranks out
-	-- and say how many boxes that hides. A diagram in a reply's text has no second try.
-	local natural = if labelled then 44 * TEXT else 32
+	-- Taller than a canvas may be: tighten the gaps, the boxes, then the notes, then leave the last ranks
+	-- out and say how many boxes that hides. A diagram in a reply's text has no second try.
 	local gap, pad, count, more = natural, PAD_Y, #ranks, 0
 	local function height()
 		local text = 0
 		for r = 1, count do
-			text += ranks[r].h
+			local rank = ranks[r]
+			text += rank.heights[1] + 2 * pad
+			if rank.steps == 2 then
+				text += rank.heights[2] + 2 * pad + STEP_GAP
+			end
+			text += if r < count then extra[r] or 0 else 0
 		end
-		return text + count * 2 * pad + (count - 1) * gap + 2 + (if more > 0 then MORE else 0)
+		return text + (count - 1) * gap + 2 + (if more > 0 then MORE else 0)
+	end
+	if height() > MAX_HEIGHT then
+		extra = {}
 	end
 	if count > 1 and height() > MAX_HEIGHT then
 		gap = MIN_GAP
 		if height() > MAX_HEIGHT then
 			pad = 4
+			if height() > MAX_HEIGHT then
+				write(2)
+			end
 		else
 			gap = math.min(natural, MIN_GAP + math.floor((MAX_HEIGHT - height()) / (count - 1)))
 		end
@@ -352,10 +424,25 @@ local function lay_out(props)
 	end
 	local total = height()
 	local y = 1
-	for _, rank in ranks do
-		rank.h += 2 * pad
+	for r, rank in ranks do
+		local first, second = rank.heights[1] + 2 * pad, rank.heights[2] + 2 * pad
 		rank.top = y
-		y += rank.h + gap
+		rank.h = first + (if rank.steps == 2 then second + STEP_GAP else 0)
+		for _, item in rank.items do
+			item.top = y + (if item.step == 2 then first + STEP_GAP else 0)
+			item.h = if item.pass then rank.h elseif item.step == 2 then second else first
+			if item.pass then
+				item.top = y
+			end
+		end
+		y += rank.h + gap + (extra[r] or 0)
+	end
+	local function under(item)
+		return item.top + item.h
+	end
+	local function past(item)
+		local rank = ranks[item.rank]
+		return rank.top + rank.h
 	end
 
 	local line_color = ui.color("muted", 0.9)
@@ -365,26 +452,52 @@ local function lay_out(props)
 	local function draw(g, w)
 		for _, rank in ranks do
 			local n = #rank.items
-			rank.pitch = math.min((w - 2 + COL_GAP) / n, widest + 2 * COL_GAP)
+			local most
+			if rank.steps == 2 then
+				most = math.min(stepped(n, w - 2), rank.widest)
+				rank.pitch = math.min((w - 2 - most) / (n - 1), widest + 2 * COL_GAP)
+			else
+				rank.pitch = math.min((w - 2 + COL_GAP) / n, widest + 2 * COL_GAP)
+				most = rank.pitch - COL_GAP
+			end
 			for i, item in rank.items do
 				item.x = w / 2 + (i - (n + 1) / 2) * rank.pitch
 				item.slot = i
-				item.bw = if item.pass then 0 else math.min(rank.pitch - COL_GAP, item.w)
+				item.bw = if item.pass then 0 else math.min(most, item.w)
 			end
 		end
-		local labels = {}
+		-- What the words of an arrow keep clear of: { left, top, right, bottom } of every box, line and word.
+		local taken, labels, by_box = {}, {}, {}
+		local function say(edge, box, x, y, right)
+			local list = by_box[box]
+			if not list then
+				list = {}
+				by_box[box] = list
+				table.insert(labels, list)
+			end
+			-- Arrows that carry the same word to the same box say it once.
+			for _, other in list do
+				if other.edge.label == edge.label then
+					return
+				end
+			end
+			table.insert(list, { edge = edge, x = x, y = y, right = right })
+		end
 		for _, edge in edges do
 			local a, b = edge.a, edge.b
-			local pts = { a.x, ranks[a.rank].top + ranks[a.rank].h }
+			local pts = { a.x, under(a) }
 			local label_y
 			local turns_right = edge.path[2].x > a.x + 0.5
 			for i = 2, #edge.path do
 				local p, q = edge.path[i - 1], edge.path[i]
-				local from_y = ranks[p.rank].top + ranks[p.rank].h
+				local from_y = past(p)
 				local to_y = ranks[q.rank].top
 				label_y = (from_y + to_y) / 2
 				if math.abs(p.x - q.x) > 0.5 then
 					local turn = from_y + gap * (0.3 + 0.12 * ((p.slot - 1) % 3))
+					if p.says then
+						turn = math.max(turn, math.min(from_y + p.says * NOTE_LINE + 3, to_y - 12))
+					end
 					table.insert(pts, p.x)
 					table.insert(pts, turn)
 					table.insert(pts, q.x)
@@ -392,7 +505,7 @@ local function lay_out(props)
 					label_y = (turn + to_y) / 2
 				end
 				table.insert(pts, q.x)
-				table.insert(pts, if q.pass then to_y + ranks[q.rank].h else to_y)
+				table.insert(pts, if q.pass then under(q) else q.top)
 			end
 			g:polyline(pts, { color = line_color, dash = edge.dash })
 			if edge.back then
@@ -402,32 +515,37 @@ local function lay_out(props)
 			end
 			if edge.label then
 				if edge.by_start then
-					table.insert(labels, { edge.label, a.x, pts[2] + 9 * TEXT, ranks[a.rank].pitch, not turns_right, a })
+					say(edge, a, a.x, past(a) + 1 + NOTE_LINE / 2, not turns_right)
 				else
-					table.insert(labels, { edge.label, b.x, label_y, ranks[b.rank].pitch, not edge.back, b })
+					say(edge, b, b.x, label_y, not edge.back)
 				end
+			end
+			for i = 1, #pts - 3, 2 do
+				local x0, y0, x1, y1 = pts[i], pts[i + 1], pts[i + 2], pts[i + 3]
+				table.insert(taken, { math.min(x0, x1), math.min(y0, y1), math.max(x0, x1), math.max(y0, y1) })
 			end
 		end
 		for _, edge in loops do
 			local n = edge.from
-			local x, cy = n.x + n.bw / 2, ranks[n.rank].top + ranks[n.rank].h / 2
+			local x, cy = n.x + n.bw / 2, n.top + n.h / 2
 			local loop = { x, cy - 6, x + 12, cy - 6, x + 12, cy + 6, x + 7, cy + 6 }
 			g:polyline(loop, { color = line_color, dash = edge.dash })
 			g:polygon({ x + 7, cy + 1.5, x + 7, cy + 10.5, x, cy + 6 }, { fill = "muted" })
 			if edge.label then
-				table.insert(labels, { edge.label, x + 8, cy, ranks[n.rank].pitch, true, edge })
+				say(edge, edge, x + 8, cy, true)
 			end
 		end
 		for _, rank in ranks do
 			for _, item in rank.items do
 				if not item.pass then
-					g:rect(item.x - item.bw / 2, rank.top, item.bw, rank.h, {
+					table.insert(taken, { item.x - item.bw / 2, item.top, item.x + item.bw / 2, item.top + item.h })
+					g:rect(item.x - item.bw / 2, item.top, item.bw, item.h, {
 						stroke = ui.color(item.color or "muted", 0.6),
 						fill = if item.color then ui.color(item.color, 0.1) else nil,
 						radius = 8,
 					})
-					local room = math.max(math.floor((item.bw - PAD_X) / CHAR), 3)
-					local ty = rank.top + (rank.h - #item.lines * LINE - #item.notes * NOTE_LINE) / 2
+					local room = math.max(math.floor((item.bw - BESIDE) / CHAR), 3)
+					local ty = item.top + (item.h - #item.lines * LINE - #item.notes * NOTE_LINE) / 2
 					for _, line in item.lines do
 						g:text(item.x, ty + LINE / 2, clip(line, room), {
 							size = "sm",
@@ -450,44 +568,89 @@ local function lay_out(props)
 				end
 			end
 		end
-		-- Arrows that carry the same word to the same box say it once.
-		local said = {}
-		local taken = {}
-		local function free(x0, x1, y)
+		-- How far words this tall can run from an arrow at x before they meet something.
+		local function reach(x, right, y, tall)
+			local room = if right then w - x else x
 			for _, t in taken do
-				if x0 < t[2] and x1 > t[1] and math.abs(y - t[3]) < NOTE_LINE - 2 then
-					return false
+				if t[2] < y + tall / 2 and t[4] > y - tall / 2 then
+					if right and t[3] > x + 2 then
+						room = math.min(room, t[1] - x)
+					elseif not right and t[1] < x - 2 then
+						room = math.min(room, x - t[3])
+					end
 				end
 			end
-			return x0 >= 0 and x1 <= w
+			return room - 12
 		end
-		for _, label in labels do
-			local text, x, ly, pitch, where = label[1], label[2], label[3], label[4], label[6]
-			said[where] = said[where] or {}
-			if not said[where][text] then
-				said[where][text] = true
-				local room = math.max(math.floor((pitch - 16) / CHAR_XS), 4)
-				text = clip(text, room)
-				local span = 8 + cells(text) * CHAR_XS
-				local right = if label[5] then x + span <= w else x - span < 0
-				if phone_text then
-					local function clear(side, y)
-						return free(if side then x + 8 else x - span, if side then x + span else x - 8, y)
-					end
-					for _, try in { { right, 0 }, { not right, 0 }, { right, -NOTE_LINE }, { not right, -NOTE_LINE } } do
-						if clear(try[1], ly + try[2]) then
-							right, ly = try[1], ly + try[2]
-							break
+		local function place(label, off)
+			local text, best = label.edge.label, nil
+			for count = 1, 2 do
+				local tall = count * NOTE_LINE - 4 * TEXT
+				for _, step in { 0, -0.5, 0.5, -1, 1 } do
+					local y = label.y + (off + step) * NOTE_LINE
+					for _, right in { label.right, not label.right } do
+						local limit = math.floor(reach(label.x, right, y, tall) / CHAR_XS)
+						if limit >= 4 or not best then
+							local lines, shown, wide = { clip(text, math.max(limit, 4)) }, 0, 0
+							if count == 2 then
+								lines = wrap(text, limit, 2)
+							end
+							for _, line in lines do
+								shown += cells(line)
+								wide = math.max(wide, cells(line) * CHAR_XS)
+							end
+							local fits = limit >= 4 and table.concat(lines, " ") == text
+							if fits or not best or shown > best.shown then
+								best = { lines = lines, right = right, y = y, tall = tall, wide = wide, shown = shown, fits = fits }
+							end
+							if fits then
+								return best
+							end
 						end
 					end
-					table.insert(taken, { if right then x + 8 else x - span, if right then x + span else x - 8, ly })
 				end
-				g:text(if right then x + 8 else x - 8, ly, text, {
-					size = "xs",
-					color = "muted",
-					align = if right then "start" else "end",
-					baseline = "middle",
-				})
+			end
+			return best
+		end
+		-- Words by one arrow's end stand beside it, and one under another where a side is too narrow.
+		local function put(list, stacked)
+			local held, off = #taken, 0
+			for _, label in list do
+				off -= #label.edge.lines / 2
+			end
+			for _, label in list do
+				local own = #label.edge.lines / 2
+				off += own
+				local at = place(label, if stacked then off else 0)
+				off += own
+				if #list > 1 and not stacked and not (at.fits and at.y == label.y) then
+					for i = #taken, held + 1, -1 do
+						taken[i] = nil
+					end
+					return put(list, true)
+				end
+				label.at = at
+				local far = label.x + (if at.right then 1 else -1) * (8 + at.wide)
+				table.insert(taken, { math.min(label.x, far), at.y - at.tall / 2, math.max(label.x, far), at.y + at.tall / 2 })
+			end
+		end
+		for _, list in labels do
+			put(list, false)
+			for _, label in list do
+				local at = label.at
+				for i, line in at.lines do
+					g:text(
+						label.x + (if at.right then 8 else -8),
+						at.y + (i - (#at.lines + 1) / 2) * NOTE_LINE,
+						line,
+						{
+							size = "xs",
+							color = "muted",
+							align = if at.right then "start" else "end",
+							baseline = "middle",
+						}
+					)
+				end
 			end
 		end
 		if more > 0 then
@@ -501,6 +664,7 @@ local function lay_out(props)
 	end
 
 	return ui.canvas {
+		least = math.min(least, NARROW),
 		height = total,
 		draw = draw,
 		width = props.width,

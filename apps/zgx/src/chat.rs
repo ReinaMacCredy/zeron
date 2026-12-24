@@ -155,7 +155,6 @@ struct Chats {
     remote_turn: Cell<u64>,
     remote_settled: Cell<u64>,
     let_go: RefCell<Vec<LetGo>>,
-    let_go_turn: Cell<u64>,
     compacting: RefCell<HashSet<String>>,
     // (Kept here, not by the view: a chat opened again counts on from it.)
     compacting_since: RefCell<HashMap<String, f64>>,
@@ -660,25 +659,7 @@ struct LetGo {
 
 const LET_GO_KEPT: std::time::Duration = std::time::Duration::from_secs(600);
 const LET_GO_MOST: usize = 6;
-const LET_GO_SETTLE: std::time::Duration = std::time::Duration::from_secs(5);
 const LET_GO_BYTES: usize = 20 << 20;
-#[cfg(target_os = "macos")]
-const LET_GO_FOOTPRINT: u64 = 280 << 20;
-
-#[cfg(target_os = "macos")]
-fn footprint() -> Option<u64> {
-    let mut info: libc::rusage_info_v4 = unsafe { std::mem::zeroed() };
-    let read = unsafe { libc::proc_pid_rusage(std::process::id() as i32, libc::RUSAGE_INFO_V4, (&mut info as *mut libc::rusage_info_v4).cast()) };
-    (read == 0).then_some(info.ri_phys_footprint)
-}
-
-fn room_to_keep() -> bool {
-    #[cfg(target_os = "macos")]
-    if footprint().is_some_and(|bytes| bytes > LET_GO_FOOTPRINT) {
-        return false;
-    }
-    true
-}
 
 fn keeping_chats() -> bool {
     thread_local! {
@@ -1835,7 +1816,7 @@ impl Chats {
         self.views.borrow().iter().filter_map(Weak::upgrade).collect()
     }
 
-    fn keep_let_go(self: &Rc<Self>, old: Option<Open>) {
+    fn keep_let_go(&self, old: Option<Open>) {
         let Some(old) = old else { return };
         let mut kept = self.let_go.borrow_mut();
         if old.rebuild {
@@ -1858,17 +1839,6 @@ impl Chats {
             kept.len(),
             kept.iter().map(|held| held.bytes).sum::<usize>() as f64 / 1e6
         );
-        drop(kept);
-        let turn = self.let_go_turn.get().wrapping_add(1);
-        self.let_go_turn.set(turn);
-        let me = self.clone();
-        engine::get().spawn(async move {
-            zgx::timer::sleep(LET_GO_SETTLE).await;
-            if me.let_go_turn.get() == turn && !room_to_keep() && !me.let_go.borrow().is_empty() {
-                me.let_go.borrow_mut().clear();
-                eprintln!("zeron-zgx: chat: kept chats let go of: none (the app's footprint at rest is past its mark)");
-            }
-        });
     }
 
     fn take_let_go(&self, id: &str) -> Option<Open> {
@@ -8598,6 +8568,12 @@ fn system_row(entry: &Json, id: &str) -> Option<Value> {
     if part("classifier").is_some() {
         return None;
     }
+    if let Some(page) = part("page").and_then(html_block) {
+        return row("page", text, None, None).map(|r| with_fields(r, [("blocks", Value::List(vec![page].into()))]));
+    }
+    if let Some(answer) = part("pageAnswer") {
+        return row("page_answer", text, None, None).map(|r| with_fields(r, [("page_from", page_from(&answer["pageFrom"]))]));
+    }
     if let Some(compacted) = part("compaction") {
         let record = &compacted["record"];
         let sized = record["preTokens"].is_number() && record["postTokens"].is_number();
@@ -9703,9 +9679,11 @@ fn visual_block(part: &Json) -> Value {
 /// The shipping app's `html_render_row`.
 fn html_block(part: &Json) -> Option<Value> {
     let page = part.get("htmlRender").filter(|p| p.is_object())?;
-    let call: zeron_proto::ToolCall = serde_json::from_value(part["call"].clone()).ok()?;
-    if !call.is_html_render() {
-        return None;
+    if part["kind"].as_str() != Some("page") {
+        let call: zeron_proto::ToolCall = serde_json::from_value(part["call"].clone()).ok()?;
+        if !call.is_html_render() {
+            return None;
+        }
     }
     let field = |k: &str| page[k].as_str().filter(|v| !v.is_empty()).map_or(Value::Nil, Value::from);
     Some(Value::record([
@@ -9717,7 +9695,25 @@ fn html_block(part: &Json) -> Option<Value> {
         ("url", field("url")),
         ("device", part["device"].as_str().map_or(Value::Nil, Value::from)),
         ("closed", Value::Bool(page["closed"].as_bool() == Some(true))),
+        ("from", page.get("from").map_or(Value::Nil, page_from)),
     ]))
+}
+
+/// The thread a page belongs to, and what was picked on it there.
+fn page_from(from: &Json) -> Value {
+    let field = |k: &str| Value::from(from[k].as_str().unwrap_or_default());
+    let sent = from["sent"].as_array().into_iter().flatten().map(|pick| {
+        let field = |k: &str| Value::from(pick[k].as_str().unwrap_or_default());
+        Value::record([("group", field("group")), ("code", field("code")), ("label", field("label"))])
+    });
+    Value::record([
+        ("chat", field("chat")),
+        ("message", field("entry")),
+        ("part", field("part")),
+        ("title", field("title")),
+        ("name", field("name")),
+        ("sent", Value::List(sent.collect::<Vec<_>>().into())),
+    ])
 }
 
 fn without_pages(blocks: Value) -> Value {

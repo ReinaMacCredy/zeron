@@ -134,6 +134,22 @@ fn front_page_mirrors_the_desktop_sidebar() {
 
     let hits = client.search("scroll", 5);
     assert_eq!(hits[0].session.id, "chat-ios-scroll");
+
+    assert_eq!(ws.unsearched_devices(), ["Mac Studio"]);
+    let mut projects: Vec<String> = ws.search_projects("ZER").into_iter().map(|p| p.id).collect();
+    projects.sort();
+    assert_eq!(projects, ["space-fork", "space-mobile", "space-zeron", "space-zeron-vps"]);
+    let rt = zeron_client::runtime::shared();
+    // Both words, in one thread, and only one of them in its title.
+    let search = client.search_messages("veil CLÁMP");
+    let page = rt.block_on(search.next());
+    assert_eq!(page.hits[0].chat_id, "chat-veil");
+    assert!(page.hits[0].snippet.to_lowercase().contains("veil") || page.hits[0].snippet.contains("clamp"));
+    assert!(page.unreached.is_empty() && !page.more);
+    assert!(rt.block_on(client.search_messages("veil zzqx").next()).hits.is_empty());
+    let files = rt.block_on(client.search_recent_files("layout rows"));
+    assert!(files.iter().all(|file| file.path == "crates/mobile/src/layout/rows.rs"), "{files:?}");
+    assert!(!files.is_empty());
 }
 
 #[test]
@@ -1053,7 +1069,7 @@ fn the_roster_lists_subagents_and_shells_and_stops_them() {
 
 #[test]
 fn the_model_menu_lists_instances_and_applies_profiles() {
-    use zeron_client::model_menu::InstanceCatalog;
+    use zeron_client::model_menu::{MenuModels, MenuScope, ModelProvider};
     let (client, _dir) = demo(fast());
     let session = client.open_session("chat-home").unwrap();
     session.set_view_attached(true);
@@ -1072,13 +1088,20 @@ fn the_model_menu_lists_instances_and_applies_profiles() {
         .unwrap();
     let labels: Vec<_> = instances.iter().map(|i| i.label.as_str()).collect();
     assert_eq!(labels, ["Claude · Personal", "Codex · Work", "Work", "Gemini CLI"]);
-    assert_eq!(
-        rt.block_on(client.list_instance_models(&device, "codex", "codex_work", true)),
-        InstanceCatalog::Failed("timed out after 20s".into())
-    );
-    let InstanceCatalog::Ready(models) =
-        rt.block_on(client.list_instance_models(&device, "claude-code", "claude_personal", false))
-    else {
+    let scope = MenuScope { agents: false, accounts: true };
+    let menu = client.open_model_menu(&device, vec![ModelProvider::agent("claude-code")], scope, || {});
+    let account = |id: &str| {
+        let groups = menu.groups().into_iter();
+        groups.filter(|g| g.provider.instance_id.as_deref() == Some(id)).last()
+    };
+    let settled = |id: &str| account(id).is_some_and(|g| g.models != MenuModels::Loading);
+    wait_for("the accounts' models", Duration::from_secs(5), || {
+        settled("codex_work") && settled("claude_personal")
+    });
+    let failing = account("codex_work").unwrap();
+    assert_eq!(failing.account.as_deref(), Some("Codex · Work"));
+    assert_eq!(failing.models, MenuModels::Failed(Some("timed out after 20s".into())));
+    let MenuModels::Ready(models) = account("claude_personal").unwrap().models else {
         panic!("a working instance lists its models");
     };
     assert!(!models.is_empty());

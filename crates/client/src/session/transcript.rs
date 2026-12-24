@@ -3,26 +3,36 @@ use std::sync::Arc;
 
 use loro::event::DiffEvent;
 use loro::{
-    Container, ContainerID, ContainerTrait, Index, LoroDoc, LoroMap, ToJson, ValueOrContainer,
+    Container, ContainerID, ContainerTrait, Index, LoroDoc, LoroMap, LoroValue, ToJson,
+    ValueOrContainer,
 };
-use zeron_doc::{MessagePart, SessionMessageEntry};
+use zeron_doc::{MessagePart, MessageStatus, SessionMessageEntry};
 
+use super::Memo;
 use super::snapshot::{AppendHint, Entry};
 
 #[derive(Debug, Default)]
 pub(crate) struct Dirty {
     pub list: bool,
-    pub entries: HashSet<ContainerID>,
+    pub entries: HashMap<ContainerID, Touched>,
     pub queue: bool,
     pub commands: bool,
     pub meta: bool,
+}
+
+/// What changed of a message: some of its parts, which parts it has, or more than that.
+#[derive(Debug, Default)]
+pub(crate) struct Touched {
+    parts: HashSet<ContainerID>,
+    list: bool,
+    whole: bool,
 }
 
 impl Dirty {
     pub fn all() -> Self {
         Self {
             list: true,
-            entries: HashSet::new(),
+            entries: HashMap::new(),
             queue: true,
             commands: true,
             meta: true,
@@ -38,7 +48,18 @@ impl Dirty {
             match root.as_str() {
                 "messages" => match path.get(1) {
                     Some((entry, _)) => {
-                        self.entries.insert(entry.clone());
+                        let touched = self.entries.entry(entry.clone()).or_default();
+                        match (path.get(2), path.get(3)) {
+                            (Some((_, Index::Key(key))), part) if key.as_str() == "parts" => {
+                                match part {
+                                    Some((part, _)) => {
+                                        touched.parts.insert(part.clone());
+                                    }
+                                    None => touched.list = true,
+                                }
+                            }
+                            _ => touched.whole = true,
+                        }
                     }
                     None => self.list = true,
                 },
@@ -51,10 +72,14 @@ impl Dirty {
     }
 }
 
+type Read = (Option<Arc<SessionMessageEntry>>, Vec<ContainerID>);
+
 struct Slot {
     cid: ContainerID,
     raw_rev: u64,
     entry: Option<Arc<SessionMessageEntry>>,
+    /// Where each part of a message still being written was read from.
+    parts: Vec<ContainerID>,
 }
 
 #[derive(Debug, Default)]
@@ -68,11 +93,59 @@ pub(crate) struct Tracker {
     slots: Vec<Slot>,
     slot_index: HashMap<ContainerID, usize>,
     raw_ids: HashMap<String, u32>,
+    /// The slots each joined entry is made of.
+    groups: Vec<Vec<usize>>,
     joined: Vec<Arc<Entry>>,
     by_root: HashMap<ContainerID, (Vec<u64>, Arc<Entry>)>,
+    briefs: Memo<Entry, Brief>,
     next_rev: u64,
     initialized: bool,
     pub decodes: u64,
+    /// Parts read out of the document by those decodes.
+    pub decoded_parts: u64,
+}
+
+/// What the composer and the roster read of a message.
+pub(crate) struct Brief {
+    /// It holds a question the person has not answered.
+    pub asks: bool,
+    /// The message with nothing but its subagents' spawns.
+    pub spawns: Arc<SessionMessageEntry>,
+}
+
+impl Brief {
+    fn of(entry: &Entry) -> Self {
+        let spawns = entry.parts().iter().filter(|part| {
+            matches!(
+                part,
+                MessagePart::Tool {
+                    subagent_ref: Some(_),
+                    subagent_status: Some(_),
+                    ..
+                }
+            )
+        });
+        Self {
+            asks: entry.parts().iter().any(super::unanswered),
+            spawns: Arc::new(with_parts(&entry.message, spawns.cloned().collect())),
+        }
+    }
+}
+
+fn with_parts(entry: &SessionMessageEntry, parts: Vec<MessagePart>) -> SessionMessageEntry {
+    SessionMessageEntry {
+        id: entry.id.clone(),
+        role: entry.role,
+        parts,
+        created_at: entry.created_at,
+        device_id: entry.device_id.clone(),
+        status: entry.status,
+        continuation_of: entry.continuation_of.clone(),
+        duration_ms: entry.duration_ms,
+        from_chat_id: entry.from_chat_id.clone(),
+        fork_import: entry.fork_import,
+        answers_request_id: entry.answers_request_id.clone(),
+    }
 }
 
 fn decode(map: &LoroMap) -> Option<Arc<SessionMessageEntry>> {
@@ -86,22 +159,59 @@ fn decode(map: &LoroMap) -> Option<Arc<SessionMessageEntry>> {
     }
 }
 
+/// `None` for a message with a damaged part, which a decode names by its place in the message.
+fn part_ids(map: &LoroMap) -> Option<Vec<ContainerID>> {
+    let Some(ValueOrContainer::Container(Container::List(list))) = map.get("parts") else {
+        return None;
+    };
+    (0..list.len())
+        .map(|i| match list.get(i) {
+            Some(ValueOrContainer::Container(Container::Map(part))) => matches!(
+                part.get("id"),
+                Some(ValueOrContainer::Value(LoroValue::String(_)))
+            )
+            .then(|| part.id()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// One part, as a decode of its whole message reads it.
+fn decode_part(doc: &LoroDoc, cid: &ContainerID) -> Option<MessagePart> {
+    let Some(Container::Map(map)) = doc.get_container(cid.clone()) else {
+        return None;
+    };
+    let value = map.get_deep_value().to_json_value();
+    let id = value.get("id")?.as_str()?.to_owned();
+    let message = serde_json::json!({ "id": "", "role": "assistant", "createdAt": 0, "deviceId": "", "parts": [value] });
+    let part = zeron_doc::decode_entry_json(message).ok()?.parts.pop()?;
+    (part.id() == id).then_some(part)
+}
+
 impl Tracker {
     pub fn new() -> Self {
         Self {
             slots: Vec::new(),
             slot_index: HashMap::new(),
             raw_ids: HashMap::new(),
+            groups: Vec::new(),
             joined: Vec::new(),
             by_root: HashMap::new(),
+            briefs: Memo::default(),
             next_rev: 0,
             initialized: false,
             decodes: 0,
+            decoded_parts: 0,
         }
     }
 
     pub fn entries(&self) -> &[Arc<Entry>] {
         &self.joined
+    }
+
+    pub fn briefs(&mut self) -> &[(Arc<Entry>, Brief)] {
+        self.briefs
+            .follow(&self.joined, |entry, _| Brief::of(entry))
     }
 
     pub fn contains_id(&self, id: &str) -> bool {
@@ -125,15 +235,67 @@ impl Tracker {
         }
     }
 
-    fn decode_slot(&mut self, cid: ContainerID, map: &LoroMap) -> Slot {
+    fn decode_slot(
+        &mut self,
+        doc: &LoroDoc,
+        map: &LoroMap,
+        before: Option<(Read, &Touched)>,
+    ) -> Slot {
         self.decodes += 1;
-        let entry = decode(map);
         let raw_rev = self.next_rev();
+        let read =
+            before.and_then(|(before, touched)| self.decode_touched(doc, map, before, touched));
+        let (entry, parts) = read.unwrap_or_else(|| {
+            let entry = decode(map);
+            self.decoded_parts += entry.as_ref().map_or(0, |entry| entry.parts.len() as u64);
+            let written = entry
+                .as_ref()
+                .is_some_and(|entry| entry.status == Some(MessageStatus::Streaming));
+            (
+                entry,
+                written.then(|| part_ids(map)).flatten().unwrap_or_default(),
+            )
+        });
         Slot {
-            cid,
+            cid: map.id(),
             raw_rev,
             entry,
+            parts,
         }
+    }
+
+    /// The message with only its touched parts read again. `None` when that is not enough to know the rest.
+    fn decode_touched(
+        &mut self,
+        doc: &LoroDoc,
+        map: &LoroMap,
+        (before, was): Read,
+        touched: &Touched,
+    ) -> Option<Read> {
+        let before = before?;
+        if touched.whole || was.len() != before.parts.len() {
+            return None;
+        }
+        let ids = if touched.list {
+            part_ids(map)?
+        } else {
+            was.clone()
+        };
+        let place: HashMap<&ContainerID, usize> =
+            was.iter().enumerate().map(|(i, id)| (id, i)).collect();
+        let parts = ids
+            .iter()
+            .map(
+                |id| match place.get(id).filter(|_| !touched.parts.contains(id)) {
+                    Some(&at) => Some(before.parts[at].clone()),
+                    None => {
+                        self.decoded_parts += 1;
+                        decode_part(doc, id)
+                    }
+                },
+            )
+            .collect::<Option<Vec<_>>>()?;
+        Some((Some(Arc::new(with_parts(&before, parts))), ids))
     }
 
     pub fn refresh(&mut self, doc: &LoroDoc, dirty: &Dirty) -> Option<TranscriptChange> {
@@ -156,9 +318,11 @@ impl Tracker {
                     continue;
                 };
                 let cid = map.id();
-                let slot = match old.remove(&cid) {
-                    Some(slot) if !dirty.entries.contains(&cid) => slot,
-                    _ => self.decode_slot(cid, &map),
+                let slot = match (old.remove(&cid), dirty.entries.get(&cid)) {
+                    (Some(slot), None) => slot,
+                    (slot, touched) => {
+                        self.decode_slot(doc, &map, slot.map(|s| (s.entry, s.parts)).zip(touched))
+                    }
                 };
                 slots.push(slot);
             }
@@ -179,28 +343,57 @@ impl Tracker {
                 self.note_id(Some(&id), 1);
             }
         } else {
-            for cid in &dirty.entries {
+            let mut regroup = false;
+            let mut places = Vec::new();
+            for (cid, parts) in &dirty.entries {
                 let Some(&ix) = self.slot_index.get(cid) else {
                     continue;
                 };
                 let Some(Container::Map(map)) = doc.get_container(cid.clone()) else {
                     continue;
                 };
-                let slot = self.decode_slot(cid.clone(), &map);
-                let old_id = self.slots[ix].entry.as_ref().map(|e| e.id.clone());
-                let new_id = slot.entry.as_ref().map(|e| e.id.clone());
+                let old = self.slots[ix].entry.clone();
+                let before = (old.clone(), std::mem::take(&mut self.slots[ix].parts));
+                let slot = self.decode_slot(doc, &map, Some((before, parts)));
+                let old_id = old.as_ref().map(|e| e.id.as_str());
+                let new_id = slot.entry.as_ref().map(|e| e.id.as_str());
                 if old_id != new_id {
-                    self.note_id(old_id.as_deref(), -1);
-                    self.note_id(new_id.as_deref(), 1);
+                    self.note_id(old_id, -1);
+                    self.note_id(new_id, 1);
                 }
+                regroup |= old_id != new_id
+                    || old.as_ref().map(|e| &e.continuation_of)
+                        != slot.entry.as_ref().map(|e| &e.continuation_of);
                 self.slots[ix] = slot;
-                touched = true;
+                places.push(ix);
             }
+            if !regroup {
+                places.sort_unstable();
+                return (!places.is_empty()).then(|| self.rejoin_at(&places));
+            }
+            touched = true;
         }
         if !touched {
             return None;
         }
         Some(self.rejoin(first))
+    }
+
+    /// `rejoin` where the same slots still make the same entries.
+    fn rejoin_at(&mut self, places: &[usize]) -> TranscriptChange {
+        let mut changed = Vec::new();
+        for ix in places {
+            let Some(at) = self.groups.iter().rposition(|members| members.contains(ix)) else {
+                continue;
+            };
+            let members = std::mem::take(&mut self.groups[at]);
+            self.joined[at] = self.join(&members, &mut changed);
+            self.groups[at] = members;
+        }
+        TranscriptChange {
+            reset: false,
+            changed,
+        }
     }
 
     fn rejoin(&mut self, reset: bool) -> TranscriptChange {
@@ -223,53 +416,58 @@ impl Tracker {
             }
         }
 
-        let mut joined = Vec::with_capacity(groups.len());
-        let mut by_root = HashMap::with_capacity(groups.len());
         let mut changed = Vec::new();
-        for members in groups {
-            let root = &self.slots[members[0]];
-            let sig: Vec<u64> = members.iter().map(|&i| self.slots[i].raw_rev).collect();
-            let previous = self.by_root.get(&root.cid);
-            let entry = match previous {
-                Some((old_sig, entry)) if *old_sig == sig => entry.clone(),
-                _ => {
-                    let Some(root_entry) = root.entry.as_ref() else {
-                        continue;
-                    };
-                    let message = if members.len() == 1 {
-                        root_entry.clone()
-                    } else {
-                        let mut message = (**root_entry).clone();
-                        for &i in &members[1..] {
-                            if let Some(part) = self.slots[i].entry.as_ref() {
-                                message.parts.extend(part.parts.iter().cloned());
-                                if part.duration_ms.is_some() {
-                                    message.duration_ms = part.duration_ms;
-                                }
-                            }
-                        }
-                        Arc::new(message)
-                    };
-                    let previous = previous.map(|(_, e)| e.clone());
-                    self.next_rev += 1;
-                    let rev = self.next_rev;
-                    let append = previous.as_deref().and_then(|p| append_hint(p, &message));
-                    changed.push(message.id.clone());
-                    Arc::new(Entry {
-                        id: message.id.clone(),
-                        rev,
-                        message,
-                        echo: None,
-                        append,
-                    })
-                }
-            };
-            by_root.insert(root.cid.clone(), (sig, entry.clone()));
-            joined.push(entry);
+        self.joined = groups
+            .iter()
+            .map(|members| self.join(members, &mut changed))
+            .collect();
+        self.groups = groups;
+        if self.by_root.len() != self.joined.len() {
+            let roots: HashSet<&ContainerID> = self
+                .groups
+                .iter()
+                .map(|members| &self.slots[members[0]].cid)
+                .collect();
+            self.by_root.retain(|root, _| roots.contains(root));
         }
-        self.joined = joined;
-        self.by_root = by_root;
         TranscriptChange { reset, changed }
+    }
+
+    fn join(&mut self, members: &[usize], changed: &mut Vec<String>) -> Arc<Entry> {
+        let root = &self.slots[members[0]];
+        let sig: Vec<u64> = members.iter().map(|&i| self.slots[i].raw_rev).collect();
+        let previous = self.by_root.get(&root.cid);
+        if let Some((old_sig, entry)) = previous
+            && *old_sig == sig
+        {
+            return entry.clone();
+        }
+        let root_entry = root.entry.as_ref().expect("grouped by its entry");
+        let message = if members.len() == 1 {
+            root_entry.clone()
+        } else {
+            let mut message = (**root_entry).clone();
+            for &i in &members[1..] {
+                if let Some(part) = self.slots[i].entry.as_ref() {
+                    message.parts.extend(part.parts.iter().cloned());
+                    if part.duration_ms.is_some() {
+                        message.duration_ms = part.duration_ms;
+                    }
+                }
+            }
+            Arc::new(message)
+        };
+        self.next_rev += 1;
+        changed.push(message.id.clone());
+        let entry = Arc::new(Entry {
+            id: message.id.clone(),
+            rev: self.next_rev,
+            append: previous.and_then(|(_, before)| append_hint(before, &message)),
+            message,
+            echo: None,
+        });
+        self.by_root.insert(root.cid.clone(), (sig, entry.clone()));
+        entry
     }
 }
 
@@ -411,6 +609,101 @@ mod tests {
         assert_eq!(hint.part_index, 0);
     }
 
+    /// The phone's way: the host writes, and its changes arrive as an import.
+    #[test]
+    fn a_touched_message_reads_as_a_whole_decode_reads_it() {
+        let host = SessionDoc::init("chat").unwrap();
+        let mut rig = Rig::new();
+        let mut sync = |host: &SessionDoc, what: &str| {
+            let seen = rig.doc.doc().oplog_vv();
+            rig.doc
+                .doc()
+                .import(&host.doc().export(loro::ExportMode::updates(&seen)).unwrap())
+                .unwrap();
+            let parts = rig.tracker.decoded_parts;
+            rig.refresh();
+            let mut whole = Tracker::new();
+            whole.refresh(rig.doc.doc(), &Dirty::all());
+            let messages = |tracker: &Tracker| {
+                tracker
+                    .entries()
+                    .iter()
+                    .map(|e| e.message.clone())
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(messages(&rig.tracker), messages(&whole), "{what}");
+            rig.tracker.decoded_parts - parts
+        };
+        let mut state = SegmentWriter::begin(&host, "a1", "host", 2)
+            .unwrap()
+            .into_state();
+        let part = |id: &str, text: &str| MessagePart::Text {
+            id: id.into(),
+            text: text.into(),
+        };
+        let mut parts: Vec<MessagePart> = (0..6).map(|i| part(&format!("p{i}"), "one")).collect();
+        let mut write = |parts: &[MessagePart]| {
+            let mut writer = SegmentWriter::resume(&host, state.0, std::mem::take(&mut state.1));
+            writer.sync(parts).unwrap();
+            state = writer.into_state();
+        };
+        write(&parts);
+        assert_eq!(sync(&host, "the first copy"), 6);
+        for (at, what) in [(5, "the newest part grows"), (0, "the oldest part grows")] {
+            parts[at] = part(&format!("p{at}"), "one two");
+            write(&parts);
+            assert_eq!(sync(&host, what), 1);
+        }
+        parts[2] = part("p2", "another text");
+        parts.push(MessagePart::Error {
+            id: "p6".into(),
+            message: "it broke".into(),
+        });
+        write(&parts);
+        assert_eq!(sync(&host, "one part changes and one is added"), 2);
+
+        let raw = || match host.doc().get_list("messages").get(0) {
+            Some(ValueOrContainer::Container(Container::Map(message))) => {
+                match message.get("parts") {
+                    Some(ValueOrContainer::Container(Container::List(parts))) => (message, parts),
+                    _ => unreachable!(),
+                }
+            }
+            _ => unreachable!(),
+        };
+        let (message, list) = raw();
+        let place = |at: usize, id: &str| {
+            let map = list.insert_container(at, LoroMap::new()).unwrap();
+            map.insert("id", id).unwrap();
+            map.insert("kind", "error").unwrap();
+            map.insert("message", "moved").unwrap();
+            map
+        };
+        list.delete(3, 1).unwrap();
+        host.commit();
+        assert_eq!(sync(&host, "a part is deleted"), 0);
+        list.delete(5, 1).unwrap();
+        let moved = place(0, "p6");
+        host.commit();
+        assert_eq!(sync(&host, "the last part moves to the front"), 1);
+        moved.insert("message", 7).unwrap();
+        moved.delete("id").unwrap();
+        host.commit();
+        sync(&host, "a part is damaged");
+        place(0, "p7");
+        host.commit();
+        sync(&host, "a part is added before the damaged one");
+        list.delete(1, 1).unwrap();
+        host.commit();
+        sync(&host, "the damaged part goes");
+        message.insert("status", "complete").unwrap();
+        host.commit();
+        sync(&host, "the message ends");
+        place(1, "p8");
+        host.commit();
+        sync(&host, "a part is added after the end");
+    }
+
     #[test]
     fn continuations_join_onto_their_root() {
         let mut rig = Rig::new();
@@ -423,5 +716,28 @@ mod tests {
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0].message.parts.len(), 2);
         assert!(rig.tracker.contains_id("c1"));
+
+        let Some(ValueOrContainer::Container(Container::Map(second))) =
+            rig.doc.doc().get_list("messages").get(1)
+        else {
+            unreachable!();
+        };
+        second.insert("durationMs", 5).unwrap();
+        rig.doc.commit();
+        rig.refresh();
+        assert_eq!(
+            rig.tracker.entries().len(),
+            1,
+            "a change in the second half stays in the joined message"
+        );
+        assert_eq!(rig.tracker.entries()[0].message.duration_ms, Some(5));
+        second.insert("continuationOf", "elsewhere").unwrap();
+        rig.doc.commit();
+        rig.refresh();
+        assert_eq!(
+            rig.tracker.entries().len(),
+            2,
+            "it no longer continues that message"
+        );
     }
 }

@@ -1,4 +1,8 @@
+use std::collections::HashMap;
+use std::sync::{Arc, LazyLock, Mutex};
+
 use serde::{Deserialize, Serialize};
+use zeron_proto::ProviderInstance;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -150,6 +154,23 @@ pub fn harness_label(id: &str) -> String {
 }
 
 pub fn fallback_models(harness: &str) -> Vec<ModelInfo> {
+    known_models(harness).to_vec()
+}
+
+/// Built once per harness: every row of the chat list asks for its model's label.
+fn known_models(harness: &str) -> Arc<[ModelInfo]> {
+    static KNOWN: LazyLock<Mutex<HashMap<String, Arc<[ModelInfo]>>>> =
+        LazyLock::new(Default::default);
+    let mut known = crate::lock(&KNOWN);
+    if let Some(models) = known.get(harness) {
+        return models.clone();
+    }
+    let models: Arc<[ModelInfo]> = static_models(harness).into();
+    known.insert(harness.to_owned(), models.clone());
+    models
+}
+
+fn static_models(harness: &str) -> Vec<ModelInfo> {
     match harness {
         "grok" => vec![model(
             "grok-4.5",
@@ -304,11 +325,11 @@ fn norm(id: &str) -> String {
         .to_ascii_lowercase()
 }
 
-fn curated_catalog(harness: &str) -> Vec<ModelInfo> {
+fn curated_catalog(harness: &str) -> Arc<[ModelInfo]> {
     if harness == "claude-code" || harness == "mock" {
-        fallback_models(harness)
+        known_models(harness)
     } else {
-        Vec::new()
+        Arc::default()
     }
 }
 
@@ -384,7 +405,7 @@ fn learned_label(harness: &str, model_id: &str) -> Option<String> {
 }
 
 pub fn model_label(harness: &str, model_id: &str) -> String {
-    let catalog = fallback_models(harness);
+    let catalog = known_models(harness);
     if let Some(found) = catalog
         .iter()
         .find(|m| m.id == model_id)
@@ -403,11 +424,15 @@ pub(crate) struct DiskCatalog {
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
-struct DeviceCatalog {
+pub(crate) struct DeviceCatalog {
     #[serde(default)]
-    harnesses: Option<Vec<HarnessInfo>>,
+    pub(crate) harnesses: Option<Vec<HarnessInfo>>,
     #[serde(default)]
-    models: std::collections::BTreeMap<String, Vec<ModelInfo>>,
+    pub(crate) models: std::collections::BTreeMap<String, Vec<ModelInfo>>,
+    #[serde(default)]
+    pub(crate) instances: Vec<ProviderInstance>,
+    #[serde(default)]
+    pub(crate) instance_models: std::collections::BTreeMap<String, Vec<ModelInfo>>,
 }
 
 fn file_safe(id: &str) -> String {
@@ -433,7 +458,7 @@ impl DiskCatalog {
         self.dir.join(format!("{}.json", file_safe(device_id)))
     }
 
-    fn load(&self, device_id: &str) -> DeviceCatalog {
+    pub(crate) fn load(&self, device_id: &str) -> DeviceCatalog {
         std::fs::read(self.path(device_id))
             .ok()
             .and_then(|bytes| serde_json::from_slice(&bytes).ok())
@@ -453,14 +478,42 @@ impl DiskCatalog {
         }
     }
 
+    fn change(&self, device_id: &str, apply: impl FnOnce(&mut DeviceCatalog)) {
+        // A device's providers answer at the same time and share its file.
+        static WRITING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _writing = crate::lock(&WRITING);
+        let mut catalog = self.load(device_id);
+        apply(&mut catalog);
+        self.store(device_id, &catalog);
+    }
+
     pub(crate) fn harnesses(&self, device_id: &str) -> Option<Vec<HarnessInfo>> {
         self.load(device_id).harnesses
     }
 
     pub(crate) fn put_harnesses(&self, device_id: &str, list: &[HarnessInfo]) {
-        let mut catalog = self.load(device_id);
-        catalog.harnesses = Some(list.to_vec());
-        self.store(device_id, &catalog);
+        self.change(device_id, |catalog| catalog.harnesses = Some(list.to_vec()));
+    }
+
+    /// Without their setup, whose environment can hold keys.
+    pub(crate) fn put_instances(&self, device_id: &str, list: &[ProviderInstance]) {
+        let named = |instance: &ProviderInstance| ProviderInstance {
+            config: Default::default(),
+            ..instance.clone()
+        };
+        self.change(device_id, |catalog| {
+            catalog.instances = list.iter().map(named).collect();
+            let kept = |id: &String, _: &mut _| list.iter().any(|instance| instance.id == *id);
+            catalog.instance_models.retain(kept);
+        });
+    }
+
+    pub(crate) fn put_instance_models(&self, device_id: &str, instance_id: &str, list: &[ModelInfo]) {
+        self.change(device_id, |catalog| {
+            catalog
+                .instance_models
+                .insert(instance_id.to_owned(), list.to_vec());
+        });
     }
 
     pub(crate) fn models(&self, device_id: &str, harness: &str) -> Option<Vec<ModelInfo>> {
@@ -486,9 +539,9 @@ impl DiskCatalog {
 
     pub(crate) fn put_models(&self, device_id: &str, harness: &str, list: &[ModelInfo]) {
         learn_labels(harness, list);
-        let mut catalog = self.load(device_id);
-        catalog.models.insert(harness.to_owned(), list.to_vec());
-        self.store(device_id, &catalog);
+        self.change(device_id, |catalog| {
+            catalog.models.insert(harness.to_owned(), list.to_vec());
+        });
     }
 }
 

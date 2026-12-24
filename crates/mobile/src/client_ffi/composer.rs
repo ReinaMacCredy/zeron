@@ -1,7 +1,12 @@
+use std::sync::Arc;
+
 use serde_json::{Map, Value};
 use zeron_client::model_picks;
 
-use super::{AccessMode, ChatConfig, CoreClient, CoreResult, ModelInfo, SessionHandle, on_runtime};
+use super::{
+    AccessMode, ChatConfig, CoreClient, CoreResult, HarnessInfo, ModelInfo, SessionHandle,
+    on_runtime,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct AccessModeInfo {
@@ -916,9 +921,75 @@ pub struct ProviderInstanceRow {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct InstanceModels {
+pub struct ModelProvider {
+    pub harness: String,
+    pub instance_id: Option<String>,
+}
+
+/// `error` and `loading` stand for a list nobody knows yet.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct ModelMenuGroup {
+    pub provider: ModelProvider,
+    pub account: Option<String>,
     pub models: Vec<ModelInfo>,
+    pub loading: bool,
     pub error: Option<String>,
+}
+
+#[uniffi::export(with_foreign)]
+pub trait ModelMenuListener: Send + Sync {
+    fn on_change(&self);
+}
+
+#[derive(uniffi::Object)]
+pub struct ModelMenu {
+    inner: zeron_client::model_menu::ModelMenu,
+}
+
+#[uniffi::export]
+impl ModelMenu {
+    pub fn harnesses(&self) -> Vec<HarnessInfo> {
+        self.inner.harnesses().into_iter().map(Into::into).collect()
+    }
+
+    pub fn groups(&self) -> Vec<ModelMenuGroup> {
+        use zeron_client::model_menu::MenuModels;
+        let row = |group: zeron_client::model_menu::MenuGroup| {
+            let loading = group.models == MenuModels::Loading;
+            let (models, error) = match group.models {
+                MenuModels::Loading => (Vec::new(), None),
+                MenuModels::Ready(models) => (models, None),
+                MenuModels::Failed(why) => {
+                    let why = why.unwrap_or_else(|| zeron_client::model_menu::NOT_LOADED.into());
+                    (Vec::new(), Some(why))
+                }
+            };
+            ModelMenuGroup {
+                provider: ModelProvider {
+                    harness: group.provider.harness,
+                    instance_id: group.provider.instance_id,
+                },
+                account: group.account,
+                models: models.into_iter().map(Into::into).collect(),
+                loading,
+                error,
+            }
+        };
+        self.inner.groups().into_iter().map(row).collect()
+    }
+
+    pub fn retry(&self, provider: ModelProvider) {
+        self.inner.retry(&provider.into());
+    }
+}
+
+impl From<ModelProvider> for zeron_client::model_menu::ModelProvider {
+    fn from(provider: ModelProvider) -> Self {
+        Self {
+            harness: provider.harness,
+            instance_id: provider.instance_id,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
@@ -994,32 +1065,27 @@ impl CoreClient {
             .collect()
     }
 
-    pub async fn list_instance_models(
+    /// Lists `first`, then the device's agents and accounts as asked for.
+    pub fn open_model_menu(
         &self,
         device_id: String,
-        harness: String,
-        instance_id: String,
-        force: bool,
-    ) -> InstanceModels {
-        use zeron_client::model_menu::InstanceCatalog;
-        let client = self.client.clone();
-        let catalog = on_runtime(async move {
-            Ok(client
-                .list_instance_models(&device_id, &harness, &instance_id, force)
-                .await)
-        })
-        .await
-        .unwrap_or_else(|err| InstanceCatalog::Failed(err.to_string()));
-        match catalog {
-            InstanceCatalog::Ready(models) => InstanceModels {
-                models: models.into_iter().map(Into::into).collect(),
-                error: None,
-            },
-            InstanceCatalog::Failed(error) => InstanceModels {
-                models: Vec::new(),
-                error: Some(error),
-            },
-        }
+        first: Vec<ModelProvider>,
+        agents: bool,
+        accounts: bool,
+        listener: Arc<dyn ModelMenuListener>,
+    ) -> Arc<ModelMenu> {
+        let first = first.into_iter().map(Into::into).collect();
+        let scope = zeron_client::model_menu::MenuScope { agents, accounts };
+        let changed = move || listener.on_change();
+        let inner = self
+            .client
+            .open_model_menu(&device_id, first, scope, changed);
+        Arc::new(ModelMenu { inner })
+    }
+
+    pub fn known_models(&self, device_id: String, harness: String) -> Vec<ModelInfo> {
+        let known = self.client.known_models(&device_id, &harness);
+        known.into_iter().map(Into::into).collect()
     }
 
     pub async fn profile_rows(&self, chat_id: String) -> Vec<ProfileRow> {

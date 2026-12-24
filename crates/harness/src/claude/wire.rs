@@ -361,6 +361,8 @@ pub(crate) struct ControlRequestBody {
     #[serde(default)]
     pub subtype: String,
     #[serde(default)]
+    pub callback_id: String,
+    #[serde(default)]
     pub tool_name: String,
     #[serde(default)]
     pub display_name: Option<String>,
@@ -594,13 +596,16 @@ fn content_blocks(text: &str, images: &[ImageBlock]) -> Vec<Value> {
     blocks
 }
 
-pub(crate) fn initialize_request_line(request_id: &str) -> String {
-    json!({
-        "type": "control_request",
-        "request_id": request_id,
-        "request": { "subtype": "initialize", "perTaskStopAffordance": true },
-    })
-    .to_string()
+pub(crate) const AFTER_TOOL_HOOK: &str = "zeron_post_tool";
+
+pub(crate) fn initialize_request_line(request_id: &str, after_tool: bool) -> String {
+    let mut request = json!({ "subtype": "initialize", "perTaskStopAffordance": true });
+    if after_tool {
+        request["hooks"] = json!({
+            "PostToolUse": [{ "matcher": "*", "hookCallbackIds": [AFTER_TOOL_HOOK], "timeout": 30 }],
+        });
+    }
+    json!({ "type": "control_request", "request_id": request_id, "request": request }).to_string()
 }
 
 pub(crate) fn set_model_request_line(request_id: &str, model: Option<&str>) -> String {

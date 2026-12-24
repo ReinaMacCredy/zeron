@@ -439,6 +439,34 @@ final class WallpaperView: UIView {
         CATransaction.commit()
     }
 
+    /// Draws what shows now, in `page`'s points and the current context; the drawing may run off the main thread.
+    func still(in page: UIView) -> ((CGContext) -> Void)? {
+        guard !isHidden, let image = imageView.image, image.size.width > 0, image.size.height > 0 else { return nil }
+        let frame = convert(imageView.frame, to: page)
+        let fill = max(frame.width / image.size.width, frame.height / image.size.height)
+        let art = CGRect(x: frame.midX - image.size.width * fill / 2, y: frame.midY - image.size.height * fill / 2, width: image.size.width * fill, height: image.size.height * fill)
+        let mask = imageView.layer.mask?.contents.map { UIImage(cgImage: $0 as! CGImage) }
+        let shades = scrim.isHidden ? [] : [scrimTop, scrimBottom].map { (area: $0.frame.offsetBy(dx: frame.minX, dy: frame.minY), colors: $0.colors) }
+        let shown = alpha, opacity = imageView.alpha
+        return { context in
+            context.saveGState()
+            context.clip(to: frame)
+            context.setAlpha(shown)
+            context.beginTransparencyLayer(auxiliaryInfo: nil)
+            image.draw(in: art, blendMode: .normal, alpha: opacity)
+            mask?.draw(in: frame, blendMode: .destinationIn, alpha: 1)
+            for shade in shades {
+                guard let colors = shade.colors, let gradient = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: colors as CFArray, locations: nil) else { continue }
+                context.saveGState()
+                context.clip(to: shade.area)
+                context.drawLinearGradient(gradient, start: shade.area.origin, end: CGPoint(x: shade.area.minX, y: shade.area.maxY), options: [])
+                context.restoreGState()
+            }
+            context.endTransparencyLayer()
+            context.restoreGState()
+        }
+    }
+
     private static func mask(size: CGSize, cutout: CGRect?) -> CGImage? {
         guard size.width > 0, size.height > 0 else { return nil }
         let format = UIGraphicsImageRendererFormat()

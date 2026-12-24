@@ -27,7 +27,7 @@ use tokio::sync::{broadcast, mpsc, oneshot, watch};
 
 use zeron_doc::{
     DocError, MessagePart, MessageRole, MessageStatus, STREAM_COMMIT_MS, SegmentWriter, SessionDoc,
-    SessionMessageEntry, fold_event_into_parts, sanitize_tool_call,
+    SessionMessageEntry, Written, fold_event_into_parts, sanitize_tool_call,
 };
 use zeron_harness::{
     CancellationToken, Harness, HarnessError, RunControls, SteerMessage, TurnControl,
@@ -1708,6 +1708,7 @@ impl Inner {
                         .filter(|html| !html.trim().is_empty())
                         .or_else(|| call.html_render_url())
                         .or_else(|| call.html_render_path())
+                        .or_else(|| call.html_render_thread())
                         .is_some_and(|html| crate::html_render::html_key(html) == *key) =>
                 {
                     Some(html_render)
@@ -2288,6 +2289,14 @@ impl SessionsEngine {
         host.open(chat_id)
     }
 
+    fn doc_to_read(&self, chat_id: &str) -> Result<Arc<ChatDocHandle>, EngineError> {
+        let host = self
+            .inner
+            .doc_host()
+            .ok_or_else(|| EngineError::Other("doc host not wired into sessions engine".into()))?;
+        host.open_to_read(chat_id)
+    }
+
     pub fn watch_sessions(&self) -> watch::Receiver<Vec<Session>> {
         self.inner
             .activity_tx
@@ -2647,7 +2656,7 @@ impl SessionsEngine {
             return Err(crate::tool_output::ToolOutputError::NotAvailable);
         }
         let handle = self
-            .doc_handle(doc_id)
+            .doc_to_read(doc_id)
             .map_err(|_| crate::tool_output::ToolOutputError::NotAvailable)?;
         let entries = handle
             .doc()
@@ -2984,26 +2993,32 @@ impl SessionsEngine {
         let chat_id = chat_id
             .split_once("--sub--")
             .map_or(chat_id, |(parent, _)| parent);
-        let events = match self.inner.journal.replay(chat_id, 0) {
-            Ok(events) => events,
-            Err(err) => {
-                tracing::warn!(chat = %chat_id, error = %err, "journal scan for tool diff failed");
-                return None;
-            }
-        };
-        events.into_iter().rev().find_map(|(_, event)| {
-            let event = match event {
-                AgentEvent::Subagent { event, .. } => *event,
-                other => other,
-            };
-            match event {
-                AgentEvent::ToolResult {
-                    id,
-                    diff: Some(diff),
-                    ..
-                } if id == part_id => Some(diff),
-                _ => None,
-            }
+        let found = self
+            .inner
+            .journal
+            .events_rev_with(chat_id, &[part_id])
+            .and_then(|mut events| {
+                events
+                    .find_map(|item| {
+                        let event = match item {
+                            Ok((_, AgentEvent::Subagent { event, .. })) => *event,
+                            Ok((_, other)) => other,
+                            Err(err) => return Some(Err(err)),
+                        };
+                        match event {
+                            AgentEvent::ToolResult {
+                                id,
+                                diff: Some(diff),
+                                ..
+                            } if id == part_id => Some(Ok(diff)),
+                            _ => None,
+                        }
+                    })
+                    .transpose()
+            });
+        found.unwrap_or_else(|err| {
+            tracing::warn!(chat = %chat_id, error = %err, "journal scan for tool diff failed");
+            None
         })
     }
 
@@ -3561,6 +3576,11 @@ impl SessionsEngine {
             self.drop_goal(chat_id);
         }
         controls.hook_command = self.inner.hook_command(chat_id);
+        if harness_id == HarnessId::ClaudeCode && controls.hook_command.is_some() {
+            let (inner, chat_id) = (Arc::downgrade(&self.inner), chat_id.to_owned());
+            controls.turn.note_after_tool =
+                Some(Arc::new(move || inner.upgrade()?.mid_turn_nudge(&chat_id)));
+        }
         run.extra_mcp_key = self.inner.expected_extra_mcp_key(harness_id, &request);
         run.tools_mode = self.inner.zeron_tools_mode(harness_id, &request);
         run.runtime_config.instructions = instructions;
@@ -3918,7 +3938,7 @@ impl SessionsEngine {
             .get(chat_id)
             .map(|known| known.session_id.clone())
             .filter(|id| !id.is_empty());
-        let handle = self.doc_handle(chat_id).ok()?;
+        let handle = self.doc_to_read(chat_id).ok()?;
         self.inner.fork_history_prompt(
             chat_id,
             handle.doc(),
@@ -4457,7 +4477,7 @@ impl SessionsEngine {
     pub(crate) async fn compact_before_resume(&self, chat_id: &str) -> bool {
         let settings = self.inner.registry.compaction_settings();
         let tokens = self
-            .doc_handle(chat_id)
+            .doc_to_read(chat_id)
             .ok()
             .and_then(|handle| handle.doc().context_usage())
             .and_then(|usage| usage.tokens);
@@ -4832,7 +4852,7 @@ impl SessionsEngine {
     }
 
     pub(crate) fn cache_state(&self, chat_id: &str) -> Option<(zeron_proto::SessionStats, u64)> {
-        let handle = self.doc_handle(chat_id).ok()?;
+        let handle = self.inner.doc_host()?.open_local(chat_id).ok()?;
         let doc = handle.doc();
         Some((doc.session_stats()?, doc.context_usage()?.tokens?))
     }
@@ -5082,7 +5102,7 @@ impl SessionsEngine {
     ) -> Result<Chat, EngineError> {
         let (host, ws) = self.branch_context()?;
         let harness = self.branching_harness(&host, source_chat_id)?;
-        let entries = self.doc_handle(source_chat_id)?.doc().read_entries()?;
+        let entries = self.doc_to_read(source_chat_id)?.doc().read_entries()?;
         let ix = entries
             .iter()
             .position(|e| e.id == entry_id && e.role == MessageRole::Assistant)
@@ -5775,7 +5795,7 @@ impl SessionsEngine {
         chat_id: &str,
     ) -> Result<Vec<crate::computer::visible_use::VisibleUseEntry>, String> {
         let entries = self
-            .doc_handle(chat_id)
+            .doc_to_read(chat_id)
             .and_then(|handle| Ok(handle.doc().read_entries()?))
             .map_err(|err| err.to_string())?;
         Ok(crate::computer::visible_use::visible_use_entries(&entries))
@@ -6752,7 +6772,7 @@ impl Inner {
         chat_id: &str,
         config: Option<&zeron_proto::ChatConfig>,
     ) -> Option<ContextReading> {
-        let handle = self.doc_host()?.open(chat_id).ok()?;
+        let handle = self.doc_host()?.open_to_read(chat_id).ok()?;
         let usage = handle.doc().context_usage()?;
         let tokens = usage.tokens?;
         Some(ContextReading {
@@ -7062,6 +7082,7 @@ impl Inner {
                 })
         };
         let findings = self.findings_reminder(chat_id);
+        let pages = self.doc_host().and_then(|host| host.pages_reminder(chat_id));
         let lines: Vec<&str> = [
             owed.compacted.as_deref(),
             owed.note.as_deref(),
@@ -7070,6 +7091,7 @@ impl Inner {
             mission,
             tandem,
             findings.as_deref(),
+            pages.as_deref(),
             reminder.as_deref(),
         ]
         .into_iter()
@@ -7709,46 +7731,64 @@ impl Inner {
         &self,
         chat_ids: impl IntoIterator<Item = &'a str>,
     ) -> Option<std::time::Duration> {
-        let now = Utc::now();
-        let (touched, next_in) = {
-            let mut statuses = lock(&self.statuses);
-            let mut touched: Vec<Session> = Vec::new();
-            let mut next_ms: Option<i64> = None;
-            for chat_id in chat_ids {
-                let Some(entry) = statuses.get_mut(chat_id) else {
-                    continue;
-                };
-                if !zeron_proto::view::session_expires(entry) {
-                    continue;
-                }
-                if touch_due(entry, now) {
-                    entry.updated_at = now;
-                    touched.push(entry.clone());
-                }
-                let elapsed_ms = now
-                    .signed_duration_since(entry.updated_at)
-                    .num_milliseconds()
-                    .max(0);
-                let remaining_ms =
-                    (zeron_proto::view::SESSION_HEARTBEAT_MS - elapsed_ms).max(1);
-                next_ms = Some(next_ms.map_or(remaining_ms, |m| m.min(remaining_ms)));
-            }
-            if !touched.is_empty() {
-                let mut list: Vec<Session> = statuses.values().cloned().collect();
-                list.sort_by(|a, b| a.chat_id.cmp(&b.chat_id));
-                self.sessions_tx.send_replace(list);
-            }
-            (touched, next_ms.map(|ms| std::time::Duration::from_millis(ms as u64)))
+        self.touch_sessions_at(chat_ids, Utc::now())
+    }
+
+    /// Notes in `statuses` that the callers' chats are alive at `now`, and
+    /// publishes once one was last shown a heartbeat ago. The projection then
+    /// takes along the chats noted since ([`activity`]).
+    fn touch_sessions_at<'a>(
+        &self,
+        chat_ids: impl IntoIterator<Item = &'a str>,
+        now: chrono::DateTime<Utc>,
+    ) -> Option<std::time::Duration> {
+        const BEAT: i64 = zeron_proto::view::SESSION_HEARTBEAT_MS;
+        let asked: Vec<(&str, bool, i64)> = {
+            let shown = self.activity_tx.get().unwrap_or(&self.sessions_tx).borrow();
+            chat_ids
+                .into_iter()
+                .map(|chat_id| {
+                    let row = shown
+                        .binary_search_by(|row| row.chat_id.as_str().cmp(chat_id))
+                        .ok()
+                        .map(|at| &shown[at])
+                        .filter(|row| zeron_proto::view::session_expires(row));
+                    let due = row.is_some_and(|row| touch_due(row, now));
+                    let next = row.filter(|_| !due).map_or(BEAT, |row| {
+                        let age = now.signed_duration_since(row.updated_at).num_milliseconds();
+                        BEAT - age.max(0)
+                    });
+                    (chat_id, due, next)
+                })
+                .collect()
         };
-        if !touched.is_empty()
-            && self.activity_tx.get().is_none()
-            && let Some(ws) = self.workspace()
-        {
-            for session in &touched {
-                ws.touch_session(session);
+        let mut beat = false;
+        let mut next_ms: Option<i64> = None;
+        let mut statuses = lock(&self.statuses);
+        for (chat_id, due, next) in asked {
+            let Some(entry) = statuses.get_mut(chat_id) else {
+                continue;
+            };
+            if !zeron_proto::view::session_expires(entry) {
+                continue;
+            }
+            entry.updated_at = now;
+            beat |= due;
+            next_ms = Some(next_ms.map_or(next, |ms| ms.min(next)));
+        }
+        if beat {
+            let mut list: Vec<Session> = statuses.values().cloned().collect();
+            list.sort_by(|a, b| a.chat_id.cmp(&b.chat_id));
+            self.sessions_tx.send_replace(list.clone());
+            drop(statuses);
+            if self.activity_tx.get().is_none()
+                && let Some(ws) = self.workspace()
+            {
+                list.retain(zeron_proto::view::session_expires);
+                ws.touch_sessions(&list);
             }
         }
-        next_in
+        next_ms.map(|ms| std::time::Duration::from_millis(ms as u64))
     }
 
     fn set_status(&self, chat_id: &str, status: SessionStatus, fresh_start: bool) {
@@ -8153,6 +8193,15 @@ impl Inner {
             && let Err(error) = ws.wake_chat(chat_id, now)
         {
             tracing::warn!(chat = %chat_id, %error, "couldn't wake a sleeping chat");
+        }
+        if (status != was || !known)
+            && let Some(host) = self.doc_host()
+        {
+            if status == SessionStatus::Working {
+                host.sync_for_turn(chat_id);
+            } else {
+                host.kick_sync();
+            }
         }
     }
 
@@ -9227,45 +9276,61 @@ impl Inner {
         request.forked_at = self.forked_at(chat_id);
     }
 
+    /// A fork's journal opens with the instant it was made, before its first run.
     fn forked_at(&self, chat_id: &str) -> Option<String> {
-        let mut forked = lock(&self.forked_at);
-        if let Some(at) = forked.get(chat_id) {
+        if let Some(at) = lock(&self.forked_at).get(chat_id) {
             return at.clone();
         }
         let at = self
             .journal
-            .replay(chat_id, 0)
+            .events(chat_id)
             .ok()?
-            .into_iter()
-            .filter_map(|(_, event)| match event {
-                AgentEvent::BranchPending { forked_at, .. } => forked_at,
-                _ => None,
+            .find_map(|item| match item {
+                Ok((
+                    _,
+                    AgentEvent::BranchPending {
+                        forked_at: Some(at),
+                        ..
+                    },
+                )) => Some(Ok(Some(at))),
+                Ok((_, AgentEvent::SessionStarted { .. })) => Some(Ok(None)),
+                Ok(_) => None,
+                Err(err) => Some(Err(err)),
             })
-            .last();
-        forked.insert(chat_id.to_string(), at.clone());
-        at
+            .transpose()
+            .ok()?
+            .flatten();
+        lock(&self.forked_at)
+            .entry(chat_id.to_string())
+            .or_insert(at)
+            .clone()
     }
 
     /// The branch the chat's next run must apply: the live map, else the
     /// journal (a `BranchPending` newer than the last `SessionStarted`).
     fn pending_branch(&self, chat_id: &str) -> Option<SessionBranch> {
-        let mut branches = lock(&self.pending_branches);
-        if let Some(branch) = branches.get(chat_id) {
+        if let Some(branch) = lock(&self.pending_branches).get(chat_id) {
             return branch.clone();
         }
-        let events = self.journal.replay(chat_id, 0).ok()?;
-        let mut pending = None;
-        for (_, event) in events {
-            match event {
-                AgentEvent::BranchPending { keep, drop, .. } => {
-                    pending = Some(SessionBranch { keep, drop })
+        let pending = self
+            .journal
+            .events_rev_with(chat_id, &["branchPending", "sessionStarted"])
+            .ok()?
+            .find_map(|item| match item {
+                Ok((_, AgentEvent::BranchPending { keep, drop, .. })) => {
+                    Some(Ok(Some(SessionBranch { keep, drop })))
                 }
-                AgentEvent::SessionStarted { .. } => pending = None,
-                _ => {}
-            }
-        }
-        branches.insert(chat_id.to_string(), pending.clone());
-        pending
+                Ok((_, AgentEvent::SessionStarted { .. })) => Some(Ok(None)),
+                Ok(_) => None,
+                Err(err) => Some(Err(err)),
+            })
+            .transpose()
+            .ok()?
+            .flatten();
+        lock(&self.pending_branches)
+            .entry(chat_id.to_string())
+            .or_insert(pending)
+            .clone()
     }
 
     fn set_pending_branch(&self, chat_id: &str, branch: SessionBranch, forked_at: Option<String>) {
@@ -10485,13 +10550,13 @@ thread_local! {
 
 struct WithheldSegment {
     entry_index: usize,
-    written: Vec<MessagePart>,
+    written: Written,
     folded: Vec<MessagePart>,
 }
 
 struct PriorOpenSegment {
     entry_index: usize,
-    written: Vec<MessagePart>,
+    written: Written,
     folded: Vec<MessagePart>,
     withhold_unresolved_execs: bool,
 }
@@ -10566,14 +10631,14 @@ struct SubagentSink {
     entry_id: String,
     started_at: i64,
     entry_index: Option<usize>,
-    written: Vec<MessagePart>,
+    written: Written,
     folded: Vec<MessagePart>,
     withheld_segments: Vec<WithheldSegment>,
     dirty: bool,
 }
 
 impl SubagentSink {
-    fn flush(&mut self, device_id: &str, withhold_unresolved_execs: bool) {
+    fn flush(&mut self, device_id: &str) {
         if !self.dirty {
             return;
         }
@@ -10581,12 +10646,11 @@ impl SubagentSink {
         if self.folded.is_empty() {
             return;
         }
-        let rendered = render_parts_with_policy(&self.folded, withhold_unresolved_execs);
         let result = match self.entry_index {
             Some(ix) => {
                 let mut w = SegmentWriter::resume(&self.doc, ix, std::mem::take(&mut self.written));
-                let r = w.sync(&rendered);
-                let (ix, written) = w.into_state();
+                let r = w.sync_rendered(&self.folded, render_part);
+                let (ix, written) = w.into_written();
                 self.entry_index = Some(ix);
                 self.written = written;
                 r
@@ -10594,8 +10658,8 @@ impl SubagentSink {
             None => {
                 match SegmentWriter::begin(&self.doc, &self.entry_id, device_id, self.started_at) {
                     Ok(mut w) => {
-                        let r = w.sync(&rendered);
-                        let (ix, written) = w.into_state();
+                        let r = w.sync_rendered(&self.folded, render_part);
+                        let (ix, written) = w.into_written();
                         self.entry_index = Some(ix);
                         self.written = written;
                         r
@@ -10622,21 +10686,7 @@ impl SubagentSink {
         status: MessageStatus,
         withhold_unresolved_execs: bool,
     ) {
-        let rendered = render_parts_with_policy(&self.folded, withhold_unresolved_execs);
-        let closed = match self.entry_index.take() {
-            Some(ix) => SegmentWriter::resume(&self.doc, ix, std::mem::take(&mut self.written))
-                .finish_returning_state(&rendered, MessageStatus::Complete)
-                .map(Some),
-            None if !self.folded.is_empty() => {
-                match SegmentWriter::begin(&self.doc, &self.entry_id, device_id, self.started_at) {
-                    Ok(w) => w
-                        .finish_returning_state(&rendered, MessageStatus::Complete)
-                        .map(Some),
-                    Err(e) => Err(e),
-                }
-            }
-            None => Ok(None),
-        };
+        let closed = self.close_segment(device_id, MessageStatus::Complete);
         match closed {
             Ok(Some((entry_index, written)))
                 if withhold_unresolved_execs && parts_have_unresolved_execs(&self.folded) =>
@@ -10673,9 +10723,23 @@ impl SubagentSink {
         }
         self.entry_id = new_id();
         self.started_at = now_ms();
-        self.written = Vec::new();
+        self.written = Written::default();
         self.folded = Vec::new();
         self.dirty = false;
+    }
+
+    fn close_segment(
+        &mut self,
+        device_id: &str,
+        status: MessageStatus,
+    ) -> Result<Option<(usize, Written)>, DocError> {
+        let mut writer = match self.entry_index.take() {
+            Some(ix) => SegmentWriter::resume(&self.doc, ix, std::mem::take(&mut self.written)),
+            None if self.folded.is_empty() => return Ok(None),
+            None => SegmentWriter::begin(&self.doc, &self.entry_id, device_id, self.started_at)?,
+        };
+        writer.sync_rendered(&self.folded, render_part)?;
+        writer.close(status).map(Some)
     }
 
     fn has_unresolved_execs(&self) -> bool {
@@ -10690,7 +10754,7 @@ impl SubagentSink {
 
     fn flush_withheld_snapshot(&mut self, device_id: &str, status: MessageStatus) -> Option<String> {
         self.dirty = true;
-        self.flush(device_id, true);
+        self.flush(device_id);
         let mut entries = zeron_doc::join_continuation_entries(self.doc.read_entries().ok()?);
         for entry in &mut entries {
             entry.parts = render_parts_with_policy(&entry.parts, true);
@@ -10709,9 +10773,8 @@ impl SubagentSink {
     ) -> Option<String> {
         if !withhold_unresolved_execs {
             for seg in self.withheld_segments.drain(..) {
-                let rendered = render_parts(&seg.folded);
-                if let Err(err) =
-                    SegmentWriter::resume(&self.doc, seg.entry_index, seg.written).sync(&rendered)
+                if let Err(err) = SegmentWriter::resume(&self.doc, seg.entry_index, seg.written)
+                    .sync_rendered(&seg.folded, render_part)
                 {
                     tracing::warn!(
                         doc = %self.doc_id,
@@ -10721,19 +10784,7 @@ impl SubagentSink {
                 }
             }
         }
-        let rendered = render_parts_with_policy(&self.folded, withhold_unresolved_execs);
-        let finished = match self.entry_index {
-            Some(ix) => SegmentWriter::resume(&self.doc, ix, std::mem::take(&mut self.written))
-                .finish(&rendered, status),
-            None if !self.folded.is_empty() => {
-                match SegmentWriter::begin(&self.doc, &self.entry_id, device_id, self.started_at) {
-                    Ok(w) => w.finish(&rendered, status),
-                    Err(e) => Err(e),
-                }
-            }
-            None => Ok(()),
-        };
-        if let Err(err) = finished {
+        if let Err(err) = self.close_segment(device_id, status) {
             tracing::warn!(doc = %self.doc_id, error = %err, "subagent sink finish failed");
         }
         let mut entries = zeron_doc::join_continuation_entries(self.doc.read_entries().ok()?);
@@ -11438,101 +11489,114 @@ fn redact_carried_over_live_event(
     event.clone()
 }
 
-fn render_parts(parts: &[MessagePart]) -> Vec<MessagePart> {
-    render_parts_with_policy(parts, false)
-}
-
 fn render_parts_with_policy(
     parts: &[MessagePart],
     _withhold_unresolved_execs: bool,
 ) -> Vec<MessagePart> {
-    parts
-        .iter()
-        .map(|part| match part {
+    parts.iter().map(render_part).collect()
+}
+
+fn render_part(part: &MessagePart) -> MessagePart {
+    match part {
+        MessagePart::Tool {
+            id,
+            call,
+            is_error,
+            resolved,
+            output,
+            diff,
+            output_ref,
+            output_bytes,
+            diff_ref,
+            diff_stats,
+            subagent_ref,
+            subagent_status,
+            subagent_tail,
+            html_render,
+            delegate_route,
+            preview_paths,
+            exit_code,
+            output_truncated,
+            output_lines,
+            review,
+            chats,
+            privacy_suppressed,
+            execution_key,
+            called_at_ms,
+            script,
+        } => {
+            let suppress = *privacy_suppressed;
+            let sanitized = sanitize_tool_call(call);
+            let is_display_error = *is_error
+                && matches!(
+                    &sanitized,
+                    zeron_proto::ToolCall::Mcp { server, tool, .. }
+                        if server == "zeron" && matches!(tool.as_str(), "show_visual" | "show_image")
+                );
+            let suppress_exec_tail = suppress
+                || zeron_proto::delegation::is_delegating_command(call)
+                || (!matches!(sanitized, zeron_proto::ToolCall::Exec { .. })
+                    && !is_display_error
+                    && !zeron_proto::delegation::is_zeron_advisor(&sanitized));
             MessagePart::Tool {
-                id,
-                call,
-                is_error,
-                resolved,
-                output,
-                diff,
-                output_ref,
-                output_bytes,
-                diff_ref,
-                diff_stats,
-                subagent_ref,
-                subagent_status,
-                subagent_tail,
-                html_render,
-                delegate_route,
-                preview_paths,
-                exit_code,
-                output_truncated,
-                output_lines,
-                review,
-                chats,
-                privacy_suppressed,
-                execution_key,
-                called_at_ms,
-                script,
-            } => {
-                let suppress = *privacy_suppressed;
-                let sanitized = sanitize_tool_call(call);
-                let is_display_error = *is_error
-                    && matches!(
-                        &sanitized,
-                        zeron_proto::ToolCall::Mcp { server, tool, .. }
-                            if server == "zeron" && matches!(tool.as_str(), "show_visual" | "show_image")
-                    );
-                let suppress_exec_tail = suppress
-                    || zeron_proto::delegation::is_delegating_command(call)
-                    || (!matches!(sanitized, zeron_proto::ToolCall::Exec { .. })
-                        && !is_display_error
-                        && !zeron_proto::delegation::is_zeron_advisor(&sanitized));
-                MessagePart::Tool {
-                    id: id.clone(),
-                    call: sanitized,
-                    is_error: *is_error,
-                    resolved: *resolved,
-                    output: if suppress_exec_tail { None } else { output.clone() },
-                    diff: if suppress { None } else { diff.clone() },
-                    output_ref: if suppress { None } else { output_ref.clone() },
-                    output_bytes: if suppress_exec_tail { None } else { *output_bytes },
-                    diff_ref: if suppress { None } else { diff_ref.clone() },
-                    diff_stats: if suppress { None } else { diff_stats.clone() },
-                    subagent_ref: subagent_ref.clone(),
-                    subagent_status: *subagent_status,
-                    subagent_tail: subagent_tail.clone(),
-                    html_render: html_render.clone(),
-                    delegate_route: delegate_route.clone(),
-                    preview_paths: if suppress {
-                        Vec::new()
-                    } else {
-                        preview_paths.clone()
-                    },
-                    exit_code: if suppress_exec_tail { None } else { *exit_code },
-                    output_truncated: if suppress_exec_tail { false } else { *output_truncated },
-                    output_lines: if suppress_exec_tail { None } else { *output_lines },
-                    review: review.as_ref().map(|r| zeron_proto::ToolReview {
-                        risk: r.risk.as_deref().map(|risk| cap_review_text(risk, 32)),
-                        reason: r.reason.as_deref().map(|why| cap_review_text(why, 600)),
-                        ..r.clone()
+                id: id.clone(),
+                call: sanitized,
+                is_error: *is_error,
+                resolved: *resolved,
+                output: if suppress_exec_tail {
+                    None
+                } else {
+                    output.clone()
+                },
+                diff: if suppress { None } else { diff.clone() },
+                output_ref: if suppress { None } else { output_ref.clone() },
+                output_bytes: if suppress_exec_tail {
+                    None
+                } else {
+                    *output_bytes
+                },
+                diff_ref: if suppress { None } else { diff_ref.clone() },
+                diff_stats: if suppress { None } else { diff_stats.clone() },
+                subagent_ref: subagent_ref.clone(),
+                subagent_status: *subagent_status,
+                subagent_tail: subagent_tail.clone(),
+                html_render: html_render.clone(),
+                delegate_route: delegate_route.clone(),
+                preview_paths: if suppress {
+                    Vec::new()
+                } else {
+                    preview_paths.clone()
+                },
+                exit_code: if suppress_exec_tail { None } else { *exit_code },
+                output_truncated: if suppress_exec_tail {
+                    false
+                } else {
+                    *output_truncated
+                },
+                output_lines: if suppress_exec_tail {
+                    None
+                } else {
+                    *output_lines
+                },
+                review: review.as_ref().map(|r| zeron_proto::ToolReview {
+                    risk: r.risk.as_deref().map(|risk| cap_review_text(risk, 32)),
+                    reason: r.reason.as_deref().map(|why| cap_review_text(why, 600)),
+                    ..r.clone()
+                }),
+                chats: chats.clone(),
+                privacy_suppressed: suppress,
+                execution_key: execution_key.clone(),
+                called_at_ms: *called_at_ms,
+                script: script.as_ref().map(|s| zeron_proto::ToolScript {
+                    label: s.label.as_deref().map(|label| {
+                        cap_review_text(&zeron_proto::redact::redact_command_output(label), 200)
                     }),
-                    chats: chats.clone(),
-                    privacy_suppressed: suppress,
-                    execution_key: execution_key.clone(),
-                    called_at_ms: *called_at_ms,
-                    script: script.as_ref().map(|s| zeron_proto::ToolScript {
-                        label: s.label.as_deref().map(|label| {
-                            cap_review_text(&zeron_proto::redact::redact_command_output(label), 200)
-                        }),
-                        ..s.clone()
-                    }),
-                }
+                    ..s.clone()
+                }),
             }
-            other => other.clone(),
-        })
-        .collect()
+        }
+        other => other.clone(),
+    }
 }
 
 fn folded_text(parts: &[MessagePart]) -> String {
@@ -11553,17 +11617,15 @@ fn sync_segment<'a>(
     device_id: &str,
     started_at: i64,
     folded: &[MessagePart],
-    withhold_unresolved_execs: bool,
 ) -> Result<(), DocError> {
     if folded.is_empty() {
         return Ok(());
     }
-    let rendered = render_parts_with_policy(folded, withhold_unresolved_execs);
     if writer.is_none() {
         *writer = Some(SegmentWriter::begin(doc, entry_id, device_id, started_at)?);
     }
     if let Some(w) = writer.as_mut() {
-        w.sync(&rendered)?;
+        w.sync_rendered(folded, render_part)?;
     }
     Ok(())
 }
@@ -11571,23 +11633,16 @@ fn sync_segment<'a>(
 #[allow(clippy::too_many_arguments)]
 fn finish_segment_returning_state<'a>(
     doc: &'a SessionDoc,
-    writer: Option<SegmentWriter<'a>>,
+    mut writer: Option<SegmentWriter<'a>>,
     entry_id: &str,
     device_id: &str,
     started_at: i64,
     folded: &[MessagePart],
     status: MessageStatus,
     withhold_unresolved_execs: bool,
-) -> Result<(Option<(usize, Vec<MessagePart>)>, Option<WithheldSegment>), DocError> {
-    let rendered = render_parts_with_policy(folded, withhold_unresolved_execs);
-    let state = match writer {
-        Some(w) => Some(w.finish_returning_state(&rendered, status)?),
-        None if !folded.is_empty() => Some(
-            SegmentWriter::begin(doc, entry_id, device_id, started_at)?
-                .finish_returning_state(&rendered, status)?,
-        ),
-        None => None,
-    };
+) -> Result<(Option<(usize, Written)>, Option<WithheldSegment>), DocError> {
+    sync_segment(doc, &mut writer, entry_id, device_id, started_at, folded)?;
+    let state = writer.map(|w| w.close(status)).transpose()?;
     let withheld = if withhold_unresolved_execs
         && parts_have_unresolved_execs(folded)
         && let Some((entry_index, written)) = state.as_ref()
@@ -12148,7 +12203,6 @@ async fn drive_run(
                 &device_id,
                 segment_started,
                 &folded,
-                false,
             ) {
                 tracing::warn!(chat = %chat_id, error = %err, "cloud setup steps write failed");
             }
@@ -12941,14 +12995,13 @@ async fn drive_run(
                             &device_id,
                             segment_started,
                             &folded,
-                            cli_grant_active,
                         ) {
                             tracing::warn!(chat = %chat_id, error = %err, "segment sync failed");
                         }
                         dirty = false;
                     }
                     for sink in subagents.values_mut() {
-                        sink.flush(&device_id, cli_grant_active);
+                        sink.flush(&device_id);
                     }
                     inner.journal.flush(&chat_id);
                     continue;
@@ -13200,7 +13253,7 @@ async fn drive_run(
                             entry_id: new_id(),
                             started_at: now_ms(),
                             entry_index: None,
-                            written: Vec::new(),
+                            written: Written::default(),
                             folded: Vec::new(),
                             withheld_segments: Vec::new(),
                             dirty: false,
@@ -13851,27 +13904,24 @@ async fn drive_run(
                     }
                 }
                 inner.note_activity(&chat_id, &event, &seg.folded);
-                let rendered =
-                    render_parts_with_policy(&seg.folded, seg.withhold_unresolved_execs);
-                if let Err(err) = SegmentWriter::resume(
+                let mut segment = SegmentWriter::resume(
                     doc_ref,
                     seg.entry_index,
                     std::mem::take(&mut seg.written),
-                )
-                .sync(&rendered)
-                {
+                );
+                if let Err(err) = segment.sync_rendered(&seg.folded, render_part) {
                     tracing::warn!(
                         chat = %chat_id,
                         error = %err,
                         "prior segment background tool sync failed"
                     );
                 }
-                seg.written = rendered.clone();
+                seg.written = segment.into_written().1;
                 let mut updated_withheld = false;
                 for withheld in &mut withheld_parent_segments {
                     if withheld.entry_index == seg.entry_index {
                         withheld.folded = seg.folded.clone();
-                        withheld.written = rendered.clone();
+                        withheld.written = seg.written.clone();
                         updated_withheld = true;
                     }
                 }
@@ -13881,7 +13931,7 @@ async fn drive_run(
                 {
                     withheld_parent_segments.push(WithheldSegment {
                         entry_index: seg.entry_index,
-                        written: rendered,
+                        written: seg.written.clone(),
                         folded: seg.folded.clone(),
                     });
                 }
@@ -14982,9 +15032,8 @@ async fn drive_run(
     }
     for mut seg in withheld_parent_segments.drain(..) {
         exec_correlator.redact_suppressed_parts(&chat_id, &mut seg.folded);
-        let rendered = render_parts(&seg.folded);
-        if let Err(err) =
-            SegmentWriter::resume(doc_ref, seg.entry_index, seg.written).sync(&rendered)
+        if let Err(err) = SegmentWriter::resume(doc_ref, seg.entry_index, seg.written)
+            .sync_rendered(&seg.folded, render_part)
         {
             tracing::warn!(chat = %chat_id, error = %err, "parent withheld segment reveal failed");
         }
@@ -15514,6 +15563,63 @@ mod tests {
             lock(&sessions.inner.pending_branches).get("chat"),
             Some(None)
         ));
+
+        let journal = sessions.inner.journal.clone();
+        let say = |bytes: usize| {
+            journal
+                .append(
+                    "long",
+                    &AgentEvent::TextDelta {
+                        text: "x".repeat(bytes),
+                    },
+                )
+                .unwrap()
+        };
+        let started = AgentEvent::SessionStarted {
+            harness: HarnessId::ClaudeCode,
+            model: "m".into(),
+            tools: Vec::new(),
+            cwd: "/tmp".into(),
+            session_id: "session".into(),
+            assistant_message_id: "a".into(),
+        };
+        journal.append("long", &started).unwrap();
+        for _ in 0..8 {
+            say(1024 * 1024);
+        }
+        journal.append("long", &started).unwrap();
+        say(100);
+        let rewound = SessionBranch {
+            keep: Some("reply-9".into()),
+            drop: Some("prompt-10".into()),
+        };
+        for branch in [None, Some(rewound)] {
+            if let Some(SessionBranch { keep, drop }) = branch.clone() {
+                journal
+                    .append(
+                        "long",
+                        &AgentEvent::BranchPending {
+                            keep,
+                            drop,
+                            forked_at: None,
+                        },
+                    )
+                    .unwrap();
+            }
+            let restarted = SessionsEngine::new(
+                "host".into(),
+                journal.clone(),
+                Arc::new(HarnessRegistry::new()),
+            );
+            let read = crate::run_journal::BLOCKS_READ.get();
+            assert_eq!(restarted.inner.pending_branch("long"), branch);
+            assert_eq!(restarted.inner.forked_at("long"), None);
+            assert_eq!(
+                crate::run_journal::BLOCKS_READ.get() - read,
+                1,
+                "read past the last run"
+            );
+        }
     }
 
     #[test]
@@ -16952,12 +17058,12 @@ mod tests {
             entry_id: "entry-1".into(),
             started_at: 0,
             entry_index: None,
-            written: Vec::new(),
+            written: Written::default(),
             folded: Vec::new(),
             withheld_segments: Vec::new(),
             dirty: true,
         };
-        sink.flush("dev-test", false);
+        sink.flush("dev-test");
         assert!(!sink.dirty);
     }
 
@@ -19195,7 +19301,7 @@ mod tests {
         let mut prior = PriorOpenSegments::default();
         let dummy_seg = |entry_index| PriorOpenSegment {
             entry_index,
-            written: Vec::new(),
+            written: Written::default(),
             folded: Vec::new(),
             withhold_unresolved_execs: false,
         };
@@ -19759,7 +19865,7 @@ mod tests {
         );
 
         // Verify synced transcript parts suppress delegation output and keep CLI commands + outputs.
-        let rendered = render_parts(&folded);
+        let rendered = render_parts_with_policy(&folded, false);
         let helper_part = rendered
             .iter()
             .find(|p| matches!(p, MessagePart::Tool { id, .. } if id == "t-helper"))

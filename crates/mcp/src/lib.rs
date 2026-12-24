@@ -1083,7 +1083,7 @@ fn thread_tool_list() -> Value {
                     "select": { "type": "string", "description": "Selector: a role with a name, such as `Button \"Save\"`." },
                     "nth": { "type": "integer", "minimum": 0, "description": "Which match of `select`, 0-based." },
                     "steps": { "type": "array", "maxItems": html_render::MAX_PREVIEW_STEPS, "items": { "type": "object", "properties": { "action": { "type": "string", "enum": ["click", "type", "key", "wait"] } }, "required": ["action"] }, "description": "In order: {action:\"click\", select|ref, nth?}, {action:\"type\", text, select|ref?}, {action:\"key\", keys:\"enter\"}, {action:\"wait\", for:\"ms\", ms} or for:\"select\" (needs select or ref), \"text\" (needs text) or \"gone\" (any of them), each with timeoutMs?." },
-                    "width": { "type": "integer", "minimum": html_render::MIN_PREVIEW_WIDTH, "maximum": html_render::MAX_PREVIEW_WIDTH, "description": format!("CSS pixels; default {}, the reply column; about 390 for phones.", html_render::COLUMN_WIDTH) },
+                    "width": { "type": "integer", "minimum": html_render::MIN_PREVIEW_WIDTH, "maximum": html_render::MAX_PREVIEW_WIDTH, "description": format!("CSS pixels; default {}, the reply column; 360 for a phone.", html_render::COLUMN_WIDTH) },
                     "appearance": { "type": "string", "enum": ["dark", "light"] }
                 },
                 "additionalProperties": false
@@ -1092,13 +1092,15 @@ fn thread_tool_list() -> Value {
         },
         {
             "name": "html_render",
-            "description": format!("Show a finished HTML page (chart, table, diagram, collage, mockup) inline where it belongs in your reply: write the paragraph that leads to it, call this, then go on; the text adds only what the page doesn't say. Call it from the main conversation, not a subagent. Give exactly one of `html`, `path` or `url`, or only `close`. `html` is a finished page you wrote: the frame fits the page's height; a smaller `height` caps it and the rest scrolls. `path` is an .html file you already wrote in this thread's folder, shown as `html` is without reading it back. `url` is a local dev server you are running (http(s) on localhost, 127.0.0.1 or [::1], any port and path, such as a Vite preview): the person watches it live in a `height`-tall frame, with animations and hot reloads as they happen, and can click and scroll it; check it first with html_preview `url`. A `url` page carries no picks: its data-zeron-pick buttons do nothing, so options the person is to pick go in an `html` or `path` page. The rules below are for `html` and `path` pages. {} {} {} {}", html_render::PAGE_RULES, html_render::LAYOUT_GUIDE, html_render::PICK_GUIDE, html_render::THEME_GUIDE),
+            "description": format!("Show a finished HTML page (chart, table, diagram, collage, mockup) inline where it belongs in your reply: write the paragraph that leads to it, call this, then go on; the text adds only what the page doesn't say. Call it from the main conversation, not a subagent. Give exactly one of `html`, `path`, `url` or `thread`, or only `close`. `html` is a finished page you wrote: the frame fits the page's height; a smaller `height` caps it and the rest scrolls. `path` is an .html file you already wrote in this thread's folder, shown as `html` is without reading it back. `url` is a local dev server you are running (http(s) on localhost, 127.0.0.1 or [::1], any port and path, such as a Vite preview): the person watches it live in a `height`-tall frame, with animations and hot reloads as they happen, and can click and scroll it; check it first with html_preview `url`. A `url` page carries no picks: its data-zeron-pick buttons do nothing, so options the person is to pick go in an `html` or `path` page. Where the person asked is where they read and answer: opened by another chat for work they asked for there, set `inOpener` on every page you show them; and a page that shows only in a thread you opened, show here with `thread` rather than sending them there or making a copy. Either way it stays one page: their picks go to the thread that made it. The rules below are for `html` and `path` pages. {} {} {} {}", html_render::PAGE_RULES, html_render::LAYOUT_GUIDE, html_render::PICK_GUIDE, html_render::THEME_GUIDE),
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "html": { "type": "string", "maxLength": html_render::MAX_HTML_BYTES },
                     "path": { "type": "string", "maxLength": 4096, "description": "An .html file in this thread's folder, instead of `html`." },
                     "url": { "type": "string", "maxLength": html_render::MAX_URL_BYTES, "description": "A running local dev server's page, instead of `html`." },
+                    "thread": { "type": "string", "description": "Another thread's id, to show here a page it showed, instead of one of yours; `title` names the page (left out: its newest one still open)." },
+                    "inOpener": { "type": "boolean", "description": "True when another chat opened this thread (your first message came from a peer chat) and the person asked for the work there: the page shows in that chat too, where they are, and they answer it there. False when they asked you here. Default: true in a chat another delegated, else false." },
                     "title": { "type": "string", "maxLength": html_render::MAX_TITLE_CHARS },
                     "height": { "type": "integer", "minimum": html_render::MIN_HEIGHT, "maximum": html_render::MAX_HEIGHT, "description": "CSS pixels." },
                     "close": { "type": "array", "items": { "type": "string", "maxLength": html_render::MAX_TITLE_CHARS }, "description": "Titles of pages shown earlier in this chat to close; alone it shows nothing. The result lists the pages still open." }
@@ -2160,7 +2162,7 @@ impl ThreadTools {
             "threadId": thread_id,
             "entries": entries[start..end]
                 .iter()
-                .map(|entry| render_entry(entry, reasoning, tools, detail))
+                .map(|entry| render_entry(entry, thread_id, reasoning, tools, detail))
                 .collect::<Vec<_>>(),
             "before": match start > 0 || older {
                 true => entries.get(start).map(|entry| entry["id"].clone()),
@@ -4208,7 +4210,7 @@ impl ThreadTools {
         let mut view = self
             .call_engine(
                 methods::TASK_STATUS,
-                json!({ "chatId": self.chat_id, "taskId": task_id, "acknowledge": true }),
+                json!({ "chatId": self.chat_id, "taskId": task_id }),
             )
             .await?;
         view["waitTimedOut"] = json!(false);
@@ -4229,7 +4231,7 @@ impl ThreadTools {
         let mut view = self
             .call_engine(
                 methods::TASK_STATUS,
-                json!({ "chatId": owner, "taskId": task_id, "acknowledge": false }),
+                json!({ "chatId": owner, "taskId": task_id }),
             )
             .await?;
         view["waitTimedOut"] = json!(false);
@@ -4281,7 +4283,7 @@ impl ThreadTools {
         if let Ok(fork) = self
             .call_engine(
                 methods::TASK_STATUS,
-                json!({ "chatId": self.chat_id, "taskId": task.child_chat_id, "acknowledge": false }),
+                json!({ "chatId": self.chat_id, "taskId": task.child_chat_id }),
             )
             .await
         {
@@ -4705,11 +4707,17 @@ impl ThreadTools {
             args["html"].as_str(),
             args["path"].as_str(),
             args["url"].as_str(),
+            args["thread"].as_str(),
             &close,
         )?
         else {
+            if let Some(thread) = args["thread"].as_str() {
+                params["thread"] = thread.into();
+                params["title"] = args["title"].as_str().unwrap_or_default().into();
+            }
             return self.call_engine(methods::PUBLISH_HTML_RENDER, params).await;
         };
+        params["inOpener"] = args["inOpener"].clone();
         params["title"] = args["title"]
             .as_str()
             .ok_or("title must be a string")?
@@ -6313,7 +6321,7 @@ fn new_peer_entries(
                 .is_some_and(|id| seen.insert(id.to_string()))
         })
         .map(|e| {
-            let rendered = render_entry(e, false, true, false);
+            let rendered = render_entry(e, own, false, true, false);
             json!({ "id": rendered["id"], "fromChatId": rendered["fromChatId"], "text": rendered["text"] })
         })
         .collect()
@@ -6991,7 +6999,7 @@ fn stamp(at: DateTime<Utc>) -> String {
 /// tool lines only with `tools`, each call as the doc keeps it with `detail`:
 /// the doc holds only sanitized inputs and kept outputs, so nothing more
 /// reaches a peer through here.
-fn render_entry(entry: &Value, reasoning: bool, tools: bool, detail: bool) -> Value {
+fn render_entry(entry: &Value, thread: &str, reasoning: bool, tools: bool, detail: bool) -> Value {
     let mut lines: Vec<(String, usize)> = Vec::new();
     let mut thinking: Vec<&str> = Vec::new();
     let mut calls: Vec<Value> = Vec::new();
@@ -7011,8 +7019,13 @@ fn render_entry(entry: &Value, reasoning: bool, tools: bool, detail: bool) -> Va
                 continue;
             }
             "image" => format!("[image {}]", part["name"].as_str().unwrap_or("attachment")),
+            "tool" | "page" if part["htmlRender"].is_object() => page_line(&part["htmlRender"], thread),
             "tool" if !tools => continue,
             "tool" => format!("[tool {}]", tool_label(part)),
+            "pageAnswer" => format!(
+                "[picks sent to thread {}]",
+                part["pageFrom"]["chat"].as_str().unwrap_or("")
+            ),
             kind => match part["name"].as_str() {
                 Some(name) => format!("[{kind} {name}]"),
                 None => format!("[{kind}]"),
@@ -7053,6 +7066,18 @@ fn render_entry(entry: &Value, reasoning: bool, tools: bool, detail: bool) -> Va
         out["status"] = entry["status"].clone();
     }
     out
+}
+
+/// A page the entry shows; an open one with how to show it elsewhere, or the reader makes a copy.
+fn page_line(page: &Value, thread: &str) -> String {
+    let title = page["title"].as_str().unwrap_or("");
+    if page["closed"] == true {
+        return format!("[page \"{title}\", closed]");
+    }
+    let of = page["from"]["chat"].as_str().unwrap_or(thread);
+    format!(
+        "[page \"{title}\", open. To show it in your chat, never a copy of its file: html_render {{\"thread\": \"{of}\"}}]"
+    )
 }
 
 fn tool_detail(part: &Value) -> Value {
@@ -8433,7 +8458,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn task_status_reads_another_chats_child_without_acknowledging_its_wake() {
+    async fn task_status_reads_another_chats_child_as_that_chats() {
         let mut fake = fixture();
         for (id, owner) in [("kid", "a"), ("theirs", "c")] {
             let mut child = chat(id, Some("s1"), false, None);
@@ -8455,14 +8480,7 @@ mod tests {
             .await
             .unwrap();
         let reads = logged(&rig.calls, methods::TASK_STATUS);
-        assert_eq!(
-            (&reads[0]["chatId"], &reads[0]["acknowledge"]),
-            (&json!("c"), &json!(false))
-        );
-        assert_eq!(
-            (&reads[1]["chatId"], &reads[1]["acknowledge"]),
-            (&json!("a"), &json!(true))
-        );
+        assert_eq!((&reads[0]["chatId"], &reads[1]["chatId"]), (&json!("c"), &json!("a")));
     }
 
     #[tokio::test]
@@ -8551,6 +8569,9 @@ mod tests {
         parts.extend(std::iter::repeat_n(read, 21));
         parts.push(json!({ "kind": "text", "id": "t", "text": "done" }));
         parts.push(json!({ "kind": "text", "id": "t2", "text": "done" }));
+        let show = json!({ "kind": "mcp", "server": "zeron", "tool": "html_render" });
+        parts.push(json!({ "kind": "tool", "id": "p1", "call": show, "htmlRender": { "title": "Round 1", "closed": true } }));
+        parts.push(json!({ "kind": "page", "id": "p2", "htmlRender": { "title": "Round 2", "from": { "chat": "c" } } }));
         fake.entries = vec![entry("m1", "assistant", parts)];
         let page = rig(fake)
             .tools
@@ -8559,7 +8580,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             page["entries"][0]["text"],
-            "[tool ToolSearch]\n[tool mcp zeron/read_thread ×21]\ndone\ndone"
+            "[tool ToolSearch]\n[tool mcp zeron/read_thread ×21]\ndone\ndone\n[page \"Round 1\", closed]\n[page \"Round 2\", open. To show it in your chat, never a copy of its file: html_render {\"thread\": \"c\"}]"
         );
     }
 
@@ -9905,6 +9926,12 @@ mod tests {
         let closing = sent.last().unwrap();
         assert_eq!(closing["close"], json!(["Round 1"]));
         assert!(closing.get("title").is_none() && closing.get("html").is_none());
+        rig.tools
+            .call("html_render", &json!({ "thread": "b" }))
+            .await
+            .unwrap();
+        let sent = logged(&rig.calls, methods::PUBLISH_HTML_RENDER);
+        assert_eq!(sent.last().unwrap()["thread"], "b");
         for (args, refused) in [
             (json!({ "close": "Round 1" }), "list of titles"),
             (
@@ -9928,7 +9955,7 @@ mod tests {
         let description = tool["description"].as_str().unwrap();
         assert!(
             description.contains("--chart-1")
-                && description.contains("exactly one of `html`, `path` or `url`")
+                && description.contains("exactly one of `html`, `path`, `url` or `thread`")
                 && description.contains("data-zeron-pick")
         );
         let preview = listed

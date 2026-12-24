@@ -42,19 +42,20 @@ See [Providers](zeron://docs/providers).
 
 ## The phone's own settings
 
-- **Account** and **Devices**: who you are signed in as, and your Macs with **Online** or **Offline**.
-- **Appearance**: **System**, **Light** or **Dark**.
-- **Wallpaper**: **Choose Wallpaper…** and its **Effect**; **Chat background** to show the wallpaper behind open conversations, with **Placement** (**Hero** or **Full**), **Opacity**, **Blur** and **Scrim**, as on the Mac (see [Appearance](zeron://docs/appearance)). Turn on **Sync with Mac** to use a Mac's wallpaper and chat background settings instead; with more than one Mac, **Mac** picks which.
-- **Math**: **Render Math**, **Math Font** and **Math Size**.
-- **Sessions**: **Archived Sessions**.
-- **Composer**: **Queue** or **Steer** for messages you send while the agent runs (see [The composer on iPhone](zeron://docs/mobile-composer)).
-- **Voice** and **Notifications** (see [Zeron on iPhone](zeron://docs/mobile)).
+- The account you are signed in with, and **Billing** when your account can use Cloud.
+- **Devices**: your computers with **Online** or **Offline**. **Providers** and **Cloud** follow.
+- **Appearance** > **Theme**: **System**, **Light** or **Dark**.
+- **Appearance** > **Wallpaper**: **Choose Wallpaper…** and its **Effect**. **Chat background** shows the wallpaper behind open conversations, with **Placement** (**Hero** or **Full**), **Opacity**, **Blur** and **Scrim**, as on the Mac (see [Appearance](zeron://docs/appearance)). Turn on **Sync with Mac** to use a Mac's wallpaper and chat background settings instead; with more than one Mac, **Mac** picks which.
+- **Appearance** > **Math**: **Render Math**, **Math Font** and **Math Size**.
+- **Notifications**: a switch for all of them, one for each kind, and **Live Activity** (see [Zeron on iPhone](zeron://docs/mobile)).
+- **Chats**: **Follow-ups**, **Queue** or **Steer** for messages you send while the agent runs (see [The composer on iPhone](zeron://docs/mobile-composer)); **Activity** and **Group by Project** for the sessions list; and **Archived Sessions**.
+- **Voice** (see [Zeron on iPhone](zeron://docs/mobile)).
 - **Sign Out**.
 
 ![Wallpaper with Sync with Mac, and the chat background controls](ios-chat-background.jpg)
 
 ## What's New and Docs
 
-After an update, a card says what is new, with **See what’s new →** and **Dismiss**. **Settings** > **Help** > **What's New** opens the release any time, with **View changelog →**. See [Updates](zeron://docs/updates).
+After an update, a card says what is new, with **See what’s new →** and **Dismiss**. The info button at the top of **Settings** has **What's New**, which opens the release any time, with **View changelog →**. See [Updates](zeron://docs/updates).
 
-**Settings** > **Help** > **Docs** has these articles, by section. Links to other articles open on the phone; tap a screenshot to see it full size. Links to settings point at the Mac app, and say "Open this in Zeron on the Mac".
+**Docs**, under the same button, has these articles, by section. Links to other articles open on the phone; tap a screenshot to see it full size. Links to settings point at the Mac app, and say "Open this in Zeron on the Mac".

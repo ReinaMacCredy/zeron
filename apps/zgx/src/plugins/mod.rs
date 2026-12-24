@@ -59,7 +59,7 @@ const RESERVED: &[&str] = &["templates", "zeron", "app"];
 
 const SIDEBAR: &[&str] = &["#sidebar", "#shell-sidebar", ".session-row", "hook:sidebar.sessions"];
 
-pub const OWN_ACTIONS: &[&str] = &["result", "ack", "send", "menus", "toast", "problem", "open_tab", "add_page", "github_watch", "github_call", "commit_message", "store_set", "setting_status", "open_url", "notify", "cost", "run", "db", "service_call", "agents", "menu_run", "compose_comment", "uncompose_comment", "draft", "draft_of", "file", "block"];
+pub const OWN_ACTIONS: &[&str] = &["result", "ack", "send", "menus", "toast", "problem", "open_tab", "add_page", "github_watch", "github_call", "commit_message", "store_set", "setting_status", "open_url", "notify", "cost", "run", "db", "service_call", "agents", "merge_queue", "menu_run", "compose_comment", "uncompose_comment", "draft", "draft_of", "file", "block"];
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Plugin {
@@ -3310,6 +3310,38 @@ impl Bridge {
                         })));
                     }
                     Ok(json_value(value))
+                }
+            }
+        });
+        // The person's own merge decisions: Zeron's Git page alone, never a
+        // plugin an agent could write and install.
+        own.async_action("merge_queue", {
+            let (me, plugin) = (me.clone(), plugin.clone());
+            move |asked| {
+                let ours = me.upgrade().and_then(|b| b.item(&plugin)).is_some_and(|i| i.builtin() && i.id() == "git");
+                async move {
+                    if !ours {
+                        return Err("not_allowed: the merge queue is Zeron's own Git page's".to_string());
+                    }
+                    let asked = value_json(&asked);
+                    let space = asked["space"].as_str().filter(|s| !s.is_empty()).ok_or("bad_args: which project")?;
+                    let (method, params) = match asked["op"].as_str() {
+                        Some("get") => ("GetMergeQueue", json!({ "spaceId": space, "seen": asked["seen"] })),
+                        Some("answer") if asked["answer"].is_object() => {
+                            let mut params = asked["answer"].clone();
+                            params["spaceId"] = json!(space);
+                            ("AnswerMergeQueue", params)
+                        }
+                        _ => return Err("bad_args: get, or answer with what".to_string()),
+                    };
+                    let reply = call(method, params).await.map_err(|e| {
+                        if e.contains("unknown method") {
+                            "old_engine: This device's Zeron is from before the merge queue page".to_string()
+                        } else {
+                            e
+                        }
+                    })?;
+                    Ok(json_value(&reply))
                 }
             }
         });
