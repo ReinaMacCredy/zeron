@@ -744,6 +744,11 @@ impl zeron_rpc::RpcService for HostService {
             m::LIST_WORKSPACE_DIRECTORY => {
                 json!({ "checkoutId": "co-live", "directory": params["directory"], "entries": [], "truncated": false })
             }
+            m::READ_WORKSPACE_FILE => {
+                let bytes = self.chart.lock().unwrap().clone();
+                json!({ "checkoutId": "co-live", "path": params["path"], "contentHash": format!("{:x}", Sha256::digest(&bytes)),
+                        "size": bytes.len(), "text": String::from_utf8(bytes).unwrap(), "encoding": "utf8", "truncated": false })
+            }
             m::READ_WORKSPACE_IMAGE => {
                 assert_eq!(params["expectedCheckoutId"], "co-live");
                 let (bytes, reduced) = copy_for(&params, self.chart.lock().unwrap().clone());
@@ -1183,33 +1188,33 @@ async fn a_closed_viewer_ends_its_download_unless_a_row_waits_for_it() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_projects_picture_shows_again_with_no_network() {
+async fn a_projects_file_shows_again_with_no_network() {
     let edge = MockEdge::start().await;
     let service = Arc::new(HostService::default());
-    let relay = reachable_host(&edge, &service).await;
-    let dir = tempfile::tempdir().unwrap();
-    let look = |client: &Client| client.open_project_file(HOST, SPACE, "shots/chart.png", None);
-    *service.chart.lock().unwrap() = host_image();
-    let client = phone(&edge, dir.path());
-    assert_eq!(**look(&client).next().await.unwrap().unwrap(), host_image());
-    drop(client);
+    let first = vec![b'a'; 100_000];
+    for path in ["shots/chart.png", "docs/notes.md"] {
+        let relay = reachable_host(&edge, &service).await;
+        let dir = tempfile::tempdir().unwrap();
+        let look = |client: &Client| client.open_project_file(HOST, SPACE, path, None);
+        *service.chart.lock().unwrap() = first.clone();
+        let client = phone(&edge, dir.path());
+        assert_eq!(**look(&client).next().await.unwrap().unwrap(), first);
+        drop(client);
 
-    *service.chart.lock().unwrap() = b"second".to_vec();
-    let client = phone(&edge, dir.path());
-    let load = look(&client);
-    assert_eq!(**load.next().await.unwrap().unwrap(), host_image());
-    assert_eq!(
-        **load.next().await.unwrap().unwrap(),
-        b"second"[..],
-        "it changed since"
-    );
-    assert!(load.next().await.unwrap().is_none());
-    drop((client, relay));
+        *service.chart.lock().unwrap() = b"second".to_vec();
+        let client = phone(&edge, dir.path());
+        let load = look(&client);
+        assert_eq!(**load.next().await.unwrap().unwrap(), first);
+        let now = load.next().await.unwrap().unwrap();
+        assert_eq!(**now, b"second"[..], "{path} changed since");
+        assert!(load.next().await.unwrap().is_none());
+        drop((client, load, relay));
 
-    let client = phone(&edge, dir.path());
-    let load = look(&client);
-    assert_eq!(**load.next().await.unwrap().unwrap(), b"second"[..]);
-    assert!(load.next().await.unwrap().is_none());
+        let client = phone(&edge, dir.path());
+        let load = look(&client);
+        assert_eq!(**load.next().await.unwrap().unwrap(), b"second"[..]);
+        assert!(load.next().await.unwrap().is_none());
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

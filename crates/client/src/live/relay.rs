@@ -38,9 +38,10 @@ pub(crate) fn deadline(method: &str) -> Duration {
             Duration::from_secs(100)
         }
         // A link that is dead says so by its silence; a slice that is only slow is on its way.
-        methods::UPLOAD_CHUNK | methods::READ_ATTACHMENT_CHUNK | methods::READ_WORKSPACE_IMAGE => {
-            Duration::from_secs(120)
-        }
+        methods::UPLOAD_CHUNK
+        | methods::READ_ATTACHMENT_CHUNK
+        | methods::READ_WORKSPACE_IMAGE
+        | methods::READ_WORKSPACE_FILE => Duration::from_secs(120),
         methods::UPLOAD_COMMIT => Duration::from_secs(150),
         methods::CHECK_HARNESS_UPDATES => Duration::from_secs(4 * 60),
         methods::PREPARE_ACP_AGENT | methods::MOVE_CHAT => Duration::from_secs(15 * 60),
