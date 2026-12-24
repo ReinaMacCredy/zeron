@@ -160,8 +160,9 @@ protocol SessionSource: AnyObject {
     func pullRequestMenu() -> UIMenuElement?
     func loadImage(_ reference: String, into view: UIImageView)
     func image(_ reference: String) async -> UIImage?
+    func openImage(_ reference: String) -> FileLoad?
     func attachmentText(_ reference: String) async -> String?
-    func chatFile(_ path: String) async throws -> Data
+    func chatFile(_ path: String) -> FileLoad?
     /// Workspace files for `@` mentions.
     func searchFiles(_ query: String) async -> [FileMatch]
     func branchBlocked(rewind: Bool) async -> String?
@@ -387,8 +388,9 @@ final class FixtureSessionSource: SessionSource {
     }
     func loadImage(_ reference: String, into view: UIImageView) {}
     func image(_ reference: String) async -> UIImage? { nil }
+    func openImage(_ reference: String) -> FileLoad? { nil }
     func attachmentText(_ reference: String) async -> String? { nil }
-    func chatFile(_ path: String) async throws -> Data { throw CancellationError() }
+    func chatFile(_ path: String) -> FileLoad? { nil }
     func searchFiles(_ query: String) async -> [FileMatch] { [] }
     func branchBlocked(rewind: Bool) async -> String? { "Not available in the lab" }
     func fork(from entryId: String) async throws -> String { throw CancellationError() }

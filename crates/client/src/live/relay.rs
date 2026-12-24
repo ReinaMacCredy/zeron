@@ -38,7 +38,9 @@ pub(crate) fn deadline(method: &str) -> Duration {
             Duration::from_secs(100)
         }
         // A link that is dead says so by its silence; a slice that is only slow is on its way.
-        methods::UPLOAD_CHUNK | methods::READ_ATTACHMENT_CHUNK => Duration::from_secs(120),
+        methods::UPLOAD_CHUNK | methods::READ_ATTACHMENT_CHUNK | methods::READ_WORKSPACE_IMAGE => {
+            Duration::from_secs(120)
+        }
         methods::UPLOAD_COMMIT => Duration::from_secs(150),
         methods::CHECK_HARNESS_UPDATES => Duration::from_secs(4 * 60),
         methods::PREPARE_ACP_AGENT | methods::MOVE_CHAT => Duration::from_secs(15 * 60),
@@ -214,7 +216,7 @@ const READ_RETRY_BACKOFF: [Duration; 3] = [
 
 /// Small enough that a cut costs little and that what a chat says does not wait behind it; a multiple of 3, as
 /// hosts cut. A host of an older age sends its own size.
-const READ_PIECE_BYTES: u64 = 48 * 1024;
+pub(crate) const READ_PIECE_BYTES: u64 = 48 * 1024;
 /// Pieces on their way at once: two keep a slow link busy, and more join while they come quickly.
 const READ_START: usize = 2;
 const READ_WINDOW: usize = 4;
@@ -224,7 +226,7 @@ const READ_RESTARTS: usize = 3;
 const READ_MAX_PIECES: usize = 1000;
 
 fn revision(reply: &Value) -> Revision {
-    let revision = reply["revision"].as_str();
+    let revision = reply["revision"].as_str().or(reply["contentHash"].as_str());
     revision.map_or(Revision::Unsaid, |r| Revision::At(r.to_owned()))
 }
 
@@ -319,15 +321,29 @@ impl Arrived {
         }
     }
 
+    pub(crate) fn revision(&self) -> Option<String> {
+        match &lock(&self.0).revision {
+            Some(Revision::At(revision)) => Some(revision.clone()),
+            _ => None,
+        }
+    }
+
     /// A host that says no revision could have another file there by now.
     pub(crate) fn can_wait(&self) -> bool {
-        matches!(lock(&self.0).revision, Some(Revision::At(_)))
+        self.revision().is_some()
+    }
+
+    pub(crate) fn fraction(&self) -> Option<f64> {
+        let pieces = lock(&self.0);
+        let size = pieces.size.filter(|size| *size > 0)?;
+        let held: usize = pieces.by_offset.values().map(Vec::len).sum();
+        Some((held as f64 / size as f64).min(1.0))
     }
 }
 
 /// The first piece alone, to learn how large the file is and how much the host sends at a time; then what is
 /// missing, a few pieces at once.
-async fn read_chunks<F, Fut>(have: &Arrived, call: F) -> Result<HostFile>
+pub(crate) async fn read_chunks<F, Fut>(have: &Arrived, call: F) -> Result<HostFile>
 where
     F: Fn(u64) -> Fut,
     Fut: std::future::Future<Output = Result<Value>>,
@@ -663,14 +679,13 @@ impl Relay {
         .await
     }
 
-    /// Asks for what follows the file's last byte: nothing, and the revision it has now.
+    /// Asks for what follows any file's last byte: nothing, and the revision it has now.
     pub(crate) async fn attachment_revision(
         &self,
         device_id: &str,
         path: &str,
-        size: u64,
     ) -> Result<Revision> {
-        let reply = self.read_piece(device_id, path, size).await?;
+        let reply = self.read_piece(device_id, path, u64::MAX).await?;
         Ok(revision(&reply))
     }
 

@@ -332,16 +332,14 @@ final class FilesViewController: UIViewController, UITableViewDelegate, UITextFi
         guard let client = app.client else { return }
         let place = place
         view.endEditing(true)
-        FilePreviewController.open(name: entry.name, path: entry.path, from: self, fetch: { path in
-            if let chat = place.chatId { return try await client.readChatFile(chatId: chat, path: path) }
-            return try await client.readProjectFile(deviceId: place.deviceId, spaceId: place.projectId ?? "", path: path)
-        }, showText: { [weak self] text in
-            let page = FileViewerController(title: entry.name, path: entry.path, text: text)
-            page.loadViewIfNeeded()
-            page.navigationItem.leftBarButtonItem = nil
-            page.navigationItem.subtitle = (entry.path as NSString).deletingLastPathComponent
-            self?.navigationController?.pushViewController(page, animated: true)
-        })
+        let load = if let chat = place.chatId {
+            client.openChatFile(chatId: chat, path: entry.path)
+        } else {
+            client.openProjectFile(deviceId: place.deviceId, spaceId: place.projectId ?? "", path: entry.path)
+        }
+        let page = FileOpenController(name: entry.name, path: entry.path, load: load)
+        page.navigationItem.subtitle = (entry.path as NSString).deletingLastPathComponent
+        navigationController?.pushViewController(page, animated: true)
     }
 }
 

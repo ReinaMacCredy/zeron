@@ -49,79 +49,85 @@ import kotlin.math.abs
 @Composable
 fun ImageViewer(image: ImageBitmap, onDismiss: () -> Unit) {
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
-        DialogSystemBars(lightIcons = true)
-        val context = LocalContext.current
-        val scope = rememberCoroutineScope()
-        var scale by remember { mutableFloatStateOf(1f) }
-        var offset by remember { mutableStateOf(Offset.Zero) }
-        val drag = remember { Animatable(0f) }
-        val fade = (1f - abs(drag.value) / 900f).coerceIn(0.3f, 1f)
-        Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = fade)).testTag("image-viewer")) {
-            Image(
-                image,
-                contentDescription = "Image",
-                contentScale = ContentScale.Fit,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .pointerInput(Unit) {
-                        detectTapGestures(onDoubleTap = { at ->
-                            if (scale > 1f) {
-                                scale = 1f
-                                offset = Offset.Zero
-                            } else {
-                                scale = 2.5f
-                                offset = (Offset(size.width / 2f, size.height / 2f) - at) * 1.5f
+        Picture(image, onDismiss)
+    }
+}
+
+/** A dialog's content: the picture, to zoom, share and pull away. */
+@Composable
+fun Picture(image: ImageBitmap, onDismiss: () -> Unit) {
+    DialogSystemBars(lightIcons = true)
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var scale by remember { mutableFloatStateOf(1f) }
+    var offset by remember { mutableStateOf(Offset.Zero) }
+    val drag = remember { Animatable(0f) }
+    val fade = (1f - abs(drag.value) / 900f).coerceIn(0.3f, 1f)
+    Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = fade)).testTag("image-viewer")) {
+        Image(
+            image,
+            contentDescription = "Image",
+            contentScale = ContentScale.Fit,
+            modifier = Modifier
+                .fillMaxSize()
+                .pointerInput(Unit) {
+                    detectTapGestures(onDoubleTap = { at ->
+                        if (scale > 1f) {
+                            scale = 1f
+                            offset = Offset.Zero
+                        } else {
+                            scale = 2.5f
+                            offset = (Offset(size.width / 2f, size.height / 2f) - at) * 1.5f
+                        }
+                    })
+                }
+                .pointerInput(Unit) {
+                    awaitEachGesture {
+                        awaitFirstDown(requireUnconsumed = false)
+                        var dismissing = false
+                        do {
+                            val event = awaitPointerEvent()
+                            val zoom = event.calculateZoom()
+                            val pan = event.calculatePan()
+                            if (event.changes.size > 1 || scale > 1f) {
+                                scale = (scale * zoom).coerceIn(1f, 5f)
+                                val maxX = size.width * (scale - 1f) / 2f
+                                val maxY = size.height * (scale - 1f) / 2f
+                                offset = Offset(
+                                    (offset.x + pan.x * scale).coerceIn(-maxX, maxX),
+                                    (offset.y + pan.y * scale).coerceIn(-maxY, maxY),
+                                )
+                                if (scale == 1f) offset = Offset.Zero
+                                event.changes.forEach { if (it.positionChanged()) it.consume() }
+                            } else if (abs(pan.y) > abs(pan.x) || dismissing) {
+                                dismissing = true
+                                scope.launch { drag.snapTo(drag.value + pan.y) }
+                                event.changes.forEach { if (it.positionChanged()) it.consume() }
                             }
-                        })
-                    }
-                    .pointerInput(Unit) {
-                        awaitEachGesture {
-                            awaitFirstDown(requireUnconsumed = false)
-                            var dismissing = false
-                            do {
-                                val event = awaitPointerEvent()
-                                val zoom = event.calculateZoom()
-                                val pan = event.calculatePan()
-                                if (event.changes.size > 1 || scale > 1f) {
-                                    scale = (scale * zoom).coerceIn(1f, 5f)
-                                    val maxX = size.width * (scale - 1f) / 2f
-                                    val maxY = size.height * (scale - 1f) / 2f
-                                    offset = Offset(
-                                        (offset.x + pan.x * scale).coerceIn(-maxX, maxX),
-                                        (offset.y + pan.y * scale).coerceIn(-maxY, maxY),
-                                    )
-                                    if (scale == 1f) offset = Offset.Zero
-                                    event.changes.forEach { if (it.positionChanged()) it.consume() }
-                                } else if (abs(pan.y) > abs(pan.x) || dismissing) {
-                                    dismissing = true
-                                    scope.launch { drag.snapTo(drag.value + pan.y) }
-                                    event.changes.forEach { if (it.positionChanged()) it.consume() }
-                                }
-                            } while (event.changes.any { it.pressed })
-                            if (dismissing) {
-                                if (abs(drag.value) > 120.dp.toPx()) onDismiss() else scope.launch { drag.animateTo(0f) }
-                            }
+                        } while (event.changes.any { it.pressed })
+                        if (dismissing) {
+                            if (abs(drag.value) > 120.dp.toPx()) onDismiss() else scope.launch { drag.animateTo(0f) }
                         }
                     }
-                    .graphicsLayer {
-                        scaleX = scale
-                        scaleY = scale
-                        translationX = offset.x
-                        translationY = offset.y + drag.value
-                    },
+                }
+                .graphicsLayer {
+                    scaleX = scale
+                    scaleY = scale
+                    translationX = offset.x
+                    translationY = offset.y + drag.value
+                },
+        )
+        Box(Modifier.fillMaxSize().safeDrawingPadding().padding(12.dp)) {
+            TonalCircleButton(
+                ZIcons.Close, "Close image preview", onClick = onDismiss,
+                modifier = Modifier.align(Alignment.TopStart), size = 44.dp,
+                container = Color.White.copy(alpha = 0.16f), content = Color.White,
             )
-            Box(Modifier.fillMaxSize().safeDrawingPadding().padding(12.dp)) {
-                TonalCircleButton(
-                    ZIcons.Close, "Close image preview", onClick = onDismiss,
-                    modifier = Modifier.align(Alignment.TopStart), size = 44.dp,
-                    container = Color.White.copy(alpha = 0.16f), content = Color.White,
-                )
-                TonalCircleButton(
-                    ZIcons.Share, "Share image", onClick = { scope.launch { share(context, image) } },
-                    modifier = Modifier.align(Alignment.TopEnd), size = 44.dp,
-                    container = Color.White.copy(alpha = 0.16f), content = Color.White,
-                )
-            }
+            TonalCircleButton(
+                ZIcons.Share, "Share image", onClick = { scope.launch { share(context, image) } },
+                modifier = Modifier.align(Alignment.TopEnd), size = 44.dp,
+                container = Color.White.copy(alpha = 0.16f), content = Color.White,
+            )
         }
     }
 }

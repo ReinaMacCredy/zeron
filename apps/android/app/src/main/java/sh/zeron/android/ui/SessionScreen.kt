@@ -175,6 +175,7 @@ fun SessionScreen(
     val scope = rememberCoroutineScope()
     var sheet by remember { mutableStateOf<TextSheet?>(null) }
     var viewing by remember { mutableStateOf<ImageBitmap?>(null) }
+    var opening by remember { mutableStateOf<OpenFile?>(null) }
     var claudeConfig by remember(chatId) { mutableStateOf<ConfigRequest?>(null) }
     var reviewOptions by remember(chatId) { mutableStateOf(false) }
     var findings by remember(chatId) { mutableStateOf<FindingsRequest?>(null) }
@@ -236,7 +237,9 @@ fun SessionScreen(
                 withContext(Dispatchers.Default) { BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap() }
             }.getOrNull()
         }
-        val open: (String) -> Unit = { ref -> scope.launch { load(ref)?.let { viewing = it } } }
+        val open: (String) -> Unit = { ref ->
+            opening = OpenFile(ref.substringAfterLast('/'), ref, core.openAttachment(handle.composer().host.deviceId, ref, true))
+        }
         TranscriptActions(
             openUrl = { url ->
                 val uri = Uri.parse(url)
@@ -250,16 +253,7 @@ fun SessionScreen(
                     "zeron-blob" -> uri.getQueryParameter("ref")?.let { runCatching { transcript.engine.fetchBlob(it) } }
                     "zeron-file-card" -> {
                         val path = uri.getQueryParameter("path").orEmpty()
-                        val name = uri.getQueryParameter("name").orEmpty()
-                        scope.launch {
-                            val bytes = runCatching { core.readChatFile(chatId, path) }.getOrNull()
-                            val picture = bytes?.let { withContext(Dispatchers.Default) { BitmapFactory.decodeByteArray(it, 0, it.size)?.asImageBitmap() } }
-                            when {
-                                bytes == null -> android.widget.Toast.makeText(context, "$name has no preview on the phone", android.widget.Toast.LENGTH_SHORT).show()
-                                picture != null -> viewing = picture
-                                else -> sheet = TextSheet(name, bytes.toString(Charsets.UTF_8), true, path)
-                            }
-                        }
+                        opening = OpenFile(uri.getQueryParameter("name").orEmpty(), path, core.openChatFile(chatId, path))
                     }
                     else -> {
                         val pr = uniffi.zeron_core.pullRequestLink(url)
@@ -576,6 +570,7 @@ fun SessionScreen(
     }
 
     viewing?.let { ImageViewer(it) { viewing = null } }
+    opening?.let { file -> OpenFileViewer(file, actions.openUrl) { opening = null } }
 
     claudeConfig?.let { c -> sh.zeron.android.ui.session.ClaudeConfigSheet(model, chatId, extras, c.tab, c.query, onOpenUsage = { onOpenRoute(usageRoute(handle)) }) { claudeConfig = null } }
     sh.zeron.android.ui.session.SwitchPromptDialog(extras)

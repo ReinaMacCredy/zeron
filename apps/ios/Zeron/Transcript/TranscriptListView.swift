@@ -140,10 +140,10 @@ final class TranscriptListView: UIScrollView, RowViewDelegate, UIScrollViewDeleg
     private var edited: (visual: VisualView, room: () -> CGRect)?
     var editsVisual: Bool { edited != nil }
     /// An attachment's picture, for an image chip opened full size.
-    var imageFetcher: ((String) async -> UIImage?)?
+    var imageFetcher: ((String) -> FileLoad?)?
     var onLink: ((URL) -> Bool)?
     var textFetcher: ((String) async -> String?)?
-    var fileFetcher: ((String) async throws -> Data)?
+    var fileFetcher: ((String) -> FileLoad?)?
 
     private struct OwnTurn {
         var key: UInt64?
@@ -734,14 +734,13 @@ final class TranscriptListView: UIScrollView, RowViewDelegate, UIScrollViewDeleg
                 }
                 return
             }
-            Task { @MainActor [weak self, weak view, weak vc] in
-                guard let image = await self?.imageFetcher?(reference), let view, let vc else { return }
-                vc.present(ImageViewer(image: image, source: view), animated: true)
+            if let load = imageFetcher?(reference) {
+                vc.present(ImageViewer(load: load, source: view), animated: true)
             }
             return
         }
         if url.scheme == "zeron-file-card" {
-            FilePreviewController.open(url, from: vc, fetch: fileFetcher)
+            FileOpenController.open(url, from: vc, load: fileFetcher)
             return
         }
         if url.scheme == "zeron-badge" {

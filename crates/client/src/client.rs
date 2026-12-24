@@ -13,7 +13,7 @@ use tokio_util::sync::CancellationToken;
 use zeron_doc::RegistryDoc;
 use zeron_proto::{Chat, ChatConfig, SidebarPinChange, SidebarSectionChange, SidebarSettle};
 
-use crate::attachments::{self, AttachmentCache};
+use crate::attachments::{self, AttachmentCache, Place, Remote};
 use crate::auth::TokenProvider;
 use crate::catalog::{self, HarnessInfo, ModelInfo};
 use crate::config::{AuthTokens, ClientConfig, Credentials};
@@ -2323,7 +2323,9 @@ impl Client {
     }
 
     pub async fn read_attachment(&self, device_id: &str, path: &str) -> Result<Arc<Vec<u8>>> {
-        let file = attachments::read(&self.inner, device_id, path).await?;
+        let place = Place::Whole(path.to_owned());
+        let device = device_id.to_owned();
+        let file = attachments::read(self, &Remote { device, place }).await?;
         Ok(file.bytes)
     }
 

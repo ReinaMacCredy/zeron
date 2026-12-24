@@ -1620,10 +1620,9 @@ fn read_image_blocking(
     if request.offset > bytes.len() {
         return Err(bad_path("Invalid image offset"));
     }
-    let end = request
-        .offset
-        .saturating_add(WORKSPACE_IMAGE_CHUNK_BYTES)
-        .min(bytes.len());
+    let limit = request.limit.unwrap_or(WORKSPACE_IMAGE_CHUNK_BYTES);
+    let limit = limit.clamp(1, WORKSPACE_IMAGE_CHUNK_BYTES);
+    let end = request.offset.saturating_add(limit).min(bytes.len());
     Ok(zeron_proto::WorkspaceImageChunk {
         checkout_id: request.expected_checkout_id.clone(),
         content_hash: hash,
@@ -3147,6 +3146,7 @@ mod tests {
             expected_checkout_id: String::new(),
             offset: 0,
             expected_content_hash: None,
+            limit: None,
         };
         let chunk = read_image_blocking(&base, &relative, &request).unwrap();
         assert_eq!(chunk.mime_type, "image/png");
@@ -3732,6 +3732,7 @@ mod image_tests {
             expected_checkout_id: "checkout".into(),
             offset: 0,
             expected_content_hash: None,
+            limit: None,
         }
     }
     #[test]

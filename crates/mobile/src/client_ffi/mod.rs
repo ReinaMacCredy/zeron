@@ -14,6 +14,7 @@
 mod claude_config;
 mod cloud;
 pub(crate) mod companions;
+mod files;
 mod providers;
 pub use providers::UsageWindowInfo;
 mod git;
@@ -521,17 +522,6 @@ impl CoreClient {
         })
     }
 
-    pub async fn read_project_file(
-        &self,
-        device_id: String,
-        space_id: String,
-        path: String,
-    ) -> CoreResult<Vec<u8>> {
-        let client = self.client.clone();
-        on_runtime(async move { client.read_project_file(&device_id, &space_id, &path).await })
-            .await
-    }
-
     pub async fn list_folders(
         &self,
         device_id: String,
@@ -594,11 +584,6 @@ impl CoreClient {
         let bytes =
             on_runtime(async move { client.read_attachment(&device_id, &path).await }).await?;
         Ok(bytes.as_ref().clone())
-    }
-
-    pub async fn read_chat_file(&self, chat_id: String, path: String) -> CoreResult<Vec<u8>> {
-        let client = self.client.clone();
-        on_runtime(async move { client.read_chat_file(&chat_id, &path).await }).await
     }
 
     pub fn set_network_online(&self, online: bool) {

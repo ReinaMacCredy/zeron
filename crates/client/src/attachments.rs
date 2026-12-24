@@ -9,7 +9,8 @@ use crate::lock;
 mod downloads;
 mod kept;
 use downloads::Downloads;
-pub(crate) use downloads::{in_foreground, read};
+pub use downloads::FileLoad;
+pub(crate) use downloads::{Place, Remote, in_foreground, read};
 use kept::Kept;
 
 pub use zeron_proto::attachment_mentions::{

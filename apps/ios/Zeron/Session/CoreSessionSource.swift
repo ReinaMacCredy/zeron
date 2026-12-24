@@ -967,13 +967,17 @@ final class CoreSessionSource: SessionSource {
         return image
     }
 
+    func openImage(_ reference: String) -> FileLoad? {
+        client.openAttachment(deviceId: hostDevice, path: reference, viewer: true)
+    }
+
     func attachmentText(_ reference: String) async -> String? {
         guard let data = try? await client.readAttachment(deviceId: hostDevice, path: reference) else { return nil }
         return String(decoding: data, as: UTF8.self)
     }
 
-    func chatFile(_ path: String) async throws -> Data {
-        try await client.readChatFile(chatId: chatId, path: path)
+    func chatFile(_ path: String) -> FileLoad? {
+        client.openChatFile(chatId: chatId, path: path)
     }
 
     func loadImage(_ reference: String, into view: UIImageView) {

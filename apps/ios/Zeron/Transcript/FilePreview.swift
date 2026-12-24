@@ -30,7 +30,6 @@ final class FilePreviewController: QLPreviewController, QLPreviewControllerDataS
         item = Item(url: url, title: name)
         super.init(nibName: nil, bundle: nil)
         dataSource = self
-        modalPresentationStyle = .pageSheet
     }
 
     required init?(coder: NSCoder) { fatalError() }
@@ -42,42 +41,138 @@ final class FilePreviewController: QLPreviewController, QLPreviewControllerDataS
     func numberOfPreviewItems(in controller: QLPreviewController) -> Int { 1 }
 
     func previewController(_ controller: QLPreviewController, previewItemAt index: Int) -> QLPreviewItem { item }
+}
 
-    static func open(_ url: URL, from vc: UIViewController, fetch: ((String) async throws -> Data)?) {
+/// Opens at once and shows a file as it comes. Closed, it takes the download along.
+final class FileOpenController: UIViewController {
+    private let name: String
+    private let path: String
+    private let load: FileLoad
+    private let status = LoadStatusView(what: "file", retryId: "file-open-retry")
+    private weak var picture: PictureView?
+    private weak var text: FileViewerController?
+    private var data: Data?
+
+    init(name: String, path: String, load: FileLoad) {
+        self.name = name
+        self.path = path
+        self.load = load
+        super.init(nibName: nil, bundle: nil)
+        title = name
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    deinit { load.cancel() }
+
+    static func open(_ url: URL, from vc: UIViewController, load: ((String) -> FileLoad?)?) {
         let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
         guard let path = items.first(where: { $0.name == "path" })?.value,
               let name = items.first(where: { $0.name == "name" })?.value,
-              let fetch
+              let load = load?(path)
         else { return }
-        open(name: name, path: path, from: vc, fetch: fetch) { [weak vc] text in
-            guard let vc else { return }
-            FileViewerController.present(title: name, path: path, text: text, from: vc)
+        vc.present(UINavigationController(rootViewController: FileOpenController(name: name, path: path, load: load)), animated: true)
+    }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.backgroundColor = Palette.background
+        navigationItem.largeTitleDisplayMode = .never
+        if navigationController?.viewControllers.first === self {
+            let close = UIBarButtonItem(systemItem: .close, primaryAction: UIAction { [weak self] _ in
+                self?.dismiss(animated: true)
+            })
+            close.accessibilityIdentifier = "file-viewer-close"
+            navigationItem.leftBarButtonItem = close
+        }
+        fill(status)
+        status.onRetry = { [weak self] in self?.start() }
+        start()
+    }
+
+    private func start() {
+        status.wait { [load] in load.progress() }
+        // Quick Look shows these as a page or a picture, as the desktop's panel does.
+        let quickLook = ["html", "htm", "svg", "gif"].contains((name as NSString).pathExtension.lowercased())
+        Task { @MainActor [weak self, load] in
+            do {
+                while let data = try await load.next() {
+                    let image = await quickLook ? nil : UIImage(data: data)?.byPreparingForDisplay()
+                    guard let self else { return }
+                    if let image {
+                        show(image)
+                    } else if !quickLook, let text = String(data: data, encoding: .utf8) {
+                        show(text)
+                    } else {
+                        try preview(data)
+                    }
+                    self.data = data
+                    status.done()
+                }
+            } catch {
+                if let self, self.data == nil { status.fail(error) }
+            }
         }
     }
 
-    static func open(name: String, path: String, from vc: UIViewController, fetch: @escaping (String) async throws -> Data, showText: @escaping (String) -> Void) {
-        Toast.show("Opening \(name)", in: vc.view.window)
-        Task { @MainActor [weak vc] in
-            do {
-                let data = try await fetch(path)
-                guard let vc, vc.presentedViewController == nil else { return }
-                // Quick Look shows these as a page or a picture, as the desktop's panel does.
-                let quickLook = ["html", "htm", "svg"].contains((name as NSString).pathExtension.lowercased())
-                if !quickLook, UIImage(data: data) == nil, let text = String(data: data, encoding: .utf8) {
-                    showText(text)
-                } else {
-                    vc.present(try FilePreviewController(name: name, data: data), animated: true)
-                }
-            } catch {
-                Toast.show("\(name) has no preview on the phone", in: vc?.view.window)
-            }
+    private func show(_ image: UIImage) {
+        if let picture { return picture.image = image }
+        let picture = PictureView(image: image)
+        picture.accessibilityIdentifier = "file-picture"
+        picture.isAccessibilityElement = true
+        picture.accessibilityTraits = .image
+        fill(picture)
+        self.picture = picture
+        navigationItem.rightBarButtonItem = shareItem()
+    }
+
+    private func show(_ text: String) {
+        if let shown = self.text { return shown.show(text) }
+        let viewer = FileViewerController(title: name, path: path, text: text)
+        embed(viewer)
+        self.text = viewer
+        navigationItem.rightBarButtonItem = viewer.navigationItem.rightBarButtonItem
+        setContentScrollView(viewer.contentScrollView(for: .top), for: .top)
+    }
+
+    private func preview(_ data: Data) throws {
+        let next = try FilePreviewController(name: name, data: data)
+        for child in children {
+            child.willMove(toParent: nil)
+            child.view.removeFromSuperview()
+            child.removeFromParent()
         }
+        embed(next)
+        navigationItem.rightBarButtonItem = shareItem()
+    }
+
+    private func embed(_ child: UIViewController) {
+        addChild(child)
+        fill(child.view)
+        child.didMove(toParent: self)
+    }
+
+    private func fill(_ v: UIView) {
+        v.frame = view.bounds
+        v.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        view.addSubview(v)
+    }
+
+    private func shareItem() -> UIBarButtonItem {
+        let share = UIBarButtonItem(systemItem: .action, primaryAction: UIAction { [weak self] _ in self?.share() })
+        share.accessibilityIdentifier = "file-viewer-share"
+        return share
+    }
+
+    private func share() {
+        guard let data else { return }
+        FileViewerController.share(data, named: (path as NSString).lastPathComponent, from: self)
     }
 }
 
 final class FileViewerController: UIViewController {
     private let path: String
-    private let text: String
+    private var text: String
     private lazy var relay = FrameRelay { [weak self] in self?.applyFrame() }
     private lazy var engine = TranscriptView(text: TextEngine.shared, listener: relay)
     private lazy var list = TranscriptListView(engine: engine)
@@ -121,6 +216,11 @@ final class FileViewerController: UIViewController {
         navigationItem.rightBarButtonItem = more
     }
 
+    func show(_ text: String) {
+        self.text = text
+        engine.setDocument(path: path, text: text, source: source)
+    }
+
     private func applyFrame() {
         list.apply(engine.frame())
         if toTop {
@@ -150,21 +250,21 @@ final class FileViewerController: UIViewController {
             UIPasteboard.general.string = self?.text
         })
         items.append(UIAction(title: "Share", image: UIImage(systemName: "square.and.arrow.up")) { [weak self] _ in
-            self?.share()
+            guard let self else { return }
+            Self.share(Data(self.text.utf8), named: (self.path as NSString).lastPathComponent, from: self)
         })
         return items
     }
 
-    private func share() {
-        let name = (path as NSString).lastPathComponent
+    static func share(_ data: Data, named name: String, from vc: UIViewController) {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(name.isEmpty ? "file.txt" : name)
         do {
-            try text.write(to: url, atomically: true, encoding: .utf8)
+            try data.write(to: url, options: .atomic)
         } catch {
-            return Toast.show("Couldn't share \(name)", in: view.window)
+            return Toast.show("Couldn't share \(name)", in: vc.view.window)
         }
         let sheet = UIActivityViewController(activityItems: [url], applicationActivities: nil)
-        sheet.popoverPresentationController?.sourceItem = navigationItem.rightBarButtonItem
-        present(sheet, animated: true)
+        sheet.popoverPresentationController?.sourceItem = vc.navigationItem.rightBarButtonItem
+        vc.present(sheet, animated: true)
     }
 }
