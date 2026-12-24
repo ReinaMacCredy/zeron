@@ -374,7 +374,9 @@ extension CompanionsViewController {
     private static func oneLine(_ text: String?) -> String? {
         guard let text else { return nil }
         let line = text.prefix(200).split(whereSeparator: \.isWhitespace).joined(separator: " ")
-        return line.isEmpty ? nil : line
+        guard line.contains(where: { "*`[~".contains($0) }) else { return line.isEmpty ? nil : line }
+        let read = try? AttributedString(markdown: line, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))
+        return read.map { String($0.characters) } ?? line
     }
 
     private static func dotted(_ parts: [String?]) -> String {
