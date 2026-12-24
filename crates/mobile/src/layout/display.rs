@@ -42,8 +42,6 @@ pub enum ColorRole {
     AgentTile,
     DiffAddWash,
     DiffDelWash,
-    DiffAddBar,
-    DiffDelBar,
     DiffHunk,
     DangerWash,
     DangerSoft,

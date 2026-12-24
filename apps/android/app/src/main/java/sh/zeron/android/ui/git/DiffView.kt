@@ -4,9 +4,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -187,10 +185,10 @@ private fun DiffHunkHeader(header: String) {
 @Composable
 fun DiffLine(line: DiffLineView) {
     val palette = rememberDiffPalette()
-    val (wash, bar) = when (line.kind) {
-        DiffLineKind.ADD -> palette.color(ColorRole.DIFF_ADD_WASH) to palette.color(ColorRole.DIFF_ADD_BAR)
-        DiffLineKind.DEL -> palette.color(ColorRole.DIFF_DEL_WASH) to palette.color(ColorRole.DIFF_DEL_BAR)
-        else -> Color.Transparent to Color.Transparent
+    val wash = when (line.kind) {
+        DiffLineKind.ADD -> palette.color(ColorRole.DIFF_ADD_WASH)
+        DiffLineKind.DEL -> palette.color(ColorRole.DIFF_DEL_WASH)
+        else -> Color.Transparent
     }
     val sign = when (line.kind) {
         DiffLineKind.ADD -> "+"
@@ -198,11 +196,10 @@ fun DiffLine(line: DiffLineView) {
         else -> " "
     }
     val meta = line.kind == DiffLineKind.META
-    Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min).background(wash)) {
-        Box(Modifier.width(2.dp).fillMaxHeight().background(bar))
+    Row(Modifier.fillMaxWidth().background(wash)) {
         Text(
             if (meta) "" else "${(line.oldNo?.toString() ?: "").padEnd(4)} ${line.newNo?.toString() ?: ""}",
-            Modifier.width(56.dp).padding(start = 2.dp, top = 1.dp),
+            Modifier.width(58.dp).padding(start = 4.dp, top = 1.dp),
             fontFamily = GeistMono,
             fontSize = 11.sp,
             color = palette.color(ColorRole.TEXT_TERTIARY),
