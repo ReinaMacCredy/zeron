@@ -454,12 +454,17 @@ impl DocsStore {
         std::fs::create_dir_all(data_dir)?;
         let path = data_dir.join("docs.sqlite3");
         let seal = crate::store_recovery::Seal::intact(&path);
-        let found = (seal.is_none() && path.exists())
-            .then(|| crate::store_recovery::damage(&path))
-            .flatten();
-        let opened = match found {
-            Some(reason) => Err(reason),
-            None => match connect(&path) {
+        let checked = match seal {
+            None if path.exists() => crate::store_recovery::damage(&path),
+            _ => Ok(None),
+        };
+        if let Err(err) = &checked {
+            tracing::warn!(%err, "docs store: couldn't check the database at open; the next open does");
+        }
+        let unchecked = checked.is_err();
+        let opened = match checked {
+            Ok(Some(reason)) => Err(reason),
+            _ => match connect(&path) {
                 Err(err) if crate::store_recovery::is_corruption(&err) => Err(err.to_string()),
                 opened => Ok(opened?),
             },
@@ -472,10 +477,12 @@ impl DocsStore {
                 (connect(&path)?, Some((reason, kept_at)))
             }
         };
+        let seal = match seal {
+            Some(seal) if damaged.is_none() => seal,
+            None if damaged.is_none() && unchecked => crate::store_recovery::Seal::unchecked(&path),
+            _ => crate::store_recovery::Seal::just_checked(&path),
+        };
         let heads_indexed = index_heads_at_open(&conn);
-        let seal = seal
-            .filter(|_| damaged.is_none())
-            .unwrap_or_else(|| crate::store_recovery::Seal::just_checked(&path));
         conn.busy_timeout(MAINTENANCE_BUSY_TIMEOUT)?;
         checkpoint_truncate(&conn, &path, "open");
         conn.busy_timeout(STORE_BUSY_TIMEOUT)?;

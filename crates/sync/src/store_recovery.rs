@@ -48,18 +48,13 @@ pub struct Recovery {
     pub damaged_tables: Vec<String>,
 }
 
-pub(crate) fn damage(path: &Path) -> Option<String> {
+/// What is wrong with the file, if anything. An error means nobody knows.
+pub(crate) fn damage(path: &Path) -> rusqlite::Result<Option<String>> {
     let started = Instant::now();
     let marker = marker_path(path);
     let asked = marker.exists();
     let pragma = if asked { "PRAGMA integrity_check(20)" } else { "PRAGMA quick_check(20)" };
-    let found = match Connection::open(path).and_then(|conn| verdict(&conn, pragma)) {
-        Ok(found) => found,
-        Err(err) => {
-            tracing::warn!(%err, "docs store: couldn't check the database at open");
-            None
-        }
-    };
+    let found = Connection::open(path).and_then(|conn| verdict(&conn, pragma))?;
     if found.is_none() && asked {
         let _ = std::fs::remove_file(&marker);
     }
@@ -68,7 +63,7 @@ pub(crate) fn damage(path: &Path) -> Option<String> {
         damaged = found.is_some(),
         "docs store: read whole before opening"
     );
-    found
+    Ok(found)
 }
 
 fn verdict(conn: &Connection, pragma: &str) -> Result<Option<String>, rusqlite::Error> {
@@ -103,6 +98,7 @@ fn seal_path(store: &Path) -> PathBuf {
 }
 
 const CLOSED: &str = "closed";
+const NEVER: i64 = 0;
 
 /// Names this run of the machine.
 #[cfg(target_vendor = "apple")]
@@ -198,6 +194,11 @@ impl Seal {
         Self::new(store, None, crate::store::now_millis(), false)
     }
 
+    /// Of a file whose check could not run. It is sealed once one has passed.
+    pub(crate) fn unchecked(store: &Path) -> Self {
+        Self::new(store, None, NEVER, false)
+    }
+
     fn new(store: &Path, sealed: Option<Look>, checked_at: i64, closed: bool) -> Self {
         let age = Duration::from_millis(crate::store::now_millis().abs_diff(checked_at));
         let wait = CHECK_EVERY.saturating_sub(age).max(CHECK_AFTER_OPEN);
@@ -273,7 +274,7 @@ impl SealInner {
             let Some(look) = state.look else { return };
             (look, state.checked_at, state.closed)
         };
-        if *written == Some(sealed) || self.broken() {
+        if sealed.1 == NEVER || *written == Some(sealed) || self.broken() {
             return;
         }
         let tmp = with_suffix(&self.store, ".sealing");
@@ -301,7 +302,7 @@ impl SealInner {
         {
             let mut state = self.state();
             state.checking = false;
-            state.check_after = Instant::now() + CHECK_EVERY;
+            state.check_after = Instant::now() + if found.is_ok() { CHECK_EVERY } else { CHECK_AFTER_OPEN };
             if matches!(found, Ok(None)) {
                 state.checked_at = crate::store::now_millis();
             }
@@ -518,6 +519,30 @@ mod tests {
         let text = sealed();
         std::fs::write(seal_path(&path), text.replace(&last(&text), "1")).unwrap();
         assert!(Seal::intact(&path).is_none(), "the machine started again since");
+    }
+
+    #[test]
+    fn a_check_that_could_not_run_passes_nothing() {
+        let _damage = lock(&DAMAGE);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("docs.sqlite3");
+        std::fs::create_dir(&path).unwrap();
+        request_check(&path);
+        assert!(damage(&path).is_err(), "a folder can be opened");
+        assert!(marker_path(&path).exists(), "the check that was asked for is still owed");
+        std::fs::remove_dir(&path).unwrap();
+
+        drop(DocsStore::open(dir.path()).unwrap());
+        for left in [marker_path(&path), seal_path(&path)] {
+            std::fs::remove_file(left).unwrap();
+        }
+        let seal = Seal::unchecked(&path);
+        seal.settle(true);
+        assert!(!seal_path(&path).exists(), "sealed without a check");
+        seal.0.state().look = None;
+        seal.0.state().check_after = Instant::now();
+        seal.follow();
+        wait_for("a check that passed never sealed it", || Seal::intact(&path).is_some());
     }
 
     #[test]
