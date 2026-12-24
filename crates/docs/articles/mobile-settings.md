@@ -1,6 +1,6 @@
 The iPhone's **Settings** has two kinds of settings: the phone's own, and each Mac's. A Mac's settings are the same ones you change in **Settings** on that Mac; a change from the phone applies there.
 
-![A Mac's settings page, and What's New on the phone](ios-settings.jpg)
+![Settings on the phone, and a Mac's settings page](ios-settings.jpg)
 
 ## A Mac's settings
 
