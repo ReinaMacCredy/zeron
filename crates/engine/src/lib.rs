@@ -759,6 +759,9 @@ impl EngineCore {
     }
 
     pub fn set_links(&self, links: Arc<zeron_rpc::LinkCache>) {
+        links.set_direct(Arc::new(zeron_term_link::files::DirectDevices::new(Arc::new(
+            self.previews.clone(),
+        ))));
         self.doc_host.set_links(links.clone());
         self.plugins.set_links(links.clone());
         *self

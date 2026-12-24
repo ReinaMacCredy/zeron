@@ -7789,6 +7789,15 @@ impl DocHost {
             .client(target)
             .await
             .map_err(|e| Transient(format!("peer link: {e}")))?;
+        let call = |method: &'static str, params: serde_json::Value| {
+            let client = &client;
+            async move {
+                match links.call_direct(target, method, &params).await {
+                    Some(answer) => answer,
+                    None => client.call(method, params).await,
+                }
+            }
+        };
         for transfer in transfers {
             if delivered.contains(&transfer.upload_id) {
                 continue;
@@ -7838,7 +7847,7 @@ impl DocHost {
                     "uploadId": transfer.upload_id, "seq": seq,
                     "data": &b64[start_of(seq)..start_of(seq + 1)],
                 });
-                let call = client.call(zeron_rpc::methods::UPLOAD_CHUNK, params);
+                let call = call(zeron_rpc::methods::UPLOAD_CHUNK, params);
                 async move { (now_ms(), tokio::time::timeout(TRANSFER_CHUNK_TIMEOUT, call).await) }
             };
             some_at_once(seq..count, push, |(sent, reply)| {
@@ -7869,7 +7878,7 @@ impl DocHost {
                 "uploadId": transfer.upload_id, "fileName": transfer.file_name,
                 "chunks": seq, "bytes": total,
             });
-            let call = client.call(zeron_rpc::methods::UPLOAD_COMMIT, params);
+            let call = call(zeron_rpc::methods::UPLOAD_COMMIT, params);
             match tokio::time::timeout(TRANSFER_COMMIT_TIMEOUT, call).await {
                 Err(_) => {
                     links.invalidate(target);

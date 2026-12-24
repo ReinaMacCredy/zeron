@@ -3422,6 +3422,16 @@ impl EngineRpc {
                 "cannot reach device {target}: remote routing unavailable (offline)"
             )));
         };
+        if matches!(
+            method,
+            methods::READ_MOVE_BUNDLE
+                | methods::READ_WORKSPACE_FILE
+                | methods::UPLOAD_CHUNK
+                | methods::UPLOAD_COMMIT
+        ) && let Some(answer) = links.call_direct(target, method, &params).await
+        {
+            return answer.map(RpcReply::Value);
+        }
         let deadline = forward_deadline(method);
         let by = tokio::time::Instant::now() + deadline;
         let client = tokio::time::timeout_at(by, links.client(target))

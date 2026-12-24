@@ -143,3 +143,15 @@ impl DirectDevices {
         self.calls.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
+
+#[async_trait::async_trait]
+impl zeron_rpc::DirectWay for DirectDevices {
+    async fn call(
+        &self,
+        device: &str,
+        method: &str,
+        params: &Value,
+    ) -> Option<Result<Value, RpcError>> {
+        DirectDevices::call(self, device, method, params).await
+    }
+}

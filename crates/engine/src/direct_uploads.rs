@@ -3,6 +3,9 @@
 
 use std::sync::{Arc, Weak};
 
+use base64::Engine as _;
+use futures::StreamExt;
+use tokio::io::{AsyncWrite, AsyncWriteExt};
 use zeron_rpc::{Caller, RpcError, RpcReply, RpcService, methods};
 
 use crate::doc_host::DocHost;
@@ -86,6 +89,8 @@ const CARRIED: &[&str] = &[
     methods::READ_ATTACHMENT_CHUNK,
     methods::READ_WORKSPACE_IMAGE,
     methods::READ_WORKSPACE_FILE,
+    // Whoever knows the id of a move that is under way was given it for this.
+    methods::READ_MOVE_BUNDLE,
 ];
 
 /// The relay's own service, held weakly: the engine holds the connections this answers on.
@@ -131,12 +136,59 @@ impl zeron_preview::mux::Connector for DirectFiles {
     }
 }
 
+/// A bundle's pieces, two on their way at once. `false` when one is not as long as the first says they are.
+pub(crate) async fn read_in_order<F>(
+    bytes: u64,
+    into: &mut (impl AsyncWrite + Unpin),
+    read: impl Fn(u64) -> F,
+) -> Result<bool, RpcError>
+where
+    F: Future<Output = Result<serde_json::Value, RpcError>>,
+{
+    if bytes == 0 {
+        return Ok(true);
+    }
+    let failed = |err: std::io::Error| RpcError::Failed(err.to_string());
+    let piece = |offset: u64| {
+        let reply = read(offset);
+        async move {
+            let reply = reply.await?;
+            let data = base64::engine::general_purpose::STANDARD
+                .decode(reply["data"].as_str().unwrap_or_default())
+                .unwrap_or_default();
+            Ok::<_, RpcError>((offset, data))
+        }
+    };
+    let (_, first) = piece(0).await?;
+    if first.is_empty() {
+        return Ok(false);
+    }
+    into.write_all(&first).await.map_err(failed)?;
+    let step = first.len();
+    let mut rest = futures::stream::iter((step as u64..bytes).step_by(step))
+        .map(piece)
+        .buffered(2);
+    while let Some(piece) = rest.next().await {
+        let (offset, data) = piece?;
+        if data.len() as u64 != (step as u64).min(bytes - offset) {
+            return Ok(false);
+        }
+        into.write_all(&data).await.map_err(failed)?;
+    }
+    Ok(true)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Duration;
+
     use serde_json::{Value, json};
-    use zeron_preview::mux::Connector;
+    use zeron_preview::mux::{BoxIo, Connector};
+    use zeron_preview::peer::Peers;
+    use zeron_term_link::{files::DirectDevices, remote::Direct};
 
     /// Answers everything, with who it was asked by.
     struct Engine;
@@ -207,5 +259,108 @@ mod tests {
             ),
             "signed out: nothing is answered"
         );
+    }
+
+    struct Bundle(Vec<u8>);
+
+    #[async_trait::async_trait]
+    impl RpcService for Bundle {
+        async fn handle(&self, _: &str, params: Value) -> Result<RpcReply, RpcError> {
+            let from = params["offset"].as_u64().unwrap() as usize;
+            let to = (from + crate::chat_move::BUNDLE_CHUNK_BYTES).min(self.0.len());
+            let data = base64::engine::general_purpose::STANDARD.encode(&self.0[from..to]);
+            Ok(RpcReply::Value(json!({ "data": data })))
+        }
+    }
+
+    struct Link(Peers);
+
+    #[async_trait::async_trait]
+    impl Direct for Link {
+        async fn ready(&self, device: &str) -> bool {
+            self.0.ready(device).await.is_some()
+        }
+        async fn open(&self, device: &str, service: &str) -> anyhow::Result<BoxIo> {
+            Ok(Box::new(self.0.open(device, service, false).await?))
+        }
+    }
+
+    fn pair(host: Arc<dyn Connector>, stop: &tokio_util::sync::CancellationToken) -> [Peers; 2] {
+        let peers = ["device-a", "device-b"].map(|device| {
+            let (mut peers, out) = Peers::new(device.into(), host.clone(), stop.clone());
+            peers.set_ice_servers(Vec::new()).unwrap();
+            peers.set_udp_addrs(vec!["127.0.0.1:0".into()]).unwrap();
+            (peers, out)
+        });
+        let [(a, a_out), (b, b_out)] = peers;
+        for (mut out, to, from) in [
+            (a_out, b.clone(), "device-a"),
+            (b_out, a.clone(), "device-b"),
+        ] {
+            tokio::spawn(async move {
+                while let Some(message) = out.recv().await {
+                    let _ = to.signal(from, message.signal).await;
+                }
+            });
+        }
+        [a, b]
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_bundle_goes_straight_and_arrives_whole_when_the_direct_connection_is_cut() {
+        let bytes: Vec<u8> = (0..10usize << 20)
+            .map(|i| (i.wrapping_mul(7919) >> 7) as u8)
+            .collect();
+        let host: Arc<dyn RpcService> = Arc::new(Bundle(bytes.clone()));
+        let stop = tokio_util::sync::CancellationToken::new();
+        let [mac, pc] = pair(Arc::new(DirectFiles(Arc::downgrade(&host))), &stop);
+        tokio::time::timeout(Duration::from_secs(20), pc.connect("device-a"))
+            .await
+            .expect("pairing in time")
+            .unwrap();
+
+        let ways = DirectDevices::new(Arc::new(Link(pc)));
+        for cut_at in [None, Some(5u64 << 20)] {
+            let (straight, relayed) = (AtomicUsize::new(0), AtomicUsize::new(0));
+            let read = |offset: u64| {
+                let (ways, host, mac, straight, relayed) =
+                    (&ways, &host, &mac, &straight, &relayed);
+                async move {
+                    if cut_at.is_some_and(|at| offset >= at) {
+                        mac.clear().await;
+                    }
+                    let params = json!({ "offset": offset });
+                    if let Some(piece) = ways
+                        .call("device-a", methods::READ_MOVE_BUNDLE, &params)
+                        .await
+                    {
+                        straight.fetch_add(1, Ordering::SeqCst);
+                        return piece;
+                    }
+                    relayed.fetch_add(1, Ordering::SeqCst);
+                    match host.handle(methods::READ_MOVE_BUNDLE, params).await? {
+                        RpcReply::Value(piece) => Ok(piece),
+                        RpcReply::Stream(_) => unreachable!(),
+                    }
+                }
+            };
+            let began = std::time::Instant::now();
+            let mut into = Vec::new();
+            assert!(
+                read_in_order(bytes.len() as u64, &mut into, read)
+                    .await
+                    .unwrap()
+            );
+            assert!(into == bytes, "whole");
+            let (straight, relayed) = (straight.into_inner(), relayed.into_inner());
+            println!(
+                "10 MB in {:?}: {straight} pieces straight, {relayed} over the relay",
+                began.elapsed()
+            );
+            assert_eq!(straight + relayed, 40);
+            assert_eq!(relayed > 0, cut_at.is_some());
+            assert!(straight >= 15);
+        }
+        stop.cancel();
     }
 }

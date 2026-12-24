@@ -1034,8 +1034,20 @@ fn ended(event: &Result<(), tokio::sync::broadcast::error::RecvError>) -> bool {
     matches!(event, Err(tokio::sync::broadcast::error::RecvError::Closed))
 }
 
+/// Another way to a device than its room, for calls that carry files. `None`: the room takes this one.
+#[async_trait]
+pub trait DirectWay: Send + Sync {
+    async fn call(
+        &self,
+        device: &str,
+        method: &str,
+        params: &serde_json::Value,
+    ) -> Option<Result<serde_json::Value, RpcError>>;
+}
+
 pub struct LinkCache {
     config: LinkCacheConfig,
+    direct: std::sync::OnceLock<Arc<dyn DirectWay>>,
     revoked: AtomicBool,
     links: Mutex<HashMap<String, Arc<DeviceLink>>>,
     linked: Arc<tokio::sync::Notify>,
@@ -1055,6 +1067,7 @@ impl LinkCache {
     pub fn new(config: LinkCacheConfig) -> Arc<Self> {
         let cache = Arc::new(Self {
             config,
+            direct: std::sync::OnceLock::new(),
             revoked: AtomicBool::new(false),
             links: Mutex::new(HashMap::new()),
             linked: Arc::new(tokio::sync::Notify::new()),
@@ -1230,6 +1243,20 @@ impl LinkCache {
     /// Changes each time a link comes up, for whoever waits to try again.
     pub fn link_ups(&self) -> watch::Receiver<u64> {
         self.dialed.subscribe()
+    }
+
+    pub fn set_direct(&self, direct: Arc<dyn DirectWay>) {
+        let _ = self.direct.set(direct);
+    }
+
+    /// [`DirectWay::call`], for a method both ends let through there.
+    pub async fn call_direct(
+        &self,
+        device_id: &str,
+        method: &str,
+        params: &serde_json::Value,
+    ) -> Option<Result<serde_json::Value, RpcError>> {
+        self.direct.get()?.call(device_id, method, params).await
     }
 
     /// The network changed under the links: one that stays silent is replaced in seconds, not at its next deadline.
