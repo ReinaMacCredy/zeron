@@ -243,6 +243,23 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
             return self.picks.compose(words)
         }
         composer.onPicksSent = { [weak self] in self?.picks.sent() }
+        composer.onSendAway = { [weak self] words, dressed, images, mode in
+            guard let self, self.editingQueueId == nil else { return .none }
+            let answers = self.picks.answers(words)
+            guard !answers.isEmpty else { return .none }
+            let here = self.picks.picksHere
+            // (Each leaves the draft as it goes, so sending again after a failure repeats none.)
+            for answer in answers {
+                guard self.source.send(text: dressed(answer.text), images: images, to: answer.chatId, mode: mode) else { return .failed }
+                self.picks.answerSent(answer)
+            }
+            let names = answers.map { self.app.row($0.chatId)?.title ?? $0.name }.joined(separator: ", ")
+            Toast.show("Sent to \(names)", in: self.view.window, above: self.bottom)
+            if !here { DispatchQueue.main.async { self.composer.resignFirstResponder() } }
+            return here ? .partly : .all
+        }
+        composer.onGoesToOpen = { [weak self] id in self?.list.onOpenChat?(id) }
+        composer.onGoesToClear = { [weak self] in self?.picks.clearAway() }
         composer.chipSource = { [weak self] in self?.app.client?.composerChips(text: $0) ?? [] }
         composer.text = Drafts.load(chatId)
         composer.images = Drafts.images(chatId)
@@ -740,6 +757,7 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
         super.viewDidAppear(animated)
         hasAppeared = true
         landed = true
+        landOnPage()
         // A transition that ended early can leave the foot faded out.
         if !arriving { bottom.alpha = 1 }
         app.openChatIds.insert(chatId)
@@ -1394,8 +1412,25 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
         return banner
     }
 
+    /// Opened from a page another chat shows, this one starts at it once its rows are laid out.
+    private func landOnPage() {
+        guard let landing = PageLanding.next, landing.chatId == chatId else { return }
+        PageLanding.next = nil
+        Task { @MainActor [weak self] in
+            for _ in 0 ..< 40 {
+                guard let self, !self.list.isDragging else { return }
+                if self.list.reveal(page: landing.card) { return }
+                try? await Task.sleep(for: .milliseconds(100))
+            }
+        }
+    }
+
     private func syncPicks() {
         composer.picks = picks.waiting.map { .init(title: $0.title, detail: $0.leftLabel, drafted: picks.drafted) }
+        composer.goesTo = picks.threads.map { thread in
+            let row = app.row(thread.chatId)
+            return .init(id: thread.chatId, title: row?.title ?? thread.name, harness: row?.harness)
+        }
     }
 
     private func render(animated wanted: Bool) {

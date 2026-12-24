@@ -4361,6 +4361,7 @@ fn a_child_revived_after_a_crash_settles_from_its_revived_run() {
 /// Opens an `html_render` call, hands the test its run secret, and settles
 /// the call once the test has published through the engine.
 struct PublishingHarness {
+    prompts: Arc<Mutex<Vec<String>>>,
     secret: Arc<Mutex<Option<String>>>,
     release: Arc<tokio::sync::Notify>,
     input: serde_json::Value,
@@ -4391,6 +4392,12 @@ impl Harness for PublishingHarness {
         request: RunRequest,
         _controls: RunControls,
     ) -> Result<BoxStream<'static, Result<AgentEvent, HarnessError>>, HarnessError> {
+        let run = {
+            let mut prompts = self.prompts.lock().unwrap();
+            prompts.push(request.prompt.clone());
+            prompts.len()
+        };
+        let part = if run == 1 { "tc-html".to_owned() } else { format!("tc-html-{run}") };
         *self.secret.lock().unwrap() = request.mcp.as_ref().and_then(|server| {
             server.env.get(zeron_rpc::COMPUTER_RUN_SECRET_ENV).cloned()
         });
@@ -4408,7 +4415,7 @@ impl Harness for PublishingHarness {
                     assistant_message_id: "a-html".into(),
                 },
                 AgentEvent::ToolCall {
-                    id: "tc-html".into(),
+                    id: part.clone(),
                     call: zeron_proto::ToolCall::Mcp {
                         server: "zeron".into(),
                         tool: "html_render".into(),
@@ -4422,7 +4429,7 @@ impl Harness for PublishingHarness {
             release.notified().await;
             for event in [
                 AgentEvent::ToolResult {
-                    id: "tc-html".into(),
+                    id: part,
                     is_error: false,
                     output: None,
                     diff: None,
@@ -4456,6 +4463,7 @@ async fn a_published_page_lands_on_its_tool_part_and_leaves_with_the_chat() {
     let secret = Arc::new(Mutex::new(None));
     let release = Arc::new(tokio::sync::Notify::new());
     let rig = rig_on(Arc::new(PublishingHarness {
+        prompts: Arc::default(),
         secret: secret.clone(),
         release: release.clone(),
         input: serde_json::json!({ "html": "<p>chart</p>", "title": "Chart", "height": 420 }),
@@ -4562,6 +4570,105 @@ async fn a_published_page_lands_on_its_tool_part_and_leaves_with_the_chat() {
 }
 
 #[tokio::test]
+async fn a_page_shown_in_the_chat_that_asked_stays_one_page_in_both() {
+    use zeron_doc::MessagePart;
+    use zeron_rpc::{RpcReply, RpcService, methods};
+    let prompts: Arc<Mutex<Vec<String>>> = Arc::default();
+    let secret = Arc::new(Mutex::new(None));
+    let release = Arc::new(tokio::sync::Notify::new());
+    let html = "<div data-zeron-group-label=\"Place\"><button data-zeron-pick=\"A1\" data-zeron-group=\"A\">Top</button></div>";
+    let rig = rig_on(Arc::new(PublishingHarness {
+        prompts: prompts.clone(),
+        secret: secret.clone(),
+        release: release.clone(),
+        input: serde_json::json!({ "html": html, "title": "Round 1", "height": 420 }),
+    }));
+    let core = &rig.core;
+    core.sessions.set_ipc_port(1);
+    core.workspace
+        .create_chat_from("quota", Some("space-tt"), None, None, None, Some("lead"))
+        .expect("the thread lead opened");
+    queue_human_run(core, "quota", "cmd-1", "msg-1");
+    wait_for(|| secret.lock().unwrap().is_some(), "the run secret").await;
+    let run = secret.lock().unwrap().take().unwrap();
+    let rpc = core.rpc_service();
+    let call = async |method: &str, params: serde_json::Value| match rpc.handle(method, params).await {
+        Ok(RpcReply::Value(value)) => value,
+        Ok(_) => panic!("{method} answers once"),
+        Err(error) => panic!("{method}: {error}"),
+    };
+    let shown = call(
+        methods::PUBLISH_HTML_RENDER,
+        serde_json::json!({ "chatId": "quota", "runSecret": run, "html": html, "title": "Round 1", "height": 420, "inOpener": true }),
+    )
+    .await;
+    assert!(shown["message"].as_str().unwrap().contains("It also shows in"));
+    release.notify_one();
+    let card = |title: &str| {
+        entries(core, "lead").iter().flat_map(|e| e.parts.clone()).find_map(|part| match part {
+            MessagePart::Page { html_render, .. } if html_render.title == title => Some(html_render),
+            _ => None,
+        })
+    };
+    wait_for(|| card("Round 1").is_some(), "the page in the chat that asked").await;
+    let page = card("Round 1").unwrap();
+    let from = page.from.clone().unwrap();
+    assert_eq!((from.chat.as_str(), from.part.as_str(), page.groups.as_slice()), ("quota", "tc-html", ["A".to_owned()].as_slice()));
+    assert_ne!(page.path, shown["htmlRender"]["path"], "the chat keeps its own copy");
+    assert!(std::path::Path::new(&page.path).exists());
+    assert_eq!(prompts.lock().unwrap().len(), 1, "showing it starts no turn");
+
+    // The answer waits behind a running turn, and the chat's agent hears of it before it is delivered.
+    queue_human_run(core, "quota", "cmd-busy", "msg-busy");
+    wait_for(|| prompts.lock().unwrap().len() == 2, "a turn of the thread").await;
+    call(
+        methods::QUEUE_MESSAGE,
+        serde_json::json!({ "chatId": "quota", "text": "smaller\n\nĐã chọn trong \"Round 1\":\nA = A1 (Top)" }),
+    )
+    .await;
+    wait_for(|| card("Round 1").is_some_and(|p| p.from.unwrap().sent.len() == 1), "the answer on the card").await;
+    let answered = || {
+        entries(core, "lead").iter().flat_map(|e| e.parts.clone()).any(|part| {
+            matches!(part, MessagePart::PageAnswer { page_from, .. } if page_from.sent[0].code == "A1")
+        })
+    };
+    assert!(!answered());
+    queue_human_run(core, "lead", "cmd-2", "msg-2");
+    wait_for(|| prompts.lock().unwrap().len() == 3, "the chat's next turn").await;
+    let told = prompts.lock().unwrap()[2].clone();
+    assert!(told.contains("The person answered the page \"Round 1\"") && told.contains("A = A1 (Top)"), "{told}");
+    release.notify_one();
+    wait_for(|| prompts.lock().unwrap().len() == 4, "the thread's turn on the answer").await;
+    wait_for(answered, "the line that says she answered").await;
+    release.notify_one();
+    release.notify_one();
+
+    // The chat has heard all there is of round 1, so closing it ends the link as round 2 arrives.
+    secret.lock().unwrap().take();
+    queue_human_run(core, "quota", "cmd-3", "msg-3");
+    wait_for(|| secret.lock().unwrap().is_some(), "the next run's secret").await;
+    let run = secret.lock().unwrap().take().unwrap();
+    call(
+        methods::PUBLISH_HTML_RENDER,
+        serde_json::json!({ "chatId": "quota", "runSecret": run, "html": html, "title": "Round 2", "height": 420, "close": ["Round 1"], "inOpener": true }),
+    )
+    .await;
+    release.notify_one();
+    wait_for(|| card("Round 2").is_some(), "the page that takes the first one's place").await;
+    assert!(card("Round 1").unwrap().closed);
+
+    let turns = prompts.lock().unwrap().len();
+    let closed = call(methods::CLOSE_PICK_PAGE, serde_json::json!({ "chatId": "lead", "title": "Round 2" })).await;
+    assert_eq!(closed["closed"], 1);
+    let closed_there = || {
+        entries(core, "quota").iter().flat_map(|e| e.parts.clone()).filter(|p| p.html_page().is_some_and(|p| p.closed)).count() == 2
+    };
+    wait_for(closed_there, "the close in the page's own thread").await;
+    assert_eq!(prompts.lock().unwrap().len(), turns, "closing it wakes no chat");
+    core.shutdown().await;
+}
+
+#[tokio::test]
 async fn a_page_file_shown_by_path_is_read_in_the_chats_folder_and_lands_on_its_part() {
     use zeron_rpc::RpcService;
     let folder = tempfile::tempdir().unwrap();
@@ -4570,6 +4677,7 @@ async fn a_page_file_shown_by_path_is_read_in_the_chats_folder_and_lands_on_its_
     let secret = Arc::new(Mutex::new(None));
     let release = Arc::new(tokio::sync::Notify::new());
     let rig = rig_on(Arc::new(PublishingHarness {
+        prompts: Arc::default(),
         secret: secret.clone(),
         release: release.clone(),
         input: serde_json::json!({ "path": "out/tray.html", "title": "Tray", "height": 420 }),

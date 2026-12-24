@@ -1914,6 +1914,12 @@
     },
     "html_card": {
       "closed": "Closed",
+      "from": "Open {name} at this page",
+      "sent_to": "Sent to",
+      "goes_to": "Goes to",
+      "clear_picks": "Clear these picks",
+      "reply_there": "Reply to that thread",
+      "and": "and",
       "count_sent": "Sent",
       "count_free": "{n} chosen",
       "count_partly_sent": "{n}/{total} sent",

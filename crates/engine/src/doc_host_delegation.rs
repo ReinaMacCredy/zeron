@@ -2777,7 +2777,13 @@ impl DocHost {
             return;
         }
         self.note_person_typed(chat_id);
-        if let Some(watches) = self.thread_watches() {
+        self.page_news(chat_id);
+        // Answered from the chats that show its page, the thread still works for them: they hear
+        // of the answer with their next message, and of its end as of any other.
+        let answered_from = self.answered_from(chat_id, message);
+        if answered_from.is_empty()
+            && let Some(watches) = self.thread_watches()
+        {
             watches.person_typed(chat_id, Utc::now());
         }
         let owner = child
@@ -2786,7 +2792,7 @@ impl DocHost {
             .filter(|d| d.is_running() && d.wake != DelegationWake::Never)
             .map(|d| d.delegated_by_chat_id.clone());
         let mut targets: Vec<String> = owner.iter().cloned().collect();
-        targets.retain(|target| target != chat_id);
+        targets.retain(|target| target != chat_id && !answered_from.contains(target));
         if targets.is_empty() {
             return;
         }

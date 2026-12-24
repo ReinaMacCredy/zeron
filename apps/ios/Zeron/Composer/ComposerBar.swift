@@ -145,6 +145,26 @@ final class ComposerBar: UIView, UITextViewDelegate, UIGestureRecognizerDelegate
     var composePicks: ((String) -> String)?
     var onPicksSent: (() -> Void)?
     private var hasPicks: Bool { (picks?.drafted ?? 0) > 0 }
+    /// The other threads this message goes to: its picks are on pages of theirs.
+    var goesTo: [GoesToLine.Thread] = [] {
+        didSet {
+            guard goesTo != oldValue else { return }
+            syncGoesTo()
+            refreshPlaceholder()
+            refreshRest()
+        }
+    }
+    var onGoesToOpen: ((String) -> Void)?
+    var onGoesToClear: (() -> Void)?
+    enum AwayResult {
+        /// None of it is for another thread.
+        case none
+        case all
+        case partly
+        case failed
+    }
+    /// The words, what dresses them (their quotes), the pictures and how to deliver.
+    var onSendAway: ((String, (String) -> String, [StagedImage], DeliveryMode) -> AwayResult)?
 
     /// The chips in a draft's words; set it before the words.
     var chipSource: ((String) -> [ComposerChip])?
@@ -182,6 +202,8 @@ final class ComposerBar: UIView, UITextViewDelegate, UIGestureRecognizerDelegate
     private let accessTag = UIButton(type: .system)
     private var textHeight: NSLayoutConstraint!
     private var thumbsHeight: NSLayoutConstraint!
+    private let goesToLine = GoesToLine()
+    private var goesToHeight: NSLayoutConstraint!
     private var toolbarHeight: NSLayoutConstraint!
     private var compactConstraints: [NSLayoutConstraint] = []
     private var cardConstraints: [NSLayoutConstraint] = []
@@ -231,6 +253,10 @@ final class ComposerBar: UIView, UITextViewDelegate, UIGestureRecognizerDelegate
         thumbs.translatesAutoresizingMaskIntoConstraints = false
         thumbsScroll.addSubview(thumbs)
         content.addSubview(thumbsScroll)
+        goesToLine.translatesAutoresizingMaskIntoConstraints = false
+        goesToLine.onOpen = { [weak self] in self?.onGoesToOpen?($0) }
+        goesToLine.onClear = { [weak self] in self?.onGoesToClear?() }
+        content.addSubview(goesToLine)
 
         var attach = UIButton.Configuration.filled()
         attach.image = UIImage(systemName: "plus", withConfiguration: UIImage.SymbolConfiguration(pointSize: 15, weight: .semibold))
@@ -297,6 +323,7 @@ final class ComposerBar: UIView, UITextViewDelegate, UIGestureRecognizerDelegate
         let c = Self.control
         textHeight = textView.heightAnchor.constraint(equalToConstant: Self.compactHeight)
         thumbsHeight = thumbsScroll.heightAnchor.constraint(equalToConstant: 0)
+        goesToHeight = goesToLine.heightAnchor.constraint(equalToConstant: 0)
         toolbarHeight = toolbar.heightAnchor.constraint(equalToConstant: 0)
         NSLayoutConstraint.activate([
             glass.topAnchor.constraint(equalTo: topAnchor),
@@ -314,7 +341,11 @@ final class ComposerBar: UIView, UITextViewDelegate, UIGestureRecognizerDelegate
             thumbs.trailingAnchor.constraint(equalTo: thumbsScroll.contentLayoutGuide.trailingAnchor),
             thumbs.heightAnchor.constraint(equalTo: thumbsScroll.frameLayoutGuide.heightAnchor),
 
-            textView.topAnchor.constraint(equalTo: thumbsScroll.bottomAnchor),
+            goesToLine.topAnchor.constraint(equalTo: thumbsScroll.bottomAnchor),
+            goesToLine.leadingAnchor.constraint(equalTo: content.leadingAnchor),
+            goesToLine.trailingAnchor.constraint(equalTo: content.trailingAnchor),
+            goesToHeight,
+            textView.topAnchor.constraint(equalTo: goesToLine.bottomAnchor),
             textHeight,
             toolbar.topAnchor.constraint(equalTo: textView.bottomAnchor),
             toolbar.leadingAnchor.constraint(equalTo: content.leadingAnchor),
@@ -847,6 +878,19 @@ final class ComposerBar: UIView, UITextViewDelegate, UIGestureRecognizerDelegate
         images = remaining
     }
 
+    private func syncGoesTo() {
+        if !goesTo.isEmpty { goesToLine.show(goesTo) }
+        let height = goesTo.isEmpty ? 0 : GoesToLine.height
+        guard height != goesToHeight.constant else { return }
+        let resize = {
+            self.goesToHeight.constant = height
+            self.goesToLine.alpha = height > 0 ? 1 : 0
+            self.onHeightChange?()
+            self.superview?.layoutIfNeeded()
+        }
+        if window != nil, !UIAccessibility.isReduceMotionEnabled { Ease.run(0.22, Ease.out, resize) } else { resize() }
+    }
+
     private func syncThumbs() {
         quoteChip?.removeFromSuperview()
         quoteChip = quotes.isEmpty ? nil : makeQuoteChip()
@@ -1084,12 +1128,12 @@ final class ComposerBar: UIView, UITextViewDelegate, UIGestureRecognizerDelegate
     }
 
     private var ghost: String? {
-        closed ? nil : predictionPlaceholder(prediction: prediction, text: textView.text)
+        closed || !goesTo.isEmpty ? nil : predictionPlaceholder(prediction: prediction, text: textView.text)
     }
 
     private func refreshPlaceholder() {
         let ghost = ghost
-        placeholderLabel.text = ghost ?? placeholder
+        placeholderLabel.text = goesTo.isEmpty ? ghost ?? placeholder : "Reply to that thread"
         placeholderLabel.isHidden = !textView.text.isEmpty
         acceptBadge.isHidden = ghost == nil
         textView.accessibilityCustomActions = ghost.map { ghost in
@@ -1102,7 +1146,7 @@ final class ComposerBar: UIView, UITextViewDelegate, UIGestureRecognizerDelegate
 
     /// What the prediction adds to a draft that begins it. Any case: the keyboard capitalizes the first letter by itself.
     private var predictionRest: String? {
-        guard !closed, !textView.text.isEmpty, let prediction,
+        guard !closed, goesTo.isEmpty, !textView.text.isEmpty, let prediction,
               let typed = prediction.range(of: textView.text, options: [.anchored, .caseInsensitive]),
               typed.upperBound < prediction.endIndex else { return nil }
         return String(prediction[typed.upperBound...])
@@ -1250,9 +1294,12 @@ final class ComposerBar: UIView, UITextViewDelegate, UIGestureRecognizerDelegate
         }
         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
         let words = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        let body = withQuotes(text: composePicks?(words) ?? words, quotes: quotes.map(\.text))
+        let quoted = quotes.map(\.text)
         let staged = images
-        let result = onSend?(body, staged, mode) ?? .sent
+        let away = onSendAway?(words, { withQuotes(text: $0, quotes: quoted) }, staged, mode) ?? .none
+        guard away != .failed else { return }
+        let body = withQuotes(text: composePicks?(words) ?? words, quotes: quoted)
+        let result = away == .all ? .sent : onSend?(body, staged, mode) ?? .sent
         guard result != .kept else { return }
         setSuggestionsVisible(false)
         guard result == .sent else { return }
