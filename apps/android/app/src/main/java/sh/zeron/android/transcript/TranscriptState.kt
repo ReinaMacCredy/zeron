@@ -11,6 +11,7 @@ import sh.zeron.android.core.TextEngine
 import uniffi.zeron_core.LayoutFrame
 import uniffi.zeron_core.LayoutListener
 import uniffi.zeron_core.RowKind
+import uniffi.zeron_core.RowPlacement
 import uniffi.zeron_core.TranscriptView
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.max
@@ -164,10 +165,15 @@ class TranscriptState {
         return Motion(++motionId, band.associate { it.key to (it.y to it.height) }, kind.first, kind.second)
     }
 
-    fun model(frame: LayoutFrame, index: UInt, key: ULong, version: ULong): RowModel? {
-        val k = Triple(key, version, frame.width())
+    fun rowsIn(frame: LayoutFrame, from: Float, to: Float): List<Pair<RowPlacement, RowModel>> {
+        val width = frame.width()
+        return frame.rowsIn(from, to).mapNotNull { p -> model(frame, width, p)?.let { p to it } }
+    }
+
+    private fun model(frame: LayoutFrame, width: Float, p: RowPlacement): RowModel? {
+        val k = Triple(p.key, p.version, width)
         cache[k]?.let { return it }
-        val display = frame.display(index) ?: return null
+        val display = frame.display(p.index) ?: return null
         return RowModel(display).also { cache[k] = it }
     }
 
