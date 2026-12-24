@@ -39,6 +39,8 @@ extension CompanionsViewController {
         var answered: Set<String> = []
         var leaving = false
         var stale = false
+        /// Alive as long as it moves.
+        weak var motion: ListMotion<Int, Item>?
     }
 
     /// The turn's own agents, which are no threads.
@@ -488,7 +490,8 @@ extension CompanionsViewController {
 
     // MARK: Keeping it current
 
-    func refreshPane(animated: Bool, vanished: Bool = false) {
+    /// `head` is the row the person folded or unfolded: what stands under it moves as one piece.
+    func refreshPane(animated: Bool, vanished: Bool = false, from head: Item? = nil) {
         guard !pane.leaving else { return }
         let next = layoutPane()
         let animates = animated && viewIfLoaded?.window != nil
@@ -532,7 +535,12 @@ extension CompanionsViewController {
         if UIAccessibility.isReduceMotionEnabled {
             UIView.transition(with: collectionView, duration: 0.12, options: [.transitionCrossDissolve, .allowUserInteraction]) { self.dataSource.apply(s, animatingDifferences: false) }
         } else {
-            ActivityMotion.run(0.28) { self.dataSource.apply(s, animatingDifferences: true) }
+            pane.motion?.finish()
+            let motion: ListMotion<Int, Item>? = head.flatMap { ListFold(collectionView, dataSource, head: $0) } ?? ListMove(collectionView, dataSource, to: next.items)
+            dataSource.apply(s, animatingDifferences: false)
+            collectionView.layoutIfNeeded()
+            pane.motion = motion
+            motion?.play()
         }
     }
 
@@ -583,7 +591,7 @@ extension CompanionsViewController {
                 pane.query = ""
                 pane.groups.formIntersection(lines.keys)
             }
-            refreshPane(animated: true)
+            refreshPane(animated: true, from: item)
             if opens {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.24) { [weak self] in
                     guard let self, self.pane.open.contains(fold) else { return }
@@ -592,14 +600,14 @@ extension CompanionsViewController {
             }
         case let .heading(key):
             Self.folded[chatId, default: []].formSymmetricDifference([key])
-            refreshPane(animated: true, vanished: true)
+            refreshPane(animated: true, vanished: true, from: item)
         case let .group(title):
             pane.groups.formSymmetricDifference([title])
-            refreshPane(animated: true)
+            refreshPane(animated: true, from: item)
         case let .thread(key):
             guard lines[key]?.batch.isEmpty == false else { return false }
             pane.groups.formSymmetricDifference([key])
-            refreshPane(animated: true)
+            refreshPane(animated: true, from: item)
         case let .more(list):
             if case .more(_, less: true) = pane.faces[item] {
                 pane.limits[list] = nil
