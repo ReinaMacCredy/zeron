@@ -2070,8 +2070,7 @@ impl RegistryDoc {
         if !authoritative {
             return Ok(false);
         }
-        let chats = self.read_chats()?;
-        self.reconcile_sidebar_pins_with(authoritative, chats.iter().map(|c| c.id.as_str()))
+        self.unpin_unknown(|doc, id| doc.row_exists(KIND_CHATS, id))
     }
 
     pub fn reconcile_sidebar_pins_with<'a>(
@@ -2082,13 +2081,17 @@ impl RegistryDoc {
         if !authoritative {
             return Ok(false);
         }
+        let known: HashSet<&str> = chat_ids.collect();
+        self.unpin_unknown(|_, id| known.contains(id))
+    }
+
+    fn unpin_unknown(&mut self, known: impl Fn(&Self, &str) -> bool) -> Result<bool, DocError> {
         let initialized = self.sidebar_pins_initialized();
         self.initialize_sidebar_pins();
-        let known: std::collections::HashSet<String> = chat_ids.map(str::to_owned).collect();
         let removed: Vec<_> = self
             .ordered_sidebar_pins()
             .into_iter()
-            .filter(|(id, _)| !known.contains(id))
+            .filter(|(id, _)| !known(self, id))
             .collect();
         for (id, _) in &removed {
             self.change_sidebar_pin(&zeron_proto::SidebarPinChange::Unpin {
