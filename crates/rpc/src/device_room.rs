@@ -16,7 +16,7 @@ use tokio_tungstenite::tungstenite::Message as WsMessage;
 
 use crate::{RpcClient, RpcError, RpcService, serve_connection};
 
-mod outbox;
+pub(crate) mod outbox;
 use outbox::{Outbox, Urgent};
 
 pub const RELAY_KIND: &str = " relay";
@@ -519,7 +519,7 @@ fn make_virtual_conn(
     tokio::spawn(serve_connection(service, srv_out_tx, in_rx));
     tokio::spawn(async move {
         while let Some(text) = srv_out_rx.recv().await {
-            let answers = outbox::answers(&text);
+            let answers = outbox::answers(text.as_bytes());
             let packed = if text.len() <= PACK_FROM || !chunks || !outbox.takes_gzip(&conn_id) {
                 Err(text)
             } else if text.len() <= PACK_ASIDE_FROM {
@@ -769,7 +769,7 @@ impl DeviceLink {
         let check = Arc::new(tokio::sync::Notify::new());
         let checked = check.clone();
         let client = Arc::new(RpcClient::new(out_tx, in_rx).telling_unwanted());
-        let piece_at = client.piece_at();
+        let shared = client.shared();
         let calls = Arc::downgrade(&client);
 
         let pump = tokio::spawn(async move {
@@ -846,7 +846,6 @@ impl DeviceLink {
                                     }
                                     Ok((header, payload)) if header.k == RPC_CHUNK_KIND => {
                                         last_echo = tokio::time::Instant::now();
-                                        *lock(&piece_at) = Some(last_echo);
                                         let (s, of) = match header.s.split_once(CHUNK_OF) {
                                             Some((s, id)) => (s, id.parse().ok()),
                                             None => (header.s.as_str(), None),
@@ -860,6 +859,9 @@ impl DeviceLink {
                                             break "reply too large".to_string();
                                         }
                                         reassembling.entry(of).or_default().extend_from_slice(&payload);
+                                        // Fewer than that, and one that was ready would be among them.
+                                        let in_line = of.is_none() || reassembling.len() >= outbox::BIG_TURNS;
+                                        shared.piece_came(of, in_line);
                                         if s != CHUNK_LAST && s != CHUNK_LAST_GZIP {
                                             continue;
                                         }
@@ -1444,9 +1446,9 @@ mod tests {
     fn a_stream_item_is_told_from_an_answer_as_the_server_writes_them() {
         let text = |frame: &crate::ServerFrame| serde_json::to_string(frame).unwrap();
         let item = crate::ServerFrame { id: 42, item: Some(serde_json::json!([1])), ..Default::default() };
-        assert_eq!(super::outbox::answers(&text(&item)), Some(super::outbox::Answers { id: 42, item: true }));
+        assert_eq!(super::outbox::answers(text(&item).as_bytes()), Some(super::outbox::Answers { id: 42, item: true }));
         let answer = crate::ServerFrame { id: 42, ok: Some(serde_json::json!({ "item": 1 })), ..Default::default() };
-        assert_eq!(super::outbox::answers(&text(&answer)), Some(super::outbox::Answers { id: 42, item: false }));
+        assert_eq!(super::outbox::answers(text(&answer).as_bytes()), Some(super::outbox::Answers { id: 42, item: false }));
     }
 
     #[test]
@@ -1703,6 +1705,40 @@ mod tests {
         assert!(hung.is_none());
         assert_eq!(asked.elapsed().as_secs(), QUIET.as_secs());
         assert_eq!(client.outstanding(), 0, "a call given up holds no link open");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_hung_call_ends_beside_answers_that_arrive_and_one_that_waits_its_turn_does_not() {
+        let link = slow_link().await;
+        let client = link.client();
+        client.call(crate::methods::LIST_HARNESSES, readiness_probe()).await.unwrap();
+        for (askers, pause) in [(1, 5), (6, 0)] {
+            let others: Vec<_> = (0..askers)
+                .map(|_| {
+                    let client = link.client();
+                    tokio::spawn(async move {
+                        loop {
+                            let _ = client.call("Text", serde_json::json!({ "bytes": 31_000 })).await;
+                            tokio::time::sleep(Duration::from_secs(pause)).await;
+                        }
+                    })
+                })
+                .collect();
+            let asked = tokio::time::Instant::now();
+            let hung = client.call_while_arriving("Hangs", serde_json::json!({}), QUIET, MOST).await;
+            println!("hung beside {askers} asking for 31 KB every {pause} s: ended after {:?}", asked.elapsed());
+            assert!(hung.is_none());
+            assert!(asked.elapsed() <= if askers == 1 { QUIET } else { QUIET * 2 });
+            for other in others {
+                other.abort();
+            }
+        }
+
+        let megabyte = || serde_json::json!({ "bytes": 1_000_000 });
+        let four = futures::future::join_all((0..4).map(|_| client.call("Text", megabyte())));
+        let fifth = client.call_while_arriving("Text", megabyte(), QUIET, MOST);
+        let (_, fifth) = tokio::join!(four, fifth);
+        assert!(fifth.is_some_and(|fifth| fifth.is_ok()));
     }
 
     #[tokio::test(start_paused = true)]

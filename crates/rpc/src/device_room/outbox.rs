@@ -18,7 +18,7 @@ const SMALL_BYTES: usize = 4 << 10;
 /// Small answers in a row before a big one gets its next piece.
 const SMALL_RUN: u32 = 8;
 /// Big answers of one device that take turns. Each more makes all of them later.
-const BIG_TURNS: usize = 4;
+pub(super) const BIG_TURNS: usize = 4;
 /// Urgent frames in a row before anything else waiting gets the wire.
 const URGENT_RUN: u32 = 8;
 const WAITING_MAX: usize = 256;
@@ -32,8 +32,8 @@ pub(super) enum Urgent {
 
 /// The request an answer is for.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) struct Answers {
-    pub(super) id: u64,
+pub(crate) struct Answers {
+    pub(crate) id: u64,
     /// One of a stream's.
     pub(super) item: bool,
 }
@@ -340,12 +340,12 @@ impl Drop for Session {
 }
 
 /// Read off the frame as [`crate::ServerFrame`] writes it.
-pub(super) fn answers(text: &str) -> Option<Answers> {
-    let rest = text.strip_prefix("{\"id\":")?;
-    let end = rest.find(|c: char| !c.is_ascii_digit())?;
+pub(crate) fn answers(frame: &[u8]) -> Option<Answers> {
+    let rest = frame.strip_prefix(b"{\"id\":")?;
+    let end = rest.iter().position(|c| !c.is_ascii_digit())?;
     Some(Answers {
-        id: rest[..end].parse().ok()?,
-        item: rest[end..].starts_with(",\"item\":"),
+        id: std::str::from_utf8(&rest[..end]).ok()?.parse().ok()?,
+        item: rest[end..].starts_with(b",\"item\":"),
     })
 }
 

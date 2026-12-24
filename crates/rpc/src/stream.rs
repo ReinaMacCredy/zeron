@@ -1,10 +1,11 @@
 //! RPC over a plain byte stream, such as the direct connection two devices hold: each frame after its length.
 
-use std::sync::{Arc, PoisonError};
+use std::sync::Arc;
 
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::sync::mpsc;
 
+use crate::device_room::outbox;
 use crate::{RpcClient, RpcService, serve_connection};
 
 /// Files between two devices over a direct connection. Hosts from before 2026-12-23 answer only
@@ -20,7 +21,7 @@ async fn pump<S>(
     io: S,
     mut out: mpsc::Receiver<String>,
     inbound: mpsc::Sender<String>,
-    arrived: impl Fn(),
+    arrived: impl Fn(Option<u64>),
 ) where
     S: AsyncRead + AsyncWrite,
 {
@@ -41,11 +42,13 @@ async fn pump<S>(
                 return;
             }
             let mut frame = vec![0; len as usize];
+            let mut answers = None;
             for part in frame.chunks_mut(READ_BYTES) {
                 if reader.read_exact(part).await.is_err() {
                     return;
                 }
-                arrived();
+                answers = answers.or_else(|| outbox::answers(part));
+                arrived(answers.map(|answers| answers.id));
             }
             let Ok(text) = String::from_utf8(frame) else {
                 return;
@@ -68,10 +71,10 @@ where
     let (out_tx, out_rx) = mpsc::channel(64);
     let (in_tx, in_rx) = mpsc::channel(64);
     let client = RpcClient::new(out_tx, in_rx);
-    let piece_at = client.piece_at();
-    tokio::spawn(pump(io, out_rx, in_tx, move || {
-        let mut piece_at = piece_at.lock().unwrap_or_else(PoisonError::into_inner);
-        *piece_at = Some(tokio::time::Instant::now());
+    let shared = client.shared();
+    // One answer after another here, so each may hold up the next.
+    tokio::spawn(pump(io, out_rx, in_tx, move |of| {
+        shared.piece_came(of, true)
     }));
     client
 }
@@ -83,7 +86,7 @@ where
     let (out_tx, out_rx) = mpsc::channel(64);
     let (in_tx, in_rx) = mpsc::channel(64);
     tokio::select! {
-        _ = pump(io, out_rx, in_tx, || {}) => {}
+        _ = pump(io, out_rx, in_tx, |_| {}) => {}
         _ = serve_connection(service, out_tx, in_rx) => {}
     }
 }
