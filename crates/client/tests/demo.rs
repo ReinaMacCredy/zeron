@@ -136,7 +136,9 @@ fn front_page_mirrors_the_desktop_sidebar() {
     assert_eq!(hits[0].session.id, "chat-ios-scroll");
 
     assert_eq!(ws.unsearched_devices(), ["Mac Studio"]);
-    assert_eq!(ws.search_projects("ZER").len(), 2);
+    let mut projects: Vec<String> = ws.search_projects("ZER").into_iter().map(|p| p.id).collect();
+    projects.sort();
+    assert_eq!(projects, ["space-fork", "space-mobile", "space-zeron", "space-zeron-vps"]);
     let rt = zeron_client::runtime::shared();
     // Both words, in one thread, and only one of them in its title.
     let search = client.search_messages("veil CLÁMP");

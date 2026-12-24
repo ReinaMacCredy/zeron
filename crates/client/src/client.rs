@@ -2261,10 +2261,10 @@ impl Client {
     ) -> Result<Vec<zeron_proto::FileSearchMatch>> {
         match self.inner.backend() {
             Backend::Demo(_) => {
-                let q = query.to_lowercase();
+                let terms = crate::search::terms(query);
                 Ok(crate::demo::files::PROJECT
                     .iter()
-                    .filter(|p| q.is_empty() || p.to_lowercase().contains(&q))
+                    .filter(|p| crate::search::all_in(p, &terms))
                     .map(|p| zeron_proto::FileSearchMatch {
                         path: (*p).to_owned(),
                         is_dir: false,
