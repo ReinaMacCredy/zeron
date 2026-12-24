@@ -17,7 +17,6 @@ final class MainTabController: UITabBarController, UIGestureRecognizerDelegate, 
         super.viewDidLoad()
         view.backgroundColor = Palette.background
         setTabBarHidden(true, animated: false)
-        PageBlur.warm()
 
         let home = UITab(title: "Home", image: UIImage(systemName: "house"), identifier: "sessions") { [unowned self] _ in self.page("sessions") }
         let bots = UITab(title: "Bots", image: UIImage(systemName: "person.2"), identifier: "bots") { [unowned self] _ in self.page("bots") }
