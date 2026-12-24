@@ -4565,8 +4565,7 @@ impl DocHost {
             let chat = chat_id.clone();
             let prepared = tokio::task::spawn_blocking(move || {
                 let rejected = store.rejected_chat_updates(&chat).unwrap_or_default();
-                // The log alone: a snapshot holds the whole text a second time, as state.
-                let snapshot = snapshot_doc.export(loro::ExportMode::all_updates()).ok()?;
+                let snapshot = snapshot_doc.export_snapshot().ok()?;
                 let frontier = loro::LoroDoc::decode_import_blob_meta(&snapshot, true).ok()?.partial_end_vv.encode();
                 let vv = loro::VersionVector::decode(&frontier).ok()?;
                 let covered_rejections: Vec<String> = rejected.into_iter().filter_map(|(id, bytes)| {
