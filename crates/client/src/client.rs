@@ -593,6 +593,14 @@ impl ClientInner {
     }
 
     pub(crate) fn evict_sessions(&self) {
+        let workspace = self.workspace.snapshot();
+        let waits = |chat_id: &str| {
+            workspace
+                .session(chat_id)
+                .is_some_and(|row| {
+                    !row.archived && row.indicator == zeron_proto::ChatIndicator::AwaitingInput
+                })
+        };
         let mut sessions = lock(&self.sessions);
         let mut idle: Vec<(i64, String)> = sessions
             .values()
@@ -601,6 +609,7 @@ impl ClientInner {
                     && !core.has_pending_sends()
                     && !core.snapshot().streaming
                     && core.composer().open_input.is_none()
+                    && !waits(&core.chat_id)
             })
             .map(|core| (core.touched_ms(), core.chat_id.clone()))
             .collect();
@@ -609,10 +618,14 @@ impl ClientInner {
         }
         idle.sort();
         let excess = idle.len() - WARM_SESSION_CAP;
+        let mut evicted = Vec::new();
         for (_, chat_id) in idle.into_iter().take(excess) {
             tracing::debug!(chat = %chat_id, "evicting warm session");
-            sessions.remove(&chat_id);
+            evicted.extend(sessions.remove(&chat_id));
         }
+        // Their last save happens as they go, and must not hold up the others.
+        drop(sessions);
+        drop(evicted);
     }
 
     fn tick(self: &Arc<Self>) {
