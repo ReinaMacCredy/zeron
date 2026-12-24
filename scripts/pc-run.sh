@@ -50,11 +50,16 @@ send() { # $sent names the last snapshot the PC got from each checkout: only wha
   cp "$SCRIPTS"/pc-*.ps1 "$job/"
   sort -u "$SCRIPTS/pc-known-failures.txt" "$own/pc-known-failures.txt" >"$job/pc-known-failures.txt"
   [ "$2" = all ] || while read -r old; do
-    ! git cat-file -e "$old" 2>/dev/null || have+=("^$old")
+    ! git cat-file -e "$old" 2>/dev/null || have+=("$old")
   done < <(cat "$sent"/* 2>/dev/null | sort -u)
   case " ${have[*]-} " in
-    *" ^$snap "*) ;;
-    *) git bundle create -q "$job/snap.bundle" "$out" ${have[@]+"${have[@]}"} ;;
+    *" $snap "*) ;;
+    *) # Not `git bundle create`: between commits without history it leaves nothing out, --shallow does.
+      {
+        printf '# v2 git bundle\n'
+        printf '%s\n' ${have[@]+"${have[@]/#/-}"} "$snap $out" ''
+        printf '%s\n' ${have[@]+"${have[@]/#/^}"} "$snap" | git pack-objects -q --revs --thin --shallow --stdout
+      } >"$job/snap.bundle" ;;
   esac
   if ! scp -qr "${SSH[@]}" "$job" "$HOST:$STORE/in/$1"; then
     ssh "${SSH[@]}" "$HOST" 'echo on' >/dev/null || return 69
