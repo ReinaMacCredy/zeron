@@ -2,7 +2,8 @@
 # memory. A ticket is a file its process holds open; one nobody holds was left by a process that was killed,
 # and whoever waits behind it deletes it. The line is the tickets' names in order: first come first served, but
 # the merge gate ("batch") goes first, and a checkout's job goes behind its last one, if that came within the
-# hour: a job that follows another checkout's builds nearly everything again.
+# hour: a job that follows another checkout's builds nearly everything again. A command stopped while it waited
+# keeps its place when the same one comes from the same checkout within 15 min: its place stays in came\.
 function Test-PcTicket([string]$Path) {
   try {
     [IO.File]::Open($Path, 'Open', 'Read', 'None').Dispose()
@@ -35,6 +36,13 @@ function Enter-PcQueue([string]$What, [string]$Checkout) {
     $after = $last ? [long][IO.Path]::GetFileName($last).Split('-')[0] : 0
     if ($after -gt $place - [TimeSpan]::TicksPerHour) { $place = $after + 1 }
   }
+  $came = $null
+  if ($Checkout) {
+    $key = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($What))).Substring(0, 16)
+    $came = "$(New-Item D:\zeron-pc\came -ItemType Directory -Force)\$Checkout-$key"
+    if ((Test-Path $came) -and (Get-Item $came).LastWriteTime -gt (Get-Date).AddMinutes(-15)) { $place = [math]::Min($place, [long](Get-Content $came)) }
+    Set-Content $came $place
+  }
   $name = '{0:d19}-{1}-{2}' -f $place, $PID, $Checkout
   $global:ZeronPcTicket = [IO.FileStream]::new("$line\$name", 'CreateNew', 'Write', 'Read, Delete', 1, 'DeleteOnClose')
   $clock = [Diagnostics.Stopwatch]::StartNew()
@@ -54,7 +62,7 @@ function Enter-PcQueue([string]$What, [string]$Checkout) {
     }
     $memory = Get-PcMemory
     $ram = [math]::Min($memory.Ram, $memory.Commit / 2)
-    if ($global:ZeronPcTurn -and $ram -ge 4) { break }
+    if ($global:ZeronPcTurn -and $ram -ge 4) { if ($came) { Remove-Item $came -ea 0 }; break }
     if ($clock.Elapsed.TotalSeconds -ge $next) {
       $why = if ($global:ZeronPcTurn) { 'memory, {0:N1} GB free' -f $ram } else {
         $file = [IO.File]::Open($path, 'Open', 'Read', 'ReadWrite')
@@ -63,6 +71,7 @@ function Enter-PcQueue([string]$What, [string]$Checkout) {
         $reader.Dispose()
       }
       '[pc] {0:N0} min, waiting for {1}' -f $clock.Elapsed.TotalMinutes, $why | Out-Host
+      if ($came) { Set-Content $came $place }
       $next = $clock.Elapsed.TotalSeconds + 120
     }
     Start-Sleep 2

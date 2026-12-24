@@ -11,6 +11,12 @@ set -euo pipefail
 HOST="${ZERON_PC:-pc}"
 STORE=D:/zeron-pc
 SCRIPTS="$(dirname "$(realpath "${BASH_SOURCE[0]}")")"
+# A worktree's scripts age, so the main checkout's run for all, as they do for cargo.
+own="$SCRIPTS"
+if [ -f "$SCRIPTS/../.git" ] && [ -z "${ZERON_PC_OWN_SCRIPTS:-}" ]; then
+  main="$(sed -n 's/^gitdir: \(.*\)\/\.git\/.*/\1/p' "$SCRIPTS/../.git")/scripts"
+  [ ! -x "$main/pc-run.sh" ] || SCRIPTS="$main"
+fi
 SSH=(-T -o BatchMode=yes -o ConnectTimeout=10 -o ServerAliveInterval=20 -o LogLevel=ERROR)
 root="$(git rev-parse --show-toplevel)"
 prefix="$(git rev-parse --show-prefix)"
@@ -41,7 +47,8 @@ args="$(printf '%s\0' "$@" | base64 | tr -d '\n')"
 send() { # $sent names the last snapshot the PC got from each checkout: only what they lack goes
   local job="$tmp/$1" have=() code=0
   mkdir "$job"
-  cp "$SCRIPTS"/pc-*.ps1 "$SCRIPTS/pc-known-failures.txt" "$job/"
+  cp "$SCRIPTS"/pc-*.ps1 "$job/"
+  sort -u "$SCRIPTS/pc-known-failures.txt" "$own/pc-known-failures.txt" >"$job/pc-known-failures.txt"
   [ "$2" = all ] || while read -r old; do
     ! git cat-file -e "$old" 2>/dev/null || have+=("^$old")
   done < <(cat "$sent"/* 2>/dev/null | sort -u)
