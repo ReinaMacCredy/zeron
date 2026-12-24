@@ -23,7 +23,8 @@ pub const CONTENT_TIME_BUDGET: Duration = Duration::from_secs(2);
 const REAPER_INTERVAL: Duration = Duration::from_secs(60);
 const HOME_REFRESH: Duration = Duration::from_secs(60);
 const SCAN_LOG_WAIT: Duration = Duration::from_secs(10 * 60);
-const RESCAN_AFTER: Duration = Duration::from_secs(5);
+const RESCAN_SOONEST: Duration = Duration::from_millis(250);
+const RESCAN_LATEST: Duration = Duration::from_secs(5);
 
 pub(crate) fn normalize_name_query(query: &str) -> Cow<'_, str> {
     #[cfg(windows)]
@@ -116,7 +117,36 @@ struct Entry {
     released: Arc<AtomicBool>,
     last_used: Instant,
     scanned_at: Instant,
+    /// Whether the scan is a later one, with the list of the last to search meanwhile.
+    rescanned: bool,
     warmed: bool,
+}
+
+impl Entry {
+    /// A quarter of a millisecond for each file: a scan of a small folder costs nothing.
+    fn rest(&self) -> Duration {
+        let files = self
+            .picker
+            .read()
+            .ok()
+            .and_then(|fff| fff.as_ref().map(FilePicker::live_file_count))
+            .unwrap_or(usize::MAX);
+        Duration::from_millis(files as u64 / 4).clamp(RESCAN_SOONEST, RESCAN_LATEST)
+    }
+
+    fn rescan(&mut self, now: Instant, rest: Duration) -> bool {
+        let started = now.saturating_duration_since(self.scanned_at) >= rest
+            && self.picker.wait_for_indexing_complete(Duration::ZERO)
+            && self
+                .picker
+                .trigger_full_rescan_async(&SharedFrecency::noop())
+                .is_ok();
+        if started {
+            self.scanned_at = now;
+            self.rescanned = true;
+        }
+        started
+    }
 }
 
 #[derive(Default)]
@@ -163,7 +193,7 @@ impl WorkspaceSearch {
                 None => IndexState::Building,
             });
         }
-        let picker = self.acquire(root, true)?;
+        let (picker, _) = self.acquire(root, true)?;
         Ok(if picker.wait_for_scan(Duration::ZERO) {
             IndexState::Ready
         } else {
@@ -189,6 +219,33 @@ impl WorkspaceSearch {
         kinds: NameKinds,
         wait: Duration,
     ) -> Result<NameSearch, WorkspaceSearchError> {
+        let found = self.names_once(root, query, limit, kinds, wait)?;
+        if found.matches.is_empty() && limit > 0 && self.may_know_more(root, query) {
+            return self.names_once(root, query, limit, kinds, wait);
+        }
+        Ok(found)
+    }
+
+    /// For a search that found nothing: whether a scan runs that can change that.
+    fn may_know_more(&self, root: &Path, query: &str) -> bool {
+        let now = (self.inner.clock)();
+        !query.trim().is_empty()
+            && lock(&self.inner.entries)
+                .get_mut(root)
+                .is_some_and(|entry| {
+                    entry.rescan(now, RESCAN_SOONEST)
+                        || entry.rescanned && !entry.picker.wait_for_scan(Duration::ZERO)
+                })
+    }
+
+    fn names_once(
+        &self,
+        root: &Path,
+        query: &str,
+        limit: usize,
+        kinds: NameKinds,
+        wait: Duration,
+    ) -> Result<NameSearch, WorkspaceSearchError> {
         if self.is_home(root) {
             let protected = !query.trim().is_empty();
             let index = self.home_index(root, false, wait, protected);
@@ -204,7 +261,8 @@ impl WorkspaceSearch {
         }
         let query = normalize_name_query(query);
         let query = query.as_ref();
-        let picker = self.acquire(root, false)?;
+        let (picker, rescanned) = self.acquire(root, false)?;
+        let wait = if rescanned { wait.min(SCAN_WAIT) } else { wait };
         let indexing = !picker.wait_for_scan(wait);
         if limit == 0 {
             return Ok(NameSearch {
@@ -283,10 +341,24 @@ impl WorkspaceSearch {
         limit: usize,
         per_file: usize,
     ) -> Result<ContentSearch, WorkspaceSearchError> {
+        let found = self.content_once(root, query, limit, per_file)?;
+        if found.matches.is_empty() && limit > 0 && self.may_know_more(root, query) {
+            return self.content_once(root, query, limit, per_file);
+        }
+        Ok(found)
+    }
+
+    fn content_once(
+        &self,
+        root: &Path,
+        query: &str,
+        limit: usize,
+        per_file: usize,
+    ) -> Result<ContentSearch, WorkspaceSearchError> {
         if self.is_home(root) {
             return Ok(ContentSearch::default());
         }
-        let picker = self.acquire(root, false)?;
+        let (picker, _) = self.acquire(root, false)?;
         let indexing = !picker.wait_for_scan(SCAN_WAIT);
         if limit == 0 || per_file == 0 || query.trim().is_empty() {
             return Ok(ContentSearch {
@@ -473,26 +545,23 @@ impl WorkspaceSearch {
         true
     }
 
-    fn acquire(&self, root: &Path, warm: bool) -> Result<SharedFilePicker, WorkspaceSearchError> {
+    fn acquire(
+        &self,
+        root: &Path,
+        warm: bool,
+    ) -> Result<(SharedFilePicker, bool), WorkspaceSearchError> {
         self.start_reaper();
         let now = (self.inner.clock)();
         let mut evicted = None;
-        let picker = {
+        let found = {
             let mut entries = lock(&self.inner.entries);
             if let Some(entry) = entries.get_mut(root) {
                 entry.last_used = now;
                 entry.warmed |= warm;
-                if !warm
-                    && now.saturating_duration_since(entry.scanned_at) >= RESCAN_AFTER
-                    && entry.picker.wait_for_indexing_complete(Duration::ZERO)
-                    && entry
-                        .picker
-                        .trigger_full_rescan_async(&SharedFrecency::noop())
-                        .is_ok()
-                {
-                    entry.scanned_at = now;
+                if !warm {
+                    entry.rescan(now, entry.rest());
                 }
-                entry.picker.clone()
+                (entry.picker.clone(), entry.rescanned)
             } else {
                 let (picker, released) = create_picker(root)?;
                 if entries.len() >= MAX_LIVE {
@@ -506,16 +575,17 @@ impl WorkspaceSearch {
                         released,
                         last_used: now,
                         scanned_at: now,
+                        rescanned: false,
                         warmed: warm,
                     },
                 );
-                picker
+                (picker, false)
             }
         };
         if let Some((victim, entry)) = evicted {
             release(&victim, entry, "capacity");
         }
-        Ok(picker)
+        Ok(found)
     }
 
     fn start_reaper(&self) {
@@ -880,7 +950,7 @@ mod tests {
         std::fs::write(root.join("beta.rs"), b"").unwrap();
         assert!(!names(&search, &root, "beta").contains(&"beta.rs".to_owned()));
 
-        clock.advance(RESCAN_AFTER);
+        clock.advance(RESCAN_SOONEST);
         let deadline = Instant::now() + Duration::from_secs(10);
         while !names(&search, &root, "beta").contains(&"beta.rs".to_owned()) {
             assert!(Instant::now() < deadline, "beta.rs was never indexed");
