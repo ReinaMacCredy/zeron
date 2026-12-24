@@ -27,7 +27,7 @@ use tokio::sync::{broadcast, mpsc, oneshot, watch};
 
 use zeron_doc::{
     DocError, MessagePart, MessageRole, MessageStatus, STREAM_COMMIT_MS, SegmentWriter, SessionDoc,
-    SessionMessageEntry, fold_event_into_parts, sanitize_tool_call,
+    SessionMessageEntry, Written, fold_event_into_parts, sanitize_tool_call,
 };
 use zeron_harness::{
     CancellationToken, Harness, HarnessError, RunControls, SteerMessage, TurnControl,
@@ -10507,13 +10507,13 @@ thread_local! {
 
 struct WithheldSegment {
     entry_index: usize,
-    written: Vec<MessagePart>,
+    written: Written,
     folded: Vec<MessagePart>,
 }
 
 struct PriorOpenSegment {
     entry_index: usize,
-    written: Vec<MessagePart>,
+    written: Written,
     folded: Vec<MessagePart>,
     withhold_unresolved_execs: bool,
 }
@@ -10588,14 +10588,14 @@ struct SubagentSink {
     entry_id: String,
     started_at: i64,
     entry_index: Option<usize>,
-    written: Vec<MessagePart>,
+    written: Written,
     folded: Vec<MessagePart>,
     withheld_segments: Vec<WithheldSegment>,
     dirty: bool,
 }
 
 impl SubagentSink {
-    fn flush(&mut self, device_id: &str, withhold_unresolved_execs: bool) {
+    fn flush(&mut self, device_id: &str) {
         if !self.dirty {
             return;
         }
@@ -10603,12 +10603,11 @@ impl SubagentSink {
         if self.folded.is_empty() {
             return;
         }
-        let rendered = render_parts_with_policy(&self.folded, withhold_unresolved_execs);
         let result = match self.entry_index {
             Some(ix) => {
                 let mut w = SegmentWriter::resume(&self.doc, ix, std::mem::take(&mut self.written));
-                let r = w.sync(&rendered);
-                let (ix, written) = w.into_state();
+                let r = w.sync_rendered(&self.folded, render_part);
+                let (ix, written) = w.into_written();
                 self.entry_index = Some(ix);
                 self.written = written;
                 r
@@ -10616,8 +10615,8 @@ impl SubagentSink {
             None => {
                 match SegmentWriter::begin(&self.doc, &self.entry_id, device_id, self.started_at) {
                     Ok(mut w) => {
-                        let r = w.sync(&rendered);
-                        let (ix, written) = w.into_state();
+                        let r = w.sync_rendered(&self.folded, render_part);
+                        let (ix, written) = w.into_written();
                         self.entry_index = Some(ix);
                         self.written = written;
                         r
@@ -10644,21 +10643,7 @@ impl SubagentSink {
         status: MessageStatus,
         withhold_unresolved_execs: bool,
     ) {
-        let rendered = render_parts_with_policy(&self.folded, withhold_unresolved_execs);
-        let closed = match self.entry_index.take() {
-            Some(ix) => SegmentWriter::resume(&self.doc, ix, std::mem::take(&mut self.written))
-                .finish_returning_state(&rendered, MessageStatus::Complete)
-                .map(Some),
-            None if !self.folded.is_empty() => {
-                match SegmentWriter::begin(&self.doc, &self.entry_id, device_id, self.started_at) {
-                    Ok(w) => w
-                        .finish_returning_state(&rendered, MessageStatus::Complete)
-                        .map(Some),
-                    Err(e) => Err(e),
-                }
-            }
-            None => Ok(None),
-        };
+        let closed = self.close_segment(device_id, MessageStatus::Complete);
         match closed {
             Ok(Some((entry_index, written)))
                 if withhold_unresolved_execs && parts_have_unresolved_execs(&self.folded) =>
@@ -10695,9 +10680,23 @@ impl SubagentSink {
         }
         self.entry_id = new_id();
         self.started_at = now_ms();
-        self.written = Vec::new();
+        self.written = Written::default();
         self.folded = Vec::new();
         self.dirty = false;
+    }
+
+    fn close_segment(
+        &mut self,
+        device_id: &str,
+        status: MessageStatus,
+    ) -> Result<Option<(usize, Written)>, DocError> {
+        let mut writer = match self.entry_index.take() {
+            Some(ix) => SegmentWriter::resume(&self.doc, ix, std::mem::take(&mut self.written)),
+            None if self.folded.is_empty() => return Ok(None),
+            None => SegmentWriter::begin(&self.doc, &self.entry_id, device_id, self.started_at)?,
+        };
+        writer.sync_rendered(&self.folded, render_part)?;
+        writer.close(status).map(Some)
     }
 
     fn has_unresolved_execs(&self) -> bool {
@@ -10712,7 +10711,7 @@ impl SubagentSink {
 
     fn flush_withheld_snapshot(&mut self, device_id: &str, status: MessageStatus) -> Option<String> {
         self.dirty = true;
-        self.flush(device_id, true);
+        self.flush(device_id);
         let mut entries = zeron_doc::join_continuation_entries(self.doc.read_entries().ok()?);
         for entry in &mut entries {
             entry.parts = render_parts_with_policy(&entry.parts, true);
@@ -10731,9 +10730,8 @@ impl SubagentSink {
     ) -> Option<String> {
         if !withhold_unresolved_execs {
             for seg in self.withheld_segments.drain(..) {
-                let rendered = render_parts(&seg.folded);
-                if let Err(err) =
-                    SegmentWriter::resume(&self.doc, seg.entry_index, seg.written).sync(&rendered)
+                if let Err(err) = SegmentWriter::resume(&self.doc, seg.entry_index, seg.written)
+                    .sync_rendered(&seg.folded, render_part)
                 {
                     tracing::warn!(
                         doc = %self.doc_id,
@@ -10743,19 +10741,7 @@ impl SubagentSink {
                 }
             }
         }
-        let rendered = render_parts_with_policy(&self.folded, withhold_unresolved_execs);
-        let finished = match self.entry_index {
-            Some(ix) => SegmentWriter::resume(&self.doc, ix, std::mem::take(&mut self.written))
-                .finish(&rendered, status),
-            None if !self.folded.is_empty() => {
-                match SegmentWriter::begin(&self.doc, &self.entry_id, device_id, self.started_at) {
-                    Ok(w) => w.finish(&rendered, status),
-                    Err(e) => Err(e),
-                }
-            }
-            None => Ok(()),
-        };
-        if let Err(err) = finished {
+        if let Err(err) = self.close_segment(device_id, status) {
             tracing::warn!(doc = %self.doc_id, error = %err, "subagent sink finish failed");
         }
         let mut entries = zeron_doc::join_continuation_entries(self.doc.read_entries().ok()?);
@@ -11460,101 +11446,114 @@ fn redact_carried_over_live_event(
     event.clone()
 }
 
-fn render_parts(parts: &[MessagePart]) -> Vec<MessagePart> {
-    render_parts_with_policy(parts, false)
-}
-
 fn render_parts_with_policy(
     parts: &[MessagePart],
     _withhold_unresolved_execs: bool,
 ) -> Vec<MessagePart> {
-    parts
-        .iter()
-        .map(|part| match part {
+    parts.iter().map(render_part).collect()
+}
+
+fn render_part(part: &MessagePart) -> MessagePart {
+    match part {
+        MessagePart::Tool {
+            id,
+            call,
+            is_error,
+            resolved,
+            output,
+            diff,
+            output_ref,
+            output_bytes,
+            diff_ref,
+            diff_stats,
+            subagent_ref,
+            subagent_status,
+            subagent_tail,
+            html_render,
+            delegate_route,
+            preview_paths,
+            exit_code,
+            output_truncated,
+            output_lines,
+            review,
+            chats,
+            privacy_suppressed,
+            execution_key,
+            called_at_ms,
+            script,
+        } => {
+            let suppress = *privacy_suppressed;
+            let sanitized = sanitize_tool_call(call);
+            let is_display_error = *is_error
+                && matches!(
+                    &sanitized,
+                    zeron_proto::ToolCall::Mcp { server, tool, .. }
+                        if server == "zeron" && matches!(tool.as_str(), "show_visual" | "show_image")
+                );
+            let suppress_exec_tail = suppress
+                || zeron_proto::delegation::is_delegating_command(call)
+                || (!matches!(sanitized, zeron_proto::ToolCall::Exec { .. })
+                    && !is_display_error
+                    && !zeron_proto::delegation::is_zeron_advisor(&sanitized));
             MessagePart::Tool {
-                id,
-                call,
-                is_error,
-                resolved,
-                output,
-                diff,
-                output_ref,
-                output_bytes,
-                diff_ref,
-                diff_stats,
-                subagent_ref,
-                subagent_status,
-                subagent_tail,
-                html_render,
-                delegate_route,
-                preview_paths,
-                exit_code,
-                output_truncated,
-                output_lines,
-                review,
-                chats,
-                privacy_suppressed,
-                execution_key,
-                called_at_ms,
-                script,
-            } => {
-                let suppress = *privacy_suppressed;
-                let sanitized = sanitize_tool_call(call);
-                let is_display_error = *is_error
-                    && matches!(
-                        &sanitized,
-                        zeron_proto::ToolCall::Mcp { server, tool, .. }
-                            if server == "zeron" && matches!(tool.as_str(), "show_visual" | "show_image")
-                    );
-                let suppress_exec_tail = suppress
-                    || zeron_proto::delegation::is_delegating_command(call)
-                    || (!matches!(sanitized, zeron_proto::ToolCall::Exec { .. })
-                        && !is_display_error
-                        && !zeron_proto::delegation::is_zeron_advisor(&sanitized));
-                MessagePart::Tool {
-                    id: id.clone(),
-                    call: sanitized,
-                    is_error: *is_error,
-                    resolved: *resolved,
-                    output: if suppress_exec_tail { None } else { output.clone() },
-                    diff: if suppress { None } else { diff.clone() },
-                    output_ref: if suppress { None } else { output_ref.clone() },
-                    output_bytes: if suppress_exec_tail { None } else { *output_bytes },
-                    diff_ref: if suppress { None } else { diff_ref.clone() },
-                    diff_stats: if suppress { None } else { diff_stats.clone() },
-                    subagent_ref: subagent_ref.clone(),
-                    subagent_status: *subagent_status,
-                    subagent_tail: subagent_tail.clone(),
-                    html_render: html_render.clone(),
-                    delegate_route: delegate_route.clone(),
-                    preview_paths: if suppress {
-                        Vec::new()
-                    } else {
-                        preview_paths.clone()
-                    },
-                    exit_code: if suppress_exec_tail { None } else { *exit_code },
-                    output_truncated: if suppress_exec_tail { false } else { *output_truncated },
-                    output_lines: if suppress_exec_tail { None } else { *output_lines },
-                    review: review.as_ref().map(|r| zeron_proto::ToolReview {
-                        risk: r.risk.as_deref().map(|risk| cap_review_text(risk, 32)),
-                        reason: r.reason.as_deref().map(|why| cap_review_text(why, 600)),
-                        ..r.clone()
+                id: id.clone(),
+                call: sanitized,
+                is_error: *is_error,
+                resolved: *resolved,
+                output: if suppress_exec_tail {
+                    None
+                } else {
+                    output.clone()
+                },
+                diff: if suppress { None } else { diff.clone() },
+                output_ref: if suppress { None } else { output_ref.clone() },
+                output_bytes: if suppress_exec_tail {
+                    None
+                } else {
+                    *output_bytes
+                },
+                diff_ref: if suppress { None } else { diff_ref.clone() },
+                diff_stats: if suppress { None } else { diff_stats.clone() },
+                subagent_ref: subagent_ref.clone(),
+                subagent_status: *subagent_status,
+                subagent_tail: subagent_tail.clone(),
+                html_render: html_render.clone(),
+                delegate_route: delegate_route.clone(),
+                preview_paths: if suppress {
+                    Vec::new()
+                } else {
+                    preview_paths.clone()
+                },
+                exit_code: if suppress_exec_tail { None } else { *exit_code },
+                output_truncated: if suppress_exec_tail {
+                    false
+                } else {
+                    *output_truncated
+                },
+                output_lines: if suppress_exec_tail {
+                    None
+                } else {
+                    *output_lines
+                },
+                review: review.as_ref().map(|r| zeron_proto::ToolReview {
+                    risk: r.risk.as_deref().map(|risk| cap_review_text(risk, 32)),
+                    reason: r.reason.as_deref().map(|why| cap_review_text(why, 600)),
+                    ..r.clone()
+                }),
+                chats: chats.clone(),
+                privacy_suppressed: suppress,
+                execution_key: execution_key.clone(),
+                called_at_ms: *called_at_ms,
+                script: script.as_ref().map(|s| zeron_proto::ToolScript {
+                    label: s.label.as_deref().map(|label| {
+                        cap_review_text(&zeron_proto::redact::redact_command_output(label), 200)
                     }),
-                    chats: chats.clone(),
-                    privacy_suppressed: suppress,
-                    execution_key: execution_key.clone(),
-                    called_at_ms: *called_at_ms,
-                    script: script.as_ref().map(|s| zeron_proto::ToolScript {
-                        label: s.label.as_deref().map(|label| {
-                            cap_review_text(&zeron_proto::redact::redact_command_output(label), 200)
-                        }),
-                        ..s.clone()
-                    }),
-                }
+                    ..s.clone()
+                }),
             }
-            other => other.clone(),
-        })
-        .collect()
+        }
+        other => other.clone(),
+    }
 }
 
 fn folded_text(parts: &[MessagePart]) -> String {
@@ -11575,17 +11574,15 @@ fn sync_segment<'a>(
     device_id: &str,
     started_at: i64,
     folded: &[MessagePart],
-    withhold_unresolved_execs: bool,
 ) -> Result<(), DocError> {
     if folded.is_empty() {
         return Ok(());
     }
-    let rendered = render_parts_with_policy(folded, withhold_unresolved_execs);
     if writer.is_none() {
         *writer = Some(SegmentWriter::begin(doc, entry_id, device_id, started_at)?);
     }
     if let Some(w) = writer.as_mut() {
-        w.sync(&rendered)?;
+        w.sync_rendered(folded, render_part)?;
     }
     Ok(())
 }
@@ -11593,23 +11590,16 @@ fn sync_segment<'a>(
 #[allow(clippy::too_many_arguments)]
 fn finish_segment_returning_state<'a>(
     doc: &'a SessionDoc,
-    writer: Option<SegmentWriter<'a>>,
+    mut writer: Option<SegmentWriter<'a>>,
     entry_id: &str,
     device_id: &str,
     started_at: i64,
     folded: &[MessagePart],
     status: MessageStatus,
     withhold_unresolved_execs: bool,
-) -> Result<(Option<(usize, Vec<MessagePart>)>, Option<WithheldSegment>), DocError> {
-    let rendered = render_parts_with_policy(folded, withhold_unresolved_execs);
-    let state = match writer {
-        Some(w) => Some(w.finish_returning_state(&rendered, status)?),
-        None if !folded.is_empty() => Some(
-            SegmentWriter::begin(doc, entry_id, device_id, started_at)?
-                .finish_returning_state(&rendered, status)?,
-        ),
-        None => None,
-    };
+) -> Result<(Option<(usize, Written)>, Option<WithheldSegment>), DocError> {
+    sync_segment(doc, &mut writer, entry_id, device_id, started_at, folded)?;
+    let state = writer.map(|w| w.close(status)).transpose()?;
     let withheld = if withhold_unresolved_execs
         && parts_have_unresolved_execs(folded)
         && let Some((entry_index, written)) = state.as_ref()
@@ -12170,7 +12160,6 @@ async fn drive_run(
                 &device_id,
                 segment_started,
                 &folded,
-                false,
             ) {
                 tracing::warn!(chat = %chat_id, error = %err, "cloud setup steps write failed");
             }
@@ -12963,14 +12952,13 @@ async fn drive_run(
                             &device_id,
                             segment_started,
                             &folded,
-                            cli_grant_active,
                         ) {
                             tracing::warn!(chat = %chat_id, error = %err, "segment sync failed");
                         }
                         dirty = false;
                     }
                     for sink in subagents.values_mut() {
-                        sink.flush(&device_id, cli_grant_active);
+                        sink.flush(&device_id);
                     }
                     inner.journal.flush(&chat_id);
                     continue;
@@ -13222,7 +13210,7 @@ async fn drive_run(
                             entry_id: new_id(),
                             started_at: now_ms(),
                             entry_index: None,
-                            written: Vec::new(),
+                            written: Written::default(),
                             folded: Vec::new(),
                             withheld_segments: Vec::new(),
                             dirty: false,
@@ -13873,27 +13861,24 @@ async fn drive_run(
                     }
                 }
                 inner.note_activity(&chat_id, &event, &seg.folded);
-                let rendered =
-                    render_parts_with_policy(&seg.folded, seg.withhold_unresolved_execs);
-                if let Err(err) = SegmentWriter::resume(
+                let mut segment = SegmentWriter::resume(
                     doc_ref,
                     seg.entry_index,
                     std::mem::take(&mut seg.written),
-                )
-                .sync(&rendered)
-                {
+                );
+                if let Err(err) = segment.sync_rendered(&seg.folded, render_part) {
                     tracing::warn!(
                         chat = %chat_id,
                         error = %err,
                         "prior segment background tool sync failed"
                     );
                 }
-                seg.written = rendered.clone();
+                seg.written = segment.into_written().1;
                 let mut updated_withheld = false;
                 for withheld in &mut withheld_parent_segments {
                     if withheld.entry_index == seg.entry_index {
                         withheld.folded = seg.folded.clone();
-                        withheld.written = rendered.clone();
+                        withheld.written = seg.written.clone();
                         updated_withheld = true;
                     }
                 }
@@ -13903,7 +13888,7 @@ async fn drive_run(
                 {
                     withheld_parent_segments.push(WithheldSegment {
                         entry_index: seg.entry_index,
-                        written: rendered,
+                        written: seg.written.clone(),
                         folded: seg.folded.clone(),
                     });
                 }
@@ -15004,9 +14989,8 @@ async fn drive_run(
     }
     for mut seg in withheld_parent_segments.drain(..) {
         exec_correlator.redact_suppressed_parts(&chat_id, &mut seg.folded);
-        let rendered = render_parts(&seg.folded);
-        if let Err(err) =
-            SegmentWriter::resume(doc_ref, seg.entry_index, seg.written).sync(&rendered)
+        if let Err(err) = SegmentWriter::resume(doc_ref, seg.entry_index, seg.written)
+            .sync_rendered(&seg.folded, render_part)
         {
             tracing::warn!(chat = %chat_id, error = %err, "parent withheld segment reveal failed");
         }
@@ -17031,12 +17015,12 @@ mod tests {
             entry_id: "entry-1".into(),
             started_at: 0,
             entry_index: None,
-            written: Vec::new(),
+            written: Written::default(),
             folded: Vec::new(),
             withheld_segments: Vec::new(),
             dirty: true,
         };
-        sink.flush("dev-test", false);
+        sink.flush("dev-test");
         assert!(!sink.dirty);
     }
 
@@ -19274,7 +19258,7 @@ mod tests {
         let mut prior = PriorOpenSegments::default();
         let dummy_seg = |entry_index| PriorOpenSegment {
             entry_index,
-            written: Vec::new(),
+            written: Written::default(),
             folded: Vec::new(),
             withhold_unresolved_execs: false,
         };
@@ -19838,7 +19822,7 @@ mod tests {
         );
 
         // Verify synced transcript parts suppress delegation output and keep CLI commands + outputs.
-        let rendered = render_parts(&folded);
+        let rendered = render_parts_with_policy(&folded, false);
         let helper_part = rendered
             .iter()
             .find(|p| matches!(p, MessagePart::Tool { id, .. } if id == "t-helper"))
