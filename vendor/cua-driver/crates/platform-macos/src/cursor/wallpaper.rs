@@ -5,7 +5,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use cursor_overlay::codex_cursor::{fog_from_wallpaper, WALLPAPER_SAMPLE_RADIUS};
 
-use super::display::DisplayFrame;
+use super::display_layout::DisplayGeometry;
 
 const CELL_POINTS: f64 = 8.0;
 const THUMBNAIL_PIXELS: i32 = 384;
@@ -174,18 +174,20 @@ impl WallpaperTint {
         }
     }
 
-    pub fn warm(&mut self, display: &DisplayFrame) {
+    pub(crate) fn warm(&mut self, display: &DisplayGeometry) {
         let stale = self
             .last_request
             .get(&display.id)
             .is_none_or(|last| last.elapsed() >= RECHECK);
         if stale {
             self.last_request.insert(display.id, Instant::now());
-            let _ = self.refresh.send((display.id, display.size()));
+            let _ = self
+                .refresh
+                .send((display.id, (display.width, display.height)));
         }
     }
 
-    pub fn tint_at(&mut self, display: &DisplayFrame, x: f64, y: f64) -> Option<[u8; 3]> {
+    pub(crate) fn tint_at(&mut self, display: &DisplayGeometry, x: f64, y: f64) -> Option<[u8; 3]> {
         self.warm(display);
         let backdrop = self
             .shared
@@ -193,8 +195,8 @@ impl WallpaperTint {
             .unwrap_or_else(|p| p.into_inner())
             .get(&display.id)
             .cloned()?;
-        let (ox, oy) = display.origin();
-        Some(fog_from_wallpaper(backdrop.sample(x - ox, y - oy)))
+        let wallpaper = backdrop.sample(x - display.x, y - display.y);
+        Some(fog_from_wallpaper(wallpaper))
     }
 }
 
@@ -398,17 +400,18 @@ mod tests {
     #[test]
     #[ignore = "reads the live desktop wallpaper; run with --ignored on a logged-in Mac"]
     fn live_wallpaper_decodes_into_a_fog_tint() {
-        let displays = super::super::display::active_displays();
-        let display = displays
+        let layout = super::super::display_layout::active_layout(0).expect("display layout");
+        let display = layout
+            .displays
             .iter()
-            .find(|d| d.primary)
+            .find(|d| d.is_primary)
             .expect("primary display");
         let path = std::env::var_os("FOG_PATH")
             .map(PathBuf::from)
             .or_else(|| platform::desktop_image_path(display.id))
             .expect("desktop image path");
         let (w, h, rgba) = platform::decode_thumbnail(&path).expect("decodable wallpaper");
-        let size = display.size();
+        let size = (display.width, display.height);
         let backdrop = Backdrop::from_rgba(w, h, &rgba, size).unwrap();
         let point = (
             std::env::var("FOG_X")

@@ -76,6 +76,7 @@ pub const CUA_STILL_FRAME_INTERVAL_MS: u64 = 1_000;
 const RECENT_TREE_TTL: Duration = Duration::from_millis(5_000);
 // The driver culls web content to about three viewports, so this cap still reaches on-screen controls.
 const CUA_WALK_MAX_ELEMENTS: u64 = 3_000;
+const CUA_WALK_TIMEOUT_MS: u64 = 10_000;
 const CUA_TREE_ELEMENT_LIMIT: usize = 2_048;
 const RECENT_TREE_LIMIT: usize = 8;
 const AX_ERROR_CANNOT_COMPLETE: i32 = -25204;
@@ -135,7 +136,7 @@ fn cua_key(value: &str) -> Result<String, ComputerError> {
     let key = value.to_lowercase();
     if key == "insert" || key == "ins" {
         return Err(CuaActionError::new(
-            "Cua 0.28.2 has no Insert key mapping on macOS.",
+            "Cua has no Insert key mapping on macOS.",
             CuaEffect::NotDispatched,
         )
         .code("unsupported_operation")
@@ -1789,6 +1790,16 @@ impl CuaInner {
         args
     }
 
+    /// Unasked, the driver answers with Markdown rows only and stops walking after a second.
+    fn tree_read_args(pid: u64, window_id: u64) -> Map<String, Value> {
+        let mut args = Self::window_args(pid, window_id);
+        args.insert("tree_format".into(), json!("elements"));
+        args.insert("max_elements".into(), json!(CUA_WALK_MAX_ELEMENTS));
+        args.insert("max_depth".into(), json!(25));
+        args.insert("timeout_ms".into(), json!(CUA_WALK_TIMEOUT_MS));
+        args
+    }
+
     async fn focus_window(self: &Arc<Self>, window_id: &str) -> Result<(), ComputerError> {
         let known = self
             .state()
@@ -2078,7 +2089,10 @@ impl CuaInner {
             let mut args = Self::window_args(resolved.pid, resolved.window_id);
             args.insert("include_accessibility_tree".into(), Value::Bool(false));
             args.insert("include_screenshot".into(), Value::Bool(true));
-            args.insert("max_dimension".into(), json!(max_dimension.unwrap_or(1536)));
+            args.insert(
+                "max_image_dimension".into(),
+                json!(max_dimension.unwrap_or(1536)),
+            );
             let result = self.call("get_window_state", args, false, true).await?;
             Self::assert_observed_window(&result, resolved.pid, resolved.window_id)?;
             let mut image = self.screenshot(&result, None)?;
@@ -2169,15 +2183,13 @@ impl CuaInner {
             }
         }
         let wants_pixels = options.include_screenshot;
-        let mut args = Self::window_args(resolved.pid, resolved.window_id);
+        let mut args = Self::tree_read_args(resolved.pid, resolved.window_id);
         args.insert("include_screenshot".into(), Value::Bool(wants_pixels));
-        args.insert("max_dimension".into(), json!(1536));
+        args.insert("max_image_dimension".into(), json!(1536));
         args.insert(
             "include_accessibility_tree".into(),
             Value::Bool(options.include_tree),
         );
-        args.insert("max_elements".into(), json!(CUA_WALK_MAX_ELEMENTS));
-        args.insert("max_depth".into(), json!(25));
         let result = match async {
             let result = self.call("get_window_state", args, false, true).await?;
             Self::assert_observed_window(&result, resolved.pid, resolved.window_id)?;
@@ -3215,7 +3227,6 @@ impl CuaInner {
         let before = field.value.clone().unwrap_or_default();
         let mut args = Map::new();
         args.insert("element_token".into(), json!(field.token));
-        args.insert("element_index".into(), num(field.index));
         args.insert("value".into(), json!(value));
         if append {
             args.insert("append".into(), Value::Bool(true));
@@ -3267,11 +3278,9 @@ impl CuaInner {
         node: &ComputerUiNode,
     ) -> Result<Option<WebField>, ComputerError> {
         let resolved = self.target(Some(window_id), true).await?;
-        let mut args = Self::window_args(resolved.pid, resolved.window_id);
+        let mut args = Self::tree_read_args(resolved.pid, resolved.window_id);
         args.insert("include_screenshot".into(), Value::Bool(false));
         args.insert("include_accessibility_tree".into(), Value::Bool(true));
-        args.insert("max_elements".into(), json!(CUA_WALK_MAX_ELEMENTS));
-        args.insert("max_depth".into(), json!(25));
         let result = self.call("get_window_state", args, false, true).await?;
         let Some(elements) = result
             .structured_content
@@ -3305,10 +3314,8 @@ impl CuaInner {
             if found.is_some() {
                 return Ok(None);
             }
-            let index = number(element.get("element_index"));
             found = Some(WebField {
                 token: token.to_owned(),
-                index: if index.is_finite() { index } else { 0.0 },
                 value: element
                     .get("value")
                     .and_then(Value::as_str)
@@ -4182,13 +4189,11 @@ impl CuaInner {
             .code("stale_target")
             .into());
         };
-        let reported_scale = number(state_data.get("screenshot_scale"));
-        let fallback = self.screenshot(&state, Some(fresh_bounds))?;
-        let scale = if reported_scale.is_finite() && reported_scale > 0.0 {
-            reported_scale
-        } else {
-            fallback.scale.unwrap_or(0.0)
-        };
+        // The driver reads zoom corners in pixels of the screenshot it just delivered.
+        let scale = self
+            .screenshot(&state, Some(fresh_bounds))?
+            .scale
+            .unwrap_or(0.0);
         if scale.is_nan() || scale <= 0.0 {
             return Err(CuaActionError::new(
                 "Cua could not establish the window's screenshot scale.",
@@ -4401,7 +4406,7 @@ impl CuaInner {
         let mut args = Self::window_args(resolved.pid, resolved.window_id);
         args.insert("include_screenshot".into(), Value::Bool(true));
         args.insert("include_accessibility_tree".into(), Value::Bool(false));
-        args.insert("max_dimension".into(), json!(1536));
+        args.insert("max_image_dimension".into(), json!(1536));
         let result = self.call("get_window_state", args, false, false).await?;
         let screenshot = self.screenshot(&result, None)?;
         Ok(BASE64
@@ -4796,7 +4801,6 @@ impl CuaInner {
 #[derive(Debug, Clone)]
 struct WebField {
     token: String,
-    index: f64,
     value: Option<String>,
 }
 
