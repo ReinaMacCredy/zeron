@@ -1583,9 +1583,9 @@ public protocol CoreClientProtocol: AnyObject, Sendable {
     
     func pullRequestRepositories(deviceId: String) async  -> PrRepositories
     
-    func deviceActivateAccount(deviceId: String, harness: String, accountId: String) async throws  -> [DeviceAccountInfo]
+    func deviceActivateAccount(deviceId: String, harness: String, accountId: String, instanceId: String?) async throws  -> [DeviceAccountInfo]
     
-    func deviceAgentAccounts(deviceId: String) async throws  -> [DeviceAccountInfo]
+    func deviceAgentAccounts(deviceId: String, instanceId: String?) async throws  -> [DeviceAccountInfo]
     
     func deviceForgetAccount(deviceId: String, harness: String, accountId: String) async throws  -> [DeviceAccountInfo]
     
@@ -3498,12 +3498,12 @@ open func pullRequestRepositories(deviceId: String)async  -> PrRepositories  {
         )
 }
     
-open func deviceActivateAccount(deviceId: String, harness: String, accountId: String)async throws  -> [DeviceAccountInfo]  {
+open func deviceActivateAccount(deviceId: String, harness: String, accountId: String, instanceId: String? = nil)async throws  -> [DeviceAccountInfo]  {
     return
         try  await uniffiRustCallAsync(
             rustFutureFunc: {
                 uniffi_zeron_mobile_fn_method_coreclient_device_activate_account(
-                        self.uniffiCloneHandle(),FfiConverterString.lower(deviceId),FfiConverterString.lower(harness),FfiConverterString.lower(accountId)
+                        self.uniffiCloneHandle(),FfiConverterString.lower(deviceId),FfiConverterString.lower(harness),FfiConverterString.lower(accountId),FfiConverterOptionString.lower(instanceId)
                 )
             },
             pollFunc: ffi_zeron_mobile_rust_future_poll_rust_buffer,
@@ -3514,12 +3514,12 @@ open func deviceActivateAccount(deviceId: String, harness: String, accountId: St
         )
 }
     
-open func deviceAgentAccounts(deviceId: String)async throws  -> [DeviceAccountInfo]  {
+open func deviceAgentAccounts(deviceId: String, instanceId: String? = nil)async throws  -> [DeviceAccountInfo]  {
     return
         try  await uniffiRustCallAsync(
             rustFutureFunc: {
                 uniffi_zeron_mobile_fn_method_coreclient_device_agent_accounts(
-                        self.uniffiCloneHandle(),FfiConverterString.lower(deviceId)
+                        self.uniffiCloneHandle(),FfiConverterString.lower(deviceId),FfiConverterOptionString.lower(instanceId)
                 )
             },
             pollFunc: ffi_zeron_mobile_rust_future_poll_rust_buffer,
@@ -12832,10 +12832,11 @@ public struct DeviceAccountInfo: Equatable, Hashable {
     public var provider: String?
     public var usage: [UsageWindowInfo]
     public var usageError: String?
+    public var signedOut: Bool
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(id: String, harness: String, email: String?, displayName: String?, planLabel: String?, active: Bool, switchable: Bool, apiKey: Bool, organization: String?, provider: String?, usage: [UsageWindowInfo], usageError: String?) {
+    public init(id: String, harness: String, email: String?, displayName: String?, planLabel: String?, active: Bool, switchable: Bool, apiKey: Bool, organization: String?, provider: String?, usage: [UsageWindowInfo], usageError: String?, signedOut: Bool) {
         self.id = id
         self.harness = harness
         self.email = email
@@ -12848,6 +12849,7 @@ public struct DeviceAccountInfo: Equatable, Hashable {
         self.provider = provider
         self.usage = usage
         self.usageError = usageError
+        self.signedOut = signedOut
     }
 
     
@@ -12877,7 +12879,8 @@ public struct FfiConverterTypeDeviceAccountInfo: FfiConverterRustBuffer {
                 organization: FfiConverterOptionString.read(from: &buf), 
                 provider: FfiConverterOptionString.read(from: &buf), 
                 usage: FfiConverterSequenceTypeUsageWindowInfo.read(from: &buf), 
-                usageError: FfiConverterOptionString.read(from: &buf)
+                usageError: FfiConverterOptionString.read(from: &buf), 
+                signedOut: FfiConverterBool.read(from: &buf)
         )
     }
 
@@ -12894,6 +12897,7 @@ public struct FfiConverterTypeDeviceAccountInfo: FfiConverterRustBuffer {
         FfiConverterOptionString.write(value.provider, into: &buf)
         FfiConverterSequenceTypeUsageWindowInfo.write(value.usage, into: &buf)
         FfiConverterOptionString.write(value.usageError, into: &buf)
+        FfiConverterBool.write(value.signedOut, into: &buf)
     }
 }
 
@@ -16960,6 +16964,71 @@ public func FfiConverterTypeModelInfo_lift(_ buf: RustBuffer) throws -> ModelInf
 #endif
 public func FfiConverterTypeModelInfo_lower(_ value: ModelInfo) -> RustBuffer {
     return FfiConverterTypeModelInfo.lower(value)
+}
+
+
+/**
+ * One of an account's limits as it bears on the chosen model.
+ */
+public struct ModelLimit: Equatable, Hashable {
+    public var label: String
+    public var usedFraction: Float
+    public var resetsAtMs: Int64?
+    public var level: UsageLevel
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(label: String, usedFraction: Float, resetsAtMs: Int64?, level: UsageLevel) {
+        self.label = label
+        self.usedFraction = usedFraction
+        self.resetsAtMs = resetsAtMs
+        self.level = level
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension ModelLimit: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeModelLimit: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> ModelLimit {
+        return
+            try ModelLimit(
+                label: FfiConverterString.read(from: &buf), 
+                usedFraction: FfiConverterFloat.read(from: &buf), 
+                resetsAtMs: FfiConverterOptionInt64.read(from: &buf), 
+                level: FfiConverterTypeUsageLevel.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: ModelLimit, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.label, into: &buf)
+        FfiConverterFloat.write(value.usedFraction, into: &buf)
+        FfiConverterOptionInt64.write(value.resetsAtMs, into: &buf)
+        FfiConverterTypeUsageLevel.write(value.level, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeModelLimit_lift(_ buf: RustBuffer) throws -> ModelLimit {
+    return try FfiConverterTypeModelLimit.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeModelLimit_lower(_ value: ModelLimit) -> RustBuffer {
+    return FfiConverterTypeModelLimit.lower(value)
 }
 
 
@@ -37529,6 +37598,31 @@ fileprivate struct FfiConverterSequenceTypeModelInfo: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterSequenceTypeModelLimit: FfiConverterRustBuffer {
+    typealias SwiftType = [ModelLimit]
+
+    public static func write(_ value: [ModelLimit], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeModelLimit.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [ModelLimit] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [ModelLimit]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeModelLimit.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterSequenceTypeModelOption: FfiConverterRustBuffer {
     typealias SwiftType = [ModelOption]
 
@@ -40054,6 +40148,16 @@ public func agentLoginRules(harness: String) -> AgentLoginRules  {
     )
 })
 }
+public func modelLimits(harness: String, model: String, windows: [UsageWindowInfo]) -> [ModelLimit]  {
+    return try!  FfiConverterSequenceTypeModelLimit.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_zeron_mobile_fn_func_model_limits(
+        FfiConverterString.lower(harness),
+        FfiConverterString.lower(model),
+        FfiConverterSequenceTypeUsageWindowInfo.lower(windows),uniffiCallStatus
+    )
+})
+}
 public func taskDropCompletes(from: TaskStatus, to: TaskStatus) -> Bool?  {
     return try!  FfiConverterOptionBool.lift(try! rustCall() {
         uniffiCallStatus in
@@ -40524,6 +40628,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_zeron_mobile_checksum_func_agent_login_rules() != 61529) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_zeron_mobile_checksum_func_model_limits() != 6910) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_zeron_mobile_checksum_func_task_drop_completes() != 29128) {
@@ -41042,10 +41149,10 @@ private let initializationResult: InitializationResult = {
     if (uniffi_zeron_mobile_checksum_method_coreclient_pull_request_repositories() != 12444) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_zeron_mobile_checksum_method_coreclient_device_activate_account() != 12658) {
+    if (uniffi_zeron_mobile_checksum_method_coreclient_device_activate_account() != 17885) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_zeron_mobile_checksum_method_coreclient_device_agent_accounts() != 49655) {
+    if (uniffi_zeron_mobile_checksum_method_coreclient_device_agent_accounts() != 49684) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_zeron_mobile_checksum_method_coreclient_device_forget_account() != 63647) {

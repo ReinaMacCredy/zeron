@@ -129,6 +129,8 @@ final class AppModel {
     private var rows: [String: SessionRow] = [:]
     private var rawProjects: [ProjectView] = []
     private var lastHosts: [HostOption] = []
+    /// What each computer last said about its accounts, so the model sheet opens on numbers.
+    var deviceAccounts: [String: [DeviceAccountInfo]] = [:]
     private var workspaceRevision: UInt64 = 0
     private var observers: [UUID: () -> Void] = [:]
     private var sessionObservers: [String: [UUID: () -> Void]] = [:]
@@ -346,6 +348,7 @@ final class AppModel {
         rows = [:]
         rawProjects = []
         lastHosts = []
+        deviceAccounts = [:]
         connectivity = nil
         live = LiveCounts()
         workspaceRevision = 0

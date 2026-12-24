@@ -1,4 +1,5 @@
 use super::{CoreClient, CoreResult, HarnessInfo, on_runtime};
+use crate::layout::{UsageLevel, UsageMeter};
 
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct UsageWindowInfo {
@@ -21,6 +22,7 @@ pub struct DeviceAccountInfo {
     pub provider: Option<String>,
     pub usage: Vec<UsageWindowInfo>,
     pub usage_error: Option<String>,
+    pub signed_out: bool,
 }
 
 impl From<zeron_proto::AgentAccount> for DeviceAccountInfo {
@@ -48,9 +50,46 @@ impl From<zeron_proto::AgentAccount> for DeviceAccountInfo {
                     resets_at_ms: w.resets_at.map(|at| at.timestamp_millis()),
                 })
                 .collect(),
+            signed_out: a.usage_error.as_deref().is_some_and(|error| error.starts_with("Signed out")),
             usage_error: a.usage_error,
         }
     }
+}
+
+/// One of an account's limits as it bears on the chosen model.
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct ModelLimit {
+    pub label: String,
+    pub used_fraction: f32,
+    pub resets_at_ms: Option<i64>,
+    pub level: UsageLevel,
+}
+
+#[uniffi::export]
+pub fn model_limits(harness: String, model: String, windows: Vec<UsageWindowInfo>) -> Vec<ModelLimit> {
+    let Ok(harness) = serde_json::from_value::<zeron_proto::HarnessId>(serde_json::json!(harness)) else {
+        return Vec::new();
+    };
+    let windows: Vec<_> = windows
+        .into_iter()
+        .map(|w| zeron_proto::AgentUsageWindow {
+            label: w.label,
+            used_fraction: w.used_fraction,
+            resets_at: w.resets_at_ms.and_then(chrono::DateTime::from_timestamp_millis),
+        })
+        .collect();
+    zeron_proto::plan_usage::model_windows(harness, &model, &windows)
+        .into_iter()
+        .map(|w| {
+            let meter = UsageMeter::new(w.label, w.used_fraction);
+            ModelLimit {
+                label: meter.label,
+                used_fraction: meter.fraction,
+                resets_at_ms: w.resets_at.map(|at| at.timestamp_millis()),
+                level: meter.level,
+            }
+        })
+        .collect()
 }
 
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
@@ -151,26 +190,34 @@ impl CoreClient {
         .map(|list| list.into_iter().map(Into::into).collect())
     }
 
+    #[uniffi::method(default(instance_id = None))]
     pub async fn device_agent_accounts(
         &self,
         device_id: String,
+        instance_id: Option<String>,
     ) -> CoreResult<Vec<DeviceAccountInfo>> {
         let client = self.client.clone();
-        on_runtime(async move { client.device_agent_accounts(&device_id).await })
-            .await
-            .map(accounts)
+        on_runtime(async move {
+            client
+                .device_agent_accounts(&device_id, instance_id.as_deref())
+                .await
+        })
+        .await
+        .map(accounts)
     }
 
+    #[uniffi::method(default(instance_id = None))]
     pub async fn device_activate_account(
         &self,
         device_id: String,
         harness: String,
         account_id: String,
+        instance_id: Option<String>,
     ) -> CoreResult<Vec<DeviceAccountInfo>> {
         let client = self.client.clone();
         on_runtime(async move {
             client
-                .device_activate_account(&device_id, &harness, &account_id)
+                .device_activate_account(&device_id, &harness, &account_id, instance_id.as_deref())
                 .await
         })
         .await
