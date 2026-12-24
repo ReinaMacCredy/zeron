@@ -1832,6 +1832,22 @@ impl Room {
     pub(crate) fn flush(&self) {
         self.persister.flush();
     }
+
+    /// Asks the host for what it holds beyond this copy; `None` in a room it doesn't answer in.
+    pub(crate) fn ask_host(&self) -> Option<u64> {
+        let relay = self.relay.as_ref()?;
+        relay.relayed.load(Ordering::Acquire).then(|| relay.handle.ask_host())
+    }
+
+    pub(crate) fn ask_host_again(&self, ticket: u64) {
+        if let Some(relay) = &self.relay {
+            relay.handle.ask_host_again(ticket);
+        }
+    }
+
+    pub(crate) fn host_answered(&self, ticket: u64) -> bool {
+        self.relay.as_ref().is_some_and(|relay| relay.handle.host_answered(ticket))
+    }
 }
 
 impl Drop for Room {

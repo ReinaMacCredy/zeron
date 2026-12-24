@@ -30,6 +30,14 @@ fn wait_for(what: &str, timeout: Duration, mut f: impl FnMut() -> bool) {
     }
 }
 
+async fn until(what: &str, secs: u64, mut f: impl FnMut() -> bool) {
+    let start = Instant::now();
+    while !f() {
+        assert!(start.elapsed() < Duration::from_secs(secs), "timed out waiting for {what}");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
 fn host_rows(now: chrono::DateTime<Utc>) -> (Device, Space, Chat) {
     let device = Device {
         id: HOST.into(),
@@ -141,6 +149,15 @@ impl HostRegistry {
         client.nudge();
         client.set_presence(zeron_client_now());
         Self { doc, client }
+    }
+
+    fn runs(&self, on: bool) {
+        let session = serde_json::from_value(serde_json::json!({
+            "chatId": CHAT, "deviceId": HOST, "status": if on { "working" } else { "idle" },
+            "startedAt": on.then(Utc::now), "updatedAt": Utc::now(),
+        }));
+        self.doc.lock().unwrap().upsert_session(&session.unwrap()).unwrap();
+        self.client.nudge();
     }
 }
 
@@ -601,11 +618,22 @@ fn unb64(input: &str) -> Vec<u8> {
     out
 }
 
+#[derive(Default, Clone, Copy, PartialEq)]
+enum Models {
+    #[default]
+    Lists,
+    Silent,
+    Refuses,
+}
+
 #[derive(Default)]
 struct HostService {
+    models: Mutex<Models>,
     chunks: Mutex<std::collections::BTreeMap<(String, u64), String>>,
     committed: Mutex<Vec<(String, String, Vec<u8>)>>,
     spaces: Mutex<Vec<String>>,
+    folder_gone: Mutex<bool>,
+    refused_watches: Mutex<usize>,
 }
 
 const HOST_IMAGE: &str = "/Users/dev/.zeron/uploads/host.png";
@@ -637,10 +665,18 @@ impl zeron_rpc::RpcService for HostService {
                 {"id": "mock", "name": "Mock", "supportsSteering": false,
                  "steeringMode": "turn-boundary", "reasoningLevels": [], "installed": true, "canInstall": false},
             ]),
-            m::LIST_MODELS => json!([
-                {"id": "claude-opus-5-5", "label": "claude-opus-5-5", "reasoningLevels": ["high"], "options": []},
-                {"id": "claude-opus-5-5[1m]", "label": "Opus 5.5 (1M)", "reasoningLevels": ["high"], "options": []},
-            ]),
+            m::LIST_MODELS => {
+                while *self.models.lock().unwrap() == Models::Silent {
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+                if *self.models.lock().unwrap() == Models::Refuses {
+                    return Err(zeron_rpc::RpcError::Failed("model discovery failed: no CLI".into()));
+                }
+                json!([
+                    {"id": "claude-opus-5-5", "label": "claude-opus-5-5", "reasoningLevels": ["high"], "options": []},
+                    {"id": "claude-opus-5-5[1m]", "label": "Opus 5.5 (1M)", "reasoningLevels": ["high"], "options": []},
+                ])
+            }
             m::LIST_REFS => {
                 json!([{ "name": "main", "current": true }, { "name": "feature/live", "current": false, "worktreePath": "/wt/live" }])
             }
@@ -724,6 +760,11 @@ impl zeron_rpc::RpcService for HostService {
                 json!({ "ok": true })
             }
             m::WATCH_CHECKOUT_CHANGE_REQUEST => {
+                if *self.folder_gone.lock().unwrap() {
+                    *self.refused_watches.lock().unwrap() += 1;
+                    let why = "cwd is not a known checkout on this device";
+                    return Err(zeron_rpc::RpcError::BadParams(why.into()));
+                }
                 let item = json!({
                     "checkoutId": "co-live", "deviceId": HOST, "cwd": params["cwd"], "branch": "feature/live",
                     "changeRequest": { "provider": "github", "number": 7, "title": "Live PR",
@@ -930,13 +971,6 @@ async fn host_rpcs_ride_the_device_relay() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_pr_watch_waits_for_its_hosts_presence_instead_of_dialing() {
-    async fn until(what: &str, secs: u64, mut f: impl FnMut() -> bool) {
-        let start = Instant::now();
-        while !f() {
-            assert!(start.elapsed() < Duration::from_secs(secs), "timed out waiting for {what}");
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-    }
     let pr = |client: &Client| {
         client
             .workspace()
@@ -998,6 +1032,141 @@ async fn a_pr_watch_waits_for_its_hosts_presence_instead_of_dialing() {
         "kept dialing a host that went offline"
     );
     assert_eq!(pr(&client), Some(7), "the PR left the chat with its host");
+    client.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_pull_request_watch_on_a_deleted_folder_ends_until_a_turn_runs_there() {
+    let edge = MockEdge::start().await;
+    let host = HostRegistry::start(&edge).await;
+    let service = Arc::new(HostService::default());
+    *service.folder_gone.lock().unwrap() = true;
+    let refused = || *service.refused_watches.lock().unwrap();
+    let _relay = zeron_rpc::HostRelay::spawn(
+        zeron_rpc::HostRelayConfig::new(
+            edge.edge_url(),
+            HOST,
+            Arc::new(zeron_rpc::StaticToken("t".into())),
+        ),
+        service.clone(),
+        Arc::new(|_| true),
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let client = phone(&edge, dir.path());
+    until("the watch to be refused", 10, || refused() > 0).await;
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    let in_front = refused();
+    client.on_background();
+    client.on_foreground();
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let returned = refused() - in_front;
+    eprintln!("refused: {in_front} in the first 5 s, {returned} in the 2 s after a return");
+    assert_eq!((in_front, returned), (1, 0));
+
+    host.client.set_presence(zeron_client_now() - 46_000);
+    until("the host to read offline", 10, || {
+        client.workspace().device(HOST).is_some_and(|d| !d.online)
+    })
+    .await;
+    host.client.set_presence(zeron_client_now());
+    until("a host that was away to be asked again", 5, || refused() == 2).await;
+
+    *service.folder_gone.lock().unwrap() = false;
+    host.runs(true);
+    until("the PR of the folder the turn made again", 5, || {
+        client.workspace().session(CHAT).and_then(|r| r.pull_request.clone()).map(|pr| pr.number) == Some(7)
+    })
+    .await;
+    client.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_running_chat_that_ended_while_the_phone_was_away_reads_so_on_its_return() {
+    let edge = MockEdge::start().await;
+    let host = HostRegistry::start(&edge).await;
+    host.runs(true);
+    let dir = tempfile::tempdir().unwrap();
+    let client = phone(&edge, dir.path());
+    let reads = |indicator| {
+        client.workspace().session(CHAT).is_some_and(|r| r.host_indicator == indicator)
+    };
+    until("the running chat", 10, || reads(ChatIndicator::Working)).await;
+
+    client.on_background();
+    edge.hush_registry();
+    host.runs(false);
+    tokio::time::sleep(Duration::from_millis(8_100)).await;
+    assert!(reads(ChatIndicator::Working), "the dead socket carried the change");
+    let back = Instant::now();
+    client.on_foreground();
+    until("the row to read ended", 20, || !reads(ChatIndicator::Working)).await;
+    let waited = back.elapsed();
+    eprintln!("the list was current {waited:?} after the return");
+    assert!(waited < Duration::from_secs(3), "waited {waited:?}");
+    client.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_silent_host_leaves_what_the_phone_last_knew_of_its_models() {
+    use zeron_client::model_menu::{MenuModels, MenuScope, ModelMenu, ModelProvider};
+    let edge = MockEdge::start().await;
+    let _host = HostRegistry::start(&edge).await;
+    let service = Arc::new(HostService::default());
+    let answers = |how: Models| *service.models.lock().unwrap() = how;
+    let _relay = zeron_rpc::HostRelay::spawn(
+        zeron_rpc::HostRelayConfig::new(
+            edge.edge_url(),
+            HOST,
+            Arc::new(zeron_rpc::StaticToken("t".into())),
+        ),
+        service.clone(),
+        Arc::new(|_| true),
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let client = phone(&edge, dir.path());
+    until("the host", 10, || {
+        edge.relay_host_connected(HOST)
+            && client.workspace().device(HOST).is_some_and(|d| d.online)
+    })
+    .await;
+    let open = || {
+        let scope = MenuScope { agents: true, accounts: true };
+        client.open_model_menu(HOST, vec![ModelProvider::agent("claude-code")], scope, || {})
+    };
+    let shows = |menu: &ModelMenu| {
+        let groups = menu.groups();
+        let claude = groups.iter().find(|g| g.provider == ModelProvider::agent("claude-code"));
+        claude.expect("the provider in use is always listed").models.clone()
+    };
+    let opus = |models: &MenuModels| {
+        matches!(models, MenuModels::Ready(list) if list.len() == 1 && list[0].label == "Opus 5.5")
+    };
+
+    answers(Models::Silent);
+    let asked = Instant::now();
+    let menu = open();
+    assert_eq!(shows(&menu), MenuModels::Loading, "nothing is known of a device never seen");
+    until("the not-loaded state", 12, || shows(&menu) == MenuModels::Failed(None)).await;
+    let gave_up = asked.elapsed();
+    assert!(gave_up >= Duration::from_secs(9), "gave up after {gave_up:?}");
+    answers(Models::Lists);
+    until("the late answer", 5, || opus(&shows(&menu))).await;
+    let agents: Vec<_> = menu.groups().into_iter().map(|g| g.provider.harness).collect();
+    assert_eq!(agents, ["claude-code"], "an agent the host does not offer went away");
+
+    answers(Models::Silent);
+    let asked = Instant::now();
+    let menu = open();
+    let known = shows(&menu);
+    let shown = asked.elapsed();
+    assert!(opus(&known), "{known:?}");
+    assert!(shown < Duration::from_millis(100), "the known list took {shown:?}");
+    let ask = tokio::time::timeout(Duration::from_secs(2), client.list_models(HOST, "claude-code"));
+    assert!(ask.await.is_err(), "the host answered");
+    answers(Models::Refuses);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(opus(&shows(&menu)), "a refusal took the list away");
+    eprintln!("nothing known: not loaded after {gave_up:?}; known: listed after {shown:?}");
     client.shutdown();
 }
 

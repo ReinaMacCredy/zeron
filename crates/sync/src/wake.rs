@@ -56,31 +56,46 @@ pub fn notify_wake() {
     }
 }
 
+/// A moment whose age counts the time the device slept: `Instant` stands still then on Apple and Android.
+#[derive(Debug, Clone, Copy)]
+pub struct Moment {
+    wall: SystemTime,
+    mono: Instant,
+}
+
+impl Moment {
+    pub fn now() -> Self {
+        Self {
+            wall: SystemTime::now(),
+            mono: Instant::now(),
+        }
+    }
+
+    pub fn age(&self) -> Duration {
+        self.wall
+            .elapsed()
+            .unwrap_or(Duration::ZERO)
+            .max(self.mono.elapsed())
+    }
+}
+
 fn spawn_detector(detector: broadcast::Sender<()>) {
     tokio::spawn(async move {
         let mut interval = tokio::time::interval(TICK);
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         interval.tick().await;
-        let mut wall = SystemTime::now();
-        let mut mono = Instant::now();
+        let mut last = Moment::now();
         loop {
             interval.tick().await;
             if OS_EVENTS.load(Ordering::Acquire) {
                 return;
             }
-            let wall_elapsed = SystemTime::now()
-                .duration_since(wall)
-                .unwrap_or(Duration::ZERO);
-            let mono_elapsed = mono.elapsed();
-            if wall_elapsed > mono_elapsed + JUMP_THRESHOLD {
-                tracing::info!(
-                    slept_s = wall_elapsed.as_secs(),
-                    "wake: system resumed from suspend"
-                );
+            let age = last.age();
+            if age > last.mono.elapsed() + JUMP_THRESHOLD {
+                tracing::info!(slept_s = age.as_secs(), "wake: system resumed from suspend");
                 let _ = detector.send(());
             }
-            wall = SystemTime::now();
-            mono = Instant::now();
+            last = Moment::now();
         }
     });
 }

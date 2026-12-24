@@ -316,6 +316,8 @@ pub(crate) struct Relay {
     /// Bumped whenever presence says a device came back: wakes parked watches.
     alive: tokio::sync::watch::Sender<u64>,
     unsupported: Mutex<HashSet<String>>,
+    /// Folders their host no longer has.
+    gone: Mutex<HashSet<WatchKey>>,
     host_sessions: Mutex<HashMap<String, CancellationToken>>,
 }
 
@@ -324,6 +326,18 @@ pub(crate) struct WatchKey {
     pub device_id: String,
     pub cwd: String,
     pub branch: String,
+}
+
+impl WatchKey {
+    pub(crate) fn of(chat: &zeron_proto::Chat) -> Option<Self> {
+        let source = chat.source_context.as_ref()?;
+        let branch = source.branch.trim();
+        (!branch.is_empty() && !source.repo_root.is_empty()).then(|| Self {
+            device_id: chat.device_id.clone(),
+            cwd: source.repo_root.clone(),
+            branch: branch.to_owned(),
+        })
+    }
 }
 
 impl Relay {
@@ -380,6 +394,7 @@ impl Relay {
             limit_watches: Mutex::new(HashMap::new()),
             alive: tokio::sync::watch::Sender::new(0),
             unsupported: Mutex::new(HashSet::new()),
+            gone: Mutex::new(HashSet::new()),
             host_sessions: Mutex::new(HashMap::new()),
         }
     }
@@ -564,18 +579,33 @@ impl Relay {
         lock(&self.unsupported).clear();
     }
 
+    /// Folders said to be gone that may be back: the next reconcile watches them anew.
+    pub(crate) fn watch_again(&self, back: impl Fn(&WatchKey) -> bool) {
+        let mut watches = lock(&self.watches);
+        lock(&self.gone).retain(|key| {
+            let back = back(key);
+            if back && let Some(ended) = watches.remove(key) {
+                ended.cancel();
+            }
+            !back
+        });
+    }
+
     pub(crate) fn reconcile_watches(&self, inner: &Arc<ClientInner>, targets: HashSet<WatchKey>) {
         let unsupported = lock(&self.unsupported).clone();
         let mut watches = lock(&self.watches);
+        let mut gone = lock(&self.gone);
+        gone.retain(|key| targets.contains(key));
+        let ended = |key: &WatchKey| unsupported.contains(&key.device_id) || gone.contains(key);
         watches.retain(|key, token| {
-            let keep = targets.contains(key) && !unsupported.contains(&key.device_id);
+            let keep = targets.contains(key) && !ended(key);
             if !keep {
                 token.cancel();
             }
             keep
         });
         for key in targets {
-            if watches.contains_key(&key) || unsupported.contains(&key.device_id) {
+            if watches.contains_key(&key) || ended(&key) {
                 continue;
             }
             let token = CancellationToken::new();
@@ -621,7 +651,7 @@ impl Relay {
                     inner.limits_changed(&id, limits);
                     true
                 },
-                || {},
+                |err| matches!(err, RpcError::UnknownMethod(_)),
             );
         }
     }
@@ -796,8 +826,7 @@ fn spawn_watch(weak: Weak<ClientInner>, key: WatchKey, cancel: CancellationToken
     let Some(live) = inner.live() else { return };
     let links = live.relay.links.clone();
     let params = json!({ "cwd": key.cwd, "branch": key.branch });
-    let unsupported = weak.clone();
-    let device_id = key.device_id.clone();
+    let (refused, watched) = (weak.clone(), key.clone());
     let alive = live.relay.alive.subscribe();
     let fresh = {
         let weak = weak.clone();
@@ -826,12 +855,22 @@ fn spawn_watch(weak: Weak<ClientInner>, key: WatchKey, cancel: CancellationToken
             inner.recompute_workspace();
             true
         },
-        move || {
-            if let Some(inner) = unsupported.upgrade()
-                && let Some(live) = inner.live()
-            {
-                lock(&live.relay.unsupported).insert(device_id);
+        move |err| {
+            let Some(inner) = refused.upgrade() else { return true };
+            let Some(live) = inner.live() else { return true };
+            match err {
+                RpcError::UnknownMethod(_) => {
+                    lock(&live.relay.unsupported).insert(watched.device_id.clone());
+                }
+                RpcError::Failed(why)
+                    if why.contains("not a known checkout")
+                        && !inner.folders_at_work().contains(&watched) =>
+                {
+                    lock(&live.relay.gone).insert(watched.clone());
+                }
+                _ => return false,
             }
+            true
         },
     );
 }
@@ -846,7 +885,7 @@ impl Relay {
         params: Value,
         cancel: CancellationToken,
         on_item: impl FnMut(Value) -> bool + Send + 'static,
-        on_unsupported: impl FnOnce() + Send + 'static,
+        ends: impl Fn(&RpcError) -> bool + Send + 'static,
     ) {
         let fresh = {
             let weak = Arc::downgrade(inner);
@@ -862,7 +901,7 @@ impl Relay {
             params,
             cancel,
             on_item,
-            on_unsupported,
+            ends,
         );
     }
 }
@@ -879,7 +918,7 @@ fn follow(
     params: Value,
     cancel: CancellationToken,
     mut on_item: impl FnMut(Value) -> bool + Send + 'static,
-    on_unsupported: impl FnOnce() + Send + 'static,
+    ends: impl Fn(&RpcError) -> bool + Send + 'static,
 ) {
     crate::runtime::shared().spawn(async move {
         let mut backoff = WATCH_RETRY_MIN;
@@ -915,11 +954,8 @@ fn follow(
                         return;
                     }
                 },
-                Err(RpcError::UnknownMethod(_)) => {
-                    on_unsupported();
-                    return;
-                }
                 Err(RpcError::Closed | RpcError::Transport(_)) => links.invalidate(&device_id),
+                Err(err) if ends(&err) => return,
                 Err(_) => {}
             }
             tokio::select! {

@@ -898,9 +898,19 @@ async fn an_ask_of_a_host_that_has_left_is_answered_when_it_joins() {
     let ticket = viewer.relay.ask_host();
     tokio::time::sleep(Duration::from_secs(10)).await;
     assert!(!viewer.relay.host_answered(ticket), "nobody to answer");
-    let _back = room.join("host", &host.relay);
+    let back = room.join("host", &host.relay);
     let joined = tokio::time::Instant::now();
     converged(&[&host, &viewer]).await;
     until("the host's answer", || viewer.relay.host_answered(ticket)).await;
+    assert!(joined.elapsed() < Duration::from_secs(5), "took {:?}", joined.elapsed());
+
+    back.cancel();
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let ticket = viewer.relay.ask_host();
+    tokio::time::sleep(super::SYNC_STALL * (super::MAX_STALLS + 1)).await;
+    assert!(!viewer.relay.host_answered(ticket), "nobody to answer");
+    let _again = room.join("host", &host.relay);
+    let joined = tokio::time::Instant::now();
+    until("an answer though the host has nothing new", || viewer.relay.host_answered(ticket)).await;
     assert!(joined.elapsed() < Duration::from_secs(5), "took {:?}", joined.elapsed());
 }

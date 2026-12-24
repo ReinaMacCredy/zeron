@@ -425,17 +425,6 @@ impl CoreClient {
             .collect()
     }
 
-    pub async fn cloud_models(&self, harness: String) -> Vec<ModelInfo> {
-        let client = self.client.clone();
-        let fallback = harness.clone();
-        on_runtime(async move { Ok(client.cloud_models(&harness).await) })
-            .await
-            .unwrap_or_else(|_| zc::catalog::fallback_models(&fallback))
-            .into_iter()
-            .map(Into::into)
-            .collect()
-    }
-
     pub async fn register_push_target(
         &self,
         token: String,
@@ -693,14 +682,6 @@ pub async fn auth_refresh(
 #[uniffi::export]
 pub fn jwt_expiry(jwt: String) -> Option<i64> {
     zc::auth::jwt_expiry(&jwt)
-}
-
-#[uniffi::export]
-pub fn fallback_harnesses() -> Vec<HarnessInfo> {
-    zc::catalog::fallback_harnesses()
-        .into_iter()
-        .map(Into::into)
-        .collect()
 }
 
 #[uniffi::export]
