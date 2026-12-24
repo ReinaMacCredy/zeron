@@ -7738,20 +7738,16 @@ impl EngineRpc {
                 );
                 Ok(RpcReply::Stream(Box::pin(stream)))
             }
-            methods::WATCH_CHATS if params.get("ids").is_some() => {
-                let ids = serde_json::from_value(params["ids"].clone())
-                    .map_err(|e| RpcError::BadParams(format!("ids: {e}")))?;
-                Ok(RpcReply::Stream(chats_of_stream(
-                    self.workspace.watch_chats(),
-                    ids,
-                    wants_changes(&params),
-                )))
-            }
-            methods::WATCH_CHATS if wants_changes(&params) => Ok(RpcReply::Stream(
-                keyed_changes_stream(self.workspace.watch_chats(), "id"),
-            )),
             methods::WATCH_CHATS => {
-                Ok(RpcReply::Stream(watch_stream(self.workspace.watch_chats())))
+                let (chats, changes) = (self.workspace.watch_chats(), wants_changes(&params));
+                let ids = params
+                    .get("ids")
+                    .and_then(|ids| serde_json::from_value(ids.clone()).ok());
+                Ok(RpcReply::Stream(match ids {
+                    Some(ids) => chats_of_stream(chats, ids, changes),
+                    None if changes => keyed_changes_stream(chats, "id"),
+                    None => watch_stream(chats),
+                }))
             }
             methods::WATCH_SIDEBAR_PREFERENCES => Ok(RpcReply::Stream(watch_stream(
                 self.workspace.watch_sidebar_preferences(),
