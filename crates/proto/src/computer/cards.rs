@@ -2,6 +2,7 @@ use super::{
     ComputerConsentApp, ComputerConsentScope, ComputerPermission, list_computer_permissions,
     sort_computer_permissions,
 };
+use crate::names::plain_file;
 use crate::{UserInputAnswer, UserInputQuestion};
 
 pub const COMPUTER_CONSENT_ALLOW: &str = "Allow";
@@ -397,12 +398,7 @@ pub fn consent_words(
 
 fn pane_words(fields: &serde_json::Value, app: Option<&ComputerConsentApp>) -> (String, String) {
     let site = app.map_or("this site", |app| site_name(&app.name));
-    let name = |name: &str| -> String {
-        name.chars()
-            .filter(|c| !c.is_control() && *c != '"')
-            .take(80)
-            .collect()
-    };
+    let name = |name: &str| plain_file(&name.replace('"', ""), 80);
     match fields["kind"].as_str() {
         Some("sign_in") => (
             format!("Let the agent sign in on {site}?"),
@@ -615,6 +611,11 @@ const FILES: &[&str] = &["com.apple.finder", "finder"];
 pub fn elevated_risk(app: &ComputerConsentApp) -> Option<&'static str> {
     let bundle = app.bundle_id.as_deref().map(str::to_lowercase);
     let name = app.name.trim().to_lowercase();
+    // One of two apps with this name carries its bundle id too.
+    let name = bundle
+        .as_deref()
+        .and_then(|bundle| name.strip_suffix(&format!(" ({bundle})")))
+        .unwrap_or(&name);
     let listed = |list: &[&str]| {
         list.iter()
             .any(|entry| bundle.as_deref() == Some(*entry) || name == *entry)
@@ -794,6 +795,7 @@ mod tests {
         for (name, bundle) in [
             ("Ghostty", Some("com.mitchellh.ghostty")),
             ("Terminal", None),
+            ("Terminal (org.other.Terminal)", Some("org.other.Terminal")),
             ("iTerm2", Some("com.googlecode.iterm2")),
             ("Messages", Some("com.apple.MobileSMS")),
             ("Slack", None),

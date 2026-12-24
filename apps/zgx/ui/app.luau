@@ -11,6 +11,7 @@ require("@app/screens/language")
 if ui.shared("window", "onboarding"):peek() == "main" then
 	require("@app/screens/plugins")
 	require("@app/screens/panel/browser_control")
+	require("@ds/control_card").use_stage(require("@app/screens/panel/stage"))
 	local shell = require("@app/screens/shell")
 	return ui.div { w_full = true, h_full = true, relative = true, shell(), require("@app/screens/panel/stage").Root() }
 end

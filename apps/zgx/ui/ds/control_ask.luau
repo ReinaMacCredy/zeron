@@ -13,12 +13,14 @@ local M = {}
 export type Choice = { key: string, label: string, answer: string, primary: boolean? }
 export type Ask = {
 	request: string,
-	place: "browser" | "app",
+	place: "browser" | "app" | "permission",
 	title: string,
 	detail: string?,
 	risk: string?,
 	disclosure: string?,
 	choices: { Choice },
+	-- Another kind of question, drawn by `M.cards`.
+	kind: string?,
 }
 export type Props = {
 	ask: () -> Ask?,
@@ -27,6 +29,9 @@ export type Props = {
 	-- Without its frame, in a panel that has one.
 	bare: boolean?,
 }
+
+-- What draws each other kind of question: a screen's, which puts it here itself.
+M.cards = {} :: { [string]: (ask: any) -> Node }
 
 -- Each question's answer under way, sent or refused, outliving its card: one chat's while another's shows.
 local SENT = ui.state("control_asks", {} :: { [string]: { sent: boolean?, failure: string? } })
@@ -75,7 +80,6 @@ M.Card = ui.component(function(props: Props): Node
 			return now().title
 		end,
 		w_full = true,
-		mb = if props.bare then nil else ui.raw(10, "the mockup's question"),
 		px = "$space.3",
 		pt = "$space.3",
 		pb = ui.raw(10, "the mockup's question"),
@@ -98,8 +102,12 @@ M.Card = ui.component(function(props: Props): Node
 				rounded = "$zeron.corner.8",
 				bg = "$hover",
 				aria_hidden = true,
+				color = function(): string
+					return if now().place == "permission" then "$warning" else "$text.primary"
+				end,
 				Icon { name = (function(): string
-					return if now().place == "browser" then "global" else "lucide-monitor"
+					local place = now().place
+					return if place == "permission" then "danger-triangle" elseif place == "browser" then "global" else "lucide-monitor"
 				end) :: any, size = 17 },
 			},
 			ui.column {
@@ -184,7 +192,14 @@ function M.Over(props: { approval: State<any>, on_answer: ((answer: string, key:
 		local a = ask()
 		return if a then a.request else nil
 	end, function(): Node
-		return M.Card { ask = ask, on_answer = props.on_answer }
+		local now = props.approval:peek() :: Ask
+		local own = if now.kind then M.cards[now.kind] else nil
+		-- (A margin of the card's own is taken out of its height here.)
+		return ui.div {
+			w_full = true,
+			pb = ui.raw(10, "the mockup's question"),
+			if own then own(now) else M.Card { ask = ask, on_answer = props.on_answer },
+		}
 	end, {
 		w_full = true,
 		enter = { opacity = { 0, 1 }, y = { 6, 0 }, duration = 260, ease = "cubicBezier(.2,.8,.2,1)" },

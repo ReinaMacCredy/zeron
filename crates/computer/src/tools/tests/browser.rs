@@ -1404,6 +1404,7 @@ fn pane_env(
         workspace,
         evidence: None,
         hosts: Vec::new(),
+        sign_in: None,
     }
 }
 
@@ -1494,6 +1495,7 @@ fn native_browser_schema_lists_the_parity_actions_and_caps_steps() {
         "download",
         "screenshot",
         "evaluate",
+        "sign_in",
         "steps",
     ] {
         assert!(actions.contains(&action), "{action}");
@@ -1565,10 +1567,18 @@ async fn native_browser_asks_once_per_origin_and_reports_a_declined_one() {
     let local = call("http://127.0.0.1:4000/").await;
     assert!(!local.is_error, "{local:?}");
     assert_eq!(profile_cards(h).len(), 1, "loopback needs no card");
-    let allowed = call("https://allowed.test/a").await;
+    let (allowed, beside) = tokio::join!(
+        call("https://allowed.test/a"),
+        call("https://allowed.test/c")
+    );
     assert!(!allowed.is_error, "{allowed:?}");
+    assert!(!beside.is_error, "{beside:?}");
     call("https://allowed.test/b").await;
-    assert_eq!(profile_cards(h).len(), 2, "an allowed origin is asked once");
+    assert_eq!(
+        profile_cards(h).len(),
+        2,
+        "an allowed origin is asked once, also by two calls at once"
+    );
     let unanswered = call("https://quiet.test/").await;
     assert!(
         text_of(&unanswered).contains("Nobody answered"),
@@ -1706,14 +1716,20 @@ impl ComputerToolSeams for Watched {
 }
 
 #[tokio::test]
-async fn native_browser_goes_on_after_a_hand_back_but_never_sends_an_action_twice() {
+async fn native_browser_only_looks_or_opens_after_a_hand_back_and_never_sends_an_action_twice() {
     use crate::tools::native_browser;
     use zeron_proto::computer::ZERON_BROWSER_TAKEN;
     let browser = built_in();
     let h = &browser.h;
     pane_cards(h, |_| false);
-    let pane = FakePane::replying(|args, _| {
+    let opened = AtomicBool::new(false);
+    let pane = FakePane::replying(move |args, _| {
         let page = json!({ "url": "https://site.test/cart?code=1" });
+        let refused = ComputerBrowserCallResult {
+            is_error: Some(true),
+            structured_content: None,
+            ..with_text(Value::Null, ZERON_BROWSER_TAKEN)
+        };
         match (
             args["action"].as_str(),
             args.get("control_token").and_then(Value::as_str),
@@ -1721,11 +1737,10 @@ async fn native_browser_goes_on_after_a_hand_back_but_never_sends_an_action_twic
             (Some("list"), _) => structured(json!({
                 "tabs": [{ "tab_id": "t", "control_token": "new" }],
             })),
-            (Some("click"), Some("old")) => ComputerBrowserCallResult {
-                is_error: Some(true),
-                structured_content: None,
-                ..with_text(Value::Null, ZERON_BROWSER_TAKEN)
-            },
+            (Some("open"), _) if opened.swap(true, Ordering::SeqCst) => structured(json!({
+                "tab_id": "n", "control_token": "its own", "url": args["url"],
+            })),
+            (Some("open"), _) | (_, Some("old")) => refused,
             // They took it while this one ran, so it may have happened.
             (Some("press"), _) => ComputerBrowserCallResult {
                 is_error: Some(true),
@@ -1741,23 +1756,44 @@ async fn native_browser_goes_on_after_a_hand_back_but_never_sends_an_action_twic
         seams: Arc::new(watched.clone()),
         ..h.context()
     };
-    let ran = native_browser::call(
-        &h.tools,
-        &pane,
-        &env,
-        args(json!({
-            "action": "steps", "tab_id": "t", "control_token": "old",
-            "steps": [
-                { "action": "click", "ref": "r:1" },
-                { "action": "type", "ref": "r:2", "text": "a" },
-                { "action": "press", "key": "Enter" },
-            ],
-        })),
-        &context,
+    let steps = |token: &str, steps: Value| {
+        let batch = json!({
+            "action": "steps", "tab_id": "t", "control_token": token, "steps": steps,
+        });
+        native_browser::call(&h.tools, &pane, &env, args(batch), &context)
+    };
+    let acted = steps(
+        "old",
+        json!([{ "action": "click", "ref": "r:1" }, { "action": "state" }]),
     )
     .await;
-    assert_eq!(result_json(&ran)["steps"][0]["control_token"], json!("new"));
-    assert_eq!(result_json(&ran)["stopped_at"], json!(2));
+    let acted = result_json(&acted);
+    assert_eq!(acted["stopped_at"], json!(0), "{acted}");
+    assert_eq!(acted["steps"][0]["control_token"], json!("new"));
+    let said = acted["steps"][0]["error"].as_str().unwrap();
+    assert!(said.contains("Read it with state first"), "{said}");
+    let looked = steps(
+        "old",
+        json!([{ "action": "state" }, { "action": "screenshot" }, { "action": "click", "ref": "r:1" }]),
+    )
+    .await;
+    let looked = result_json(&looked);
+    assert_eq!(looked["steps"][0]["control_token"], json!("new"));
+    assert_eq!(
+        looked["stopped_at"],
+        json!(2),
+        "what it says of the page has not reached the agent: {looked}"
+    );
+    let opened = steps(
+        "old",
+        json!([{ "action": "open", "url": "http://localhost:4000/" }, { "action": "click", "ref": "r:1" }]),
+    )
+    .await;
+    let opened = result_json(&opened);
+    assert_eq!(opened["steps"][0]["control_token"], json!("its own"));
+    assert_eq!(opened["stopped_at"], json!(1), "{opened}");
+    let pressed = steps("new", json!([{ "action": "press", "key": "Enter" }])).await;
+    assert!(pressed.is_error);
     let sent: Vec<String> = pane
         .seen
         .lock()
@@ -1770,7 +1806,17 @@ async fn native_browser_goes_on_after_a_hand_back_but_never_sends_an_action_twic
         .collect();
     assert_eq!(
         sent,
-        ["click old", "list -", "click new", "type new", "press new"]
+        [
+            "click old",
+            "list -",
+            "state old",
+            "list -",
+            "state new",
+            "screenshot new",
+            "open old",
+            "open old",
+            "press new",
+        ]
     );
     let refused = native_browser::call(
         &h.tools,
@@ -1785,10 +1831,17 @@ async fn native_browser_goes_on_after_a_hand_back_but_never_sends_an_action_twic
         *watched.0.lock().unwrap(),
         [
             "handed back",
-            "click at site.test",
-            "click Ok with page",
-            "type at site.test",
-            "type Ok with page",
+            "click Refused",
+            "handed back",
+            "state at site.test",
+            "state Ok with page",
+            "screenshot at site.test",
+            "screenshot Ok with page",
+            "click Refused",
+            "handed back",
+            "open at localhost:4000",
+            "open Ok with page",
+            "click Refused",
             "press at site.test",
             "press Failed with page",
             "open Refused",
@@ -1801,16 +1854,14 @@ async fn native_browser_turns_a_pane_request_for_consent_into_a_card() {
     use crate::tools::native_browser;
     let browser = built_in();
     let h = &browser.h;
-    pane_cards(h, |params| {
-        params["kind"] != "sign_in" && params["origin"] != "https://declined.test"
-    });
+    pane_cards(h, |params| params["origin"] != "https://declined.test");
     let pane = FakePane::replying(|args, grant| {
         let origin = "https://site.test";
         match args["action"].as_str() {
             Some("click") if !grant.origins.iter().any(|o| o == origin) => structured(
                 json!({"needs": {"kind":"origin","origin":origin,"url":"https://site.test/x"}}),
             ),
-            Some("type") if !grant.sign_in.iter().any(|o| o == origin) => structured(
+            Some("type") => structured(
                 json!({"needs": {"kind":"sign_in","origin":origin,"url":"https://site.test/login"}}),
             ),
             Some("back") => {
@@ -1859,31 +1910,11 @@ async fn native_browser_turns_a_pane_request_for_consent_into_a_card() {
     .await;
     assert!(typed.is_error);
     assert!(
-        text_of(&typed).contains("did not let the agent sign in"),
+        text_of(&typed).contains("Call sign_in with this ref"),
         "{typed:?}"
     );
-    assert_eq!(pane.calls(), 3, "a declined sign-in is not sent again");
-    pane_cards(h, |params| params["origin"] != "https://declined.test");
-    let type_password = || {
-        native_browser::call(
-            &h.tools,
-            &pane,
-            &env,
-            args(
-                json!({"action":"type","tab_id":"t","control_token":"c","ref":"r:2","text":"secret"}),
-            ),
-            &context,
-        )
-    };
-    let signed = type_password().await;
-    assert!(!signed.is_error, "{signed:?}");
-    let before = profile_cards(h).len();
-    assert!(!type_password().await.is_error);
-    assert_eq!(
-        profile_cards(h).len(),
-        before + 1,
-        "a sign-in yes covers one call, so the next password asks again"
-    );
+    assert_eq!(pane.calls(), 3, "nothing is sent again");
+    assert_eq!(profile_cards(h).len(), 1, "the site's card alone");
     let calls = pane.calls();
     let declined = native_browser::call(
         &h.tools,

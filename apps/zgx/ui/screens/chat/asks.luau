@@ -26,6 +26,7 @@ local HtmlPicks = require("@ds/html_picks")
 local Pages = require("@app/screens/chat/pages")
 local Outgoing = require("@app/screens/chat/outgoing")
 local Computer = require("@app/screens/settings/computer")
+require("@app/screens/chat/sign_in")
 
 local M = {}
 
@@ -216,6 +217,10 @@ function M.bind(b: Bind): { [string]: any }
 				consent.disclosure = nil
 			end
 			return consent
+		end
+		local id = b.id()
+		if a and a.kind == "sign_in" and id then
+			return { request = a.request, choices = {}, kind = "sign_in", chat = id, sign_in = a.sign_in }
 		end
 		return if a and a.kind == "approval" then a.approval else nil
 	end)

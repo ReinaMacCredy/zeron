@@ -1772,15 +1772,13 @@ pub enum UserInputKind {
     },
 }
 
-/// What a page asks for, read from the page itself and never from the agent.
+/// What a page asks for, read from the page itself and never from the agent. It is stored in the chat and synced,
+/// so an account name the page shows is not in it: the card reads that from the page.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SignIn {
     pub origin: String,
     pub fields: Vec<SignInField>,
-    /// The account name the page already shows.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub account: Option<String>,
     /// Where the form goes, when that is another site.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub posts_to: Option<String>,

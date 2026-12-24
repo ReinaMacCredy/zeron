@@ -3,6 +3,7 @@
 --
 --   Stage.where(chat)                 "card" | "panel" | "hidden" (tracked)
 --   Stage.move(chat, to)
+--   Stage.has(chat)                   whether this window has a page of its, there to show or to move (tracked)
 --   Stage.view(chat, { w = fn, h = fn })   the live page in that box, the agent's cursor on it; a click takes over
 --   Stage.flight(chat)                the picture that flies to the panel, while it does (tracked); on the way back
 --                                     `view` is where it lands, so mount that instead
@@ -82,9 +83,20 @@ function M.where(chat: string): Place
 	return where(chat)
 end
 
+function M.has(chat: string): boolean
+	local tab = Presence.tab_of(chat)
+	return tab ~= nil and Pages.arrived(tab)
+end
+
+local function in_card(tab: string): boolean
+	local r = Presence.all()[tab]
+	return r ~= nil and in_view:get()[r.chat] == true and not hidden:get()[r.chat] and Presence.tab_of(r.chat) == tab
+end
+
 function M.holder(tab: string): "panel" | "card" | "park"
 	if not Presence.live(tab) then
-		return "panel"
+		-- (A turn begins before a step takes up the page its card shows.)
+		return if in_card(tab) and not in_panel(tab) then "card" else "panel"
 	end
 	local flying = flight:get()
 	if flying and flying.tab == tab then
@@ -92,11 +104,7 @@ function M.holder(tab: string): "panel" | "card" | "park"
 	elseif in_panel(tab) then
 		return "panel"
 	end
-	local chat = Presence.all()[tab].chat
-	if in_view:get()[chat] and not hidden:get()[chat] and Presence.tab_of(chat) == tab then
-		return "card"
-	end
-	return "park"
+	return if in_card(tab) then "card" else "park"
 end
 
 local function rect(ref: Ref?): Rect?
@@ -173,8 +181,8 @@ function M.panel_closes()
 	end
 end
 
--- Another chat's panel has the tab (a chat this one works for, open when it began): it comes to the panel that shows now.
-local function adopt(tab: string, from: string, to: string)
+-- Another chat's panel has the tab (a chat this one works for, open when it began): it comes to the panel that shows now. There it stays `chat`'s, as a tab its agent opens there does: no other chat's agent may use it.
+local function adopt(chat: string, tab: string, from: string, to: string)
 	local there, here = state.sessions:peek()[from], state.sessions:peek()[to]
 	local kept, moved = {}, nil :: state.Tab?
 	for _, t in there.tabs do
@@ -187,7 +195,7 @@ local function adopt(tab: string, from: string, to: string)
 	if not moved then
 		return
 	end
-	moved.owner = nil
+	moved.owner = if to == state.key(chat) then nil else chat
 	local tabs = if here then table.clone(here.tabs) else {}
 	table.insert(tabs, moved)
 	local left = table.clone(there.visited)
@@ -212,7 +220,7 @@ function M.move(chat: string, to: Place)
 		fly(chat, tab, to)
 		ui.batch(function()
 			if home ~= key then
-				adopt(tab, home, key)
+				adopt(chat, tab, home, key)
 			end
 			state.activate(key, tab, false)
 			here.view.set_files(true)

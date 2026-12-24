@@ -8,8 +8,7 @@ return [==[
     last = now;
     try { window.zgx.postMessage({kind: 'zeron.person'}); } catch (_) {}
   };
-  document.addEventListener('pointerdown', heard, true);
-  document.addEventListener('keydown', heard, true);
-  document.addEventListener('input', heard, true);
+  // Not `input`: a page's own execCommand makes a trusted one. `textInput` is what dictation and the emoji picker send.
+  for (const type of ['pointerdown', 'keydown', 'paste', 'drop', 'compositionstart', 'textInput']) document.addEventListener(type, heard, true);
 })();
 ]==]

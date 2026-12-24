@@ -1273,7 +1273,7 @@ fn computer(host: &str, now: i64) -> Vec<SessionMessageEntry> {
                     ComputerConsentScope::Task,
                     "Allow Computer for this task? The agent wants to use Terminal and will drive this Mac's apps until the turn ends.",
                     app("Terminal", "com.apple.Terminal"),
-                    None,
+                    Some("computer_click"),
                     None,
                 ),
             ],

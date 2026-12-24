@@ -7,9 +7,10 @@
 //!                                     { heard, live = the running turn, away = on another
 //!                                     device, outdated = an engine without any,
 //!                                     turns = { [turn] = its ControlSession, or false } }
-//!   control.picture({ chat, turn, seq })  (invoke) a step's picture, decoded off the window's
-//!                                     thread and shown as `host:control/<chat>/<turn>/<seq>`;
-//!                                     shared `control_pictures`[that name] = { w, h }, or
+//!   control.picture({ chat, turn, seq, ended })  (invoke) a step's picture, decoded off the window's
+//!                                     thread and shown as `host:control/<chat>/<turn>/<seq>/<ended>`:
+//!                                     a scroll that goes on is one step with a new picture at each
+//!                                     end. Shared `control_pictures`[that name] = { w, h }, or
 //!                                     { failed = true }. The last few asked for are kept.
 //!   control.stop(chat), control.hold({ chat, held })
 //!
@@ -57,8 +58,15 @@ struct Turn {
     /// `false` where the engine has no record of it.
     value: Value,
     over: bool,
-    /// The engine said so: a turn it could not be asked about is asked again on the next watch.
+    /// The engine said so. One it could not be asked about, or had no record of when the watch ended, is
+    /// asked about again.
     known: bool,
+}
+
+impl Turn {
+    fn recorded(&self) -> bool {
+        self.value != Value::Bool(false)
+    }
 }
 
 impl Chat {
@@ -68,13 +76,29 @@ impl Chat {
 
     /// The answer to a read, unless the watch has said more since it was asked.
     fn read(&mut self, turn: String, answer: Result<&Json, &str>) {
-        if self.turns.get(&turn).is_some_and(|t| t.known) {
+        if self.turns.get(&turn).is_some_and(Turn::recorded) {
             return;
         }
         let session = answer.unwrap_or(&Json::Null);
         let value = if session.is_object() { json_value(session) } else { Value::Bool(false) };
         self.outdated |= answer.is_err_and(|why| said(why) == "outdated");
         self.turns.insert(turn, Turn { value, over: over(session), known: answer.is_ok() });
+    }
+
+    /// The watch ended: a turn without a record may only have been before its first step.
+    fn unwatched(&mut self) {
+        for turn in self.turns.values_mut() {
+            turn.known &= turn.recorded();
+        }
+    }
+
+    /// The last card went. What still runs goes on without us, so it is forgotten and read again.
+    fn let_go(&mut self) {
+        self.watch = None;
+        self.heard = false;
+        self.wanted.clear();
+        self.turns.retain(|_, turn| turn.over);
+        self.unwatched();
     }
 }
 
@@ -109,8 +133,8 @@ fn params(chat: &str) -> Json {
     params
 }
 
-fn picture_name(chat: &str, turn: &str, seq: u64) -> String {
-    format!("control/{chat}/{turn}/{seq}")
+fn picture_name(chat: &str, turn: &str, seq: u64, ended: u64) -> String {
+    format!("control/{chat}/{turn}/{seq}/{ended}")
 }
 
 fn decoded(data: &str) -> Option<ImageData> {
@@ -182,11 +206,7 @@ impl Window {
         if chat.cards > 0 || mock() {
             return;
         }
-        chat.watch = None;
-        chat.heard = false;
-        chat.wanted.clear();
-        // (Unwatched, what still runs goes on without us: it is read again.)
-        chat.turns.retain(|_, turn| turn.over && turn.known);
+        chat.let_go();
         while chats.len() > CHATS_KEPT {
             let Some(oldest) = chats.iter().filter(|(_, c)| c.cards == 0).min_by_key(|(_, c)| c.used).map(|(id, _)| id.clone()) else { break };
             chats.remove(&oldest);
@@ -199,6 +219,7 @@ impl Window {
             let mut chats = self.chats.borrow_mut();
             for chat in chats.values_mut() {
                 chat.outdated = false;
+                chat.unwatched();
             }
             chats.iter().filter(|(_, c)| c.cards > 0).map(|(id, _)| id.clone()).collect()
         };
@@ -237,6 +258,7 @@ impl Window {
             let mut chats = self.chats.borrow_mut();
             let Some(chat) = chats.get_mut(id) else { return };
             chat.outdated = outdated;
+            chat.unwatched();
         }
         self.publish();
         if outdated {
@@ -297,8 +319,8 @@ impl Window {
         })));
     }
 
-    fn picture(self: &Rc<Self>, chat: &str, turn: &str, seq: u64) {
-        let name = picture_name(chat, turn, seq);
+    fn picture(self: &Rc<Self>, chat: &str, turn: &str, seq: u64, ended: u64) {
+        let name = picture_name(chat, turn, seq, ended);
         let gone: Vec<String> = {
             let mut shown = self.shown.borrow_mut();
             if let Some(at) = shown.iter().position(|(n, _)| *n == name) {
@@ -530,8 +552,9 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
     host.action("control.unfollow", move |chat| w.unfollow(&text(&chat)));
     let w = window.clone();
     host.action("control.picture", move |args| {
-        if let Some(seq) = args.field("seq").and_then(Value::as_f64) {
-            w.picture(&field(&args, "chat"), &field(&args, "turn"), seq as u64);
+        let number = |key: &str| args.field(key).and_then(Value::as_f64).map(|n| n as u64);
+        if let Some(seq) = number("seq") {
+            w.picture(&field(&args, "chat"), &field(&args, "turn"), seq, number("ended").unwrap_or(0));
         }
     });
     let w = Rc::downgrade(&window);
@@ -549,7 +572,9 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
     host.async_action("control.hold", move |args| {
         let (w, chat) = (w.clone(), args.field("chat").map(text).unwrap_or_default());
         let held = args.field("held").is_some_and(Value::truthy);
+        let allowed = if held { Ok(()) } else { crate::plugins::preview::refuse("control.hold") };
         async move {
+            allowed?;
             if let Some(w) = w.upgrade().filter(|_| mock()) {
                 w.mocked(&chat, |session| session.state = if held { ControlState::Held } else { ControlState::Running });
                 return Ok(Value::Nil);
@@ -565,7 +590,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_turn_that_could_not_be_read_is_asked_again_and_a_late_answer_never_covers_the_watch() {
+    fn a_turn_without_a_record_is_asked_again_after_a_leave_and_a_late_answer_never_covers_one() {
         let mut chat = Chat { wanted: HashSet::from(["t1".to_owned()]), ..Default::default() };
         chat.read("t1".into(), Err("offline"));
         assert_eq!((chat.turns["t1"].value.clone(), chat.unread()), (Value::Bool(false), vec!["t1".to_owned()]));
@@ -576,6 +601,18 @@ mod tests {
         assert!(!chat.outdated);
         chat.read("t2".into(), Err("unknown method: GetControlSession"));
         assert!(chat.outdated);
+
+        // Asked about before its first step, and left: it ran meanwhile.
+        chat.wanted.insert("t3".to_owned());
+        chat.read("t3".into(), Ok(&Json::Null));
+        assert!(chat.unread().is_empty(), "not again while it is watched");
+        chat.let_go();
+        assert_eq!(chat.turns["t3"].value, Value::Bool(false), "what it shows until the answer");
+        chat.wanted.insert("t3".to_owned());
+        assert_eq!(chat.unread(), ["t3"]);
+        chat.read("t3".into(), Ok(&Json::Null));
+        chat.read("t3".into(), Ok(&json!({ "turn": "t3", "state": "done" })));
+        assert!(chat.turns["t3"].recorded(), "a late answer from before it does not cover it");
     }
 
     #[test]

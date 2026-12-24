@@ -2,6 +2,7 @@ use zeron_proto::computer::{
     ComputerApp, ComputerAvailability, ComputerConsentApp, ComputerPermission, ComputerWindow,
     CuaEffect,
 };
+use zeron_proto::names::plain;
 
 use super::{COMPUTER_DENYLIST_APP_CACHE_MS, ComputerConsentTarget, ComputerManager};
 use crate::approval_gate::computer_consent_card_required;
@@ -24,11 +25,38 @@ fn nonempty(text: Option<&str>) -> Option<String> {
         .map(str::to_owned)
 }
 
-fn verified(app: &ComputerApp, pid: Option<u32>) -> ResolvedConsentApp {
+fn app_name(text: Option<&str>) -> Option<String> {
+    nonempty(Some(&plain(text?, 60)))
+}
+
+/// A name as asked for or listed, whole: what the person would read as one name is one.
+fn one_name(text: &str) -> String {
+    plain(text, usize::MAX).to_lowercase()
+}
+
+/// An app as a message to the agent names it.
+pub(crate) fn agent_app_name(app: &ComputerConsentApp) -> String {
+    match &app.bundle_id {
+        Some(bundle_id) if app.name.contains(bundle_id.as_str()) => app.name.clone(),
+        Some(bundle_id) => format!("{} ({bundle_id})", app.name),
+        None => format!("{} (unverified app)", app.name),
+    }
+}
+
+/// `apps`: every app the desktop lists, as another of the same name makes the card say which this is.
+fn verified(app: &ComputerApp, pid: Option<u32>, apps: &[ComputerApp]) -> ResolvedConsentApp {
     let bundle_id = nonempty(app.bundle_id.as_deref());
-    let name = nonempty(Some(&app.name))
+    let mut name = app_name(Some(&app.name))
         .or_else(|| bundle_id.clone())
         .unwrap_or_default();
+    if let Some(bundle_id) = &bundle_id
+        && apps.iter().any(|other| {
+            let theirs = nonempty(other.bundle_id.as_deref()).unwrap_or_default();
+            !theirs.eq_ignore_ascii_case(bundle_id) && one_name(&other.name) == one_name(&app.name)
+        })
+    {
+        name = format!("{name} ({})", plain(bundle_id, 100));
+    }
     let key = match (&bundle_id, pid) {
         (Some(bundle_id), _) => format!("bundle:{bundle_id}"),
         (None, Some(pid)) => format!("pid:{pid}"),
@@ -110,7 +138,7 @@ impl ComputerManager {
                     parse_cua_window_id(window_id).and_then(|(pid, _)| u32::try_from(pid).ok())
                 });
                 let hint = window.as_ref().and_then(|window| {
-                    nonempty(window.app_name.as_deref()).or_else(|| nonempty(Some(&window.title)))
+                    app_name(window.app_name.as_deref()).or_else(|| app_name(Some(&window.title)))
                 });
                 match pid {
                     Some(pid) => self.resolve_consent_pid(pid, hint).await,
@@ -138,7 +166,7 @@ impl ComputerManager {
                     .collect();
                 let matches = if by_bundle.is_empty() {
                     apps.iter()
-                        .filter(|app| app.name.eq_ignore_ascii_case(wanted))
+                        .filter(|app| one_name(&app.name) == one_name(wanted))
                         .collect()
                 } else {
                     by_bundle
@@ -155,12 +183,12 @@ impl ComputerManager {
                             .iter()
                             .find(|app| app.running && app.pid > 0)
                             .map(|app| app.pid);
-                        verified(app, pid)
+                        verified(app, pid, &apps)
                     }
                     _ => unresolved(
-                        wanted.to_owned(),
+                        app_name(Some(wanted)).unwrap_or_else(|| "an unnamed app".into()),
                         None,
-                        format!("app:{}", wanted.to_lowercase()),
+                        format!("app:{}", one_name(wanted)),
                     ),
                 }
             }
@@ -231,10 +259,7 @@ impl ComputerManager {
                 &resolved.key,
                 resolved.app.bundle_id.as_deref(),
             ) {
-                let identity = match &resolved.app.bundle_id {
-                    Some(bundle_id) => format!("{} ({bundle_id})", resolved.app.name),
-                    None => format!("{} (unverified app)", resolved.app.name),
-                };
+                let identity = agent_app_name(&resolved.app);
                 return Err(CuaActionError::new(
                     format!("This input would reach {identity}, which has no Computer consent in this turn. Nothing was sent; retry so the app can be approved."),
                     CuaEffect::NotDispatched,
@@ -274,10 +299,12 @@ impl ComputerManager {
     async fn resolve_consent_pid(&self, pid: u32, hint: Option<String>) -> ResolvedConsentApp {
         let apps = self.consent_apps(Some(pid)).await;
         match apps.iter().find(|app| app.pid == pid) {
-            Some(app) if nonempty(app.bundle_id.as_deref()).is_some() => verified(app, Some(pid)),
+            Some(app) if nonempty(app.bundle_id.as_deref()).is_some() => {
+                verified(app, Some(pid), &apps)
+            }
             found => unresolved(
                 found
-                    .and_then(|app| nonempty(Some(&app.name)))
+                    .and_then(|app| app_name(Some(&app.name)))
                     .or(hint)
                     .unwrap_or_else(|| format!("process {pid}")),
                 Some(pid),

@@ -232,6 +232,49 @@ local function handle(m: any)
 			shoot(m, web, PICTURE_MS, 0, "picture", function(): any
 				return web:snapshot()
 			end)
+		elseif m.op == "fill" then
+			local function run(request: string, values: string?, done: (string) -> ())
+				local script = string.gsub(AUTOMATION, "__REQUEST__", function(): string
+					return request
+				end)
+				if values then
+					script = string.gsub(script, "__VALUES__", function(): string
+						return values
+					end)
+				end
+				web:eval(script, function(value: any, _err: string?)
+					local ok, read = pcall(ui.json.decode, if type(value) == "string" then value else "")
+					done(if ok and type(read) == "table" and type(read.outcome) == "string" then read.outcome else "unknown")
+				end)
+			end
+			if web.isolated ~= true then
+				answer(seq, { outcome = "gone" })
+				return
+			end
+			run(m.check, nil, function(now: string)
+				local open = now == "ready" or now == "rejected" or now == "filled"
+				if not open or ui.call_sync("browser_control.still", seq) ~= true then
+					answer(seq, { outcome = if open then "gone" else now })
+					return
+				end
+				local values = ui.call_sync("browser_control.typed", { card = m.card, tab = m.tab, url = web.url })
+				if type(values) ~= "string" then
+					answer(seq, { outcome = "elsewhere" })
+					return
+				end
+				run(m.fill, values, function(sent: string)
+					if sent ~= "sent" then
+						answer(seq, { outcome = sent })
+						return
+					end
+					-- (A page's own script may put a field back as it was, a moment later.)
+					ui.after(80, function()
+						run(m.check, nil, function(left: string)
+							answer(seq, { outcome = if left == "rejected" then "rejected" else "filled" })
+						end)
+					end)
+				end)
+			end)
 		elseif m.op == "page" then
 			local script = string.gsub(AUTOMATION, "__REQUEST__", function(): string
 				return m.request
@@ -253,16 +296,18 @@ end
 
 pcall(ui.invoke, "browser_control.ready", nil)
 
+-- (A new message stops the timers of those before it: what is not taken yet comes again with it.)
 ui.effect(function()
-	local m = requests:get()
-	if type(m) ~= "table" or type(m.seq) ~= "number" or type(m.chat) ~= "string" then
-		return
-	end
-	ui.after(0, function()
-		if ui.call_sync("browser_control.take", m.seq) == true then
-			handle(m)
+	local due = requests:get()
+	for _, m in if type(due) == "table" then due else {} do
+		if type(m) == "table" and type(m.seq) == "number" and type(m.chat) == "string" then
+			ui.after(0, function()
+				if ui.call_sync("browser_control.take", m.seq) == true then
+					handle(m)
+				end
+			end)
 		end
-	end)
+	end
 end)
 
 return {}

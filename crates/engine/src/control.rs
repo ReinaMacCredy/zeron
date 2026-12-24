@@ -32,8 +32,20 @@ enum Hold {
     /// They used the app the agent drives. The computer host holds the agent's next read until their
     /// input goes quiet, and that read ends this.
     Touched,
-    /// They keep it until they hand it back.
-    Taken,
+    /// They keep the browser and the apps until they hand them back. This is where they took them:
+    /// giving back a tab, or closing the last one, does not end what they took in an app.
+    Browser,
+    App,
+}
+
+impl Hold {
+    fn taken(self) -> bool {
+        matches!(self, Hold::Browser | Hold::App)
+    }
+}
+
+fn in_app(session: &ControlSession) -> bool {
+    matches!(session.place, Some(ControlPlace::App { .. }))
 }
 
 /// What the person's side of the current turn looks like; the session's state follows from it.
@@ -42,6 +54,9 @@ struct Waits {
     asks: Vec<String>,
     hold: Hold,
     since: Option<i64>,
+    /// The turn ended. One that was only parked goes on: a question opens its session for as long as it
+    /// is asked, the next step for good.
+    ended: bool,
 }
 
 struct Chat {
@@ -62,14 +77,15 @@ impl Waits {
     /// Brings the session's state in line, and takes the time spent waiting on the person off the
     /// steps that were running.
     fn settle(&mut self, session: &mut ControlSession) {
-        if session.state.over() {
+        if session.state == ControlState::Stopped {
             self.asks.clear();
             self.hold = Hold::Free;
         } else {
             session.state = match (self.hold, self.asks.is_empty()) {
-                (Hold::Touched | Hold::Taken, _) => ControlState::Held,
-                (Hold::Free, false) => ControlState::Asking,
+                (Hold::Free, true) if self.ended => ControlState::Done,
                 (Hold::Free, true) => ControlState::Running,
+                (Hold::Free, false) => ControlState::Asking,
+                _ => ControlState::Held,
             };
         }
         let asking = session.state == ControlState::Asking;
@@ -207,9 +223,11 @@ impl ControlSessions {
         label: &str,
     ) -> StepGuard {
         let mut seq = 0;
-        self.open(chat, turn, |session, _| {
-            if session.state == ControlState::Done {
-                session.state = ControlState::Running;
+        self.open(chat, turn, |session, waits| {
+            waits.ended = false;
+            // What they touched is the app the agent leaves here.
+            if waits.hold == Hold::Touched && matches!(place, ControlPlace::Browser { .. }) {
+                waits.hold = Hold::Free;
             }
             seq = session.step_count() as u32;
             session.steps.push(ControlStep {
@@ -289,25 +307,36 @@ impl ControlSessions {
         self.change_current(chat, |_, waits| waits.asks.retain(|open| open != request));
     }
 
-    /// The person takes the tab or the app, or hands it back. True when that changed who has it.
+    /// The person takes the browser and the apps, or hands them back. True when that changed who has them.
     pub fn hold(&self, chat: &str, held: bool) -> bool {
-        self.set_hold(chat, |_| if held { Hold::Taken } else { Hold::Free })
-    }
-
-    /// The person used the app the agent drives, or the agent has read it again since.
-    pub fn touched(&self, chat: &str, touched: bool) -> bool {
-        self.set_hold(chat, |now| match (now, touched) {
-            (Hold::Taken, _) => Hold::Taken,
-            (_, true) => Hold::Touched,
-            (_, false) => Hold::Free,
+        self.set_hold(chat, |in_app, now| match held {
+            true if now.taken() => now,
+            true if in_app => Hold::App,
+            true => Hold::Browser,
+            false => Hold::Free,
         })
     }
 
-    fn set_hold(&self, chat: &str, next: impl FnOnce(Hold) -> Hold) -> bool {
+    /// The agent needs a tab the person has, whatever it did last: an app's step may have begun since.
+    pub fn tab_taken(&self, chat: &str) {
+        self.set_hold(chat, |_, now| if now.taken() { now } else { Hold::Browser });
+    }
+
+    /// The person used the app the agent drives, or the agent has read it again since. An app the agent
+    /// has left is not what it does now, and the computer host keeps it out of that one by itself.
+    pub fn touched(&self, chat: &str, touched: bool) -> bool {
+        self.set_hold(chat, |in_app, now| match (now, touched) {
+            (Hold::Free, true) if in_app => Hold::Touched,
+            (Hold::Touched, false) => Hold::Free,
+            _ => now,
+        })
+    }
+
+    fn set_hold(&self, chat: &str, next: impl FnOnce(bool, Hold) -> Hold) -> bool {
         let mut changed = false;
         self.change_current(chat, |session, waits| {
             if !session.state.over() {
-                let next = next(waits.hold);
+                let next = next(in_app(session), waits.hold);
                 changed = waits.hold != next;
                 waits.hold = next;
             }
@@ -315,11 +344,11 @@ impl ControlSessions {
         changed
     }
 
-    /// Whether the person keeps the tab or the app until they hand it back.
+    /// Whether the person keeps the browser and the apps until they hand them back.
     pub fn taken(&self, chat: &str) -> bool {
         self.chats()
             .get(chat)
-            .is_some_and(|chat| chat.waits.hold == Hold::Taken)
+            .is_some_and(|chat| chat.waits.hold.taken())
     }
 
     /// Returns once the person does not keep it. True when that took a wait.
@@ -335,27 +364,44 @@ impl ControlSessions {
         waited
     }
 
-    /// What the desktop app saw. Some when the person took it or gave it back.
-    pub fn report(&self, chat: &str, report: ControlReport) -> Option<bool> {
-        let session = self.current(chat)?;
-        let shown = |tab: &str| matches!(&session.place, Some(ControlPlace::Browser { tab: now, .. }) if now == tab);
-        let app = matches!(session.place, Some(ControlPlace::App { .. }));
-        let (held, changed) = match report {
-            ControlReport::Took if app => (true, self.touched(chat, true)),
-            ControlReport::Took => (true, self.hold(chat, true)),
-            ControlReport::GaveBack if app => (false, self.touched(chat, false)),
-            ControlReport::GaveBack => (false, self.hold(chat, false)),
-            ControlReport::Moved { tab, origin } => {
-                if shown(&tab) {
-                    self.set_place(chat, &session.turn, ControlPlace::Browser { tab, origin });
+    /// What the desktop app saw. True when that changed who has the browser and the apps, or that the
+    /// person is in the agent's app.
+    pub fn report(&self, chat: &str, report: &ControlReport) -> bool {
+        match report {
+            // A tab the agent has left is not what it does now: the app keeps it out of that one, and says
+            // so once the agent comes back for it.
+            ControlReport::Took => self.set_hold(chat, |in_app, now| {
+                if in_app || now.taken() {
+                    now
+                } else {
+                    Hold::Browser
                 }
-                return None;
+            }),
+            ControlReport::GaveBack => self.set_hold(chat, |_, now| match now {
+                Hold::Browser => Hold::Free,
+                _ => now,
+            }),
+            ControlReport::TouchedApp => self.touched(chat, true),
+            ControlReport::LeftApp => self.touched(chat, false),
+            ControlReport::Moved { tab, origin } => {
+                self.change_current(chat, |session, _| match &mut session.place {
+                    Some(ControlPlace::Browser {
+                        tab: shown,
+                        origin: now,
+                    }) if shown == tab => now.clone_from(origin),
+                    _ => {}
+                });
+                false
             }
-            // Nothing is left to hand back.
-            ControlReport::Closed { tab } if shown(&tab) => (false, self.hold(chat, false)),
-            ControlReport::Closed { .. } => return None,
-        };
-        changed.then_some(held)
+            ControlReport::Closed { .. } => false,
+        }
+    }
+
+    /// The app that shows the browser is gone, and every tab with it.
+    pub fn browser_gone(&self) {
+        for chat in self.live() {
+            self.report(&chat, &ControlReport::GaveBack);
+        }
     }
 
     /// Ends it for the rest of the turn.
@@ -389,6 +435,7 @@ impl ControlSessions {
         self.change(chat, turn, |session, waits| {
             waits.asks.clear();
             waits.hold = Hold::Free;
+            waits.ended = true;
             waits.settle(session);
             end_session(session);
         });
@@ -471,23 +518,21 @@ impl ControlSessions {
         serde_json::from_slice(&std::fs::read(file).ok()?).ok()
     }
 
-    /// The picture of a step that is over, while its turn is still the chat's current one.
-    pub fn add_picture(&self, chat: &str, turn: &str, seq: u32, jpeg: &[u8]) {
-        let kept = |session: &ControlSession| {
-            let over = |step: &ControlStep| step.seq == seq && step.outcome != StepOutcome::Running;
-            session.turn == turn && session.steps.iter().any(over)
-        };
-        if !self.current(chat).is_some_and(|session| kept(&session))
-            || !self.write_picture(chat, turn, seq, jpeg)
-        {
-            return;
-        }
-        self.change(chat, turn, |session, _| {
-            if let Some(step) = session.steps.iter_mut().find(|step| step.seq == seq) {
+    /// The picture of what a step left when it ended at `ended_ms`, while its turn is still the chat's
+    /// current one. One long scroll ends several times, and an earlier view can come after a later end.
+    pub fn add_picture(&self, chat: &str, turn: &str, seq: u32, ended_ms: i64, jpeg: &[u8]) {
+        let kept = self.change(chat, turn, |session, _| {
+            let ended =
+                |step: &&mut ControlStep| step.seq == seq && step.ended_ms == Some(ended_ms);
+            if let Some(step) = session.steps.iter_mut().find(ended)
+                && self.write_picture(chat, turn, seq, jpeg)
+            {
                 step.picture = true;
             }
         });
-        self.save(chat);
+        if kept {
+            self.save(chat);
+        }
     }
 
     fn write_picture(&self, chat: &str, turn: &str, seq: u32, jpeg: &[u8]) -> bool {
@@ -562,20 +607,22 @@ impl StepGuard {
         self.sessions.set_place(&self.chat, &self.turn, place);
     }
 
-    /// It is over. `label` in the past tense; `picture` is a JPEG of what it left on screen.
-    pub fn finish(mut self, outcome: StepOutcome, label: &str, picture: Option<&[u8]>) {
-        self.end(outcome, Some(label), picture);
+    /// It is over, as of the time this returns. `label` in the past tense; `picture` is a JPEG of what it
+    /// left on screen.
+    pub fn finish(mut self, outcome: StepOutcome, label: &str, picture: Option<&[u8]>) -> i64 {
+        self.end(outcome, Some(label), picture)
     }
 
-    fn end(&mut self, outcome: StepOutcome, label: Option<&str>, picture: Option<&[u8]>) {
+    fn end(&mut self, outcome: StepOutcome, label: Option<&str>, picture: Option<&[u8]>) -> i64 {
         self.ended = true;
+        let ended_ms = crate::now_ms();
         let kept = picture.is_some_and(|jpeg| {
             self.sessions
                 .write_picture(&self.chat, &self.turn, self.seq, jpeg)
         });
         self.change(|step| {
             step.outcome = outcome;
-            step.ended_ms = Some(crate::now_ms());
+            step.ended_ms = Some(ended_ms);
             step.picture = kept;
             if let Some(label) = label {
                 step.label = short(label);
@@ -583,6 +630,7 @@ impl StepGuard {
         });
         // Each step, not only the last: a restart mid-turn would leave pictures nothing names.
         self.sessions.save(&self.chat);
+        ended_ms
     }
 }
 
@@ -681,11 +729,7 @@ mod tests {
         );
         assert_eq!(sessions.state("chat", "m-1"), Some(ControlState::Running));
         open.finish(StepOutcome::Ok, "Opened shop.example", Some(b"jpeg"));
-        let calc = ControlPlace::App {
-            name: "Calculator".into(),
-            bundle_id: None,
-        };
-        drop(sessions.begin("chat", "m-1", calc, "Clicking"));
+        drop(sessions.begin("chat", "m-1", app("Calculator"), "Clicking"));
         sessions.turn_ended("chat", "m-1");
 
         let live = seen.borrow().clone().unwrap();
@@ -723,6 +767,13 @@ mod tests {
             sessions.recorded("chat", "m-1").is_none()
                 && sessions.picture("chat", "m-1", 0).is_none()
         );
+    }
+
+    fn app(name: &str) -> ControlPlace {
+        ControlPlace::App {
+            name: name.into(),
+            bundle_id: None,
+        }
     }
 
     #[test]
@@ -780,6 +831,7 @@ mod tests {
         let step = sessions.current("chat").unwrap().steps[0].clone();
         assert!(step.ended_ms.unwrap() - step.started_ms < 400, "{step:?}");
 
+        drop(sessions.begin("chat", "m-1", app("Numbers"), "Typing"));
         assert!(sessions.touched("chat", true));
         assert_eq!(shown().0, ControlState::Held);
         assert!(!sessions.wait_until_free("chat").await);
@@ -797,14 +849,91 @@ mod tests {
     }
 
     #[test]
+    fn what_the_person_does_where_the_agent_is_not_takes_nothing_from_it() {
+        use ControlReport::{Closed, GaveBack, LeftApp, Took, TouchedApp};
+        let dir = tempfile::tempdir().unwrap();
+        let sessions = ControlSessions::new(dir.path());
+        let now = || {
+            (
+                sessions.state("chat", "m-1").unwrap(),
+                sessions.taken("chat"),
+            )
+        };
+        let goes_to = |place| drop(sessions.begin("chat", "m-1", place, "Clicking"));
+        let shop = || site("https://shop.example");
+        const RUNS: (ControlState, bool) = (ControlState::Running, false);
+        const TAKEN: (ControlState, bool) = (ControlState::Held, true);
+
+        goes_to(app("Numbers"));
+        assert!(!sessions.report("chat", &Took), "a tab it left");
+        assert_eq!(now(), RUNS);
+        assert!(sessions.report("chat", &TouchedApp));
+        assert_eq!(now(), (ControlState::Held, false));
+        goes_to(shop());
+        assert_eq!(now(), RUNS, "it left what they touched");
+        assert!(!sessions.report("chat", &TouchedApp), "an app it left");
+        assert_eq!(now(), RUNS);
+
+        assert!(sessions.report("chat", &Took));
+        let tab = || "t1".to_owned();
+        for other in [LeftApp, Closed { tab: tab() }] {
+            assert!(!sessions.report("chat", &other), "{other:?}");
+            assert_eq!(now(), TAKEN, "{other:?}");
+        }
+        // A step that was let through before they took the tab.
+        goes_to(app("Numbers"));
+        assert!(sessions.report("chat", &GaveBack));
+        assert_eq!(now(), RUNS);
+
+        // From the card, while the agent is in an app: tabs they give back or close do not end it.
+        assert!(sessions.hold("chat", true));
+        assert!(!sessions.report("chat", &GaveBack));
+        sessions.browser_gone();
+        assert_eq!(now(), TAKEN);
+        assert!(sessions.hold("chat", false));
+
+        sessions.tab_taken("chat");
+        assert_eq!(now(), TAKEN);
+        sessions.browser_gone();
+        assert_eq!(now(), RUNS);
+    }
+
+    #[test]
+    fn a_question_opens_a_parked_turn_again_only_while_it_is_asked() {
+        let dir = tempfile::tempdir().unwrap();
+        let sessions = ControlSessions::new(dir.path());
+        let state = || sessions.state("chat", "m-1").unwrap();
+        let step = || drop(sessions.begin("chat", "m-1", app("Numbers"), "Typing"));
+        step();
+        sessions.turn_ended("chat", "m-1");
+        assert_eq!(state(), ControlState::Done);
+        sessions.set_asking("chat", "m-1", Some("r1"));
+        let asks = sessions.current("chat").unwrap().asks.clone();
+        assert_eq!(
+            (state(), asks.as_deref()),
+            (ControlState::Asking, Some("r1"))
+        );
+        sessions.answered("chat", "r1");
+        assert_eq!(
+            state(),
+            ControlState::Done,
+            "a late one leaves nothing open"
+        );
+        step();
+        sessions.set_asking("chat", "m-1", Some("r2"));
+        sessions.answered("chat", "r2");
+        assert_eq!(state(), ControlState::Running);
+    }
+
+    #[test]
     fn a_turn_cut_off_by_a_restart_reads_as_over_and_goes_on_where_it_was() {
         let dir = tempfile::tempdir().unwrap();
         let begin = |sessions: &Arc<ControlSessions>| {
             sessions.begin("chat", "m-1", site("https://a.example"), "Scrolling")
         };
         let before = ControlSessions::new(dir.path());
-        begin(&before).finish(StepOutcome::Ok, "Scrolled", None);
-        before.add_picture("chat", "m-1", 0, b"jpeg");
+        let ended = begin(&before).finish(StepOutcome::Ok, "Scrolled", None);
+        before.add_picture("chat", "m-1", 0, ended, b"jpeg");
         let after = ControlSessions::new(dir.path());
         let cut = after.recorded("chat", "m-1").unwrap();
         assert_eq!(
@@ -822,6 +951,28 @@ mod tests {
                 .go_on("chat", "m-1", "Scrolled", "Scrolling")
                 .is_none()
         );
+    }
+
+    #[test]
+    fn a_long_scroll_shows_its_last_view_and_not_an_earlier_one_that_came_late() {
+        let dir = tempfile::tempdir().unwrap();
+        let sessions = ControlSessions::new(dir.path());
+        let shown = || {
+            let session = sessions.current("chat").unwrap();
+            (session.version, session.steps[0].picture)
+        };
+        let step = sessions.begin("chat", "m-1", app("Numbers"), "Scrolling");
+        let first = step.finish(StepOutcome::Ok, "Scrolled", None);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        let more = sessions.go_on("chat", "m-1", "Scrolled", "Scrolling");
+        let last = more.unwrap().finish(StepOutcome::Ok, "Scrolled", None);
+        let before = shown();
+        sessions.add_picture("chat", "m-1", 0, first, b"first");
+        assert_eq!(shown(), before);
+        sessions.add_picture("chat", "m-1", 0, last, b"last");
+        assert_eq!(shown(), (before.0 + 1, true), "who watches is told");
+        let picture = sessions.picture("chat", "m-1", 0).unwrap().data;
+        assert_eq!(picture, BASE64.encode("last"));
     }
 
     #[test]

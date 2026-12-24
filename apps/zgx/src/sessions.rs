@@ -1167,7 +1167,9 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
             _ => Vec::new(),
         };
         let params = json!({ "ownerChatId": field("owner"), "text": field("text"), "agents": agents, "clientRequestId": field("request") });
+        let allowed = crate::plugins::preview::refuse("chat.send");
         async move {
+            allowed?;
             let back = engine::get().call(zeron_proto::compare::methods::START_COMPARE, params).await?;
             let children = back["children"].as_array().into_iter().flatten();
             let errors = children.filter_map(|c| c["error"].as_str().map(Value::from));
@@ -1200,7 +1202,9 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
     });
     host.async_action("sessions.retry_compare", move |args| {
         let params = json!({ "chatId": args.field("chat").map(text).unwrap_or_default() });
+        let allowed = crate::plugins::preview::refuse("chat.retry");
         async move {
+            allowed?;
             engine::get().call(zeron_proto::compare::methods::RETRY_COMPARE, params).await?;
             Ok(Value::Nil)
         }

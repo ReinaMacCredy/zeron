@@ -30,20 +30,45 @@ end
 test("computer: a question to use an app is a card on the composer: what for, the risk, the first-use words, Deny, Always allow, then Allow filled; the reply keeps only what one came to", function()
 	local app = asks("computer_asks")
 	for _, w in {
-		"Allow Zeron to use Ghostty?",
-		"Open a new tab and run the tests.",
+		"Let the agent use Ghostty?",
+		"It sees and controls Ghostty windows in the background.",
 		"Zeron could run commands that change files and settings on this Mac.",
 		"Computer use lets Zeron use apps on your computer.",
 		"Deny",
-		"Always allow",
-		"Allow this conversation",
+		"Always",
+		"Allow in this chat",
 	} do
 		expect(`{w}: {app:has(`{ASK} >> ~"{w}"`)}`).to_be(`{w}: true`)
 	end
 	local deny, always, allow = x_of(app, "#control-ask-deny"), x_of(app, "#control-ask-always"), x_of(app, "#control-ask-allow")
 	expect(deny < always and always < allow).to_be(true)
-	expect(app:has('#transcript >> "Allow Zeron to use Ghostty?"')).to_be(false)
+	expect(app:has('#transcript >> "Let the agent use Ghostty?"')).to_be(false)
 	expect(app:has('#transcript >> "Allowed once"')).to_be(true)
+end)
+
+test("computer: a sign-in is a card on the composer, sent to the page once and kept nowhere; the reply has only the line it came to", function()
+	local app = computer()
+	app:type('role:textbox "Message"', "Use the staging tab")
+	app:command("sign_in_asks")
+	app:frames(30)
+	local card = "#chat-composer >> #sign-in-card"
+	expect(app:has(card)).to_be(true)
+	expect(app:text('role:textbox "Message"')).to_be("Use the staging tab")
+	expect(app:has('#transcript >> ~"shop.example"')).to_be(false)
+	app:fill(`{card} >> role:textbox "Email or username"`, "you@shop.example")
+	app:fill(`{card} >> role:textbox "Password"`, "hunter2")
+	app:click("#transcript")
+	app:frames(5)
+	expect(app:state("calls")).never.to_contain("sign_in:")
+	app:click("#sign-in-fill")
+	app:frames(5)
+	expect(app:state("calls")).to_contain("sign_in:s2:req-s1:you@shop.example|hunter2|-")
+	expect(app:tree("#chat-composer")).never.to_contain("hunter2")
+	app:command("sign_in_settles")
+	app:frames(30)
+	expect(app:has(card)).to_be(false)
+	expect(app:has('#transcript >> "Filled in on shop.example"')).to_be(true)
+	expect(app:error()).to_be(nil)
 end)
 
 test("computer: the composer stays the person's while it asks: the draft stands, Enter sends it and answers nothing", function()
@@ -160,6 +185,6 @@ test("computer: Find counts a settled row's words, and not the composer's questi
 		end
 		return app:tree("#chat-find"):match('text "(%d+ of %d+)"') or app:tree("#chat-find"):match('text "(No results)"') or ""
 	end
-	expect(tally("Allow Zeron to use")).to_be("No results")
+	expect(tally("Let the agent use")).to_be("No results")
 	expect(tally("Allowed once")).to_be("1 of 1")
 end)

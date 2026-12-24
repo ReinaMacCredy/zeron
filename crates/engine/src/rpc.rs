@@ -6854,6 +6854,15 @@ impl EngineRpc {
                     .map_err(RpcError::Failed)?;
                 RpcReply::value(&serde_json::json!({ "ok": true }))
             }
+            methods::ANSWER_SIGN_IN => {
+                let outcome = self
+                    .computer()?
+                    .sign_ins()
+                    .answer(parse_params(params)?)
+                    .await
+                    .map_err(RpcError::Failed)?;
+                RpcReply::value(&serde_json::json!({ "outcome": outcome }))
+            }
             methods::QUEUE_COMMAND => {
                 let p: QueueCommandParams = parse_params(params)?;
                 // Before the write: a command stays in the chat's doc, which syncs.
@@ -10019,8 +10028,7 @@ impl EngineRpc {
             }
             methods::WATCH_ZERON_BROWSER_HOST => Ok(RpcReply::Stream(
                 self.computer()?
-                    .pane()
-                    .register()
+                    .host_browser()
                     .map_err(RpcError::Failed)?
                     .filter_map(|item| async move { serde_json::to_value(item).ok() })
                     .boxed(),
@@ -10529,7 +10537,7 @@ impl EngineRpc {
             }
             methods::REPORT_CONTROL => {
                 let p: zeron_proto::control::ReportControlParams = parse_params(params)?;
-                self.computer()?.report_control(&p.chat_id, p.report);
+                self.computer()?.report_control(&p.chat_id, &p.report);
                 RpcReply::value(&serde_json::json!({}))
             }
             methods::WATCH_COMPUTER_EVENTS => {

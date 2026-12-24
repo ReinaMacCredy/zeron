@@ -199,7 +199,7 @@ export type Props = {
 	pages: HtmlCard.Pages?,
 	-- A secret card's answer: the secret, or nil to decline (a promise).
 	on_secret: ((request: string, secret: string?) -> any)?,
-	ask_card: { asked: (request: string) -> boolean, answer: (request: string, answer: any) -> any }?,
+	ask_card: { asked: (request: string) -> boolean, answer: (request: string, answer: any) -> any, signs_in: ((request: string) -> boolean)? }?,
 	-- A "Computer is off" card's Use for this request.
 	on_computer_enable: (() -> ())?,
 	-- A Claude Code command card's Retry.
@@ -919,7 +919,7 @@ type View = {
 	page_selection: ((s: any?) -> ())?,
 	page_mention: ((text: string, who: string) -> ())?,
 	on_secret: ((request: string, secret: string?) -> any)?,
-	ask_card: { asked: (request: string) -> boolean, answer: (request: string, answer: any) -> any }?,
+	ask_card: { asked: (request: string) -> boolean, answer: (request: string, answer: any) -> any, signs_in: ((request: string) -> boolean)? }?,
 	on_computer_enable: (() -> ())?,
 	file_link: ((target: string) -> boolean)?,
 	file_cards: Markdown.FileCards?,
@@ -1147,6 +1147,7 @@ local function blocks_of(list: () -> { Block }, m: Message, now: () -> Message, 
 					return now().streaming == true
 				end,
 				plain = activity,
+				signs_in = if view and view.ask_card then view.ask_card.signs_in else nil,
 			}
 		end
 		if b.kind == "html" then
@@ -1261,6 +1262,8 @@ local function blocks_of(list: () -> { Block }, m: Message, now: () -> Message, 
 					end, { w_full = true, min_w = 0 })
 				elseif line == "secret" then
 					return Rows.Secret { key = key, now = now_b, find = find, on_answer = if view then view.on_secret else nil }
+				elseif line == "sign_in" then
+					return Rows.SignIn { key = key, now = now_b, find = find }
 				elseif line == "computer_consent" then
 					return Rows.ComputerConsent { key = key, now = now_b, find = find }
 				elseif line == "computer_notice" then

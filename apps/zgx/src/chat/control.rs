@@ -93,22 +93,26 @@ pub(super) fn consent(questions: &[Json]) -> Option<Value> {
         ]));
     }
     let question = consent_question(&questions)?;
-    let (scope, app, pane) = (consent_scope(question), consent_app(question), pane_consent_kind(question));
-    let site = pane.is_some();
+    let (app, card) = (consent_app(question), consent_card(question));
+    let place = match pane_consent_kind(question).as_deref() {
+        Some(COMPUTER_PERMISSIONS_KIND) => "permission",
+        Some(COMPUTER_PROFILE_KIND) | None => "app",
+        Some(_) => "browser",
+    };
     // Allow last, and filled.
-    let choices: Vec<Value> = consent_choices(scope, app.as_ref(), pane.as_deref())
+    let choices: Vec<Value> = card
+        .choices
         .into_iter()
         .rev()
         .map(|(c, label)| choice(consent_choice_key(&c), &label, c.answer_label(), c == ConsentChoice::Allow))
         .collect();
-    let detail = consent_detail(question);
     Some(Value::record([
         ("question", Value::from(question.id.as_str())),
-        ("place", Value::from(if site { "browser" } else { "app" })),
-        ("title", Value::from(consent_card_title(scope, app.as_ref()).as_str())),
-        ("detail", opt(Some(detail.as_str()).filter(|d| !d.is_empty()))),
+        ("place", Value::from(place)),
+        ("title", Value::from(card.title.as_str())),
+        ("detail", opt(Some(card.detail.as_str()).filter(|d| !d.is_empty()))),
         ("risk", opt(app.as_ref().and_then(elevated_risk))),
-        ("disclosure", if site { Value::Nil } else { Value::from(COMPUTER_FIRST_USE_DISCLOSURE) }),
+        ("disclosure", if place == "app" { Value::from(COMPUTER_FIRST_USE_DISCLOSURE) } else { Value::Nil }),
         ("choices", Value::List(choices.into())),
     ]))
 }

@@ -1401,6 +1401,8 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost, uses_live_entry: bool)
     });
     *bridge.me.borrow_mut() = Rc::downgrade(&bridge);
     BRIDGE.with(|b| *b.borrow_mut() = Rc::downgrade(&bridge));
+    let weak = Rc::downgrade(&bridge);
+    preview::on_call(move || weak.upgrade()?.host.calling_script());
     bridge.actions();
 
     let weak = Rc::downgrade(&bridge);

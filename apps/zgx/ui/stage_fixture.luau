@@ -54,6 +54,24 @@ ui.actions {
 	["browser_control.stop"] = function()
 		say({ held = false, stopped = true })
 	end,
+	["chat.open"] = function() end,
+}
+
+-- The chat's question to sign in, asked of the person while another chat is in the window.
+local SignIn = require("@app/screens/chat/sign_in")
+local signing_in = ui.state("stage_signing_in", false)
+local store = require("@app/screens/chat/store") :: any
+store.answer_sign_in = function(): any
+	signing_in:set(false)
+	return { after = function() end }
+end
+ui.command {
+	id = "stage.sign_in",
+	title = "Stage: the agent asks to sign in, from another chat",
+	run = function()
+		route.open_session("other-chat")
+		signing_in:set(true)
+	end,
 }
 
 local function web(): any
@@ -74,6 +92,13 @@ ui.command {
 	title = "Stage: close the panel",
 	run = function()
 		view.set_files(false)
+	end,
+}
+ui.command {
+	id = "stage.parent",
+	title = "Stage: the chat it works for is in front",
+	run = function()
+		route.open_session("parent-chat")
 	end,
 }
 local target = ui.state("stage_target", 0)
@@ -180,6 +205,11 @@ return ui.row {
 		h_full = true,
 		p = "$space.7",
 		gap = "$space.3",
+		ui.show(function(): boolean
+			return signing_in:get()
+		end, SignIn.card(CHAT, { request = "r1", sign_in = { origin = "https://shop.example", fields = { "password" } } }, function()
+			route.open_session(CHAT)
+		end)),
 		ui.presence(function(): string
 			return Stage.where(CHAT)
 		end, function(where: string): Node

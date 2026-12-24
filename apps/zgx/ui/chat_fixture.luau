@@ -3528,10 +3528,31 @@ ui.command {
 		end
 	end,
 }
+-- After `secrets_fail` a page refuses a sign-in and the engine a secret, a moment later, and a key no field holds goes on to `typing.key`, as from the shell's root.
+local secrets_fail = false
+local function refused_soon(ok: boolean, value: any): any
+	return { after = function(_self: any, good: (any) -> (), bad: (any) -> ())
+		ui.after(100, function()
+			(if ok then good else bad)(value)
+		end)
+	end }
+end
 store.answer_secret = function(id: string, request: string, secret: string?): any
 	note(`secret:{id}:{request}:{secret or "declined"}`)
-	return settled(nil)
+	return if secrets_fail then refused_soon(false, { message = "failed" }) else settled(nil)
 end
+-- A sign-in card's (src/chat.rs `chat.answer_sign_in`): the page took it.
+store.answer_sign_in = function(id: string, request: string, values: any?): any
+	note(`sign_in:{id}:{request}:{if values then `{values.account or "-"}|{values.password or "-"}|{values.code or "-"}` else "on the page"}`)
+	return if secrets_fail then refused_soon(true, "rejected") else settled("filled")
+end
+ui.command {
+	id = "secrets_fail",
+	title = "What the person types on a card is refused",
+	run = function()
+		secrets_fail = true
+	end,
+}
 -- A computer card's answer (src/chat.rs `chat.answer_computer`); `computer_fail_next` makes the next one fail offline.
 local computer_fails = false
 store.answer_computer = function(id: string, request: string, question: string, answer: string): any
@@ -3560,14 +3581,25 @@ local CONSENTS = {
 		request = "req-c1",
 		question = "q1",
 		place = "app",
-		title = "Allow Zeron to use Ghostty?",
-		detail = "Open a new tab and run the tests.",
+		title = "Let the agent use Ghostty?",
+		detail = "It sees and controls Ghostty windows in the background. Your mouse and keyboard stay yours.",
 		risk = "Zeron could run commands that change files and settings on this Mac.",
-		disclosure = "Computer use lets Zeron use apps on your computer. It may take screenshots and act in the background. You can stop at any time from the menu bar.",
+		disclosure = "Computer use lets Zeron use apps on your computer. It may take screenshots and act in the background. You can stop it at any time from the chat.",
 		choices = {
 			consent_choice("deny", "Deny", "Deny"),
-			consent_choice("always", "Always allow", "Always allow Ghostty"),
-			consent_choice("allow", "Allow this conversation", "Allow", true),
+			consent_choice("always", "Always", "Always allow Ghostty"),
+			consent_choice("allow", "Allow in this chat", "Allow", true),
+		},
+	},
+	computer_asks_permission = {
+		request = "req-p1",
+		question = "qp",
+		place = "permission",
+		title = "Turn on Input Monitoring first",
+		detail = "Without it Zeron can't notice when you take over, so nothing has started. The agent goes on by itself once it is on. If macOS asks to quit and reopen Zeron, say yes: the agent waits.",
+		choices = {
+			consent_choice("deny", "Not now", "Deny"),
+			consent_choice("allow", "Open System Settings", "Allow", true),
 		},
 	},
 	computer_asks_front = {
@@ -3595,6 +3627,26 @@ for which in CONSENTS do
 		end,
 	}
 end
+ui.command {
+	id = "sign_in_asks",
+	title = "The agent asks to sign in",
+	run = function()
+		publish("s2", { ask = {
+			request = "req-s1",
+			kind = "sign_in",
+			sign_in = { origin = "https://shop.example", fields = { "account", "password" } },
+			question = { text = "Sign in to shop.example", secret = true, options = {}, multi = false, page = 1, pages = 1 },
+		} })
+	end,
+}
+ui.command {
+	id = "sign_in_settles",
+	title = "That sign-in is filled in",
+	run = function()
+		publish("s2", { ask = ui.null })
+		store.messages:push({ id = "ca3", role = "assistant", text = "", copy = "", blocks = { { id = "g1", kind = "line", line = "sign_in", status = "saved", site = "https://shop.example", text = "Sign in to shop.example" } } })
+	end,
+}
 ui.command {
 	id = "computer_turn",
 	title = "Computer use's rows and notes",
@@ -3647,8 +3699,8 @@ ui.command {
 			unfollow = function(chat: string)
 				note(`control_unfollow:{chat}`)
 			end,
-			picture = function(chat: string, turn: string, seq: number)
-				note(`control_picture:{chat}:{turn}:{seq}`)
+			picture = function(chat: string, turn: string, seq: number, ended: number)
+				note(`control_picture:{chat}:{turn}:{seq}:{ended}`)
 			end,
 			stop = function(chat: string)
 				note(`control_stop:{chat}`)
@@ -4968,7 +5020,13 @@ return ui.overlay {
 	-- prediction's Tab or Right arrow.)
 	on_key = function(e: any): boolean
 		local typing = require("@app/screens/chat/typing")
-		return typing.pill_key(e) or typing.prediction_key(e) or typing.context_key(e)
+		if typing.pill_key(e) or typing.prediction_key(e) or typing.context_key(e) then
+			return true
+		end
+		if secrets_fail then
+			typing.key(e)
+		end
+		return false
 	end,
 	w_full = true,
 	h_full = true,

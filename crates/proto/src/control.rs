@@ -132,14 +132,19 @@ pub struct ControlPicture {
     rename_all_fields = "camelCase"
 )]
 pub enum ControlReport {
-    /// The person used the tab or the app the agent was driving.
+    /// The person used a tab of the agent's, and it is theirs until they hand it back.
     Took,
     GaveBack,
+    /// The person used an app of the agent's. The computer host keeps the agent out of it until their
+    /// input goes quiet, and then says `LeftApp`.
+    TouchedApp,
+    LeftApp,
     /// The tab shows another site now.
     Moved {
         tab: String,
         origin: Option<String>,
     },
+    /// It says nothing about who has the others: `GaveBack` does, once none of the person's is left.
     Closed {
         tab: String,
     },

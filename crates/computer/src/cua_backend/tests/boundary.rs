@@ -529,16 +529,18 @@ async fn types_into_web_content_through_a_composed_set_value_and_verifies_on_re_
         .await
         .unwrap();
     assert!(f.named("type_text").is_empty());
+    let sent = f.first_args("set_value");
     assert_subset(
-        &f.first_args("set_value"),
+        &sent,
         json!({
             "element_token": "web-token",
-            "element_index": 2,
             "value": "seed-typed",
             "pid": 10,
             "window_id": 20,
         }),
     );
+    // The driver refuses an argument it does not know.
+    assert_eq!(sent.get("element_index"), None);
     assert_eq!(
         result.verified,
         Some(ComputerDeliveryVerification::Confirmed)

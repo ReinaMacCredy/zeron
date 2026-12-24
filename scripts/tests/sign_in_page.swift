@@ -64,7 +64,7 @@ final class Page: NSObject, WKNavigationDelegate {
     @discardableResult
     func act(_ action: String, _ more: [String: Any] = [:], values: [String: String]? = nil) -> [String: Any] {
         refs += 1
-        var request: [String: Any] = ["action": action, "snapshot_id": String(format: "%08x", refs), "origins": ["https://shop.example"], "sign_in": [String]()]
+        var request: [String: Any] = ["action": action, "snapshot_id": String(format: "%08x", refs), "origins": ["https://shop.example"]]
         request.merge(more) { $1 }
         var source = script.replacingOccurrences(of: "__REQUEST__", with: json(request))
         if let values { source = source.replacingOccurrences(of: "__VALUES__", with: json(values)) }
@@ -106,7 +106,7 @@ func same<T: Equatable>(_ got: T, _ want: T, _ what: String, line: Int = #line) 
     if got != want { failures += 1; print("  FAIL line \(line): \(what): got \(got), want \(want)") }
 }
 func holds(_ ok: Bool, _ what: String, line: Int = #line) { same(ok, true, what, line: line) }
-func dump(_ value: [String: Any]) -> String { String(data: try! JSONSerialization.data(withJSONObject: value), encoding: .utf8)! }
+func dump(_ value: [String: Any]) -> String { String(data: try! JSONSerialization.data(withJSONObject: value, options: .sortedKeys), encoding: .utf8)! }
 
 let form = """
 <form action="/session"><label>Email <input name="email" autocomplete="username"></label>
@@ -126,12 +126,18 @@ let tests: [(String, (Page) -> Void)] = [
         page.act("unmask")
         holds((page.act("type", ["ref": page.ref("Password"), "text": "x"])["needs"] as? [String: Any])?["kind"] as? String == "sign_in", "typing still asks")
     }),
-    ("a page address leaves without its query", { page in
+    ("a page address keeps its query until a sign-in is filled in there", { page in
+        let whole = "https://shop.example/sign-in?token=q1#frag", bare = "https://shop.example/sign-in"
         page.open(form)
-        for action in ["state", "drain"] { same(page.act(action)["url"] as? String, "https://shop.example/sign-in", action) }
-        same(page.act("mask")["href"] as? String, "https://shop.example/sign-in", "mask")
-        same(page.act("unmask")["href"] as? String, "https://shop.example/sign-in", "unmask")
-        same((page.act("state", ["origins": [String]()])["needs"] as? [String: Any])?["url"] as? String, "https://shop.example/sign-in", "a site not allowed yet")
+        func leaves(_ want: String, _ more: [String: Any], _ when: String) {
+            for action in ["state", "drain"] { same(page.act(action, more)["url"] as? String, want, action + when) }
+            for action in ["mask", "unmask"] { same(page.act(action, more)["href"] as? String, want, action + when) }
+        }
+        leaves(whole, [:], "")
+        leaves(bare, ["bare": true], ", where the app says one led")
+        same((page.act("state", ["origins": [String]()])["needs"] as? [String: Any])?["url"] as? String, bare, "a site not allowed yet")
+        same(page.fill(page.offer("Password"), ["password": secret]), "sent", "fill")
+        leaves(bare, [:], ", filled in")
     }),
     ("a one-time code is told from a card, a password and an ordinary code", { page in
         let fields: [(String, String)] = [
@@ -194,16 +200,161 @@ let tests: [(String, (Page) -> Void)] = [
         holds(state.contains("You typed [redacted] ok"), "the page's text keeps its place")
         holds(!state.contains("you@shop.example"), "the account the person typed")
         holds(!dump(page.act("drain")).contains("hunter2"), "console")
+        _ = page.js("said.title = pass.value, said.append(' and ' + pass.value), document.body.insertAdjacentHTML('beforeend', '<button id=clear>Clear ' + pass.value + '</button>')")
+        let changes = dump(page.act("changes"))
+        holds(changes.contains("[redacted]") && changes.contains("came"), "what changed since: \(changes)")
+        holds(!changes.contains("hunter2") && !changes.contains("you@shop.example"), "what changed since: \(changes)")
         holds((page.act("state", ["find": "hunter2"])["elements"] as? [Any])?.isEmpty == true, "find is no oracle")
         same(page.act("state", ["find": "hunter2"])["text"] as? String, "", "find in the text")
         same(page.act("wait_check", ["text": "hunter2"])["met"] as? Bool, false, "wait is no oracle")
         holds((page.act("mask")["error"] as? String ?? "").contains("no screenshot"), "no picture while the page shows it")
-        _ = page.js("said.textContent = ''")
+        _ = page.js("said.textContent = '', clear.remove()")
         same(page.act("mask")["masked"] as? Int, 2, "both fields covered")
         page.act("unmask")
         page.act("click", ["ref": page.ref("Show")])
         same(page.value("Password"), "[redacted]", "shown by the site")
         same(String(describing: page.eval("String(globalThis.heard || '')", page.world)!), "", "not read as the person taking over")
+    }),
+    ("the agent's own text never tells it whether it matches what the person typed", { _ in
+        // Repeats the agent's text whole, in pieces, in capitals and in every place the agent reads.
+        let echo = """
+        <label>Notes <textarea id=notes></textarea></label><div id=rich contenteditable aria-label=Rich></div><input id=keys aria-label=Keys><input type=file aria-label=File>
+        <select aria-label=Pick><option>One</option></select><p id=whole></p><ul id=cut></ul><p id=loud style="text-transform:uppercase"></p><button id=label>b</button><a id=link href="#">Link</a>
+        <script>const show=(t)=>{whole.textContent='Results for "'+t+'", 3 found';cut.innerHTML='';for(const x of t.split(/[\\s,]+/)){const li=document.createElement('li');li.textContent='#'+x+'.';cut.append(li)}
+        loud.textContent=t.toLowerCase();label.textContent=t;link.href='/s/'+t.split(/[\\s,]+/)[1];document.title=t;console.error('typed '+t);try{history.replaceState({},'','/q/'+encodeURIComponent(t))}catch(_){}};
+        for (const x of [notes,rich]) x.addEventListener('input',()=>show(x.value??x.textContent));
+        let pressed='';keys.addEventListener('keydown',(e)=>{pressed+=e.key;whole.textContent='keys '+pressed});</script>
+        """
+        func answers(_ typed: String, _ secret: String, as field: String) -> [String] {
+            let page = Page()
+            page.open((field == "code" ? "<input aria-label=Secret autocomplete=one-time-code>" : "<input aria-label=Secret type=password>") + echo)
+            func read() -> [String] {
+                let words = typed.split(separator: " ").map(String.init)
+                return [dump(page.act("changes")), dump(page.act("state")), dump(page.act("drain")), dump(page.act("mask")), dump(page.act("unmask"))]
+                    + words.flatMap { [dump(page.act("state", ["find": $0])), dump(page.act("wait_check", ["text": $0]))] }
+            }
+            page.act("type", ["ref": page.ref("Notes"), "text": typed])
+            var all = read()
+            same(page.fill(page.offer("Secret"), [field: secret]), "sent", "fill")
+            all += read()
+            for name in ["Notes", "Rich"] {
+                let more = typed + (name == "Rich" ? " and more" : "")
+                all.append(dump(page.act("type", ["ref": page.ref(name), "text": more])))
+                all += read()
+            }
+            all.append(dump(page.act("select", ["ref": page.ref("Pick"), "value": typed])))
+            all.append(dump(page.act("upload", ["ref": page.ref("File"), "files": [["name": typed + ".txt", "type": "text/plain", "data": ""]]])))
+            for key in typed.split(separator: " ")[1] { page.act("press", ["ref": page.ref("Keys"), "key": String(key)]) }
+            all += read()
+            same(page.value("Notes"), typed, "a field reads back as the agent typed it")
+            return all
+        }
+        for (field, typed, matching, other) in [
+            ("code", "111111 481516 222222", "481516", "999999"),
+            ("code", "0000 0001 0002", "0001", "7777"),
+            ("code", "K7Q9XA K7Q9XM K7Q9XZ", "K7Q9XM", "R2D2C3"),
+            ("password", "hunter11! hunter22! hunter33!", "hunter22!", "Xk9-wwwq1"),
+            ("password", "20260101 19870412 11112222", "19870412", "55556666"),
+            ("password", "sunshine iloveyou princess", "iloveyou", "trustnoo"),
+            ("password", "red horse 1, blue horse 2, old horse 3", "blue horse 2", "some pony 77"),
+            ("password", "ab1? ab2? ab3?", "ab2?", "zz9!"),
+        ] {
+            let hit = answers(typed, matching, as: field), miss = answers(typed, other, as: field)
+            same(hit.count, miss.count, "answers")
+            for (a, b) in zip(hit, miss) where a != b { same(a, b, "\(field) \(matching)"); break }
+            holds(hit == miss, "\(field) \(matching): \(hit.count) answers are the same as for \(other)")
+        }
+    }),
+    ("what the page repeats of the person's stays hidden beside the agent's own text, which stays readable", { page in
+        let page2 = form + "<label>Search <input id=q></label><p id=out></p>"
+        func filled(_ password: String) {
+            page.open(page2)
+            same(page.fill(page.offer("Password"), ["password": password]), "sent", "fill")
+        }
+        func text() -> String { page.act("state")["text"] as? String ?? "" }
+        for own in ["hunter22!", "xx hunter22! yy", "hunter22", "unter22!", "xhunter22!x"] {
+            filled("hunter22!")
+            page.act("type", ["ref": page.ref("Search"), "text": own])
+            _ = page.js("out.textContent = 'You typed ' + pass.value + ' ok'")
+            // The one guess that is the whole value is told, for a page that shows the value itself.
+            same(text().contains("You typed [redacted] ok"), own != "hunter22!", "typed \(own)")
+        }
+        filled("hunter22!")
+        page.act("type", ["ref": page.ref("Search"), "text": "iphone-15-pro case for bob@acme.example"])
+        _ = page.js("out.innerText = 'Results for “' + q.value + '”, 3 of 1204\\nA case for the iphone-15-pro'")
+        same(text().contains("Results for “iphone-15-pro case for bob@acme.example”, 3 of 1204"), true, "its text, repeated whole")
+        same(text().contains("A case for the [redacted]"), true, "a piece of it that could be a password")
+        holds((page.act("state")["note"] as? String ?? "").contains("reload the page"), "says why")
+        same(page.act("mask")["error"] as? String != nil, true, "no picture of such a piece")
+        _ = page.js("out.textContent = 'A case'")
+        same(page.act("mask")["masked"] as? Int, 1, "a picture without one")
+        page.act("unmask")
+        same(page.act("state")["note"] as? String, nil, "nothing hidden, nothing said")
+        page.open("<label>Code <input autocomplete=one-time-code></label><p>Since 2019. Order 48151623, call 555-0100</p>", at: "http://localhost:4173/orders/1234567")
+        same(page.fill(page.offer("Code"), ["code": "481516"]), "sent", "fill")
+        let state = page.act("state")
+        same(state["url"] as? String, "http://localhost:4173/orders/[redacted]", "the address keeps its site")
+        holds((state["text"] as? String ?? "").contains("Since 2019. Order [redacted], call 555-0100"), "numbers as long as the code: \(dump(state))")
+    }),
+    ("a password, a PIN and a payment field are known by their words and their look", { page in
+        let asks = ["name=password", "name=userPassword", "name=j_password", "name=pwd", "name=pass", "id=login-passwd", "placeholder='Enter your password'", "placeholder='Wi-Fi password'", "placeholder='Email password'",
+            "placeholder='Password (at least 8 characters)'", "placeholder='Mật khẩu'", "placeholder='Nhập lại mật khẩu'", "placeholder='MẬT KHẨU MỚI'", "placeholder='Mật khẩu'".decomposedStringWithCanonicalMapping, "placeholder='Passwort'", "placeholder='Mot de passe'",
+            "placeholder='Contraseña'", "placeholder='Senha'", "placeholder='Пароль'", "placeholder='密码'", "placeholder='パスワード'", "placeholder='비밀번호'", "style='-webkit-text-security:disc'", "style='-webkit-text-security:square' name=x", "style='font-family:text-security-disc'",
+            "placeholder=PIN", "name=pin", "name=userPin", "name=new_pin", "placeholder='Enter your 4-digit PIN'", "placeholder='PIN code'", "placeholder='Mã PIN'", "placeholder='Nhập PIN của bạn'", "type=tel placeholder='Confirm PIN'"]
+        let pays = ["placeholder='Number on card'", "placeholder='Name on card'", "name=nameOnCard", "name=name_on_card", "placeholder='Name on your credit card'", "name=ccname", "name=iban", "placeholder='Your IBAN'", "name=customerIban", "placeholder='DE89 3704 0044 0532 0130 00'",
+            "placeholder='1234 1234 1234 1234'", "placeholder='•••• •••• •••• ••••'", "placeholder='0000 0000 0000 0000'", "placeholder='e.g. 4242424242424242'", "placeholder='カード番号'", "placeholder='クレジットカード番号'", "placeholder='卡号'", "placeholder='信用卡號碼 卡號'", "placeholder='카드 번호'", "placeholder='Номер карты'",
+            "placeholder='Номер банковской карты'", "placeholder='Số thẻ'", "name=so_the", "placeholder='Card PIN'", "placeholder='Routing number'", "placeholder='Bank account number'", "role=combobox placeholder='Expiration month'", "name=cardCvc style='-webkit-text-security:disc'"]
+        let plain = ["placeholder='Search password managers'", "placeholder='Password manager'", "name=passwordHint", "placeholder='How do I change my password?'", "name=reset_password_email", "placeholder='Enter your email to reset your password'", "placeholder='Name for this password'",
+            "name=passwordLength", "placeholder='Tìm trình quản lý mật khẩu'", "placeholder='密码管理器'", "placeholder='Import passwords'", "placeholder='Boarding pass'", "placeholder='Passport'", "placeholder='Compass'", "name=bypass",
+            "placeholder='Pinned'", "name=pinned_message", "placeholder='Pin title'", "placeholder='PIN TO TOP'", "placeholder='Drop a pin'", "placeholder='Pin this post'", "name=opinion", "name=shipping", "name=repin", "placeholder='Pincode'", "placeholder='PIN code for delivery'",
+            "placeholder='Business card'", "placeholder='Name for your business card'", "placeholder='Gift card message'", "placeholder='Card title'", "placeholder='Search credit cards'", "placeholder='Discard pin'", "placeholder='XXXX-XXXX-XXXX-XXXX'", "placeholder='0000-0002-1825-0097'", "placeholder='0123 456 789'",
+            "placeholder='Licence key 1234 1234 1234 1234'", "placeholder='Tell us more so the team can help'", "placeholder=\"Numéro de carte d'identité\"",
+            "name=postalCode maxlength=5 inputmode=numeric", "name=promo_code maxlength=8", "name=country-code maxlength=4", "name=footprint maxlength=6"]
+        for (want, fields) in [("asks", asks), ("pays", pays), ("plain", plain)] {
+            for field in fields {
+                page.open("<input aria-label=F id=x \(field)>".replacingOccurrences(of: "id=x id=", with: "id="))
+                let answer = page.act("type", ["ref": page.ref("F"), "text": "12"])
+                let got = (answer["needs"] as? [String: Any])?["kind"] as? String == "sign_in" ? "asks" : (answer["error"] as? String ?? "").contains("payment field") ? "pays" : answer["effect"] != nil ? "plain" : dump(answer)
+                same(got, want, field)
+                _ = page.js("document.querySelector('input').value = 'by hand'")
+                same(page.value("F"), want == "plain" ? "by hand" : "[redacted]", "read \(field)")
+                same(page.act("mask")["masked"] as? Int, want == "plain" ? 0 : 1, "picture of \(field)")
+                page.act("unmask")
+            }
+        }
+        page.open("<form><input aria-label=F placeholder='PIN code' maxlength=6><input name=city></form>")
+        same(page.act("type", ["ref": page.ref("F"), "text": "560001"])["effect"] as? String, "dispatched-unknown", "a postal PIN code")
+        page.open("<style>.dots{-webkit-text-security:disc}</style><input class=dots id=x aria-label=F value=typed><button onclick=\"x.className=''\">Show</button>")
+        page.act("click", ["ref": page.ref("Show")])
+        same(page.value("F"), "[redacted]", "dots the site takes away")
+        page.open(form)
+        same(page.fill(page.offer("Password"), ["account": "you", "password": secret]), "sent", "fill")
+        page.act("mask"); page.act("state"); page.act("unmask")
+        same(page.act("type", ["ref": page.ref("Email"), "text": "me"])["effect"] as? String, "dispatched-unknown", "our own dots make no password")
+        page.open("<form><input aria-label=User name=user><input type=password aria-label=Password><input aria-label='One-time password' name=otp></form>")
+        same(page.offer("Password")["fields"] as? [String], ["account", "password"], "a one-time password beside it is a code")
+        page.open("<form><input aria-label='Card holder'><input type=password aria-label=CVC name=cvc></form>")
+        same(page.offer("CVC")["refused"] as? String, "not_sign_in", "no card for a payment field")
+    }),
+    ("only a person's hand takes the tab over", { page in
+        func heard(_ html: String, _ does: () -> Void) -> String {
+            page.open(html + "<script>const a=document.getElementById('a');a.focus()</script>")
+            does()
+            RunLoop.main.run(until: Date().addingTimeInterval(0.15))
+            return String(describing: page.eval("String(globalThis.heard || '')", page.world)!)
+        }
+        let nowhere = NSRange(location: NSNotFound, length: 0)
+        let person = page.web as! NSTextInputClient
+        for html in ["<input id=a aria-label=F>", "<div id=a contenteditable aria-label=F></div>"] {
+            for (what, script) in [("typing", "document.execCommand('insertText',false,'x')"), ("deleting", "document.execCommand('insertText',false,'x'),document.execCommand('delete')"),
+                ("a made-up event", "for (const T of ['keydown','textInput','compositionstart','drop','paste']) a.dispatchEvent(new Event(T,{bubbles:true}))")] {
+                same(heard(html) { _ = page.js("setTimeout(()=>{\(script)},20)") }, "", "a page's script: \(what) in \(html)")
+            }
+            same(heard(html + "<script>document.addEventListener('input',()=>setTimeout(()=>document.execCommand('insertText',false,'!'),20),{once:true})</script>") { page.act("type", ["ref": page.ref("F"), "text": "hello"]) }, "", "a page that adds to what the agent typed")
+            same(heard(html) { person.setMarkedText("n", selectedRange: NSRange(location: 1, length: 0), replacementRange: nowhere) }, "zeron.person", "an input method in \(html)")
+            same(heard(html) { person.insertText("hello", replacementRange: nowhere) }, "zeron.person", "dictation, or a picked emoji, in \(html)")
+            same(heard(html) { page.web.keyDown(with: NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil, characters: "k", charactersIgnoringModifiers: "k", isARepeat: false, keyCode: 40)!) }, "zeron.person", "a key in \(html)")
+        }
     }),
     ("a fill goes only to the document, origin and fields that were offered", { page in
         page.open(form)
@@ -308,7 +459,9 @@ let tests: [(String, (Page) -> Void)] = [
         same(page.offer("Password")["fields"] as? [String], ["password"], "only a search box beside it")
         page.open("<form action='https://pay.example/x'><input name='elements'><input name='action' autocomplete='username' value='you@shop.example' readonly><input name='getAttribute' type='password' aria-label='Password'></form>")
         offer = page.offer("Password")
-        same(offer["account"] as? String, "you@shop.example", "the name the page shows")
+        same(offer["fields"] as? [String], ["password"], "the page shows the name, so none is asked for")
+        holds(!dump(offer).contains("you@shop.example"), "nor told, for the question is stored")
+        same(page.eval("__zeronOffer.account", page.world) as? String, "you@shop.example", "the card reads it from the page")
         same(offer["postsTo"] as? String, "https://pay.example", "where the form goes")
     }),
     ("open shadow roots and frames of the same site", { page in

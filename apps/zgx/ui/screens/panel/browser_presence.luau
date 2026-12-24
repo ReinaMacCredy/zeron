@@ -80,7 +80,8 @@ local LOCATE = [==[
   if (!el || !el.isConnected) return null;
   const r = el.getBoundingClientRect();
   const field = el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement || el instanceof HTMLSelectElement;
-  const name = el.getAttribute('aria-label') || el.labels?.[0]?.innerText || (field ? el.getAttribute('placeholder') || el.getAttribute('name') : el.innerText) || '';
+  // A label may repeat what the person typed; the agent's own words name it then.
+  const name = globalThis.__zeronFilled ? '' : el.getAttribute('aria-label') || el.labels?.[0]?.innerText || (field ? el.getAttribute('placeholder') || el.getAttribute('name') : el.innerText) || '';
   return {x: r.left, y: r.top, w: r.width, h: r.height, name: name.trim().slice(0, 200)};
 })()
 ]==]

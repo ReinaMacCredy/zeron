@@ -10,7 +10,7 @@ use futures::{FutureExt, StreamExt};
 use tokio::sync::{broadcast, watch};
 use zeron_proto::computer::{
     ComputerAllowedApp, ComputerConsentApp, ComputerEvent, ComputerHostStreamItem,
-    ComputerSettings, ComputerStillFrame, RespondComputerHostRequestParams,
+    ComputerSettings, ComputerStillFrame, RespondComputerHostRequestParams, ZeronBrowserHostItem,
 };
 use zeron_proto::control::{ControlPlace, ControlReport};
 use zeron_rpc::ComputerHost;
@@ -54,6 +54,20 @@ pub struct ComputerRuntime {
     pane: Arc<PaneHost>,
     pane_grants: Arc<PaneGrants>,
     control: Arc<ControlSessions>,
+    sign_ins: Arc<crate::sign_in::SignIns>,
+}
+
+struct HostedBrowser {
+    items: BoxStream<'static, ZeronBrowserHostItem>,
+    control: Arc<ControlSessions>,
+}
+
+impl Drop for HostedBrowser {
+    fn drop(&mut self) {
+        // First, so that a step this lets go on finds no browser instead of asking the one that went.
+        self.items = futures::stream::empty().boxed();
+        self.control.browser_gone();
+    }
 }
 
 impl ComputerRuntime {
@@ -87,6 +101,7 @@ impl ComputerRuntime {
             pane: Arc::default(),
             pane_grants: Arc::default(),
             control,
+            sign_ins: Arc::default(),
         });
         let weak = Arc::downgrade(&runtime);
         runtime
@@ -173,6 +188,8 @@ impl ComputerRuntime {
             return;
         }
         if let ChatChange::Removed(chat_id) = &change {
+            // Its card is gone, and the app lets go of its tabs.
+            self.control.hold(chat_id, false);
             self.calls.forget_chat(chat_id);
             self.pane_grants.forget(chat_id, &self.pane_evidence_dir());
             self.pane.notify(
@@ -264,36 +281,59 @@ impl ComputerRuntime {
         self.service.send_replace(Some(Arc::new(service)));
     }
 
+    pub fn sign_ins(&self) -> &Arc<crate::sign_in::SignIns> {
+        &self.sign_ins
+    }
+
     pub fn control(&self) -> &Arc<ControlSessions> {
         &self.control
     }
 
-    /// The person takes the tab or the app from the card, or hands it back.
+    /// The person takes the browser and the apps from the card, or hands them back.
     pub fn hold_control(&self, chat_id: &str, held: bool) {
         if self.control.hold(chat_id, held) {
             self.drive_hold(chat_id, held);
         }
     }
 
-    pub fn report_control(&self, chat_id: &str, report: ControlReport) {
-        if let Some(held) = self.control.report(chat_id, report) {
-            self.drive_hold(chat_id, held);
+    pub fn report_control(&self, chat_id: &str, report: &ControlReport) {
+        if !self.control.report(chat_id, report) {
+            return;
+        }
+        match (report, self.service()) {
+            (ControlReport::TouchedApp, Some(service)) => service.manager.pause_input(chat_id),
+            (ControlReport::Took, _) => self.drive_hold(chat_id, true),
+            (ControlReport::GaveBack, _) => self.drive_hold(chat_id, false),
+            _ => {}
         }
     }
 
     fn drive_hold(&self, chat_id: &str, held: bool) {
-        let place = self
-            .control
-            .current(chat_id)
-            .and_then(|now| now.place.clone());
-        match (place, self.service()) {
-            // Handing an app back leaves its pause until the agent has read the window again.
-            (Some(ControlPlace::App { .. }), Some(service)) if held => {
-                service.manager.pause_input(chat_id);
-            }
-            (Some(ControlPlace::App { .. }), _) => {}
-            _ => self.pane.hold(chat_id, held),
+        self.pane.hold(chat_id, held);
+        // Handing the apps back leaves their pause until the agent has read a window again.
+        if held && let Some(service) = self.service() {
+            let in_app = matches!(self.place(chat_id), Some(ControlPlace::App { .. }));
+            service.manager.take_over(chat_id, in_app);
         }
+    }
+
+    fn place(&self, chat_id: &str) -> Option<ControlPlace> {
+        self.control
+            .current(chat_id)
+            .and_then(|now| now.place.clone())
+    }
+
+    /// The browser's calls, for the app that shows it.
+    pub fn host_browser(&self) -> Result<BoxStream<'static, ZeronBrowserHostItem>, String> {
+        let hosted = HostedBrowser {
+            items: self.pane.register()?,
+            control: self.control.clone(),
+        };
+        Ok(futures::stream::unfold(hosted, |mut hosted| async move {
+            let item = hosted.items.next().await?;
+            Some((item, hosted))
+        })
+        .boxed())
     }
 
     /// The person ends the browser and the apps for the rest of the turn; the agent goes on. False
@@ -305,8 +345,17 @@ impl ComputerRuntime {
         if sessions.revoke_computer_turn(chat_id).is_none() {
             return false;
         }
-        self.finish_stop(&sessions, chat_id, source).await;
+        self.stop_browser(chat_id);
+        self.stop_desktop(&sessions, chat_id, source).await;
         true
+    }
+
+    /// Ends the session and the browser, which wait for nobody.
+    fn stop_browser(&self, chat_id: &str) {
+        self.control.stop(chat_id);
+        self.calls.cancel_browser(chat_id);
+        self.pane
+            .notify(zeron_proto::computer::ZeronBrowserHostKind::Revoke, chat_id);
     }
 
     pub fn stop_chat(&self, chat_id: &str, doc_generation: u64) {
@@ -349,6 +398,9 @@ impl ComputerRuntime {
                     .is_some_and(|sessions| sessions.revoke_computer_turn(chat_id).is_some())
             })
             .collect();
+        for chat_id in &latched {
+            self.stop_browser(chat_id);
+        }
         let mut stopped = Vec::new();
         if let Some(service) = service {
             let result;
@@ -359,7 +411,7 @@ impl ComputerRuntime {
         }
         if let Some(sessions) = &sessions {
             for chat_id in &latched {
-                self.finish_stop(sessions, chat_id, RevokeSource::Escape)
+                self.stop_desktop(sessions, chat_id, RevokeSource::Escape)
                     .await;
             }
         }
@@ -391,15 +443,7 @@ impl ComputerRuntime {
             .is_some()
     }
 
-    async fn finish_stop(&self, sessions: &SessionsEngine, chat_id: &str, source: RevokeSource) {
-        let browsing = matches!(
-            self.control.current(chat_id).as_deref(),
-            Some(now) if matches!(now.place, Some(ControlPlace::Browser { .. }))
-        );
-        self.control.stop(chat_id);
-        self.calls.cancel_browser(chat_id);
-        self.pane
-            .notify(zeron_proto::computer::ZeronBrowserHostKind::Revoke, chat_id);
+    async fn stop_desktop(&self, sessions: &SessionsEngine, chat_id: &str, source: RevokeSource) {
         match self.service() {
             Some(service) => {
                 for pending in service.manager.drain_pending_requests(chat_id, None) {
@@ -415,7 +459,7 @@ impl ComputerRuntime {
             ),
         }
         // The note is about the desktop; of the browser the session says it.
-        if !browsing {
+        if !matches!(self.place(chat_id), Some(ControlPlace::Browser { .. })) {
             sessions.write_system_note(chat_id, COMPUTER_DESKTOP_REVOKED_NOTE, Some(source.hint()));
         }
     }
@@ -722,6 +766,7 @@ mod tests {
     use super::*;
     use crate::computer::approval_gate::{AppGrant, ApprovalDecision, ApprovalRequest};
     use crate::computer::fake_backend::{FakeComputerBackend, FakeComputerBackendOptions};
+    use crate::computer::tools::native_browser::PaneTransport;
 
     async fn next_service(
         watch: &mut watch::Receiver<Option<Arc<ComputerService>>>,
@@ -838,6 +883,40 @@ mod tests {
             again.next().await,
             Some(ComputerHostStreamItem::Registered { .. })
         ));
+        runtime.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn the_browser_going_away_ends_what_the_person_held_in_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let runtime = ComputerRuntime::start(dir.path());
+        let control = runtime.control().clone();
+        let shop = ControlPlace::Browser {
+            tab: "t".into(),
+            origin: None,
+        };
+        let _clicking = control.begin("chat", "m-1", shop, "Clicking");
+        let mut calls = runtime.host_browser().unwrap();
+        runtime.report_control("chat", &ControlReport::Took);
+        assert!(matches!(
+            calls.next().await,
+            Some(ZeronBrowserHostItem::Hold(hold)) if hold.held
+        ));
+        assert!(control.taken("chat"));
+        let (pane, free) = (runtime.pane().clone(), control.clone());
+        let next_step = tokio::spawn(async move {
+            assert!(free.wait_until_free("chat").await);
+            let (args, grant) = Default::default();
+            pane.call("chat", None, args, grant, CancellationToken::new())
+                .await
+                .unwrap_err()
+                .to_string()
+        });
+        tokio::task::yield_now().await;
+        drop(calls);
+        let told = next_step.await.unwrap();
+        assert!(told.contains("no browser pane is connected"), "{told}");
+        assert!(runtime.host_browser().is_ok());
         runtime.shutdown().await;
     }
 

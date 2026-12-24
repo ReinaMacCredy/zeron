@@ -14,7 +14,7 @@ use zeron_proto::computer::{
 };
 use zeron_proto::control::HoldControlParams;
 
-use super::backend::ComputerError;
+use super::backend::{ComputerBrowserCallResult, ComputerError};
 use super::tools::native_browser::{PaneReply, PaneTransport};
 
 const NO_PANE_HOST: &str =
@@ -37,10 +37,12 @@ struct Live {
 pub struct PaneHost {
     live: Mutex<Option<Live>>,
     next_id: AtomicU64,
-    /// The app does one call at a time, for every chat. A call waits for its turn here and not in the
-    /// app, so its limit starts when the app can start it, and one given up on is never sent.
-    turn: Arc<tokio::sync::Mutex<()>>,
+    /// The app does a chat's calls one at a time. A call waits for its turn here and not in the app, so
+    /// its limit starts when the app can start it, and one given up on is never sent.
+    turns: Mutex<HashMap<String, Turn>>,
 }
+
+type Turn = Arc<tokio::sync::Mutex<()>>;
 
 struct Registration {
     host: Arc<PaneHost>,
@@ -65,6 +67,12 @@ impl Drop for Registration {
 impl PaneHost {
     fn live(&self) -> MutexGuard<'_, Option<Live>> {
         self.live.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn turn(&self, chat_id: &str) -> Turn {
+        let mut turns = self.turns.lock().unwrap_or_else(PoisonError::into_inner);
+        turns.retain(|_, turn| Arc::strong_count(turn) > 1);
+        turns.entry(chat_id.to_owned()).or_default().clone()
     }
 
     pub fn register(self: &Arc<Self>) -> Result<BoxStream<'static, ZeronBrowserHostItem>, String> {
@@ -154,10 +162,37 @@ impl PaneTransport for PaneHost {
         grant: ZeronBrowserGrant,
         signal: CancellationToken,
     ) -> Result<PaneReply, ComputerError> {
+        let kind = ZeronBrowserHostKind::Call;
+        self.ask(kind, chat_id, turn_id, args, grant, signal).await
+    }
+
+    async fn fill(
+        &self,
+        chat_id: &str,
+        args: serde_json::Map<String, Value>,
+        grant: ZeronBrowserGrant,
+        signal: CancellationToken,
+    ) -> Result<ComputerBrowserCallResult, ComputerError> {
+        let kind = ZeronBrowserHostKind::Fill;
+        let reply = self.ask(kind, chat_id, None, args, grant, signal).await?;
+        Ok(reply.result)
+    }
+}
+
+impl PaneHost {
+    async fn ask(
+        &self,
+        kind: ZeronBrowserHostKind,
+        chat_id: &str,
+        turn_id: Option<&str>,
+        args: serde_json::Map<String, Value>,
+        grant: ZeronBrowserGrant,
+        signal: CancellationToken,
+    ) -> Result<PaneReply, ComputerError> {
         let turn = tokio::select! {
             biased;
             () = signal.cancelled() => return Err(ComputerError::Other(PANE_NOT_SENT.into())),
-            turn = self.turn.clone().lock_owned() => turn,
+            turn = self.turn(chat_id).lock_owned() => turn,
         };
         let id = uuid::Uuid::new_v4().to_string();
         let (tx, mut rx) = tokio::sync::oneshot::channel();
@@ -168,7 +203,7 @@ impl PaneTransport for PaneHost {
                 .ok_or_else(|| ComputerError::Other(NO_PANE_HOST.into()))?;
             let request = ZeronBrowserHostRequest {
                 id: id.clone(),
-                kind: ZeronBrowserHostKind::Call,
+                kind,
                 chat_id: chat_id.to_owned(),
                 turn_id: turn_id.map(str::to_owned),
                 args: Value::Object(args),
@@ -194,7 +229,7 @@ impl PaneTransport for PaneHost {
             () = tokio::time::sleep(PANE_TIMEOUT) => "The browser did not answer within 30 seconds; an action may have been dispatched. Inspect before retrying.",
             () = signal.cancelled() => PANE_CANCELLED,
         };
-        // The app may still be on it: the next call waits for that, up to another limit.
+        // The app may still be on it: the chat's next call waits for that, up to another limit.
         tokio::spawn(async move {
             let _turn = turn;
             let _ = tokio::time::timeout(PANE_TIMEOUT, rx).await;
@@ -219,13 +254,14 @@ mod tests {
     fn call(
         host: &Arc<PaneHost>,
         chat: &'static str,
+        turn: &'static str,
         signal: CancellationToken,
     ) -> tokio::task::JoinHandle<Result<PaneReply, ComputerError>> {
         let host = host.clone();
         tokio::spawn(async move {
             host.call(
                 chat,
-                Some("turn"),
+                Some(turn),
                 serde_json::Map::new(),
                 ZeronBrowserGrant::default(),
                 signal,
@@ -244,15 +280,22 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn a_call_behind_another_chats_keeps_its_whole_limit_and_one_given_up_on_is_not_sent() {
+    async fn a_call_waits_for_its_own_chats_alone_and_then_has_its_whole_limit() {
         let host = Arc::new(PaneHost::default());
         let mut stream = host.register().unwrap();
-        let slow = call(&host, "a", CancellationToken::new());
+        let slow = call(&host, "a", "slow", CancellationToken::new());
         let slow_id = sent(stream.next().await).id;
-        let behind = call(&host, "b", CancellationToken::new());
+        let behind = call(&host, "a", "behind", CancellationToken::new());
         tokio::time::sleep(Duration::from_millis(1)).await;
         let cancelled = CancellationToken::new();
-        let gone = call(&host, "gone", cancelled.clone());
+        let gone = call(&host, "a", "gone", cancelled.clone());
+        let other = call(&host, "b", "other", CancellationToken::new());
+        tokio::time::sleep(Duration::from_millis(1)).await;
+        let at_once = stream.next().now_or_never();
+        let request = sent(at_once.expect("another chat's call does not wait"));
+        assert_eq!(request.chat_id, "b");
+        host.respond(done(request.id));
+        assert!(other.await.unwrap().is_ok());
         tokio::time::sleep(Duration::from_secs(20)).await;
         cancelled.cancel();
         let refused = gone.await.unwrap().unwrap_err().to_string();
@@ -266,7 +309,11 @@ mod tests {
         );
         host.respond(done(slow_id));
         let second = sent(stream.next().await);
-        assert_eq!(second.chat_id, "b", "the call given up on is skipped");
+        assert_eq!(
+            second.turn_id.as_deref(),
+            Some("behind"),
+            "the call given up on is skipped"
+        );
         tokio::time::sleep(Duration::from_secs(29)).await;
         host.respond(done(second.id));
         let reply = behind.await.unwrap().unwrap();

@@ -3258,6 +3258,9 @@ return ui.component(function(props: Props): Node
 
 	if props.toolbar_id then
 		composer_surface.field = field
+		composer_surface.empty = function(): boolean
+			return value:peek() == "" and #strip_cargo:peek() == 0
+		end
 		ui.effect(function()
 			local _ = pill.width, pill.height
 			local el = pill:get()

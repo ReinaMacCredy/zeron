@@ -17,6 +17,7 @@ use zeron_rpc::{RpcClient, methods};
 
 use super::*;
 use crate::computer::backend::ComputerBackend;
+use crate::computer::desktop_operation_queue::desktop_operation_signal;
 use crate::computer::scripted_backend::{Scripted, deferred};
 use crate::{EngineCore, HarnessRegistry};
 
@@ -552,7 +553,7 @@ async fn the_person_watches_holds_and_stops_what_an_agent_does_in_an_app() {
         .await
         .unwrap();
 
-    backend.hooks().scroll = Some(Arc::new(|_, _| {
+    backend.hooks().type_text = Some(Arc::new(|_, _| {
         async {
             let message = "The user is using this window.";
             Err(super::super::backend::ComputerBackendError {
@@ -569,15 +570,13 @@ async fn the_person_watches_holds_and_stops_what_an_agent_does_in_an_app() {
         .boxed()
     }));
     let touched = rig
-        .action(
-            &secret,
-            "computer_scroll",
-            window(json!({ "delta_y": 100 })),
-            8,
-        )
+        .action(&secret, "computer_type_text", typed.clone(), 8)
         .await
         .unwrap();
-    assert!(touched.is_error, "{touched:?}");
+    assert_eq!(
+        payload(&touched)["error"]["message"],
+        json!("The user is using this window.")
+    );
     assert_eq!(shown().state, ControlState::Held);
     assert_eq!(shown().steps.last().unwrap().outcome, StepOutcome::Refused);
     rig.action(&secret, "computer_get_state", read, 9)
@@ -604,10 +603,87 @@ async fn the_person_watches_holds_and_stops_what_an_agent_does_in_an_app() {
     rig.core.shutdown().await;
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn taking_over_cuts_off_what_runs_in_an_app_and_the_turn_keeps_its_apps() {
+    use zeron_proto::control::{ControlPlace, ControlState, StepOutcome};
+    let backend = Scripted::default_fake();
+    backend.hooks().check_input_ready = Some(Arc::new(|_, _| async { Ok(()) }.boxed()));
+    let entered = deferred();
+    let long = entered.clone();
+    backend.hooks().type_text = Some(Arc::new(move |fake, (text, window, target)| {
+        let long = (text == "long").then(|| long.clone());
+        async move {
+            if let Some(entered) = long {
+                entered.resolve();
+                let signal = desktop_operation_signal().expect("an operation signal");
+                signal.aborted().await;
+                signal.check()?;
+            }
+            fake.type_text(&text, window.as_deref(), target.as_ref())
+                .await
+        }
+        .boxed()
+    }));
+    let rig = Arc::new(Rig::new(Some(backend.clone())).await);
+    rig.settings(true);
+    let secret = rig.run("c1", "type").await;
+    let control = rig.core.computer.control().clone();
+    let types = |text: &str, id: i64| {
+        let args =
+            json!({ "text": text, "window_id": "fake-terminal", "include_screenshot": false });
+        let (rig, secret) = (rig.clone(), secret.clone());
+        tokio::spawn(async move { rig.action(&secret, "computer_type_text", args, id).await })
+    };
+    let hold = |held: bool| {
+        let params = json!({ "chatId": CHAT, "held": held });
+        rig.client.call(methods::HOLD_CONTROL, params)
+    };
+
+    let typing = types("long", 1);
+    entered.wait().await;
+    let shop = ControlPlace::Browser {
+        tab: "t".into(),
+        origin: None,
+    };
+    let browsing = control.begin(CHAT, "m-c1", shop, "Clicking");
+    hold(true).await.unwrap();
+    let cut = tokio::time::timeout(Duration::from_secs(5), typing)
+        .await
+        .expect("it does not type on")
+        .unwrap()
+        .unwrap();
+    assert!(
+        cut.is_error && format!("{cut:?}").contains("cut off"),
+        "{cut:?}"
+    );
+    let session = control.current(CHAT).unwrap();
+    assert_eq!(session.state, ControlState::Held);
+    assert_eq!(session.steps[0].outcome, StepOutcome::Failed);
+    drop(browsing);
+
+    hold(false).await.unwrap();
+    let unread = types("short", 2).await.unwrap().unwrap();
+    assert_eq!(
+        payload(&unread)["error"]["code"],
+        json!("computer_input_paused")
+    );
+    let read = json!({ "window_id": "fake-terminal", "include_screenshot": false });
+    rig.action(&secret, "computer_get_state", read, 3)
+        .await
+        .unwrap();
+    let typed = types("short", 4).await.unwrap().unwrap();
+    assert!(!typed.is_error, "{typed:?}");
+    assert!(
+        backend.logged("stopInput").is_empty(),
+        "the host refuses a stopped task until the turn is over"
+    );
+    rig.core.shutdown().await;
+}
+
 #[cfg(target_os = "macos")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_person_answers_watches_holds_and_stops_the_browser() {
-    use zeron_proto::control::{ControlPlace, ControlState};
+    use zeron_proto::control::{ControlPlace, ControlState, StepOutcome};
     let rig = Arc::new(Rig::new(None).await);
     let secret = rig.run("c1", "hello").await;
     let control = rig.core.computer.control().clone();
@@ -646,7 +722,10 @@ async fn the_person_answers_watches_holds_and_stops_the_browser() {
                 };
                 let reply = json!({
                     "id": id,
-                    "result": { "structuredContent": answer },
+                    "result": {
+                        "content": [{ "type": "text", "text": answer.to_string() }],
+                        "structuredContent": answer,
+                    },
                     "picture": wide_screenshot().bytes_base64,
                 });
                 rig.client
@@ -704,12 +783,13 @@ async fn the_person_answers_watches_holds_and_stops_the_browser() {
     tokio::time::sleep(Duration::from_millis(150)).await;
     assert!(!clicking.is_finished(), "the next step waits for them");
     report("gaveBack").await.unwrap();
-    let clicked = clicking.await.unwrap();
-    assert_eq!(
-        payload(&clicked)["control_token"],
-        json!("two"),
-        "{clicked:?}"
-    );
+    let unsent = payload(&clicking.await.unwrap());
+    assert_eq!(unsent["control_token"], json!("two"), "{unsent}");
+    let step = shown().steps.last().unwrap().clone();
+    assert_eq!(step.outcome, StepOutcome::Refused, "{step:?}");
+    let click = json!({ "action": "click", "tab_id": "t", "control_token": "two", "ref": "r" });
+    let clicked = act(click.clone(), 4).await.unwrap();
+    assert!(!clicked.is_error, "{clicked:?}");
 
     rig.client
         .call(methods::STOP_CONTROL, json!({ "chatId": CHAT }))
@@ -1058,6 +1138,72 @@ async fn hidden_tools_dispatch_by_exact_name_and_results_carry_images_and_struct
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_launch_waits_for_the_missing_permission_and_goes_on_by_itself() {
+    use zeron_proto::computer::{ComputerAvailability, ComputerBuildSignature, ComputerPermission};
+    let backend = Scripted::default_fake();
+    backend
+        .fake
+        .set_availability(ComputerAvailability::PermissionRequired {
+            missing: vec![ComputerPermission::InputMonitoring],
+            message: "off".into(),
+            build_signature: ComputerBuildSignature::Unknown,
+            bundle_id: None,
+        });
+    let rig = Rig::new(Some(backend.clone())).await;
+    rig.settings(true);
+    let secret = rig.run("c1", "open Calculator").await;
+    let asked = || {
+        rig.core
+            .doc_host
+            .open(CHAT)
+            .unwrap()
+            .doc()
+            .read_entries()
+            .unwrap()
+            .iter()
+            .flat_map(|entry| entry.parts.iter())
+            .find_map(|part| match part {
+                zeron_doc::MessagePart::Input {
+                    questions,
+                    resolved,
+                    ..
+                } => Some((questions[0].question.clone(), *resolved)),
+                _ => None,
+            })
+    };
+    let launch = rig.action(
+        &secret,
+        "computer_launch_app",
+        json!({ "app": "Calculator" }),
+        1,
+    );
+    let grant = async {
+        wait_for(|| asked().is_some(), "the permission card").await;
+        assert!(
+            asked()
+                .unwrap()
+                .0
+                .starts_with("Turn on Input Monitoring first")
+        );
+        assert!(
+            backend.calls_for("launchApp").is_empty(),
+            "nothing reached the Mac"
+        );
+        backend
+            .fake
+            .set_availability(ComputerAvailability::Available {
+                backend: Some("fake".into()),
+            });
+    };
+    let (launched, ()) = tokio::join!(launch, grant);
+    let launched = launched.unwrap();
+    assert!(!launched.is_error, "{launched:?}");
+    assert_eq!(backend.calls_for("launchApp").len(), 1);
+    wait_for(|| asked().unwrap().1, "the card to close").await;
+    rig.core.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_cancel_reaches_its_call_while_another_call_is_outstanding() {
     let rig = Arc::new(Rig::new(Some(fake())).await);
     rig.settings(true);
@@ -1183,7 +1329,7 @@ async fn a_dropped_caller_before_any_mutation_interrupts_nothing() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn turn_end_and_stop_cancel_the_chats_in_flight_calls() {
     let calls = ComputerCalls::default();
-    let tokens: Vec<CancellationToken> = (0..3).map(|_| CancellationToken::new()).collect();
+    let tokens: Vec<CancellationToken> = (0..5).map(|_| CancellationToken::new()).collect();
     let call = |turn: &str, n: usize| InFlight {
         turn_id: Some(turn.into()),
         token: tokens[n].clone(),
@@ -1198,7 +1344,15 @@ async fn turn_end_and_stop_cancel_the_chats_in_flight_calls() {
     assert_eq!(calls.cancel_chat(CHAT, None), 1);
     assert!(tokens[1].is_cancelled() && !tokens[2].is_cancelled());
     assert!(!calls.cancel(CHAT, &McpRequestId::Number(2)));
+    for (n, id) in [(3, "1#js0"), (4, "10#js0")] {
+        let key = ("other".into(), McpRequestId::String(id.into()));
+        assert!(calls.register(key, call("t1", n)));
+    }
     assert!(calls.cancel("other", &McpRequestId::Number(1)));
+    assert!(
+        tokens[3].is_cancelled() && !tokens[4].is_cancelled(),
+        "a script's own calls end with it"
+    );
 }
 
 #[cfg_attr(
@@ -2048,6 +2202,7 @@ async fn a_failed_turn_end_listing_still_releases_and_reports_nothing() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn escape_latches_the_holding_turn_before_the_host_stop() {
+    use zeron_proto::control::ControlState;
     let backend = Scripted::default_fake();
     let rig = Arc::new(Rig::new(Some(backend.clone())).await);
     rig.settings(true);
@@ -2055,12 +2210,13 @@ async fn escape_latches_the_holding_turn_before_the_host_stop() {
     rig.type_in_terminal(&secret, 1).await;
     let latched: Arc<Mutex<Vec<bool>>> = Arc::default();
     let (seen, sessions, run_secret) = (latched.clone(), rig.core.sessions.clone(), secret.clone());
+    let control = rig.core.computer.control().clone();
     backend.hooks().stop_input = Some(Arc::new(move |_, _| {
-        seen.lock().unwrap().push(
-            sessions
-                .computer_run(CHAT, &run_secret)
-                .is_some_and(|run| run.turn_desktop_revoked),
-        );
+        let revoked = sessions
+            .computer_run(CHAT, &run_secret)
+            .is_some_and(|run| run.turn_desktop_revoked);
+        let stopped = control.state(CHAT, "m-c1") == Some(ControlState::Stopped);
+        seen.lock().unwrap().push(revoked && stopped);
         async { Ok(()) }.boxed()
     }));
     let reply = rig
@@ -2159,7 +2315,7 @@ async fn a_foreground_run_is_covered_only_when_every_app_it_reaches_is_granted()
 
 #[cfg(target_os = "macos")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_computer_script_honours_the_settings_switch_of_each_action_it_runs() {
+async fn a_computer_script_honours_the_switch_and_the_access_of_the_moment_for_each_action() {
     let backend = Scripted::default_fake();
     let rig = Rig::new(Some(backend.clone())).await;
     rig.settings(true);
@@ -2182,5 +2338,33 @@ async fn a_computer_script_honours_the_settings_switch_of_each_action_it_runs() 
         "{result:?}"
     );
     assert!(backend.calls_for("typeText").is_empty());
+
+    rig.core.registry.set_tool_settings(Default::default());
+    let workspace = rig.core.workspace.clone();
+    backend.hooks().type_text = Some(Arc::new(move |fake, (text, window, target)| {
+        let lowered =
+            json!({ "harness": "mock", "sandbox": "workspace-write", "access": "supervised" });
+        let lowered = serde_json::from_value(lowered).unwrap();
+        workspace.set_chat_config(CHAT, &lowered).unwrap();
+        async move {
+            fake.type_text(&text, window.as_deref(), target.as_ref())
+                .await
+        }
+        .boxed()
+    }));
+    let result = rig
+        .action(
+            &secret,
+            "computer",
+            json!({ "code": "var t = await cua.getApp({ windowId: \"fake-terminal\" }); await t.typeText(\"a\"); await t.typeText(\"b\");" }),
+            2,
+        )
+        .await
+        .unwrap();
+    assert!(
+        format!("{result:?}").contains("isn't in full access any more"),
+        "{result:?}"
+    );
+    assert_eq!(backend.calls_for("typeText").len(), 1);
     rig.core.shutdown().await;
 }

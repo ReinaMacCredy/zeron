@@ -2048,6 +2048,26 @@
       "show_less": "显示更少",
       "more_items": "再显示 {n} 个（剩余 {rest} 个）"
     },
+    "control_card": {
+      "browser": "浏览器",
+      "app": "Mac 应用",
+      "waiting": "等待你的回答",
+      "waiting_sign_in": "等待你登录",
+      "yours": "由你控制",
+      "stopped": "已停止",
+      "stopped_by_you": "已由你停止",
+      "used": "使用了 {name}",
+      "steps": "{n, plural, other {# 步}}",
+      "took": "{steps} · {time}",
+      "done": "{n, plural, other {完成，共 # 步}}",
+      "take_over": "接管",
+      "give_back": "交还",
+      "stop": "停止",
+      "show": "显示",
+      "hide": "隐藏",
+      "open_in_panel": "在面板中打开",
+      "show_in_chat": "在聊天中显示"
+    },
     "compare_card": {
       "title": "对比",
       "each": "· {n, plural, other {# 个智能体}}，各自在独立的对话中",
@@ -3872,7 +3892,7 @@
     "computer": {
       "title": "浏览器与电脑",
       "terms": "浏览器, 电脑操控, 桌面, 网站, 光标, 权限, browser, computer use",
-      "note": "智能体可以在真实网页和这台 Mac 的应用中做什么。",
+      "note": "智能体可以在真实网页和 Mac 应用中做什么。",
       "unread": "无法读取电脑操控的设置",
       "loading": "正在加载…",
       "checking": "正在检查桌面主机…",
@@ -3898,7 +3918,7 @@
       "control": {
         "title": "电脑",
         "label": "允许智能体在任何对话中使用桌面",
-        "description": "在拥有完全访问权限的对话中，智能体可以查看并操作这台 Mac 上的应用。关闭时，输入 /computer-use 可只为一次请求启用。",
+        "description": "在拥有完全访问权限的对话中，智能体可以查看并操作 Mac 上的应用。关闭时，输入 /computer-use 可只为一次请求启用。",
         "elsewhere": "电脑控制在运行此引擎的 Mac 上设置。",
         "terms": "电脑控制, 桌面, 智能体, 任何对话"
       },

@@ -18,7 +18,7 @@ export type Download = { id: string, name: string, phase: string, received: numb
 M.downloads = ui.state("panel_browser_downloads", {} :: { [string]: { Download } })
 local download_seq = 0
 
-export type Load = { committed: boolean?, crashed: boolean?, dismissed: boolean?, url: string? }
+export type Load = { arrived: boolean?, committed: boolean?, crashed: boolean?, dismissed: boolean?, url: string? }
 local loads = ui.state("panel_browser_loads", {} :: { [string]: Load })
 local made_for = ui.state("panel_browser_profile", {} :: { [string]: string })
 local heard = ui.state("panel_browser_heard", nil :: any)
@@ -59,6 +59,20 @@ local function forget(id: string)
 	loads:set_key(id, nil :: any)
 end
 
+-- The agent works on in a page nobody sees, a covered window's too: awake for the turn that uses it, and no longer.
+local function rouse(id: string, web: any, peek: boolean?)
+	local r = Presence.all(peek)[id]
+	pcall(function()
+		web:keep_awake(r ~= nil and r.held)
+	end)
+end
+ui.effect(function()
+	Presence.all()
+	for id, web in webs do
+		rouse(id, web)
+	end
+end)
+
 function M.web(id: string, profile: string): any
 	local was = made_for:peek()[id]
 	local web = webs[id]
@@ -79,11 +93,25 @@ function M.web(id: string, profile: string): any
 			isolated = { PERSON_SCRIPT, DIAG_SCRIPT, { source = FRAME_SCRIPT, all_frames = true } },
 		})
 		webs[id] = web
+		-- (A view with none, as a stand-in's: Back into a kept page is then read as a new one.)
+		pcall(function()
+			web:decide_navigation(function(r: any): boolean
+				if r.main_frame then
+					pcall(ui.invoke, "browser_control.leaving", { tab = id, kind = r.kind })
+				end
+				return true
+			end)
+		end)
 	end
 	if was ~= profile then
 		made_for:set_key(id, profile)
 	end
+	rouse(id, web, true)
 	return web
+end
+
+local function kept(id: string, web: any, url: string): string
+	return api.address(id, url, web.loading == true)
 end
 
 -- A tab's first page, asked for once; it loads as soon as something mounts the page.
@@ -109,6 +137,11 @@ local function note(id: string, change: (Load) -> ())
 	local now = table.clone(loads:peek()[id] or {})
 	change(now)
 	loads:set_key(id, now)
+end
+-- Whether the tab has had a page: a new one on its way does not take it from the screen.
+function M.arrived(id: string): boolean
+	local load = loads:get()[id]
+	return load ~= nil and load.arrived == true
 end
 function M.failed(id: string): boolean
 	local web = webs[id]
@@ -209,7 +242,7 @@ local function find_icon(id: string, web: any, profile: string)
 			end
 			local u = web.url
 			if now and type(u) == "string" then
-				data.set_icon(profile, u, now)
+				data.set_icon(profile, kept(id, web, u), now)
 			end
 		end, function() end)
 	end)
@@ -271,7 +304,7 @@ M.Page = ui.component(function(props: PageProps): Node
 		local t = web.title
 		local u = web.url
 		if type(t) == "string" and t ~= "" and type(u) == "string" then
-			data.retitle(profile, u, t)
+			data.retitle(profile, kept(id, web, u), t)
 		end
 	end)
 	ui.effect(function()
@@ -279,9 +312,10 @@ M.Page = ui.component(function(props: PageProps): Node
 		if type(u) ~= "string" or u == "" or u == "about:blank" then
 			return
 		end
+		local keep = kept(id, web, u)
 		local key = M.home(id)
 		if key then
-			state.set_url(key, id, u)
+			state.set_url(key, id, keep)
 		end
 		if recorded[id] == u then
 			return
@@ -290,7 +324,7 @@ M.Page = ui.component(function(props: PageProps): Node
 		ui.after(0, function()
 			if M.has_page(web) and not web.error then
 				local t = web.title
-				data.visit(profile, u, if type(t) == "string" then t else nil)
+				data.visit(profile, keep, if type(t) == "string" then t else nil)
 			end
 		end)
 	end)
@@ -344,7 +378,7 @@ M.Page = ui.component(function(props: PageProps): Node
 				end)
 			elseif e.kind == "committed" then
 				note(id, function(load)
-					load.committed = true
+					load.arrived, load.committed = true, true
 				end)
 				AgentPage.frames_reset(id)
 				Presence.navigated(id)

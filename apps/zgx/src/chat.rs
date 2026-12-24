@@ -1453,6 +1453,10 @@ pub fn install(_cx: &mut WindowContext, host: &ScriptHost) {
         allowed?;
         answer_secret(args).await
     } });
+    host.async_action("chat.answer_sign_in", move |args| { let allowed = crate::plugins::preview::refuse("chat.answer_sign_in"); async move {
+        allowed?;
+        answer_sign_in(args).await
+    } });
     host.async_action("chat.set_work_tree", move |args| { let allowed = crate::plugins::preview::refuse("chat.set_work_tree"); async move {
         allowed?;
         set_work_tree(args).await.map_err(String::from)
@@ -6085,6 +6089,23 @@ async fn answer_secret(args: Value) -> Result<Value, String> {
     engine::get().call("AnswerSecret", params).await.map(|_| Value::Nil).map_err(|e| e.to_string())
 }
 
+/// A sign-in card's answer. What was typed stays in this app for the page to take; the engine hears only that there is some.
+async fn answer_sign_in(args: Value) -> Result<Value, String> {
+    let id = args.field("id").map(text).unwrap_or_default();
+    let request = args.field("request").map(text).unwrap_or_default();
+    let values = args.field("values").map(crate::plugins::value_json).filter(Json::is_object);
+    let params = json!({ "chatId": id, "requestId": request, "onPage": values.is_none() });
+    #[cfg(target_os = "macos")]
+    if let Some(values) = values {
+        crate::browser_control::hold_typed(&request, &values);
+    }
+    let told = engine::get().call("AnswerSignIn", params).await;
+    #[cfg(target_os = "macos")]
+    crate::browser_control::drop_typed(&request);
+    let told = told.map_err(|e| e.to_string())?;
+    Ok(Value::from(told["outcome"].as_str().unwrap_or("unknown")))
+}
+
 async fn set_work_tree(args: Value) -> Result<Value, Outcome> {
     let chats = CHATS.with(Rc::clone);
     let id = args.field("id").map(text).unwrap_or_default();
@@ -8960,6 +8981,19 @@ fn line_block(part: &Json, streaming: bool) -> Option<Value> {
                     SecretStatus::Pending if !streaming => SecretStatus::Cancelled,
                     status => status,
                 };
+                if let Some(sign_in) = q.sign_in() {
+                    if status == SecretStatus::Pending {
+                        return None;
+                    }
+                    return block(
+                        "sign_in",
+                        vec![
+                            ("site", Value::from(sign_in.origin.as_str())),
+                            ("status", Value::from(format!("{status:?}").to_lowercase().as_str())),
+                            ("text", Value::from(header.as_str())),
+                        ],
+                    );
+                }
                 let placeholder = match &q.kind {
                     Some(zeron_proto::UserInputKind::Secret { placeholder, .. }) => placeholder.as_deref(),
                     _ => None,
@@ -10732,9 +10766,15 @@ fn is_secret(question: &Json) -> bool {
     question["kind"]["type"].as_str() == Some("secret")
 }
 
-/// The composer's own question, as gpui's: a secret's is its transcript card's alone.
+/// The sign-in to a page of the agent's browser tab a question asks for (`zeron_proto::SignIn`).
+fn sign_in_of(question: &Json) -> Option<&Json> {
+    Some(&question["kind"]["signIn"]).filter(|sign_in| is_secret(question) && sign_in.is_object())
+}
+
+/// The composer's own question, as gpui's: a secret's is its transcript card's alone, but a sign-in's.
 fn composer_ask<'a>(newest_first: impl Iterator<Item = &'a Json>, answered: impl Fn(&str) -> usize) -> Option<Value> {
-    let part = asked(newest_first).filter(|p| !p["questions"].as_array().is_some_and(|qs| qs.iter().any(is_secret)))?;
+    let own_card = |q: &Json| is_secret(q) && sign_in_of(q).is_none();
+    let part = asked(newest_first).filter(|p| !p["questions"].as_array().is_some_and(|qs| qs.iter().any(own_card)))?;
     ask_value(part, answered(part["requestId"].as_str().unwrap_or_default()))
 }
 
@@ -10775,10 +10815,13 @@ fn ask_value(part: &Json, answered: usize) -> Option<Value> {
     let page = answered.min(questions.len().saturating_sub(1));
     let q = questions.get(page)?;
     if is_secret(q) {
-        let words = q["question"].as_str().unwrap_or_default();
+        let sign_in = sign_in_of(q);
+        // (Its site is in the header; the question is what the card promises.)
+        let words = q[if sign_in.is_some() { "header" } else { "question" }].as_str().unwrap_or_default();
         return Some(Value::record([
             ("request", Value::from(request)),
-            ("kind", Value::from("question")),
+            ("kind", Value::from(if sign_in.is_some() { "sign_in" } else { "question" })),
+            ("sign_in", sign_in.map_or(Value::Nil, crate::plugins::json_value)),
             (
                 "question",
                 Value::record([
@@ -13855,10 +13898,11 @@ mod tests {
         assert_eq!(keys(&call), ["deny", "allow"]);
         let site = json!({ "type": "consent", "scope": "task", "tool": "browser", "params": "{\"kind\":\"origin\"}" });
         let site = asked(ask(site, "Use shop.example?", false, None)).unwrap();
-        assert_eq!((f(&site, "place"), f(&site, "detail")), ("browser".into(), "Use shop.example?".into()));
+        assert_eq!(f(&site, "place"), "browser");
+        assert!(f(&site, "detail").starts_with("It acts as you there"));
         assert!(matches!(site.field("disclosure"), Some(Value::Nil) | None), "the first-use words are the Mac's apps' alone");
         let allowed = one(ask(ghostty.clone(), "Use Ghostty?", true, Some(json!(["Allow"])))).unwrap();
-        assert_eq!((f(&allowed, "outcome"), f(&allowed, "text")), ("allowed".into(), "Allowed Ghostty for this task".into()));
+        assert_eq!((f(&allowed, "outcome"), f(&allowed, "text")), ("allowed".into(), "Allowed Ghostty in this chat".into()));
         let always = one(ask(ghostty.clone(), "Use Ghostty?", true, Some(json!(["Always allow Ghostty"])))).unwrap();
         assert_eq!(f(&always, "text"), "Always allowed Ghostty");
         let cancelled = one(ask(ghostty, "Use Ghostty?", true, None)).unwrap();
@@ -13876,6 +13920,12 @@ mod tests {
         assert!(ask_value(&session(ask(Json::Null, "Pick?", false, None))["parts"][0], 0).is_some());
         let secret = session(ask(json!({ "type": "secret" }), "Key?", false, None));
         assert!(composer_ask([&secret].into_iter(), |_| 0).is_none(), "a secret is its card's, not the composer's");
+        let sign_in = json!({ "type": "secret", "signIn": { "origin": "https://shop.example", "fields": ["password"] } });
+        let asks = composer_ask([&session(ask(sign_in.clone(), "Sign in", false, None))].into_iter(), |_| 0).unwrap();
+        assert_eq!((f(&asks, "kind"), f(asks.field("sign_in").unwrap(), "origin")), ("sign_in".into(), "https://shop.example".into()));
+        assert!(one(ask(sign_in.clone(), "Sign in", false, None)).is_none(), "nothing in the reply while it waits");
+        let done = one(ask(sign_in, "Sign in", true, Some(json!(["saved"])))).unwrap();
+        assert_eq!((f(&done, "line"), f(&done, "status"), f(&done, "site")), ("sign_in".into(), "saved".into(), "https://shop.example".into()));
         let pick = session(ask(Json::Null, "Pick?", false, None));
         assert!(composer_ask([&pick].into_iter(), |_| 0).is_some());
 

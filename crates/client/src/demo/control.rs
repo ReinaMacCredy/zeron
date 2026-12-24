@@ -72,7 +72,6 @@ pub(super) fn sign_in() -> Vec<Step> {
                 sign_in: Some(SignIn {
                     origin: SHOP.into(),
                     fields: vec![SignInField::Account, SignInField::Password],
-                    account: None,
                     posts_to: None,
                     digits: None,
                 }),

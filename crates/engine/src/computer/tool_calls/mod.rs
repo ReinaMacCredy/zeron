@@ -19,7 +19,10 @@ use super::backend::{ComputerError, js_slice};
 use super::consent_cards::{
     COMPUTER_FOREGROUND_QUESTION_ID, foreground_allowed, foreground_question,
 };
-use super::manager::{COMPUTER_USER_REVOKED, ComputerConsentTarget, ComputerManager};
+use super::manager::{
+    COMPUTER_USER_REVOKED, ComputerCaller, ComputerConsentTarget, ComputerManager,
+};
+use super::permission_wait::permitted_service;
 use super::runtime::ComputerRuntime;
 use super::setup_signal::ComputerSetupSignal;
 use super::space_designation::computer_space_designation_for_messages;
@@ -42,6 +45,8 @@ use steps::Steps;
 
 pub const COMPUTER_CALLER_REFUSED: &str =
     "Computer access refused: this call does not come from the chat's live run.";
+#[cfg(target_os = "macos")]
+const ACCESS_LOWERED: &str = "This chat isn't in full access any more, so it can't use the computer and nothing was sent: tell the person, who can change the chat's access in Zeron.";
 const SETUP_PROMPTS_MAX: usize = 256;
 
 type CallKey = (String, McpRequestId);
@@ -62,6 +67,14 @@ pub struct ComputerCalls {
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// What the ids of a script's own calls start with.
+fn script_calls(script: &McpRequestId) -> String {
+    match script {
+        McpRequestId::Number(n) => format!("{n}#js"),
+        McpRequestId::String(s) => format!("{s}#js"),
+    }
 }
 
 impl ComputerCalls {
@@ -88,8 +101,21 @@ impl ComputerCalls {
     }
 
     pub fn cancel(&self, chat_id: &str, request_id: &McpRequestId) -> bool {
-        let removed = lock(&self.in_flight).remove(&(chat_id.to_owned(), request_id.clone()));
-        removed.map(|call| call.token.cancel()).is_some()
+        let mut in_flight = lock(&self.in_flight);
+        let Some(call) = in_flight.remove(&(chat_id.to_owned(), request_id.clone())) else {
+            return false;
+        };
+        call.token.cancel();
+        let own = script_calls(request_id);
+        in_flight.retain(|(chat, id), call| {
+            let its = matches!(id, McpRequestId::String(id) if id.starts_with(&own));
+            if chat == chat_id && its {
+                call.token.cancel();
+                return false;
+            }
+            true
+        });
+        true
     }
 
     pub fn cancel_chat(&self, chat_id: &str, turn_id: Option<&str>) -> usize {
@@ -292,7 +318,7 @@ impl ComputerToolSeams for RunToolSeams {
             return;
         }
         let hint = if signal.missing.is_empty() {
-            "Open Zeron Settings › Computer to finish setup.".to_owned()
+            "Open Zeron Settings › Browser and computer to finish setup.".to_owned()
         } else {
             format!(
                 "Allow {} for Zeron in System Settings, then continue.",
@@ -393,7 +419,7 @@ fn finished(mut result: McpToolResult) -> McpToolResult {
 struct CallerGone {
     armed: bool,
     dispatched: Arc<AtomicBool>,
-    manager: Weak<ComputerManager>,
+    runtime: Weak<ComputerRuntime>,
     chat_id: String,
     turn_id: Option<String>,
 }
@@ -403,9 +429,10 @@ impl Drop for CallerGone {
         if !self.armed || !self.dispatched.load(Ordering::SeqCst) {
             return;
         }
-        let Some(manager) = self.manager.upgrade() else {
+        let Some(service) = self.runtime.upgrade().and_then(|runtime| runtime.service()) else {
             return;
         };
+        let manager = service.manager.clone();
         let (chat_id, turn_id) = (self.chat_id.clone(), self.turn_id.clone());
         if let Ok(handle) = tokio::runtime::Handle::try_current() {
             handle.spawn(async move {
@@ -442,7 +469,6 @@ pub async fn computer_action(
         );
         return Ok(denied("computer_unavailable", &message));
     };
-    let tools = service.tools.clone();
     if run.turn_desktop_revoked && (pane || run.turn_computer_control) {
         return Ok(denied("user_revoked", steps::stopped_text(&params.tool)));
     }
@@ -458,7 +484,7 @@ pub async fn computer_action(
         return Ok(computer_js(runtime, sessions, target, args, run.turn_id.clone()).await);
     }
     if !pane {
-        if tools.entry(&params.tool).is_none() {
+        if service.tools.entry(&params.tool).is_none() {
             return Err(format!("Unknown computer tool \"{}\".", params.tool));
         }
         if !run.turn_computer_control {
@@ -483,47 +509,63 @@ pub async fn computer_action(
         return Err("This request id is already in flight.".into());
     }
     let control = runtime.control().clone();
-    let steps = Arc::new(Steps {
-        control: control.clone(),
-        manager: Arc::downgrade(&service.manager),
-        chat: params.chat_id.clone(),
-        turn: run.turn_id.clone(),
-        signal: token.clone(),
-        wait: calls.person_wait(),
-    });
     let dispatched = Arc::new(AtomicBool::new(false));
     let call_grant = Arc::new(AtomicBool::new(false));
-    let context = ComputerToolContext {
-        chat_id: params.chat_id.clone(),
-        chat_label: sessions.computer_chat_label(&params.chat_id),
-        turn_id: run.turn_id.clone(),
-        session_key: run.run_id.clone(),
-        request_id: serde_json::to_value(&params.request_id).unwrap_or(Value::Null),
-        signal: token,
-        seams: Arc::new(RunToolSeams {
-            sessions: sessions.clone(),
-            calls: calls.clone(),
-            manager: Arc::downgrade(&service.manager),
-            chat_id: params.chat_id.clone(),
-            turn_id: run.turn_id.clone(),
-            call_grant: call_grant.clone(),
-            steps: steps.clone(),
-        }),
-        mutation_dispatched: dispatched.clone(),
+    let context_on = {
+        let (sessions, calls, control) = (sessions.clone(), calls.clone(), control.clone());
+        let (chat_id, turn_id) = (params.chat_id.clone(), run.turn_id.clone());
+        let chat_label = sessions.computer_chat_label(&chat_id);
+        let session_key = run.run_id.clone();
+        let request_id = serde_json::to_value(&params.request_id).unwrap_or(Value::Null);
+        let (signal, dispatched) = (token.clone(), dispatched.clone());
+        let call_grant = call_grant.clone();
+        move |manager: &Arc<ComputerManager>| {
+            let steps = Arc::new(Steps {
+                control: control.clone(),
+                manager: Arc::downgrade(manager),
+                chat: chat_id.clone(),
+                turn: turn_id.clone(),
+                signal: signal.clone(),
+                wait: calls.person_wait(),
+            });
+            let context = ComputerToolContext {
+                chat_id: chat_id.clone(),
+                chat_label: chat_label.clone(),
+                turn_id: turn_id.clone(),
+                session_key: session_key.clone(),
+                request_id: request_id.clone(),
+                signal: signal.clone(),
+                seams: Arc::new(RunToolSeams {
+                    sessions: sessions.clone(),
+                    calls: calls.clone(),
+                    manager: Arc::downgrade(manager),
+                    chat_id: chat_id.clone(),
+                    turn_id: turn_id.clone(),
+                    call_grant: call_grant.clone(),
+                    steps: steps.clone(),
+                }),
+                mutation_dispatched: dispatched.clone(),
+            };
+            (steps, context)
+        }
     };
     let mut guard = CallerGone {
         armed: true,
         dispatched,
-        manager: Arc::downgrade(&service.manager),
+        runtime: Arc::downgrade(runtime),
         chat_id: params.chat_id.clone(),
         turn_id: run.turn_id.clone(),
     };
     let (reply, answer) = tokio::sync::oneshot::channel();
     let tool = params.tool;
-    let (sessions, manager, run_secret) =
-        (sessions.clone(), service.manager.clone(), params.run_secret);
+    let caller = ComputerCaller {
+        chat_id: params.chat_id.clone(),
+        turn_id: run.turn_id.clone(),
+    };
+    let (sessions, run_secret) = (sessions.clone(), params.run_secret);
     let pane_host = runtime.pane().clone();
     let pane_grants = runtime.pane_grants().clone();
+    let sign_ins = runtime.sign_ins().clone();
     let evidence = runtime.pane_evidence_dir();
     let hosts = sessions
         .workspace()
@@ -531,15 +573,26 @@ pub async fn computer_action(
         .map(|chats| native_browser::hosts(&chats, &params.chat_id))
         .unwrap_or_default();
     let developer = runtime.settings().browser_developer_access;
+    let services = runtime.watch_service();
     let workspace = Some(std::path::PathBuf::from(&run.cwd)).filter(|cwd| cwd.is_absolute());
     tokio::spawn(async move {
-        let revoked = |chat_id: &str| {
+        let revoked = || {
             sessions
-                .computer_run(chat_id, &run_secret)
+                .computer_run(&caller.chat_id, &run_secret)
                 .is_some_and(|run| run.turn_desktop_revoked)
         };
         if pane {
+            let (_, context) = context_on(&service.manager);
+            let cards = crate::sign_in::PaneCards {
+                cards: &sign_ins,
+                sessions: &sessions,
+                control: &control,
+                chat: &context.chat_id,
+                turn: context.turn_id.as_deref().unwrap_or_default(),
+                run_secret: &run_secret,
+            };
             let env = native_browser::PaneEnv {
+                sign_in: Some(&cards),
                 grants: &pane_grants,
                 developer,
                 saving: saving(run.access, run.sandbox),
@@ -548,14 +601,29 @@ pub async fn computer_action(
                 hosts,
             };
             let mut result =
-                native_browser::call(&tools, pane_host.as_ref(), &env, args, &context).await;
-            if result.is_error && revoked(&context.chat_id) {
+                native_browser::call(&service.tools, pane_host.as_ref(), &env, args, &context)
+                    .await;
+            if result.is_error && revoked() {
                 result = denied("user_revoked", steps::BROWSER_USER_STOPPED);
             }
             calls.finish(&key);
             let _ = reply.send(result);
             return;
         }
+        let permitted = permitted_service(service, &services, &caller, &token).await;
+        let service = match permitted {
+            Ok(service) if !revoked() => service,
+            refused => {
+                calls.finish(&key);
+                let _ = reply.send(match refused {
+                    Err(result) if !revoked() => result,
+                    _ => denied("user_revoked", COMPUTER_USER_REVOKED),
+                });
+                return;
+            }
+        };
+        let (tools, manager) = (&service.tools, &service.manager);
+        let (steps, context) = context_on(manager);
         let call = StepCall {
             tool: &tool,
             args: &args,
@@ -574,7 +642,7 @@ pub async fn computer_action(
         if let Some(target) = foreground_refusal(&tool, &args, &result) {
             let (outcome, app) = ask_foreground(
                 &sessions,
-                &manager,
+                manager,
                 &calls,
                 &control,
                 &context,
@@ -584,7 +652,7 @@ pub async fn computer_action(
             .await;
             let app = app.as_ref();
             result = match outcome {
-                _ if revoked(&context.chat_id) => denied("user_revoked", COMPUTER_USER_REVOKED),
+                _ if revoked() => denied("user_revoked", COMPUTER_USER_REVOKED),
                 ForegroundOutcome::Granted => {
                     call_grant.store(true, Ordering::SeqCst);
                     tools.call(&tool, args, &context).await
@@ -834,7 +902,7 @@ struct EngineJsHost {
     sessions: SessionsEngine,
     chat_id: String,
     run_secret: String,
-    parent: String,
+    ids: String,
     next: std::sync::atomic::AtomicU64,
     handle: tokio::runtime::Handle,
 }
@@ -850,13 +918,22 @@ impl super::js_tool::JsHost for EngineJsHost {
                 "{tool} is turned off in Zeron's Settings > Tools."
             ));
         }
+        // The person may lower it while a script runs; every other call passes the same check on its way in.
+        let access = self
+            .sessions
+            .workspace()
+            .and_then(|workspace| workspace.chat_config(&self.chat_id))
+            .map(|config| config.access);
+        if access.is_some_and(|access| !access.is_full_access()) {
+            return McpToolResult::error(ACCESS_LOWERED);
+        }
         let n = self.next.fetch_add(1, Ordering::SeqCst);
         let params = ComputerActionParams {
             chat_id: self.chat_id.clone(),
             run_secret: self.run_secret.clone(),
             tool: tool.to_owned(),
             arguments,
-            request_id: McpRequestId::String(format!("{}#js{n}", self.parent)),
+            request_id: McpRequestId::String(format!("{}{n}", self.ids)),
         };
         let action = computer_action(&self.runtime, &self.sessions, params);
         let result = match self.handle.block_on(action) {
@@ -924,16 +1001,12 @@ async fn computer_js(
             cancelled.store(true, Ordering::SeqCst);
         })
     };
-    let parent = match &request_id {
-        McpRequestId::Number(n) => n.to_string(),
-        McpRequestId::String(s) => s.clone(),
-    };
     let host = Arc::new(EngineJsHost {
         runtime: runtime.clone(),
         sessions: sessions.clone(),
         chat_id: chat_id.clone(),
         run_secret,
-        parent,
+        ids: script_calls(&request_id),
         next: std::sync::atomic::AtomicU64::new(0),
         handle: tokio::runtime::Handle::current(),
     });

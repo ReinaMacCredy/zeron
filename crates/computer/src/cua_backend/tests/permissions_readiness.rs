@@ -591,23 +591,6 @@ async fn asks_the_driver_to_observe_settle_for_the_exact_window_without_touching
         f.calls()[1].args,
         json!({ "pid": 10, "window_id": 20, "timeout_ms": 5000, "quiet_ms": 1000 })
     );
-    f.backend
-        .press_key("enter", Some("cua:10:20"), None)
-        .await
-        .unwrap();
-    let mut asked = Vec::new();
-    for _ in 0..2 {
-        f.backend
-            .wait_for_settle(settle(5_000.0, 300.0))
-            .await
-            .unwrap();
-        asked.push(f.last_args("wait_for_settle")["quiet_ms"].clone());
-    }
-    assert_eq!(
-        asked,
-        [100, 300],
-        "the driver's own look after an input counts once, toward the settle that follows it"
-    );
 }
 
 #[tokio::test]

@@ -532,6 +532,8 @@ mod tests {
 #[serde(rename_all = "snake_case")]
 pub enum ZeronBrowserHostKind {
     Call,
+    /// Write what the person typed on a sign-in card. Only the engine sends it, never an agent's call.
+    Fill,
     Revoke,
     Release,
 }
@@ -589,8 +591,6 @@ impl ZeronBrowserFollow {
 pub struct ZeronBrowserGrant {
     #[serde(default)]
     pub origins: Vec<String>,
-    #[serde(default)]
-    pub sign_in: Vec<String>,
     #[serde(default)]
     pub developer: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]

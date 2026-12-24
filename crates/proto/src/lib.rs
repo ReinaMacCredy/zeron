@@ -64,6 +64,7 @@ pub mod model_catalog;
 pub mod model_options;
 pub mod model_switch;
 pub mod motion;
+pub mod names;
 pub mod patch;
 pub mod picker;
 pub mod plan_usage;

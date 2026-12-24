@@ -263,6 +263,8 @@ pub mod methods {
     /// no `secret` declining. Served only to connections on this device; the
     /// value goes to an owner-only file and never into the chat.
     pub const ANSWER_SECRET: &str = "AnswerSecret";
+    /// The person's answer on a sign-in card. It never carries what they typed. This Mac only.
+    pub const ANSWER_SIGN_IN: &str = "AnswerSignIn";
     /// Fork `sourceChatId` after the assistant entry `entryId` into the
     /// client-minted `chatId`, replying with the created `Chat` row.
     pub const FORK_CHAT: &str = "ForkChat";

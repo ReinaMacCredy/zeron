@@ -26,6 +26,22 @@ impl ControlLog {
         self.sessions.clone()
     }
 
+    /// When the step whose picture stands ended: a long scroll is one step with a new picture at each end.
+    fn pictured_ms(&self, turn: &str, seq: u32) -> Option<i64> {
+        let steps = &self.sessions.get(turn)?.steps;
+        let step = steps.iter().find(|step| step.seq == seq && step.picture)?;
+        step.ended_ms
+    }
+
+    /// Nobody watched for a while: a turn without a record may only have been before its first step.
+    fn ask_again(&mut self) {
+        for turn in &self.asked {
+            if !self.sessions.contains_key(turn) && !self.wanted.contains(turn) {
+                self.wanted.push(turn.clone());
+            }
+        }
+    }
+
     fn put(&mut self, session: ControlSession) {
         Arc::make_mut(&mut self.sessions).insert(session.turn.clone(), Arc::new(session));
     }
@@ -35,7 +51,7 @@ impl ControlLog {
         let left: Vec<Arc<ControlSession>> = self
             .sessions
             .values()
-            .filter(|session| !session.state.over() && live != Some(&session.turn))
+            .filter(|session| !session.state.over() && live != Some(session.turn.as_str()))
             .cloned()
             .collect();
         for session in left {
@@ -53,8 +69,8 @@ fn ended(mut session: ControlSession) -> ControlSession {
     session
 }
 
-fn picture_key(chat: &str, turn: &str, seq: u32) -> String {
-    format!("control:{chat}/{turn}/{seq}")
+fn picture_key(chat: &str, turn: &str, seq: u32, ended: i64) -> String {
+    format!("control:{chat}/{turn}/{seq}/{ended}")
 }
 
 impl SessionCore {
@@ -159,6 +175,7 @@ impl SessionCore {
         if !on {
             return;
         }
+        lock(&self.state).control.ask_again();
         let Ok(client) = self.client() else { return };
         let cancel = self.tasks.child_token();
         *slot = Some(cancel.clone());
@@ -210,12 +227,15 @@ impl SessionHandle {
         Ok(())
     }
 
-    /// A step's picture. It never changes, so one that was fetched is kept.
+    /// A step's picture. One that was fetched is kept until the step goes on and ends again.
     pub async fn control_picture(&self, turn: &str, seq: u32) -> Result<Option<Arc<Vec<u8>>>> {
         let client = self.core.client()?;
         let device_id = self.composer().host.device_id.clone();
-        let key = picture_key(&self.core.chat_id, turn, seq);
-        if let Some(kept) = client.attachment_cache.get(&device_id, &key) {
+        let ended = lock(&self.core.state).control.pictured_ms(turn, seq);
+        let key = ended.map(|ended| picture_key(&self.core.chat_id, turn, seq, ended));
+        if let Some(key) = &key
+            && let Some(kept) = client.attachment_cache.get(&device_id, key)
+        {
             return Ok(Some(kept));
         }
         let reply = self
@@ -233,7 +253,9 @@ impl SessionHandle {
             return Ok(None);
         };
         let bytes = Arc::new(bytes);
-        client.attachment_cache.put(&device_id, &key, bytes.clone());
+        if let Some(key) = &key {
+            client.attachment_cache.put(&device_id, key, bytes.clone());
+        }
         Ok(Some(bytes))
     }
 }

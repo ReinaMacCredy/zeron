@@ -6,6 +6,8 @@ local control = require("@self/control")
 local status = require("@self/status")
 local locale = require("@self/locale")
 local look = require("@self/look")
+local SignInCard = require("@self/sign_in_card")
+local composer_surface = require("@self/composer_surface")
 local MarkdownFind = require("@self/markdown_find")
 
 local M = {}
@@ -27,6 +29,8 @@ function M.line_words(x: any): string
 		return if x.title then locale.s("ds.transcript.continued_from", { title = title }) else locale.s("ds.transcript.context_handoff")
 	elseif x.line == "switch" then
 		return locale.s("ds.transcript.switched", { from = x.from or "?", to = x.to or "?" })
+	elseif x.line == "sign_in" then
+		return SignInCard.settled(x.status, x.site)
 	end
 	return x.text or ""
 end
@@ -382,6 +386,20 @@ local function event_row(icon: string, words: () -> string, tone: () -> string, 
 	}
 end
 
+-- What a sign-in card came to; the card itself is the composer's.
+M.SignIn = ui.component(function(props: { key: string, now: () -> any, find: Find? }): Node
+	return ui.column {
+		class = "transcript-sign-in",
+		w_full = true,
+		py = ui.raw(4, "gpui's secret card"),
+		event_row("shield-check", function(): string
+			return M.line_words(props.now())
+		end, function(): string
+			return if props.now().status == "saved" then "$success" else "$info"
+		end, `{props.key}:0`, props.find),
+	}
+end)
+
 export type SecretProps = { key: string, now: () -> any, find: Find?, on_answer: ((request: string, secret: string?) -> any)? }
 local function secret_set(request: string, patch: { busy: boolean?, sent: string?, failure: string? })
 	local all = table.clone(SECRETS:peek())
@@ -390,6 +408,7 @@ local function secret_set(request: string, patch: { busy: boolean?, sent: string
 end
 M.Secret = ui.component(function(props: SecretProps): Node
 	local value = ui.use_state("")
+	local field = ui.ref()
 	local function mine(): { busy: boolean?, sent: string?, failure: string? }
 		local b = props.now()
 		return if b.request then SECRETS:get()[b.request] or {} else {}
@@ -409,6 +428,16 @@ M.Secret = ui.component(function(props: SecretProps): Node
 			value:set("")
 		end
 	end)
+	-- (The button pressed gave the keyboard up as it went to work.)
+	local function failed(request: string, why: string)
+		secret_set(request, { failure = why })
+		ui.after(0, function()
+			local el = field:peek()
+			if el then
+				el:focus()
+			end
+		end)
+	end
 	local function answer(save: boolean)
 		local b = props.now()
 		local request = b.request
@@ -423,7 +452,7 @@ M.Secret = ui.component(function(props: SecretProps): Node
 			ok, p = pcall(props.on_answer, request, secret)
 		end
 		if not ok or type(p) ~= "table" or not p.after then
-			secret_set(request, { failure = s("secret.unsupported") })
+			failed(request, s("secret.unsupported"))
 			return
 		end
 		secret_set(request, { busy = true })
@@ -431,7 +460,7 @@ M.Secret = ui.component(function(props: SecretProps): Node
 			value:set("")
 			secret_set(request, { sent = if save then "saved" else "declined" })
 		end, function(e: any)
-			secret_set(request, { failure = if tostring(if type(e) == "table" then e.message else e) == "offline" then s("secret.offline") else s("secret.failed") })
+			failed(request, if tostring(if type(e) == "table" then e.message else e) == "offline" then s("secret.offline") else s("secret.failed"))
 		end)
 	end
 	return ui.presence(function(): string
@@ -449,6 +478,7 @@ M.Secret = ui.component(function(props: SecretProps): Node
 				end, `{props.key}:0`, props.find),
 			}
 		end
+		composer_surface.keep_keys()
 		local disabled = function(): boolean
 			return busy() or string.match(value:get(), "%S") == nil
 		end
@@ -495,12 +525,13 @@ M.Secret = ui.component(function(props: SecretProps): Node
 							value = value,
 							password = true,
 							reveal = false,
+							input_ref = field,
 							w_full = true,
 							name = s("secret.field"),
 							placeholder = function(): string
 								return props.now().placeholder or s("secret.placeholder")
 							end,
-							on_commit = function()
+							on_enter = function()
 								answer(true)
 							end,
 						},

@@ -83,11 +83,6 @@ const AX_ERROR_CANNOT_COMPLETE: i32 = -25204;
 const NATIVE_ELEMENT_LIMIT: usize = RECENT_TREE_LIMIT * 1_024;
 const PREVIEW_TASK_LIMIT: usize = 256;
 const SNAPSHOT_FRESH_FOR: Duration = Duration::from_millis(1_000);
-const SETTLE_QUIET_FLOOR_MS: f64 = 100.0;
-// The driver host has the driver look for new windows this long before an input answers.
-const DRIVER_WATCHED_BACKGROUND_MS: f64 = 350.0;
-const DRIVER_WATCHED_FOREGROUND_MS: f64 = 100.0;
-const SETTLE_FOLLOWS_INPUT: Duration = Duration::from_millis(250);
 const PERMISSION_REPROBE_DELAY: Duration = Duration::from_millis(600);
 const KILL_POLL_DELAY: Duration = Duration::from_millis(250);
 const DEFAULT_HOST_PLATFORM: &str = "darwin";
@@ -734,12 +729,6 @@ struct ResolvedWindow {
 type Snapshot = Shared<BoxFuture<'static, Result<(), ComputerError>>>;
 type LaneTail = Shared<BoxFuture<'static, ()>>;
 
-struct WatchedInput {
-    window_id: String,
-    at: Instant,
-    watched_ms: f64,
-}
-
 struct CuaState {
     windows: Vec<ComputerWindow>,
     size: ComputerScreenSize,
@@ -763,7 +752,6 @@ struct CuaState {
     host_warm: bool,
     preview_tasks: Vec<(String, CuaComputerTask)>,
     still_target: Option<StillTarget>,
-    watched_input: Option<WatchedInput>,
     disposed: bool,
 }
 
@@ -871,7 +859,6 @@ impl CuaComputerBackend {
                 host_warm: false,
                 preview_tasks: Vec::new(),
                 still_target: None,
-                watched_input: None,
                 disposed: false,
             }),
             listeners: ComputerBackendListeners::default(),
@@ -1853,23 +1840,16 @@ impl CuaInner {
         self: &Arc<Self>,
         options: ComputerSettleOptions,
     ) -> Result<ComputerSettleOutcome, ComputerError> {
-        let watched = self
-            .state()
-            .watched_input
-            .take()
-            .filter(|input| {
-                input.window_id == options.window_id && input.at.elapsed() < SETTLE_FOLLOWS_INPUT
-            })
-            .map_or(0.0, |input| input.watched_ms);
-        let quiet_ms =
-            (options.quiet_ms - watched).max(options.quiet_ms.min(SETTLE_QUIET_FLOOR_MS));
         let resolved = self.target(Some(&options.window_id), true).await?;
         let mut args = Self::window_args(resolved.pid, resolved.window_id);
         args.insert(
             "timeout_ms".into(),
             num(options.timeout_ms.floor().clamp(0.0, 30_000.0)),
         );
-        args.insert("quiet_ms".into(), num(quiet_ms.floor().clamp(0.0, 5_000.0)));
+        args.insert(
+            "quiet_ms".into(),
+            num(options.quiet_ms.floor().clamp(0.0, 5_000.0)),
+        );
         let data = self.call_structured("wait_for_settle", args, false).await?;
         let Some(settled) = data.get("settled").and_then(Value::as_bool) else {
             return Err(CuaActionError::new(
@@ -2783,14 +2763,6 @@ impl CuaInner {
                 return Err(error);
             }
         };
-        self.state().watched_input = Some(WatchedInput {
-            window_id: window.id.clone(),
-            at: Instant::now(),
-            watched_ms: match delivery_mode {
-                ComputerDeliveryMode::Background => DRIVER_WATCHED_BACKGROUND_MS,
-                ComputerDeliveryMode::Foreground => DRIVER_WATCHED_FOREGROUND_MS,
-            },
-        });
         let data = result.structured_content.unwrap_or_default();
         let kinds = evidence_kinds(&data);
         let confirmed = effect_str(&data) == Some("confirmed")

@@ -223,8 +223,8 @@ fn report_takeovers(touches: tokio::sync::mpsc::UnboundedReceiver<TakeoverEvent>
             };
             while let Some(event) = touches.recv().await {
                 let (chat, report) = match event {
-                    TakeoverEvent::Paused { thread_id, .. } => (thread_id, ControlReport::Took),
-                    TakeoverEvent::Resumed { thread_id } => (thread_id, ControlReport::GaveBack),
+                    TakeoverEvent::Paused { thread_id, .. } => (thread_id, ControlReport::TouchedApp),
+                    TakeoverEvent::Resumed { thread_id } => (thread_id, ControlReport::LeftApp),
                 };
                 crate::browser_control::report(&chat, report);
             }

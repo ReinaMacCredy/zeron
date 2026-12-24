@@ -2048,6 +2048,26 @@
       "show_less": "Show less",
       "more_items": "Show {n} more ({rest} left)"
     },
+    "control_card": {
+      "browser": "Browser",
+      "app": "Mac app",
+      "waiting": "Waiting for your answer",
+      "waiting_sign_in": "Waiting for you to sign in",
+      "yours": "You have control",
+      "stopped": "Stopped",
+      "stopped_by_you": "Stopped by you",
+      "used": "Used {name}",
+      "steps": "{n, plural, one {# step} other {# steps}}",
+      "took": "{steps} · {time}",
+      "done": "{n, plural, one {Done, # step} other {Done, # steps}}",
+      "take_over": "Take over",
+      "give_back": "Give back",
+      "stop": "Stop",
+      "show": "Show",
+      "hide": "Hide",
+      "open_in_panel": "Open in panel",
+      "show_in_chat": "Show in chat"
+    },
     "compare_card": {
       "title": "Compare",
       "each": "· {n, plural, one {# agent} other {# agents}}, each in its own chat",
@@ -3872,7 +3892,7 @@
     "computer": {
       "title": "Browser and computer",
       "terms": "browser, computer use, desktop, sites, cursor, permission",
-      "note": "What agents may do on real web pages and in this Mac's apps.",
+      "note": "What agents may do on real web pages and in Mac apps.",
       "unread": "Couldn't read Computer use's settings",
       "loading": "Loading…",
       "checking": "Checking the desktop host…",
@@ -3898,7 +3918,7 @@
       "control": {
         "title": "Computer",
         "label": "Let the agent use the desktop in any chat",
-        "description": "Agents see and control this Mac's apps in chats with Full access. Leave this off and type /computer-use to allow it for one request.",
+        "description": "Agents see and control Mac apps in chats with Full access. Leave this off and type /computer-use to allow it for one request.",
         "elsewhere": "Computer control is set on the Mac that runs this engine.",
         "terms": "computer control, desktop, agent, any chat"
       },

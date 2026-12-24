@@ -810,7 +810,7 @@ fn script_host_at(cx: &mut WindowContext, path: PathBuf, entry: &str) -> ScriptH
         #[cfg(target_os = "macos")]
         computer_host::install();
         #[cfg(target_os = "macos")]
-        browser_control::install(&host);
+        browser_control::install(cx, &host);
         #[cfg(target_os = "macos")]
         python_run::install(cx, &host);
         // Settings' account, organization and engine calls (src/settings.rs).

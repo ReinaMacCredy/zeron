@@ -30,8 +30,11 @@ export type Stage = {
 	view: ((chat: string, box: { w: () -> number, h: () -> number }) -> Node)?,
 	-- The picture that flies between the card and the panel, while it does.
 	flight: ((chat: string) -> (string | Bitmap)?)?,
+	-- Whether this window has a page of the chat's: `view` shows no other, and `move` can take no other to the panel.
+	has: ((chat: string) -> boolean)?,
 }
 
+-- Without a panel's stage, each chat's place; with one, the last its card was given.
 local PLACES = ui.state("control_places", {} :: { [string]: Place })
 local stage: Stage = {
 	where = function(chat: string): Place
@@ -59,27 +62,8 @@ ui.theme.tokens {
 	zeron = { control = { bg = "over({zeron.window}, {zeron.inset.bg})", step = "alpha({text.primary}, 0.2)" } },
 }
 
-local WORDS = {
-	browser = "Browser",
-	app = "Mac app",
-	waiting = "Waiting for your answer",
-	yours = "You have control",
-	stopped = "Stopped",
-	stopped_by_you = "Stopped by you",
-	used = "Used {name}",
-	steps = "{n, plural, one {# step} other {# steps}}",
-	took = "{steps} · {time}",
-	done = "{n, plural, one {Done, # step} other {Done, # steps}}",
-	take_over = "Take over",
-	give_back = "Give back",
-	stop = "Stop",
-	show = "Show",
-	hide = "Hide",
-	open_in_panel = "Open in panel",
-	show_in_chat = "Show in chat",
-}
 local function s(key: string, args: { [string]: any }?): string
-	return locale.format((WORDS :: any)[key], args)
+	return locale.s(`ds.control_card.{key}`, args)
 end
 
 local PANEL = [==[<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><rect x="3" y="4" width="18" height="16" rx="3.5"/><path d="M15 4v16"/></svg>]==]
@@ -103,8 +87,8 @@ M.host = {
 	unfollow = function(chat: string)
 		pcall(ui.invoke, "control.unfollow", chat)
 	end,
-	picture = function(chat: string, turn: string, seq: number)
-		pcall(ui.invoke, "control.picture", { chat = chat, turn = turn, seq = seq })
+	picture = function(chat: string, turn: string, seq: number, ended: number)
+		pcall(ui.invoke, "control.picture", { chat = chat, turn = turn, seq = seq, ended = ended })
 	end,
 	stop = function(chat: string)
 		quietly(ui.call("control.stop", chat))
@@ -167,6 +151,8 @@ export type BlockProps = {
 	now: () -> any,
 	streaming: () -> boolean,
 	plain: () -> Node,
+	-- Whether the question a run waits on (`asks`) is a sign-in.
+	signs_in: ((request: string) -> boolean)?,
 }
 M.Block = ui.component(function(props: BlockProps): Node
 	local message = props.message
@@ -229,7 +215,7 @@ M.Block = ui.component(function(props: BlockProps): Node
 				ui.text { s(if browser then "browser" else "app"), text_size = "$font.size.md", weight = "$font.weight.medium", color = "$text.primary" },
 			}
 		end
-		return M.Live { message = message, chat = chat, turn = turn :: any, record = record, place = props.now().place }
+		return M.Live { message = message, chat = chat, turn = turn :: any, record = record, place = props.now().place, signs_in = props.signs_in }
 	end, { w_full = true, min_w = 0 })
 end)
 
@@ -239,6 +225,7 @@ export type LiveProps = {
 	turn: State<string?>,
 	record: () -> any,
 	place: string,
+	signs_in: ((request: string) -> boolean)?,
 }
 M.Live = ui.component(function(props: LiveProps): Node
 	local chat, message = props.chat, props.message
@@ -278,12 +265,13 @@ M.Live = ui.component(function(props: LiveProps): Node
 	local function kind(): string
 		return s(if browser() then "browser" else "app")
 	end
-	local function name(): string
+	-- (The browser has no name before its first page.)
+	local function named(): string?
 		local place = session().place
 		if not place then
-			return kind()
+			return nil
 		end
-		return if place.kind == "browser" then host_of(place.origin) or kind() else place.name
+		return if place.kind == "browser" then host_of(place.origin) else place.name
 	end
 	local function finished(): number
 		local all = steps()
@@ -297,6 +285,37 @@ M.Live = ui.component(function(props: LiveProps): Node
 	local function away(): boolean
 		return props.record().away == true
 	end
+	local function waiting(): string
+		local request = session().asks
+		return s(if request and props.signs_in and props.signs_in(request) then "waiting_sign_in" else "waiting")
+	end
+	-- Refused at its question, nothing ran: the question's own line says so.
+	local function unused(): boolean
+		if not over() or (session().dropped or 0) > 0 then
+			return false
+		end
+		for _, step in steps() do
+			if step.outcome ~= "refused" then
+				return false
+			end
+		end
+		return true
+	end
+
+	-- (The panel never has a Mac app's window: a tab of the agent's there is an earlier step's, and stays as it is.)
+	local function where(): Place
+		local at = stage.where(chat)
+		if browser() then
+			return at
+		end
+		return if at == "hidden" or PLACES:get()[chat] == "hidden" then "hidden" else "card"
+	end
+	local function move(to: Place)
+		PLACES:set_key(chat, to)
+		if browser() or stage.where(chat) ~= "panel" then
+			stage.move(chat, to)
+		end
+	end
 
 	-- Whether it ran while this row was up: only then does it end with its card open.
 	local ran = ui.use_state(false)
@@ -307,37 +326,57 @@ M.Live = ui.component(function(props: LiveProps): Node
 	end)
 	local shown = ui.computed(function(): Place
 		if not over() then
-			return stage.where(chat)
+			return where()
 		end
 		local chosen = OPENED:get()[message]
-		if current() and stage.where(chat) == "panel" then
+		if current() and where() == "panel" then
 			return "panel"
 		elseif chosen ~= nil then
 			return if chosen then "card" else "hidden"
 		end
-		return if ran:get() and current() then stage.where(chat) else "hidden"
+		return if ran:get() and current() then where() else "hidden"
 	end)
-	-- (Asked before anything opened, there is nothing to look at yet.)
+	-- Nothing to look at yet: asked before anything opened, or a first step on its way to a page or a picture. Once there is, the card stays while a scroll goes on without one; where none comes, a second step opens it.
+	local had = ui.use_state(false)
 	local function has_card(): boolean
-		return state:get() ~= "asking" or finished() > 0
+		local now = state:get()
+		if unused() or (now == "asking" and finished() == 0) then
+			return false
+		end
+		for _, step in steps() do
+			if step.picture then
+				return true
+			end
+		end
+		if now == "held" or (had:get() and not over()) then
+			return true
+		elseif stage.has and browser() and current() and not away() and not over() then
+			return stage.has(chat)
+		end
+		return finished() > 1
 	end
+	ui.effect(function()
+		if has_card() and not over() then
+			had:set(true)
+		end
+	end)
 	local open = ui.computed(function(): boolean
 		return shown:get() == "card" and has_card()
 	end)
 	local function show()
 		if over() then
 			OPENED:set_key(message, true)
-			if not current() or stage.where(chat) ~= "panel" then
+			if not current() or where() ~= "panel" then
 				return
 			end
 		end
-		stage.move(chat, "card")
+		move("card")
 	end
 	local function hide()
 		if over() then
 			OPENED:set_key(message, false)
 		else
-			stage.move(chat, "hidden")
+			move("hidden")
 		end
 	end
 	local function stop()
@@ -420,15 +459,28 @@ M.Live = ui.component(function(props: LiveProps): Node
 		return nil
 	end
 	local picture = ui.use_state(nil :: string?)
+	-- A scroll that goes on has no picture until it ends again: what shows stays, or the card would jump back a step.
+	local newest, of = -1, nil :: string?
 	ui.effect(function()
 		local step, t = if mounted:get() then pictured() else nil, props.turn:get()
 		if not (step and t) then
 			return
 		end
-		local wanted = `control/{chat}/{t}/{step.seq}`
+		if t ~= of then
+			newest, of = -1, t
+		end
+		if at:get() == nil then
+			if step.seq < newest then
+				return
+			end
+			newest = step.seq
+		end
+		-- (By its end too: it is then another picture under the same number.)
+		local ended = step.endedMs or 0
+		local wanted = `control/{chat}/{t}/{step.seq}/{ended}`
 		local come = PICTURES:get()[wanted]
 		if come == nil then
-			M.host.picture(chat, t, step.seq)
+			M.host.picture(chat, t, step.seq, ended)
 		elseif come.w then
 			picture:set(wanted)
 		end
@@ -446,8 +498,8 @@ M.Live = ui.component(function(props: LiveProps): Node
 		end
 		local function head(): string
 			local now = state:get()
-			if now == "done" then
-				return s("used", { name = name() })
+			if now == "done" and not unused() then
+				return s("used", { name = named() or kind() })
 			end
 			return if now == "stopped" then s("stopped") else kind()
 		end
@@ -458,7 +510,7 @@ M.Live = ui.component(function(props: LiveProps): Node
 		local function said(): string
 			local now = state:get()
 			if now == "asking" then
-				return s("waiting")
+				return waiting()
 			elseif over() then
 				local all = steps()
 				local from, to = all[1], all[#all]
@@ -466,8 +518,8 @@ M.Live = ui.component(function(props: LiveProps): Node
 					return ""
 				end
 				return s("took", { steps = count(), time = locale.elapsed(((to.endedMs or to.startedMs) - from.startedMs) / 1000) })
-			elseif shown:get() == "card" then
-				return name()
+			elseif open:get() then
+				return named() or ""
 			end
 			return if now == "held" then s("yours") else doing()
 		end
@@ -494,15 +546,16 @@ M.Live = ui.component(function(props: LiveProps): Node
 			end, ui.text { count, shrink = 0, wrap = false, tabular = true, text_size = "$font.size.sm" }),
 			ui.presence(function(): string
 				if not has_card() then
-					return ""
+					return if state:get() == "running" then "stop" else ""
 				end
 				local where = shown:get()
 				local parts = if not over() and where == "hidden" then "stop " else ""
 				if where == "panel" then
 					return parts .. "chat"
 				end
-				-- (Only the chat's own page can go to the panel: an older turn's is gone, an app or another device has none here.)
-				return parts .. (if browser() and current() and not away() then "panel " else "") .. (if where == "card" then "hide" else "show")
+				-- (Only the chat's own page can go to the panel: an older turn's is gone, an app or another device has none here, nor is a closed tab or another window's.)
+				local movable = browser() and current() and not away() and (not stage.has or stage.has(chat))
+				return parts .. (if movable then "panel " else "") .. (if where == "card" then "hide" else "show")
 			end, function(which: string): Node
 				local out: { [any]: any } = { shrink = 0, items = "center" }
 				for part in string.gmatch(which, "%a+") do
@@ -510,7 +563,7 @@ M.Live = ui.component(function(props: LiveProps): Node
 						table.insert(out, small(`control-stop-{message}`, s("stop"), 26, 24, stop, Icon { name = "stop", size = 14 }))
 					elseif part == "panel" then
 						table.insert(out, small(`control-panel-{message}`, s("open_in_panel"), 26, 24, function()
-							stage.move(chat, "panel")
+							move("panel")
 						end, glyph(PANEL)))
 					elseif part == "chat" then
 						table.insert(out, small(`control-chat-{message}`, s("show_in_chat"), 26, 24, show, glyph(TO_CHAT)))
@@ -755,9 +808,7 @@ M.Live = ui.component(function(props: LiveProps): Node
 						return s("stopped_by_you")
 					end
 				elseif now == "asking" then
-					said = function(): string
-						return s("waiting")
-					end
+					said = waiting
 				end
 				local out: { [any]: any } = {
 					w_full = true,
@@ -795,7 +846,9 @@ M.Live = ui.component(function(props: LiveProps): Node
 				wide:set(size.w)
 			end
 		end,
-		row(),
+		ui.show(function(): boolean
+			return not unused() or mounted:get()
+		end, row()),
 		ui.show(mounted, ui.column {
 			w_full = true,
 			overflow = "hidden",

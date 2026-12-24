@@ -6,13 +6,14 @@
 local Button = require("@self/button")
 local Icon = require("@self/icon")
 local TextField = require("@self/text_field")
+local composer_surface = require("@self/composer_surface")
 local locale = require("@self/locale")
 
 local M = {}
 
 local MOCKUP = "the sign-in card, as the mockup's"
 
-export type Ask = { request: string, origin: string, fields: { string }, account: string?, postsTo: string?, digits: number? }
+export type Ask = { request: string, origin: string, fields: { string }, postsTo: string?, digits: number? }
 export type Values = { account: string?, password: string?, code: string? }
 export type Props = {
 	ask: Ask,
@@ -20,6 +21,12 @@ export type Props = {
 	fill: (request: string, values: Values) -> any,
 	on_page: (request: string) -> any,
 	decline: (request: string) -> any,
+	-- Tells the name the page already shows, if it can.
+	account: ((tell: (name: string) -> ()) -> ())?,
+	-- Whether its first field takes the keyboard as it appears.
+	autofocus: boolean?,
+	-- Without its frame, in a panel that has one.
+	bare: boolean?,
 }
 
 -- An answer under way outlives the card: a switch to another chat and back finds it still busy.
@@ -40,7 +47,7 @@ local function s(key: string, args: { [string]: any }?): string
 end
 
 local function site(origin: string): string
-	return (string.gsub(origin, "^%a+://", ""))
+	return (string.gsub(origin, "^https://", ""))
 end
 
 -- The line a settled card leaves in the chat, by the status every secret settles with.
@@ -54,10 +61,17 @@ M.Card = ui.component(function(props: Props): Node
 	for _, field in ask.fields do
 		has[field] = true
 	end
-	local asks_account = has.account == true and not (has.password and ask.account ~= nil)
 	local account = ui.use_state("")
 	local secret = ui.use_state("")
-	local secret_ref = ui.ref()
+	local known = ui.use_state(nil :: string?)
+	-- The field typed last: the password or the code, else the account.
+	local last_ref = ui.ref()
+	if props.account then
+		props.account(function(name: string)
+			known:set(name)
+		end)
+	end
+	composer_surface.keep_keys()
 
 	local function now(): { busy: boolean?, failure: string? }
 		return CARDS:get()[ask.request] or {}
@@ -65,6 +79,20 @@ M.Card = ui.component(function(props: Props): Node
 	local function busy(): boolean
 		return now().busy == true
 	end
+	-- (A field gives the keyboard up while its answer is on its way.)
+	local answered = busy()
+	ui.effect(function()
+		local was = answered
+		answered = busy()
+		if was and not answered and now().failure then
+			ui.after(0, function()
+				local el = last_ref:peek()
+				if el then
+					el:focus()
+				end
+			end)
+		end
+	end)
 	local function typed(): string
 		local text = secret:get()
 		return if has.code then (string.gsub(text, "[%s%-]", "")) else text
@@ -103,7 +131,7 @@ M.Card = ui.component(function(props: Props): Node
 			return
 		end
 		local values: Values = {
-			account = if asks_account and account:peek() ~= "" then account:peek() else nil,
+			account = if has.account and account:peek() ~= "" then account:peek() else nil,
 			password = if has.password then secret:peek() else nil,
 			code = if has.code then typed() else nil,
 		}
@@ -112,20 +140,11 @@ M.Card = ui.component(function(props: Props): Node
 		end)
 	end
 
-	-- (A field's own on_commit also comes when it only loses the focus, on the way to Not now.)
-	local function on_enter(run: () -> ()): (e: any) -> boolean
-		return function(e: any): boolean
-			if e.key ~= "Enter" then
-				return false
-			end
-			run()
-			return true
-		end
+	local title = s(if has.code then "code" elseif has.password and not has.account then "password" else "title", { site = site(ask.origin) })
+	local function promise(): string
+		local name = known:get()
+		return s(if has.code then "only_code" elseif not has.password then "only_account" elseif name then "as" else "only", { account = name })
 	end
-
-	local where = { site = site(ask.origin), account = ask.account }
-	local title = s(if has.code then "code" elseif has.password and not asks_account then "password" else "title", where)
-	local promise = s(if has.code then "only_code" elseif not has.password then "only_account" elseif asks_account then "only" else "as", where)
 
 	local function line(text: any, color: any): Node
 		return ui.text {
@@ -169,10 +188,10 @@ M.Card = ui.component(function(props: Props): Node
 		label = title,
 		w_full = true,
 		gap = ui.raw(10, MOCKUP),
-		border = 1,
+		border = if props.bare then 0 else 1,
 		border_color = "$border",
 		rounded = "$zeron.corner.14",
-		bg = "$background",
+		bg = if props.bare then nil else "$background",
 		px = "$space.3",
 		pt = "$space.3",
 		pb = ui.raw(10, MOCKUP),
@@ -207,19 +226,20 @@ M.Card = ui.component(function(props: Props): Node
 				if ask.postsTo then line(s("sends_to", { site = site(ask.postsTo) }), "$warning") else nil,
 			},
 		},
-		if asks_account and has.password
+		if has.account and has.password
 			then TextField {
 				value = account,
 				name = s("field.account"),
 				placeholder = s("field.account"),
+				autofocus = props.autofocus,
 				w_full = true,
 				disabled = busy,
-				on_key = on_enter(function()
-					local el = secret_ref:peek()
+				on_enter = function()
+					local el = last_ref:peek()
 					if el then
 						el:focus()
 					end
-				end),
+				end,
 			}
 			else nil,
 		ui.row {
@@ -237,18 +257,21 @@ M.Card = ui.component(function(props: Props): Node
 						name = s(if has.password then "field.password" else "field.code"),
 						placeholder = if has.password then s("field.password") elseif ask.digits then s("field.digits", { n = ask.digits }) else s("field.code"),
 						inputmode = if has.code then "numeric" else nil,
-						input_ref = secret_ref,
+						input_ref = last_ref,
+						autofocus = props.autofocus and not has.account,
 						w_full = true,
 						disabled = busy,
-						on_key = on_enter(fill),
+						on_enter = fill,
 					}
 					else TextField {
 						value = account,
 						name = s("field.account"),
 						placeholder = s("field.account"),
+						input_ref = last_ref,
+						autofocus = props.autofocus,
 						w_full = true,
 						disabled = busy,
-						on_key = on_enter(fill),
+						on_enter = fill,
 					},
 			},
 			fill_button,

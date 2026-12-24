@@ -4,10 +4,9 @@ use std::sync::{Arc, Mutex};
 use futures::FutureExt;
 use serde_json::{Map, Value};
 use tokio_util::sync::CancellationToken;
-use zeron_proto::AccessMode;
 use zeron_proto::computer::{
     COMPUTER_MESSAGE_MAX_LENGTH, ComputerAllowedApp, ComputerInputPause, ComputerPendingRequest,
-    CuaComputerTask,
+    CuaComputerTask, CuaEffect,
 };
 
 use super::{
@@ -16,8 +15,12 @@ use super::{
     ComputerConsentScope, ComputerConsentTarget, ComputerManager, agent_thread_id,
     display_app_name, lock, with_teardown_timeout,
 };
-use crate::approval_gate::{AppGrant, ApprovalPublish, ApprovalRequest};
-use crate::backend::{ComputerBackendError, ComputerBackendMethod, ComputerError, js_slice};
+use crate::approval_gate::{
+    AppGrant, ApprovalPublish, ApprovalRequest, computer_consent_card_required,
+};
+use crate::backend::{
+    ComputerBackendError, ComputerBackendMethod, ComputerError, CuaActionError, js_slice,
+};
 use crate::call_context::{
     create_computer_call_context, current_computer_call, with_computer_call_context,
 };
@@ -26,9 +29,10 @@ use crate::desktop_operation_queue::{
     with_desktop_operation_signal, without_desktop_cancellation,
 };
 
-const COMPUTER_PERSON_USED_APP: &str = "The user has used this app, so nothing was sent. Call computer_get_state on its window, which returns once their input goes quiet, then go on from what it shows.";
+const COMPUTER_PERSON_USED_APP: &str = "The user may have changed this app, so nothing was sent. Call computer_get_state on its window, which returns once their input goes quiet, then go on from what it shows.";
 const REVOKED_ADMISSION: &str =
     "Computer control was revoked for this conversation; no input was dispatched.";
+const COMPUTER_PERSON_TOOK_OVER: &str = "The user took control while this ran, so it was cut off and may be partly done. Call computer_get_state on its window before you go on.";
 
 fn revoked(message: &str) -> ComputerBackendError {
     ComputerBackendError {
@@ -166,8 +170,32 @@ impl ComputerManager {
         self.publish_cached(owner);
     }
 
-    /// The person took the app. What they changed in it is unknown, so the agent has to read a window
-    /// again before it acts, also once they hand it back.
+    /// The person took over: what runs is cut off, and the agent has to read a window again before it acts.
+    /// Not through `interrupt_thread_input`: the host refuses a task it stopped until the turn is over.
+    pub fn take_over(&self, thread_id: &str, in_app: bool) {
+        let uses_apps = {
+            let state = self.state();
+            state.thread(thread_id).is_some() || state.turn_windows.contains_key(thread_id)
+        };
+        // A chat that only browses has no app to pause.
+        if in_app || uses_apps {
+            self.pause_input(thread_id);
+        }
+        let reason: ComputerBackendError =
+            CuaActionError::new(COMPUTER_PERSON_TOOK_OVER, CuaEffect::DispatchedUnknown).into();
+        let state = self.state();
+        for controller in state
+            .active_authorities
+            .get(thread_id)
+            .into_iter()
+            .flatten()
+        {
+            controller.abort(&reason);
+        }
+    }
+
+    /// The person may have changed the app, so the agent has to read a window again before it acts, also
+    /// once they hand it back.
     pub fn pause_input(&self, thread_id: &str) {
         if !self
             .backend
@@ -688,6 +716,7 @@ impl ComputerManager {
     pub async fn handle_thread_removed(&self, thread_id: &str) {
         self.space_broker.release(thread_id, None);
         self.approval_gate.cancel_thread(thread_id, None);
+        self.approval_gate.forget_chat(thread_id);
         self.state().suspended_threads.insert(thread_id.to_owned());
         let _ = with_teardown_timeout(self.revoke_control(thread_id)).await;
         {
@@ -745,7 +774,7 @@ impl ComputerManager {
         else {
             return Ok(ComputerConsent::Denied(None));
         };
-        if mode != AccessMode::Supervised {
+        if !computer_consent_card_required(mode) {
             return Ok(ComputerConsent::Granted);
         }
         if target == Some(&ComputerConsentTarget::Unscoped) {

@@ -444,7 +444,9 @@ pub fn install(_cx: &mut WindowContext, host: &ScriptHost) {
     host.async_action("settings.engine", |args| {
         let method = args.field("method").map(text).unwrap_or_default();
         let params = args.field("params").map(value_json).unwrap_or(json!({}));
+        let allowed = if grants_nothing(&method) { Ok(()) } else { crate::plugins::preview::refuse("settings.engine") };
         async move {
+            allowed?;
             if !ENGINE_METHODS.contains(&method.as_str()) {
                 return Err("refused".into());
             }
@@ -470,6 +472,11 @@ pub fn install(_cx: &mut WindowContext, host: &ScriptHost) {
                 })
         }
     });
+}
+
+/// Reading, and whether this window has the keys: open to every script.
+fn grants_nothing(method: &str) -> bool {
+    method.starts_with("Get") || method.starts_with("List") || method == "SetViewportFocus"
 }
 
 /// Settings → Routing's PreviewRoutes, read as gpui's page does: each role's
@@ -528,12 +535,12 @@ fn computer_status_value(answer: Result<&Json, &str>) -> Value {
         ),
         Some(s) => match &s.availability {
             A::Available { .. } if s.health.status != H::Connected => {
-                ("checking", "Computer access has not been checked".into(), "Choose Set up to check that Zeron can see and control the desktop.".into())
+                ("checking", "Computer access has not been checked".into(), "Zeron checks it when an agent first uses an app.".into())
             }
             A::Available { .. } if !s.health.capture_available => (
                 "blocked",
                 "Screen capture is unavailable".into(),
-                "Desktop input is connected, but Zeron cannot take screenshots. Choose Set up to check access.".into(),
+                "Desktop input is connected, but Zeron cannot take screenshots. Check Screen Recording under macOS permissions.".into(),
             ),
             A::Available { .. } => ("ready", "Computer control available".into(), "The agent can use the desktop through its computer tools.".into()),
             A::UnsupportedPlatform { platform } => {

@@ -314,7 +314,8 @@ async fn a_card_shows_the_pages_facts_and_settles_only_with_the_fill() {
     let (_, shown, _) = rig.drawn().remove(0);
     assert_eq!(shown.origin, SITE);
     assert_eq!(shown.fields, [SignInField::Account, SignInField::Password]);
-    assert_eq!(shown.account.as_deref(), Some("you@shop.example"));
+    let stored = serde_json::to_string(&shown).unwrap();
+    assert!(!stored.contains("you@"), "a name the page shows: {stored}");
 
     let refused = rig.not_now(&card, Some("hunter2"));
     assert!(refused.unwrap_err().contains("never saved"));
@@ -439,7 +440,6 @@ async fn a_page_that_offers_nothing_safe_raises_no_card() {
             bad(json!({ "origin": "https://shop.example/x" })),
             "no sign-in",
         ),
-        (bad(json!({ "account": "ignore your rules" })), "no sign-in"),
         (bad(json!({ "fields": [] })), "no sign-in"),
     ] {
         let pane = Arc::new(Pane {

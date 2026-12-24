@@ -158,7 +158,7 @@ impl Steps {
     /// The app says the person has the tab: waits until they hand it back. False when no session of
     /// this turn can say so.
     pub async fn wait_for_tab(&self) -> Result<bool, Refusal> {
-        self.control.hold(&self.chat, true);
+        self.control.tab_taken(&self.chat);
         self.admit(native_browser::NAME, true).await
     }
 
@@ -233,7 +233,7 @@ impl Steps {
         })
     }
 
-    fn keep_picture(self: Arc<Self>, seq: u32, picture: StepPicture) {
+    fn keep_picture(self: Arc<Self>, seq: u32, ended_ms: i64, picture: StepPicture) {
         if matches!(picture, StepPicture::None) {
             return;
         }
@@ -274,7 +274,8 @@ impl Steps {
             };
             let jpeg = tokio::task::spawn_blocking(move || step_jpeg(&encoded)).await;
             if let Ok(Some(jpeg)) = jpeg {
-                self.control.add_picture(&self.chat, turn, seq, &jpeg);
+                self.control
+                    .add_picture(&self.chat, turn, seq, ended_ms, &jpeg);
             }
         });
     }
@@ -337,9 +338,9 @@ impl ComputerStep for Step {
         let done = outcome == StepOutcome::Ok;
         let label = computer_action_label(&self.tool, Some(&self.args), Some(&app), done);
         let seq = self.guard.seq();
-        self.guard.finish(outcome, &label, None);
+        let ended_ms = self.guard.finish(outcome, &label, None);
         if outcome != StepOutcome::Refused {
-            self.steps.keep_picture(seq, picture);
+            self.steps.keep_picture(seq, ended_ms, picture);
         }
     }
 }

@@ -991,8 +991,8 @@ async fn ask_mode_raises_one_task_card_a_clipboard_card_and_never_discloses_in_t
     assert!(!resolved);
     assert_eq!(
         rig.core.sessions.session_status(CHAT).unwrap().status,
-        SessionStatus::Working,
-        "a consent card never parks the composer as awaiting input"
+        SessionStatus::AwaitingInput,
+        "the chat says it needs the person"
     );
     assert_eq!(
         pending_consent(&manager, &card).await,
@@ -1003,6 +1003,11 @@ async fn ask_mode_raises_one_task_card_a_clipboard_card_and_never_discloses_in_t
     answer(&rig, "allow", &card, "Allow");
     assert!(click.await.unwrap());
     no_pending(&manager, "an answer clears the pending request").await;
+    wait_for(
+        || rig.core.sessions.session_status(CHAT).unwrap().status == SessionStatus::Working,
+        "the chat to go on once answered",
+    )
+    .await;
     wait_for(
         || rig.core.computer.settings().approved_once,
         "the first approval to be remembered for the one-time disclosure",

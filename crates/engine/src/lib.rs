@@ -1055,6 +1055,7 @@ fn relay_refused(method: &str) -> bool {
         method,
         methods::REQUEST_SECRET
             | methods::ANSWER_SECRET
+            | methods::ANSWER_SIGN_IN
             | methods::WATCH_COMPUTER_HOST_REQUESTS
             | methods::RESPOND_COMPUTER_HOST_REQUEST
             | methods::WATCH_ZERON_BROWSER_HOST

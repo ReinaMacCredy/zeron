@@ -9,7 +9,7 @@ local outcome = ui.state("test_sign_in_outcome", "rejected")
 
 local ASKS: { [string]: any } = {
 	both = { request = "r-both", origin = "https://shop.example", fields = { "account", "password" } },
-	known = { request = "r-known", origin = "https://shop.example", fields = { "account", "password" }, account = "you@shop.example" },
+	known = { request = "r-known", origin = "https://shop.example", fields = { "password" }, postsTo = "http://shop.example" },
 	account = { request = "r-account", origin = "https://accounts.shop.example:8443", fields = { "account" } },
 	code = { request = "r-code", origin = "https://shop.example", fields = { "code" }, digits = 6, postsTo = "https://pay.example" },
 }
@@ -43,6 +43,11 @@ return ui.column {
 	end, function(which: string): Node
 		return SignInCard.Card {
 			ask = ASKS[which],
+			account = if which == "known"
+				then function(tell)
+					tell("you@shop.example")
+				end
+				else nil,
 			fill = function(request, values)
 				return sent(`{request}|{values.account or "-"}|{values.password or "-"}|{values.code or "-"}`)
 			end,

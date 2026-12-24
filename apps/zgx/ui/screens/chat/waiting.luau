@@ -10,6 +10,7 @@ local sessions = require("@account/sessions")
 local route = require("@app/screens/shell/route")
 local store = require("@app/screens/chat/store")
 local shared = require("@app/screens/chat/shared")
+local SignIn = require("@app/screens/chat/sign_in")
 local motion = require("@ds/motion")
 
 local M = {}
@@ -96,8 +97,14 @@ local function kind_glyph(kind: string): Node
 	return question_glyph()
 end
 
-local function ask_body(item: any): Node
+local function ask_body(item: any, on_close: () -> ()): Node
 	local a = item.ask
+	if a.kind == "sign_in" then
+		return SignIn.card(item.chat, a, function()
+			on_close()
+			route.open_session(item.chat)
+		end)
+	end
 	if item.secret then
 		local q = a.question or {}
 		return ui.column {
@@ -431,7 +438,7 @@ local Card = ui.component(function(props: { items: any, on_close: () -> () }): N
 					ui.text { kind_word(item.kind), weight = "$font.weight.medium", color = "$accent", wrap = false },
 					if from ~= "" then ui.text { `· {from}`, wrap = false } else nil,
 				},
-				if item.kind == "plan" or item.kind == "plan_approval" then plan_body(item) else ask_body(item),
+				if item.kind == "plan" or item.kind == "plan_approval" then plan_body(item) else ask_body(item, props.on_close),
 			}
 		end, { w_full = true, enter = { opacity = { 0, 1 }, x = { 8, 0 }, duration = 150 }, exit = { opacity = 0, duration = 80 } }),
 		ui.row {

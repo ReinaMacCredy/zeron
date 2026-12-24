@@ -298,11 +298,7 @@ fn ask_person(
 }
 
 pub(crate) fn asks_person(questions: &[UserInputQuestion]) -> bool {
-    questions.iter().all(|q| {
-        !q.is_computer()
-            || matches!(&q.kind, Some(zeron_proto::UserInputKind::Consent { tool: Some(tool), .. })
-                if zeron_proto::tools::renamed(tool) == BROWSER_TOOL)
-    })
+    questions.iter().all(|q| !q.is_computer() || q.is_consent())
 }
 
 fn release_deferred_inputs(

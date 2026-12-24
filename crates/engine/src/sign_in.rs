@@ -11,14 +11,15 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
-use zeron_proto::computer::{loopback_origin, web_origin};
+use zeron_proto::computer::{ZeronBrowserGrant, loopback_origin, web_origin};
 use zeron_proto::view::{SecretStatus, secret_status};
 use zeron_proto::{SignIn, SignInField, UserInputKind, UserInputQuestion};
 
+use crate::computer::approval_gate::COMPUTER_APPROVAL_TIMEOUT;
+use crate::computer::tools::ToolArgs;
+use crate::computer::tools::native_browser::{PaneReply, PaneTransport, SignInCards};
 use crate::control::ControlSessions;
 use crate::sessions::{SECRET_QUESTION_ID, SessionsEngine};
-
-const MAX_ACCOUNT: usize = 80;
 
 /// The sign-in a page offers. Its id lives in that one document, so the page answers to it only while it is the
 /// same page with the same fields.
@@ -124,12 +125,11 @@ impl Drop for Card<'_> {
             sessions,
             control,
             chat,
-            turn,
             ..
         } = self.asker;
         self.cards.open().remove(&self.request_id);
         sessions.settle_input(chat, &self.request_id);
-        control.set_asking(chat, turn, None);
+        control.answered(chat, &self.request_id);
     }
 }
 
@@ -281,6 +281,98 @@ impl SignIns {
     }
 }
 
+/// The browser tool's way to the card, for the call of one live turn.
+pub struct PaneCards<'a> {
+    pub cards: &'a SignIns,
+    pub sessions: &'a SessionsEngine,
+    pub control: &'a ControlSessions,
+    pub chat: &'a str,
+    pub turn: &'a str,
+    pub run_secret: &'a str,
+}
+
+struct PanePage<'a> {
+    pane: &'a dyn PaneTransport,
+    chat: &'a str,
+    turn: &'a str,
+    args: ToolArgs,
+    grant: ZeronBrowserGrant,
+    signal: &'a CancellationToken,
+}
+
+#[async_trait]
+impl SignInPage for PanePage<'_> {
+    async fn offer(&self) -> Result<Value, String> {
+        let mut args = self.args.clone();
+        args.insert("action".into(), json!("sign_in_offer"));
+        let (grant, signal) = (self.grant.clone(), self.signal.clone());
+        let PaneReply { result, .. } = self
+            .pane
+            .call(self.chat, Some(self.turn), args, grant, signal)
+            .await
+            .map_err(|error| error.to_string())?;
+        let said = result.structured_content.unwrap_or_default();
+        if let Some(error) = said.get("error").and_then(Value::as_str) {
+            return Err(error.to_owned());
+        }
+        // The app refuses in plain words, with no page in them, what it never sent to the page.
+        if result.is_error == Some(true) {
+            let words = result
+                .content
+                .into_iter()
+                .flatten()
+                .find_map(|part| part.text);
+            return Err(words.unwrap_or_else(|| "The browser gave no readable result.".into()));
+        }
+        Ok(Value::Object(said))
+    }
+
+    async fn fill(&self, request_id: &str, offer: &Offer) -> Filled {
+        let mut args = self.args.clone();
+        args.insert("request".into(), json!(request_id));
+        args.insert("offer".into(), json!(offer.id));
+        args.insert("origin".into(), json!(offer.sign_in.origin));
+        let (grant, signal) = (self.grant.clone(), self.signal.clone());
+        let Ok(result) = self.pane.fill(self.chat, args, grant, signal).await else {
+            return Filled::Unknown;
+        };
+        result
+            .structured_content
+            .and_then(|said| serde_json::from_value(said.get("outcome")?.clone()).ok())
+            .unwrap_or(Filled::Unknown)
+    }
+}
+
+#[async_trait]
+impl SignInCards for PaneCards<'_> {
+    async fn ask(
+        &self,
+        pane: &dyn PaneTransport,
+        args: ToolArgs,
+        grant: ZeronBrowserGrant,
+        signal: &CancellationToken,
+    ) -> Result<Value, String> {
+        let asker = Asker {
+            sessions: self.sessions,
+            control: self.control,
+            chat: self.chat,
+            turn: self.turn,
+            run_secret: self.run_secret,
+            signal,
+            wait: COMPUTER_APPROVAL_TIMEOUT,
+        };
+        let page = PanePage {
+            pane,
+            chat: self.chat,
+            turn: self.turn,
+            args,
+            grant,
+            signal,
+        };
+        self.cards.ask(&asker, &page).await
+    }
+}
+
 const CANCELLED: &str = "The sign-in was cancelled; nothing was filled in.";
 const SCRIPTED: &str = "evaluate ran on this page, so nothing is filled in on it. Use action reload, read state, then ask again.";
 
@@ -300,19 +392,13 @@ fn offered(reply: Value) -> Result<Offer, String> {
             let SignIn {
                 origin,
                 fields,
-                account,
                 posts_to,
                 ..
             } = &offer.sign_in;
             let site = |origin: &str| web_origin(origin).as_deref() == Some(origin);
-            let plain = |name: &String| {
-                name.chars().count() <= MAX_ACCOUNT
-                    && !name.chars().any(|c| c.is_whitespace() || c.is_control())
-            };
             site(origin)
                 && (origin.starts_with("https://") || loopback_origin(origin))
                 && !fields.is_empty()
-                && account.as_ref().is_none_or(plain)
                 && posts_to.as_deref().is_none_or(site)
         })
         .ok_or_else(|| "The page gave no sign-in Zeron can use; nothing was filled in.".into())
