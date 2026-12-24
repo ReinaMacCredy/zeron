@@ -109,6 +109,14 @@ impl SessionSnapshot {
                 removed: Vec::new(),
             };
         }
+        if Arc::ptr_eq(&older.index, &self.index) {
+            let changed = self.entries.iter().zip(&older.entries).filter(|(new, old)| !Arc::ptr_eq(new, old));
+            return SnapshotDelta {
+                reset: false,
+                changed: changed.map(|(new, _)| new.id.clone()).collect(),
+                removed: Vec::new(),
+            };
+        }
         let changed = self
             .entries
             .iter()

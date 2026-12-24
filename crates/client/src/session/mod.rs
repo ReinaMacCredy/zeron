@@ -1589,11 +1589,13 @@ fn build_snapshot(
     if let Some(placeholder) = &st.setup_placeholder {
         entries.push(placeholder.clone());
     }
-    let index: HashMap<String, usize> = entries
-        .iter()
-        .enumerate()
-        .map(|(i, e)| (e.id.clone(), i))
-        .collect();
+    let same_places = previous.entries.len() == entries.len()
+        && previous.entries.iter().zip(&entries).all(|(old, new)| Arc::ptr_eq(old, new) || old.id == new.id);
+    let index = if same_places {
+        previous.index.clone()
+    } else {
+        Arc::new(entries.iter().enumerate().map(|(i, e)| (e.id.clone(), i)).collect())
+    };
     let streaming = transcript.last().is_some_and(|e| e.is_streaming());
     let mut snapshot = SessionSnapshot {
         chat_id: chat_id.to_owned(),
@@ -1613,7 +1615,7 @@ fn build_snapshot(
         hydrated: st.hydrated,
         restored_at_ms: live.restored_at_ms,
         delta: SnapshotDelta::default(),
-        index: Arc::new(index),
+        index,
         input_answers,
     };
     snapshot.delta = match change {
