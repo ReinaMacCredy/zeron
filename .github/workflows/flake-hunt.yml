@@ -1,0 +1,232 @@
+name: flake hunt (temporary)
+# Ten passes of every suite on one commit. Lives on this branch only and goes before the PR.
+on:
+  push:
+    branches: [test-purge]
+    paths: ['.github/workflows/flake-hunt.yml']
+permissions:
+  contents: read
+env:
+  CARGO_PROFILE_DEV_DEBUG: 0
+  LUAU_CXXFLAGS: -DNDEBUG
+jobs:
+  workspace-linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    strategy: { fail-fast: false, matrix: { leg: [1, 2, 3, 4, 5] } }
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup; df -h /
+      - uses: ./.github/actions/linux-ci
+        with:
+          rust-cache: core
+          apt-cache: core
+          apt-packages: libasound2-dev libfontconfig1-dev libfreetype-dev pkg-config cmake
+      - name: Build
+        run: |
+          mkdir -p logs
+          SECONDS=0
+          cargo nextest run --config-file scripts/ci/nextest.toml --locked --workspace --features zeron-harness/native-fixture --no-run 2>&1 | tail -40
+          echo "build $SECONDS" > logs/build.txt; df -h /
+      - name: Two passes
+        run: |
+          for n in 1 2; do
+            SECONDS=0
+            cargo nextest run --config-file scripts/ci/nextest.toml --locked --workspace --features zeron-harness/native-fixture \
+              --no-fail-fast --status-level all --final-status-level none --color never > logs/pass-$n.log 2>&1; code=$?
+            echo "pass $n exit $code seconds $SECONDS" | tee -a logs/passes.txt
+            tail -4 logs/pass-$n.log
+          done
+        shell: bash {0}
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with: { name: 'workspace-linux-${{ matrix.leg }}', path: logs }
+
+  zgx-linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    env: { NEXTEST_PROFILE: ci }
+    strategy: { fail-fast: false, matrix: { leg: [1, 2, 3, 4, 5] } }
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - run: >-
+          bash scripts/ci/apt-install.sh
+          libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libx11-dev libxcb1-dev
+          libx11-xcb-dev libfontconfig1-dev libfreetype-dev libasound2-dev libvulkan-dev
+          pkg-config cmake libwebkit2gtk-4.1-dev libjson-glib-dev mesa-vulkan-drivers mold
+      - run: |
+          rustup show active-toolchain || rustup toolchain install
+          echo "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS=-C link-arg=-fuse-ld=mold" >> "$GITHUB_ENV"
+          echo "rev=$(sed -n 's/^zgx = .*rev = "\([0-9a-f]*\)".*/\1/p' apps/zgx/Cargo.toml)" >> "$GITHUB_ENV"
+          echo "zgit=$(sed -n 's/^zgx = .*git = "\([^"]*\)".*/\1/p' apps/zgx/Cargo.toml)" >> "$GITHUB_ENV"
+      - uses: ./.github/actions/setup-sccache
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with: { key: zgx-tests, workspaces: 'apps/zgx -> target', save-if: false }
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        id: cli
+        with: { path: ~/zgx-cli, key: 'zgx-cli-i18n-${{ runner.os }}-${{ runner.arch }}-${{ env.rev }}' }
+      - if: steps.cli.outputs.cache-hit != 'true'
+        run: CARGO_TARGET_DIR="$RUNNER_TEMP/cli" cargo install --locked --git "$zgit" --rev "$rev" zgx-script --bin zgx --features inspect,i18n --root ~/zgx-cli
+      - name: Build
+        working-directory: apps/zgx
+        run: cargo test --locked --no-run --bin zeron-zgx --test '*'
+      - name: Two passes
+        run: |
+          mkdir -p logs
+          for n in 1 2; do for part in rust tests ui; do
+            SECONDS=0
+            scripts/ci/test-zgx.sh $part ~/zgx-cli/bin/zgx > logs/$part-$n.log 2>&1; code=$?
+            echo "$part $n exit $code seconds $SECONDS" | tee -a logs/passes.txt
+          done; done
+        shell: bash {0}
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with: { name: 'zgx-linux-${{ matrix.leg }}', path: logs }
+
+  zgx-macos:
+    runs-on: macos-latest
+    timeout-minutes: 350
+    env: { NEXTEST_PROFILE: ci }
+    strategy: { fail-fast: false, matrix: { leg: [1, 2] } }
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - run: |
+          rustup update stable --no-self-update; rustup show active-toolchain || rustup toolchain install
+          echo "rev=$(sed -n 's/^zgx = .*rev = "\([0-9a-f]*\)".*/\1/p' apps/zgx/Cargo.toml)" >> "$GITHUB_ENV"
+          echo "zgit=$(sed -n 's/^zgx = .*git = "\([^"]*\)".*/\1/p' apps/zgx/Cargo.toml)" >> "$GITHUB_ENV"
+      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+        with: { version: 0.16.0 }
+      - uses: ./.github/actions/setup-sccache
+      - run: bash scripts/ci/ghostty-cache.sh restore || true
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          key: zgx-tests
+          workspaces: |
+            . -> target
+            apps/zgx -> target
+          save-if: false
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        id: cli
+        with: { path: ~/zgx-cli, key: 'zgx-cli-i18n-${{ runner.os }}-${{ runner.arch }}-${{ env.rev }}' }
+      - if: steps.cli.outputs.cache-hit != 'true'
+        run: CARGO_TARGET_DIR="$RUNNER_TEMP/cli" cargo install --locked --git "$zgit" --rev "$rev" zgx-script --bin zgx --features inspect,i18n --root ~/zgx-cli
+      - name: Build
+        working-directory: apps/zgx
+        run: |
+          for attempt in 1 2 3; do cargo test --locked --no-run --bin zeron-zgx --test '*' && exit 0; sleep 30; done; exit 1
+      - name: Five passes
+        run: |
+          mkdir -p logs
+          for n in 1 2 3 4 5; do for part in rust tests ui; do
+            SECONDS=0
+            scripts/ci/test-zgx.sh $part ~/zgx-cli/bin/zgx > logs/$part-$n.log 2>&1; code=$?
+            echo "$part $n exit $code seconds $SECONDS" | tee -a logs/passes.txt
+          done; done
+        shell: bash {0}
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with: { name: 'zgx-macos-${{ matrix.leg }}', path: logs }
+
+  native-macos:
+    runs-on: macos-latest
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - run: |
+          rustup update stable --no-self-update; rustup show active-toolchain || rustup toolchain install
+          curl --proto '=https' --tlsv1.2 -fsSL --retry 5 -o "$RUNNER_TEMP/n.tgz" https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-0.9.146/cargo-nextest-0.9.146-universal-apple-darwin.tar.gz
+          echo "39785160b3c2f6ed9a765049cf4fa79f3b39aa02eb7598a5a0e2a1a0b9ffb9a8  $RUNNER_TEMP/n.tgz" | shasum -a 256 -c -
+          mkdir -p "$RUNNER_TEMP/nb" && tar -xzf "$RUNNER_TEMP/n.tgz" -C "$RUNNER_TEMP/nb" cargo-nextest && echo "$RUNNER_TEMP/nb" >> "$GITHUB_PATH"
+      - uses: ./.github/actions/setup-sccache
+      - name: Ten passes
+        run: |
+          mkdir -p logs
+          args=(--config-file scripts/ci/nextest.toml --locked -p zeron-update -p zeron-preview -p zeron-text -p zeron --lib --bins --tests)
+          cargo nextest run "${args[@]}" --no-run 2>&1 | tail -20
+          for n in 1 2 3 4 5 6 7 8 9 10; do
+            SECONDS=0
+            cargo nextest run "${args[@]}" --no-fail-fast --status-level all --final-status-level none --color never \
+              -E 'package(zeron-update) | package(zeron-preview) | binary_id(zeron-text::coretext) | binary_id(zeron::cli)' > logs/pass-$n.log 2>&1; code=$?
+            echo "pass $n exit $code seconds $SECONDS" | tee -a logs/passes.txt
+          done
+        shell: bash {0}
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with: { name: native-macos, path: logs }
+
+  ios:
+    runs-on: macos-latest
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - run: |
+          xcode=$(find /Applications -maxdepth 1 -name 'Xcode_26*.app' 2>/dev/null | sort -V | tail -1 || true)
+          if [ -n "$xcode" ]; then echo "DEVELOPER_DIR=$xcode/Contents/Developer" >> "$GITHUB_ENV"; export DEVELOPER_DIR="$xcode/Contents/Developer"; fi
+          id=$(xcrun simctl list devices available | sed -n 's/^ *iPhone.*(\([0-9A-F-]\{36\}\)).*/\1/p' | tail -1)
+          test -n "$id" && echo "SIM=$id" >> "$GITHUB_ENV"
+          rustup update stable --no-self-update; rustup show active-toolchain || rustup toolchain install
+          rustup target add aarch64-apple-ios-sim
+      - uses: ./.github/actions/setup-sccache
+      - run: scripts/ios/build-core.sh iphonesimulator
+      - name: Ten passes
+        run: |
+          mkdir -p logs
+          cd apps/ios
+          for n in 1 2 3 4 5 6 7 8 9 10; do
+            SECONDS=0
+            ZERON_SKIP_CORE=1 xcodebuild -project Zeron.xcodeproj -scheme Zeron -destination "platform=iOS Simulator,id=$SIM" \
+              -only-testing:ZeronTests CODE_SIGNING_ALLOWED=NO test > ../../logs/pass-$n.log 2>&1; code=$?
+            echo "pass $n exit $code seconds $SECONDS" | tee -a ../../logs/passes.txt
+          done
+        shell: bash {0}
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with: { name: ios, path: logs }
+
+  windows:
+    runs-on: windows-2022
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: ./.github/actions/windows-ci-setup
+      - name: Ten passes
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force logs | Out-Null
+          $PSNativeCommandUseErrorActionPreference = $false
+          $a = @('--config-file','scripts/ci/nextest.toml','--release','--locked','-p','zeron-harness','-p','zeron','-p','zeron-update','-p','zeron-proto','-p','zeron-engine','-p','zeron-voice-media','--features','zeron-harness/native-fixture','--lib','--bins','--test','codex_availability','--test','windows_native','--test','opencode','--test','cursor_shim','--test','pi_rpc','--test','background_engine','--test','noop_browser','--test','worktree_on_run','--test','codex_catalog','--test','codex_login_resolution','--test','auth')
+          $e = 'package(zeron-harness) | package(zeron) | package(zeron-update) | (package(zeron-voice-media) & kind(lib)) | (package(zeron-proto) & test(device_paths)) | (package(zeron-engine) & (kind(lib) | binary_id(zeron-engine::codex_catalog) | binary_id(zeron-engine::codex_login_resolution) | binary_id(zeron-engine::auth) | (binary_id(zeron-engine::worktree_on_run) & test(worktree_location_))))'
+          cargo nextest run @a --no-run 2>&1 | Select-Object -Last 20
+          foreach ($n in 1..10) {
+            $c = [Diagnostics.Stopwatch]::StartNew()
+            cargo nextest run @a --no-fail-fast --status-level all --final-status-level none --color never -E $e *> "logs/pass-$n.log"
+            "pass $n exit $LASTEXITCODE seconds $([int]$c.Elapsed.TotalSeconds)" | Tee-Object -Append logs/passes.txt
+          }
+          exit 0
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with: { name: windows, path: logs }
+
+  scripts-and-edge:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with: { node-version: 24 }
+      - run: (cd edge && npm ci) && (cd edge/vault && npm ci) && (cd apps/landing && (npm ci || npm install)) && mkdir -p logs
+      - name: Ten passes
+        run: |
+          for n in 1 2 3 4 5 6 7 8 9 10; do
+            run() { local what=$1; shift; SECONDS=0; "$@" > logs/$what-$n.log 2>&1; echo "$what $n exit $? seconds $SECONDS" | tee -a logs/passes.txt; }
+            run edge npm --prefix edge test -- --reporter=verbose
+            run vault npm --prefix edge/vault test -- --reporter=verbose
+            run landing bash -c 'cd apps/landing && npx vitest run --reporter=verbose'
+            run scripts python3 -m unittest discover -s scripts/tests -p 'test_*.py' -v
+            run cursor-sdk python3 scripts/test-update-cursor-sdk.py
+            run desktop-entry scripts/test-linux-desktop-entry.sh
+          done
+        shell: bash {0}
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with: { name: scripts-and-edge, path: logs }
