@@ -390,11 +390,8 @@ final class SearchResults: UIView, UICollectionViewDelegate {
         case .files:
             guard let client = app.client, let hit = files.first(where: { $0.deviceId + "\n" + $0.projectId + "\n" + $0.path == id }) else { return }
             let name = (hit.path as NSString).lastPathComponent
-            FilePreviewController.open(name: name, path: hit.path, from: host, fetch: { path in
-                try await client.readProjectFile(deviceId: hit.deviceId, spaceId: hit.projectId, path: path)
-            }, showText: { [weak host] text in
-                if let host { FileViewerController.present(title: name, path: hit.path, text: text, from: host) }
-            })
+            let load = client.openProjectFile(deviceId: hit.deviceId, spaceId: hit.projectId, path: hit.path, fit: .screen)
+            FileOpenController.open(name: name, path: hit.path, load: load, from: host)
         case .docs:
             guard let doc = found?.docs.first(where: { $0.id == id }) else { return }
             host.presentPageSheet(DocArticleViewController(id: id, title: doc.title))

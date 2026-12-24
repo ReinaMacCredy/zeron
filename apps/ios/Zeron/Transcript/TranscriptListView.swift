@@ -83,7 +83,7 @@ final class TranscriptListView: UIScrollView, RowViewDelegate, UIScrollViewDeleg
     private var visuals: [String: VisualView] = [:]
     private var pages: [(id: String, view: HtmlPageView)] = []
     private let maxPages = 6
-    var htmlLoader: ((_ deviceId: String, _ path: String) async throws -> String)?
+    var htmlLoader: ((_ deviceId: String, _ path: String) -> FileLoad?)?
     var pagePicks: PagePicks?
     private var menuGestures: [UIGestureRecognizer] = []
     private var memoryObserver: NSObjectProtocol?
@@ -140,10 +140,10 @@ final class TranscriptListView: UIScrollView, RowViewDelegate, UIScrollViewDeleg
     private var edited: (visual: VisualView, room: () -> CGRect)?
     var editsVisual: Bool { edited != nil }
     /// An attachment's picture, for an image chip opened full size.
-    var imageFetcher: ((String) async -> UIImage?)?
+    var imageFetcher: ((String) -> FileLoad?)?
     var onLink: ((URL) -> Bool)?
     var textFetcher: ((String) async -> String?)?
-    var fileFetcher: ((String) async throws -> Data)?
+    var fileFetcher: ((String) -> FileLoad?)?
 
     private struct OwnTurn {
         var key: UInt64?
@@ -753,14 +753,13 @@ final class TranscriptListView: UIScrollView, RowViewDelegate, UIScrollViewDeleg
                 }
                 return
             }
-            Task { @MainActor [weak self, weak view, weak vc] in
-                guard let image = await self?.imageFetcher?(reference), let view, let vc else { return }
-                vc.present(ImageViewer(image: image, source: view), animated: true)
+            if let load = imageFetcher?(reference) {
+                vc.present(ImageViewer(load: load, source: view), animated: true)
             }
             return
         }
         if url.scheme == "zeron-file-card" {
-            FilePreviewController.open(url, from: vc, source: view, fetch: fileFetcher)
+            FileOpenController.open(url, from: vc, source: view, load: fileFetcher)
             return
         }
         if url.scheme == "zeron-badge" {
@@ -827,6 +826,12 @@ final class TranscriptListView: UIScrollView, RowViewDelegate, UIScrollViewDeleg
         imageLoader?(reference, imageView)
     }
 
+    func rowView(_ view: RowView, openImage reference: String, from imageView: UIImageView) {
+        let load = imageFetcher?(reference)
+        guard imageView.image != nil || load != nil, let vc = findViewController() else { return }
+        vc.present(ImageViewer(image: imageView.image, load: load, source: imageView), animated: true)
+    }
+
     func rowView(_ view: RowView, perform action: CardAction) {
         onCardAction?(action)
     }
@@ -859,7 +864,7 @@ final class TranscriptListView: UIScrollView, RowViewDelegate, UIScrollViewDeleg
             pages.append(live)
             return live.view
         }
-        let page = HtmlPageView(source: pageSource(deviceId: deviceId, path: path))
+        let page = HtmlPageView(load: htmlLoader?(deviceId, path))
         page.onHeight = { [weak self] height in self?.engine.setHtmlHeight(id: id, height: Float(height)) }
         page.openURL = { [weak self, weak page] url in
             guard let self, let row = page?.superview as? RowView else { return }
@@ -876,7 +881,7 @@ final class TranscriptListView: UIScrollView, RowViewDelegate, UIScrollViewDeleg
 
     func rowView(_ view: RowView, expandPage title: String, id: String, deviceId: String, path: String) {
         guard let vc = findViewController() else { return }
-        let sheet = HtmlSheetViewController(title: title, html: pageSource(deviceId: deviceId, path: path)) { [weak self, weak view] url in
+        let sheet = HtmlSheetViewController(title: title, load: htmlLoader?(deviceId, path)) { [weak self, weak view] url in
             guard let self, let view else { return }
             self.rowView(view, open: url)
         }
@@ -889,14 +894,6 @@ final class TranscriptListView: UIScrollView, RowViewDelegate, UIScrollViewDeleg
 
     private func pageQuote(row key: UInt64) -> ((String) -> Void)? {
         onQuote.map { quote in { quote(Quote(text: $0, whole: false, place: .init(key: key, words: nil))) } }
-    }
-
-    private func pageSource(deviceId: String, path: String) -> () async throws -> String {
-        let loader = htmlLoader
-        return {
-            guard let loader else { throw CancellationError() }
-            return try await loader(deviceId, path)
-        }
     }
 
     // A page and a visual's field keep their own long press (text selection and its menu, "Quote in reply" among them):

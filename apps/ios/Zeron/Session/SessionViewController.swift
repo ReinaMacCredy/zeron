@@ -132,7 +132,7 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
         list.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         list.accessibilityIdentifier = "transcript"
         list.imageLoader = { [weak self] ref, iv in self?.source.loadImage(ref, into: iv) }
-        list.imageFetcher = { [weak self] ref in await self?.source.image(ref) }
+        list.imageFetcher = { [weak self] ref in self?.source.openImage(ref) }
         // An error card's "Log in": that provider's sign-in, started at once.
         list.onAction = { [weak self] action in
             guard let self, action == "sign-in", let target = self.source.signInTarget() else { return }
@@ -159,18 +159,12 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
                 self.router?.openSession(id)
             }
         }
-        list.htmlLoader = { [weak self] device, path in
-            guard let self else { throw CancellationError() }
-            return try await self.source.htmlPage(deviceId: device, path: path)
-        }
+        list.htmlLoader = { [weak self] device, path in self?.source.htmlPage(deviceId: device, path: path) }
         list.pagePicks = picks
         picks.closePage = { [weak self] title in self?.source.closePickPage(title) }
         picks.onChange = { [weak self] in self?.syncPicks() }
         list.textFetcher = { [weak self] ref in await self?.source.attachmentText(ref) }
-        list.fileFetcher = { [weak self] path in
-            guard let self else { throw CancellationError() }
-            return try await self.source.chatFile(path)
-        }
+        list.fileFetcher = { [weak self] path in self?.source.chatFile(path) }
         // Hidden while following (the runway glide and tail spring travel).
         list.onDistanceFromBottom = { [weak self] d in
             guard let self else { return }
@@ -1055,13 +1049,8 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
             self.source.openChanges(from: info, title: title)
         }
         info.openSource = { [weak self, weak info] item in
-            Task { @MainActor in
-                guard let self, let info, let image = await self.source.image(item.reference) else {
-                    Toast.show("Couldn't load \(item.name). Try again.", in: self?.view.window)
-                    return
-                }
-                info.present(ImageViewer(image: image, source: info.view), animated: true)
-            }
+            guard let info, let load = self?.source.openImage(item.reference) else { return }
+            info.present(ImageViewer(load: load, source: info.view), animated: true)
         }
         let nav = UINavigationController(rootViewController: info)
         if let s = nav.sheetPresentationController { s.detents = [.medium(), .large()]; s.prefersGrabberVisible = true }

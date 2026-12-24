@@ -38,8 +38,8 @@
 //! - Uploads (§3.7): `UploadChunk {uploadId, data, seq?}`,
 //!   `UploadCommit {uploadId, fileName, chunks?, bytes?}` → `{path}`, or
 //!   `{missing: [seq]}` when fewer than the sender's `chunks` are staged,
-//!   `ReadAttachmentChunk {path, offset}` → `{name, mimeType, data, nextOffset,
-//!   done}` (path-jailed to the uploads dir + workspace-known chat cwds),
+//!   `ReadAttachmentChunk {path, offset, limit?, fit?}` → `{name, mimeType, data, nextOffset,
+//!   done, size, revision, reduced?}` (path-jailed to the uploads dir + workspace-known chat cwds),
 //!   `ReadChatImageChunk {chatId, path, offset}` → the same reply, for an image
 //!   a reply names in Markdown (jailed to that one chat's working folder, no
 //!   link followed).
@@ -1100,6 +1100,12 @@ struct ReadAttachmentChunkParams {
     path: String,
     #[serde(default)]
     offset: u64,
+    /// The most bytes to answer with; a device that names none gets the largest piece.
+    #[serde(default)]
+    limit: Option<u64>,
+    /// The width and height in pixels a picture is wanted to fit.
+    #[serde(default)]
+    fit: Option<[u32; 2]>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -9895,24 +9901,27 @@ impl EngineRpc {
             }
             methods::READ_ATTACHMENT_CHUNK => {
                 let p: ReadAttachmentChunkParams = parse_params(params)?;
-                // Path jail: the uploads dir, the ACP registry icons, and every
-                // workspace-known chat cwd.
-                let roots: Vec<std::path::PathBuf> = self
-                    .workspace
-                    .read_chats()
-                    .unwrap_or_default()
-                    .into_iter()
-                    .filter_map(|chat| chat.cwd)
-                    .map(std::path::PathBuf::from)
-                    .chain(
-                        self.provider_instances
-                            .as_ref()
-                            .map(|store| store.data_dir().join("registry-icons")),
-                    )
-                    .collect();
+                let piece = crate::uploads::Piece {
+                    offset: p.offset,
+                    limit: p.limit,
+                    fit: p.fit,
+                };
                 let uploads = self.uploads.clone();
+                let workspace = self.workspace.clone();
+                let icons = self
+                    .provider_instances
+                    .as_ref()
+                    .map(|store| store.data_dir().join("registry-icons"));
                 let chunk = tokio::task::spawn_blocking(move || {
-                    uploads.read_chunk(&p.path, p.offset, &roots)
+                    let read = |roots: &[_]| uploads.read_piece(&p.path, piece, roots);
+                    // Path jail: the uploads dir, the ACP registry icons, and every
+                    // workspace-known chat cwd. The list of chats is long, and most
+                    // files need none of it.
+                    read(&[]).or_else(|_| {
+                        let chats = workspace.read_chats().unwrap_or_default().into_iter();
+                        let folders = chats.filter_map(|chat| chat.cwd).map(std::path::PathBuf::from);
+                        read(&folders.chain(icons).collect::<Vec<_>>())
+                    })
                 })
                 .await
                 .map_err(|e| RpcError::Failed(e.to_string()))?

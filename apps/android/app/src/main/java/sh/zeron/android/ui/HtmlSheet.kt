@@ -41,12 +41,13 @@ import sh.zeron.android.design.GeistMono
 import sh.zeron.android.design.ZIcons
 import sh.zeron.android.transcript.HtmlPage
 import sh.zeron.android.transcript.rememberHtmlPage
+import uniffi.zeron_core.FileLoad
 import uniffi.zeron_core.htmlRenderFileName
 import uniffi.zeron_core.htmlRenderSource
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun HtmlSheet(title: String, source: suspend () -> String?, openUrl: (String) -> Unit, onDismiss: () -> Unit) {
+fun HtmlSheet(title: String, source: FileLoad?, openUrl: (String) -> Unit, onDismiss: () -> Unit) {
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
         DialogSystemBars()
         val page = rememberHtmlPage(source)

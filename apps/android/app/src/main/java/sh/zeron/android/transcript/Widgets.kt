@@ -337,7 +337,8 @@ private val images = LruCache<String, ImageBitmap>(48)
 @Composable
 private fun RemoteImage(reference: String, w: Widget, actions: TranscriptActions, progress: () -> Double?) {
     val image by produceState(images.get(reference), reference) {
-        if (value == null) value = actions.loadImage(reference)?.also { images.put(reference, it) }
+        if (value != null) return@produceState
+        runCatching { actions.loadImage(reference) { value = it } }.onSuccess { value?.let { images.put(reference, it) } }
     }
     val radius = if (minOf(w.w, w.h) > 120) 14.dp else 12.dp
     val pending = reference.startsWith("pending://")

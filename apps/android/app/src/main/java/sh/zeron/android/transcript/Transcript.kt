@@ -65,13 +65,14 @@ import kotlin.math.pow
 
 class TranscriptActions(
     val openUrl: (String) -> Unit,
-    val loadImage: suspend (String) -> androidx.compose.ui.graphics.ImageBitmap?,
+    /** Shows the picture as it comes: a better copy may follow the first. */
+    val loadImage: suspend (String, show: (androidx.compose.ui.graphics.ImageBitmap) -> Unit) -> Unit,
     val showText: (title: String, text: String, mono: Boolean) -> Unit,
     val openImage: (String) -> Unit = {},
     val openSubagent: (docId: String, title: String, running: Boolean) -> Unit = { _, _, _ -> },
     val act: (String) -> Unit = {},
     val card: (uniffi.zeron_core.CardAction) -> Unit = {},
-    val loadHtml: suspend (deviceId: String, path: String) -> String? = { _, _ -> null },
+    val loadHtml: (deviceId: String, path: String) -> uniffi.zeron_core.FileLoad? = { _, _ -> null },
     val quote: ((String) -> Unit)? = null,
     val branchBlocked: suspend (rewind: Boolean) -> String? = { null },
     val branch: (uniffi.zeron_core.BranchOffer) -> Unit = {},

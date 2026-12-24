@@ -2413,6 +2413,12 @@ pub struct ReadWorkspaceImageRequest {
     pub expected_checkout_id: String,
     pub offset: usize,
     pub expected_content_hash: Option<String>,
+    /// The most bytes to answer with; who names none gets the largest piece.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<usize>,
+    /// The width and height in pixels a picture is wanted to fit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fit: Option<[u32; 2]>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -2425,6 +2431,9 @@ pub struct WorkspaceImageChunk {
     pub next_offset: usize,
     pub size: usize,
     pub done: bool,
+    /// A lighter copy that fits what was asked for, and not the file itself.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub reduced: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

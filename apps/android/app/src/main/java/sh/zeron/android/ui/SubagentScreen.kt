@@ -123,7 +123,7 @@ fun SubagentScreen(
     val actions = remember(docId) {
         TranscriptActions(
             openUrl = {},
-            loadImage = { null },
+            loadImage = { _, _ -> },
             showText = { _, _, _ -> },
             openSubagent = { doc, t, r -> onOpenSubagent(docId, doc, t, r) },
         )

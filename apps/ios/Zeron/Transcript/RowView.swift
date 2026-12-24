@@ -34,6 +34,7 @@ protocol RowViewDelegate: AnyObject {
     func rowView(_ view: RowView, toggleDetail detail: UInt64, open: Bool)
     func rowView(_ view: RowView, open url: URL)
     func rowView(_ view: RowView, imageFor reference: String, into imageView: UIImageView)
+    func rowView(_ view: RowView, openImage reference: String, from imageView: UIImageView)
     func rowView(_ view: RowView, perform action: CardAction)
     /// The live view for an agent visual (kept across row reuse).
     func rowView(_ view: RowView, visualFor id: String) -> UIView?
@@ -236,6 +237,7 @@ final class RowView: UIView {
                 iv.layer.cornerCurve = .continuous
                 iv.isUserInteractionEnabled = true
                 iv.accessibilityTraits = .image
+                iv.accessibilityIdentifier = reference
                 iv.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(openImage(_:))))
                 delegate?.rowView(self, imageFor: reference, into: iv)
                 if reference.hasPrefix("pending://") {
@@ -397,8 +399,8 @@ final class RowView: UIView {
     }
 
     @objc private func openImage(_ tap: UITapGestureRecognizer) {
-        guard let iv = tap.view as? UIImageView, let image = iv.image, let vc = findViewController() else { return }
-        vc.present(ImageViewer(image: image, source: iv), animated: true)
+        guard let iv = tap.view as? UIImageView, let reference = iv.accessibilityIdentifier else { return }
+        delegate?.rowView(self, openImage: reference, from: iv)
     }
 
     func link(at point: CGPoint) -> URL? {

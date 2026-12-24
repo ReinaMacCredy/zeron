@@ -1,7 +1,6 @@
 package sh.zeron.android.ui
 
 import android.content.Intent
-import android.graphics.BitmapFactory
 import android.net.Uri
 import androidx.browser.customtabs.CustomTabsIntent
 import androidx.compose.animation.AnimatedVisibility
@@ -63,7 +62,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.foundation.background
@@ -80,8 +78,6 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
 import sh.zeron.android.core.AppModel
 import sh.zeron.android.design.Geist
 import sh.zeron.android.design.GeistMono
@@ -184,7 +180,7 @@ fun SessionScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var sheet by remember { mutableStateOf<TextSheet?>(null) }
-    var viewing by remember { mutableStateOf<ImageBitmap?>(null) }
+    var opening by remember { mutableStateOf<OpenFile?>(null) }
     var claudeConfig by remember(chatId) { mutableStateOf<ConfigRequest?>(null) }
     var reviewOptions by remember(chatId) { mutableStateOf(false) }
     var findings by remember(chatId) { mutableStateOf<FindingsRequest?>(null) }
@@ -239,14 +235,14 @@ fun SessionScreen(
         }
     }
     val actions = remember(chatId) {
-        suspend fun load(ref: String): ImageBitmap? {
-            val device = handle.composer().host.deviceId
-            return runCatching {
-                val bytes = core.readAttachment(device, ref)
-                withContext(Dispatchers.Default) { BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap() }
-            }.getOrNull()
+        val fit = screenFit(context)
+        suspend fun load(ref: String, show: (ImageBitmap) -> Unit) {
+            val load = core.openAttachment(handle.composer().host.deviceId, ref, false, fit)
+            while (true) decodePicture(load.next() ?: break)?.let(show)
         }
-        val open: (String) -> Unit = { ref -> scope.launch { load(ref)?.let { viewing = it } } }
+        val open: (String) -> Unit = { ref ->
+            opening = OpenFile(ref.substringAfterLast('/'), ref, core.openAttachment(handle.composer().host.deviceId, ref, true, fit))
+        }
         TranscriptActions(
             openUrl = { url ->
                 val uri = Uri.parse(url)
@@ -260,16 +256,7 @@ fun SessionScreen(
                     "zeron-blob" -> uri.getQueryParameter("ref")?.let { runCatching { transcript.engine.fetchBlob(it) } }
                     "zeron-file-card" -> {
                         val path = uri.getQueryParameter("path").orEmpty()
-                        val name = uri.getQueryParameter("name").orEmpty()
-                        scope.launch {
-                            val bytes = runCatching { core.readChatFile(chatId, path) }.getOrNull()
-                            val picture = bytes?.let { withContext(Dispatchers.Default) { BitmapFactory.decodeByteArray(it, 0, it.size)?.asImageBitmap() } }
-                            when {
-                                bytes == null -> android.widget.Toast.makeText(context, "$name has no preview on the phone", android.widget.Toast.LENGTH_SHORT).show()
-                                picture != null -> viewing = picture
-                                else -> sheet = TextSheet(name, bytes.toString(Charsets.UTF_8), true, path)
-                            }
-                        }
+                        opening = OpenFile(uri.getQueryParameter("name").orEmpty(), path, core.openChatFile(chatId, path, fit))
                     }
                     else -> {
                         val pr = uniffi.zeron_core.pullRequestLink(url)
@@ -286,10 +273,7 @@ fun SessionScreen(
             openImage = open,
             openSubagent = { doc, title, running -> onOpenSubagent(chatId, doc, title, running) },
             act = { action -> if (action == "sign-in") signInTarget(model, chatId)?.let { onOpenAccounts(it, true) } },
-            loadHtml = { device, path ->
-                val key = (device.ifEmpty { extras.hostDevice }) + "\n" + path
-                htmlPages.get(key) ?: runCatching { core.readAttachment(device.ifEmpty { extras.hostDevice }, path).toString(Charsets.UTF_8) }.getOrNull()?.also { htmlPages.put(key, it) }
-            },
+            loadHtml = { device, path -> core.openAttachment(device.ifEmpty { extras.hostDevice }, path, false, null) },
             card = { action -> performCard(action) },
             quote = { text -> quotes.tryEmit(text) },
             branchBlocked = { rewind -> runCatching { handle.branchBlocked(rewind) }.getOrNull() },
@@ -588,7 +572,7 @@ fun SessionScreen(
         }
     }
 
-    viewing?.let { ImageViewer(it) { viewing = null } }
+    opening?.let { file -> OpenFileViewer(file, actions.openUrl) { opening = null } }
 
     claudeConfig?.let { c -> sh.zeron.android.ui.session.ClaudeConfigSheet(model, chatId, extras, c.tab, c.query, onOpenUsage = { onOpenRoute(usageRoute(handle)) }) { claudeConfig = null } }
     sh.zeron.android.ui.session.SwitchPromptDialog(extras)
@@ -639,7 +623,7 @@ fun SessionScreen(
             extras,
             sources = remember(transcript.frame) { transcript.frame?.sources().orEmpty() },
             onOpenChanges = { changes = it },
-            onOpenImage = { ref -> scope.launch { actions.loadImage(ref)?.let { viewing = it } ?: model.toast("Couldn't load ${ref.substringAfterLast('/')}. Try again.") } },
+            onOpenImage = actions.openImage,
         ) { info = false }
     }
     if (projectActions) sh.zeron.android.ui.session.ProjectActionsSheet(extras) { projectActions = false }
@@ -753,8 +737,6 @@ private fun TitleLine(row: uniffi.zeron_core.SessionRow?, lead: String?, host: S
         }
     }
 }
-
-private val htmlPages = android.util.LruCache<String, String>(16)
 
 private fun usageRoute(handle: SessionHandle): String =
     runCatching { handle.composer().host.name }.getOrNull()?.let { "page:usage@$it" } ?: "page:usage"

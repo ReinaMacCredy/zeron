@@ -29,7 +29,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use serde::Serialize;
 
-use crate::EngineError;
+use crate::{EngineError, picture_copy};
 
 const STAGING_TTL: Duration = Duration::from_secs(10 * 60);
 
@@ -121,6 +121,8 @@ const MAX_CHUNKS: u64 = 1_000_000;
 /// Multiple of 3 so independent base64 chunks concatenate losslessly; its
 /// base64 stays under the relay's 1 MiB message cap.
 const READ_CHUNK_BYTES: u64 = 384 * 1024;
+/// A file written to while it is read is read again.
+const READ_TRIES: usize = 3;
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -130,6 +132,27 @@ pub struct AttachmentChunk {
     pub data: String,
     pub next_offset: u64,
     pub done: bool,
+    pub size: u64,
+    /// Changes with the file: a device that kept a copy asks for it alone.
+    pub revision: String,
+    /// A lighter copy that fits what was asked for, and not the file itself.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub reduced: bool,
+}
+
+/// How much of a file is asked for, and as what.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Piece {
+    pub offset: u64,
+    pub limit: Option<u64>,
+    /// The width and height a picture is wanted to fit.
+    pub fit: Option<[u32; 2]>,
+}
+
+pub(crate) fn revision(meta: &std::fs::Metadata) -> String {
+    let modified = meta.modified().ok();
+    let since = modified.and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok());
+    format!("{}-{}", meta.len(), since.unwrap_or_default().as_nanos())
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -421,30 +444,67 @@ impl Uploads {
         offset: u64,
         extra_roots: &[PathBuf],
     ) -> Result<AttachmentChunk, EngineError> {
+        let piece = Piece {
+            offset,
+            ..Piece::default()
+        };
+        self.read_piece(path, piece, extra_roots)
+    }
+
+    /// [`Self::read_chunk`] for a device that says what it wants at a time.
+    pub fn read_piece(
+        &self,
+        path: &str,
+        piece: Piece,
+        extra_roots: &[PathBuf],
+    ) -> Result<AttachmentChunk, EngineError> {
         use std::io::{Read, Seek};
         let file = self.inspect(path, extra_roots)?;
-        let size = file.size;
-        let start = offset.min(size);
-        let next_offset = (start + READ_CHUNK_BYTES).min(size);
-        let mut buf = vec![0u8; (next_offset - start) as usize];
+        let limit = piece.limit.unwrap_or(READ_CHUNK_BYTES);
+        let limit = limit.clamp(1, READ_CHUNK_BYTES);
         let mut handle = std::fs::File::open(&file.resolved)?;
-        handle.seek(std::io::SeekFrom::Start(start))?;
-        let mut read = 0usize;
-        while read < buf.len() {
-            let n = handle.read(&mut buf[read..])?;
-            if n == 0 {
-                break;
+        for _ in 0..READ_TRIES {
+            let before = handle.metadata()?;
+            let revision = revision(&before);
+            let copy = piece.fit.and_then(|fit| {
+                picture_copy::copy(&file.resolved, &revision, fit, || {
+                    let mut whole = Vec::new();
+                    handle.seek(std::io::SeekFrom::Start(0)).ok()?;
+                    handle.read_to_end(&mut whole).ok()?;
+                    let after = handle.metadata().ok()?;
+                    (self::revision(&after) == revision).then_some(whole)
+                })
+            });
+            let size = copy
+                .as_ref()
+                .map_or(before.len(), |copy| copy.bytes.len() as u64);
+            let start = piece.offset.min(size);
+            let mut buf = Vec::new();
+            if let Some(copy) = &copy {
+                let end = (start + limit).min(size);
+                buf.extend_from_slice(&copy.bytes[start as usize..end as usize]);
+            } else {
+                handle.seek(std::io::SeekFrom::Start(start))?;
+                (&mut handle).take(limit).read_to_end(&mut buf)?;
             }
-            read += n;
+            if self::revision(&handle.metadata()?) != revision {
+                continue;
+            }
+            let next_offset = start + buf.len() as u64;
+            return Ok(AttachmentChunk {
+                name: file.name,
+                mime_type: copy
+                    .as_ref()
+                    .map_or(file.mime_type, |copy| copy.mime.into()),
+                data: BASE64.encode(&buf),
+                next_offset,
+                done: next_offset >= size,
+                size,
+                revision,
+                reduced: copy.is_some(),
+            });
         }
-        buf.truncate(read);
-        Ok(AttachmentChunk {
-            name: file.name,
-            mime_type: file.mime_type,
-            data: BASE64.encode(&buf),
-            next_offset,
-            done: next_offset >= size,
-        })
+        Err(EngineError::Other("Attachment is being written".into()))
     }
 
     fn staging_dir(&self, upload_id: &str) -> Result<PathBuf, EngineError> {
@@ -531,7 +591,6 @@ impl Uploads {
                 .map(|n| n.to_string_lossy().to_string())
                 .unwrap_or_else(|| "attachment".into()),
             mime_type: mime_type.to_string(),
-            size: meta.len(),
             resolved,
         })
     }
@@ -541,7 +600,6 @@ struct InspectedFile {
     resolved: PathBuf,
     name: String,
     mime_type: String,
-    size: u64,
 }
 
 enum DecodeUploadError {
@@ -769,6 +827,9 @@ pub fn read_chat_image_chunk(
         data: BASE64.encode(&buf),
         next_offset,
         done: next_offset >= size,
+        size,
+        revision: revision(&meta),
+        reduced: false,
     })
 }
 
@@ -1304,6 +1365,30 @@ mod tests {
         }
         assert_eq!(calls, 3);
         assert_eq!(BASE64.decode(joined).unwrap(), page);
+        let revision = || uploads.read_chunk(&path, 0, &[]).unwrap().revision;
+        let first = revision();
+        assert_eq!(revision(), first);
+        let piece = |offset, limit| {
+            let piece = Piece {
+                offset,
+                limit: Some(limit),
+                fit: None,
+            };
+            uploads.read_piece(&path, piece, &[]).unwrap()
+        };
+        let small = piece(300, 48 * 1024);
+        assert_eq!(
+            BASE64.decode(&small.data).unwrap(),
+            page[300..300 + 48 * 1024]
+        );
+        assert_eq!(
+            (small.next_offset, small.done, small.size),
+            (300 + 48 * 1024, false, 1_000_000)
+        );
+        assert_eq!(piece(0, u64::MAX).next_offset, READ_CHUNK_BYTES);
+        assert!(piece(1_000_000, 0).done);
+        std::fs::write(&path, "edited in place").unwrap();
+        assert_ne!(revision(), first);
         // A non-image in a workspace root is still refused.
         let notes = workspace.path().join("notes.md");
         std::fs::write(&notes, "# not an upload").unwrap();

@@ -5,11 +5,12 @@ use std::time::{Duration, Instant};
 
 use chrono::Utc;
 use loro::{ExportMode, LoroDoc};
+use sha2::{Digest, Sha256};
 use support::mock_edge::MockEdge;
 use zeron_client::events::NullListener;
 use zeron_client::{
-    ChatIndicator, Client, ClientConfig, ConnectivityState, Credentials, MessageRole, SendOutcome,
-    SendRequest,
+    ChatIndicator, Client, ClientConfig, ClientError, ConnectivityState, Credentials, MessageRole,
+    SendOutcome, SendRequest,
 };
 use zeron_doc::{
     MessagePart, RegistryDoc, SessionCommandPayload, SessionCommandStatus, SessionDoc,
@@ -629,6 +630,12 @@ enum Models {
 #[derive(Default)]
 struct HostService {
     models: Mutex<Models>,
+    /// What `CHART` holds and how often each path was asked for; `old` answers as before hosts named a revision.
+    chart: Mutex<Vec<u8>>,
+    asked: Mutex<Vec<(String, u64)>>,
+    old: std::sync::atomic::AtomicBool,
+    /// Set, only so many more pieces are answered.
+    left: Mutex<Option<usize>>,
     chunks: Mutex<std::collections::BTreeMap<(String, u64), String>>,
     committed: Mutex<Vec<(String, String, Vec<u8>)>>,
     spaces: Mutex<Vec<String>>,
@@ -636,9 +643,40 @@ struct HostService {
     refused_watches: Mutex<usize>,
 }
 
+impl HostService {
+    fn may_answer(&self) -> bool {
+        let mut left = self.left.lock().unwrap();
+        match left.as_mut() {
+            Some(0) => return false,
+            Some(left) => *left -= 1,
+            None => {}
+        }
+        true
+    }
+
+    fn pieces_of(&self, path: &str) -> Vec<u64> {
+        let asked = self.asked.lock().unwrap();
+        let mut pieces: Vec<u64> = asked.iter().filter(|a| a.0 == path).map(|a| a.1).collect();
+        pieces.sort();
+        pieces
+    }
+}
+
 const HOST_IMAGE: &str = "/Users/dev/.zeron/uploads/host.png";
 const HOST_PAGE: &str = "/Users/dev/.zeron/uploads/html/chat-live/page.html";
+const CHART: &str = "/Users/dev/live/chart.png";
 const READ_CHUNK_BYTES: usize = 384 * 1024;
+
+/// What the host answers with to who names the size it is wanted to fit.
+fn copy_for(params: &serde_json::Value, file: Vec<u8>) -> (Vec<u8>, bool) {
+    match params["fit"].as_array() {
+        Some(fit) if file.starts_with(b"large") => {
+            let text = String::from_utf8(file).unwrap();
+            (format!("{text} in {}", fit[0]).into_bytes(), true)
+        }
+        _ => (file, false),
+    }
+}
 
 fn host_image() -> Vec<u8> {
     (0..100_000u32).map(|i| (i * 7 % 251) as u8).collect()
@@ -709,14 +747,60 @@ impl zeron_rpc::RpcService for HostService {
             }
             m::READ_ATTACHMENT_CHUNK => {
                 let offset = params["offset"].as_u64().unwrap_or(0) as usize;
-                let bytes = if params["path"] == HOST_PAGE {
-                    host_page()
-                } else {
-                    host_image()
+                let path = params["path"].as_str().unwrap_or_default();
+                self.asked
+                    .lock()
+                    .unwrap()
+                    .push((path.to_owned(), offset as u64));
+                while !self.may_answer() {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                let bytes = match path {
+                    CHART => self.chart.lock().unwrap().clone(),
+                    HOST_IMAGE => host_image(),
+                    _ => host_page(),
                 };
-                let end = (offset + READ_CHUNK_BYTES).min(bytes.len());
-                json!({ "name": "host.png", "mimeType": "image/png", "data": b64(&bytes[offset..end]),
-                        "nextOffset": end, "done": end == bytes.len() })
+                let old = self.old.load(std::sync::atomic::Ordering::Relaxed);
+                let revision = format!("{:x}", Sha256::digest(&bytes));
+                let (bytes, reduced) = match old {
+                    true => (bytes, false),
+                    false => copy_for(&params, bytes),
+                };
+                let limit = params["limit"].as_u64().filter(|_| !old);
+                let offset = offset.min(bytes.len());
+                let end = offset + limit.map_or(READ_CHUNK_BYTES, |limit| limit as usize);
+                let end = end.min(bytes.len());
+                let mut reply = json!({ "name": "host.png", "mimeType": "image/png", "data": b64(&bytes[offset..end]),
+                        "nextOffset": end, "done": end == bytes.len() });
+                if !old {
+                    reply["size"] = json!(bytes.len());
+                    reply["revision"] = json!(revision);
+                    reply["reduced"] = json!(reduced);
+                }
+                reply
+            }
+            m::LIST_WORKSPACE_DIRECTORY => {
+                json!({ "checkoutId": "co-live", "directory": params["directory"], "entries": [], "truncated": false })
+            }
+            m::READ_WORKSPACE_FILE => {
+                let bytes = self.chart.lock().unwrap().clone();
+                json!({ "checkoutId": "co-live", "path": params["path"], "contentHash": format!("{:x}", Sha256::digest(&bytes)),
+                        "size": bytes.len(), "text": String::from_utf8(bytes).unwrap(), "encoding": "utf8", "truncated": false })
+            }
+            m::READ_WORKSPACE_IMAGE => {
+                assert_eq!(params["expectedCheckoutId"], "co-live");
+                let (bytes, reduced) = copy_for(&params, self.chart.lock().unwrap().clone());
+                let hash = format!("{:x}", Sha256::digest(&bytes));
+                let offset = params["offset"].as_u64().unwrap() as usize;
+                if offset > 0 && params["expectedContentHash"] != hash {
+                    return Err(zeron_rpc::RpcError::Failed(
+                        "Image changed between chunks".into(),
+                    ));
+                }
+                let end = (offset + params["limit"].as_u64().unwrap() as usize).min(bytes.len());
+                json!({ "checkoutId": "co-live", "contentHash": hash, "mimeType": "image/png",
+                        "data": b64(&bytes[offset..end]), "nextOffset": end, "size": bytes.len(), "done": end == bytes.len(),
+                        "reduced": reduced })
             }
             m::GET_CHAT_WALLPAPER => {
                 let offset = params["offset"].as_u64().unwrap_or(0) as usize;
@@ -967,6 +1051,345 @@ async fn host_rpcs_ride_the_device_relay() {
         .unwrap();
     assert!(service.spaces.lock().unwrap().contains(&space_id));
     client.shutdown();
+}
+
+async fn reachable_host(edge: &MockEdge, service: &Arc<HostService>) -> zeron_rpc::HostRelay {
+    let relay = zeron_rpc::HostRelay::spawn(
+        zeron_rpc::HostRelayConfig::new(
+            edge.edge_url(),
+            HOST,
+            Arc::new(zeron_rpc::StaticToken("t".into())),
+        ),
+        service.clone(),
+        Arc::new(|_| true),
+    );
+    while !edge.relay_host_connected(HOST) {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    relay
+}
+
+async fn read(client: &Client, path: &str) -> Vec<u8> {
+    let (client, path) = (client.clone(), path.to_owned());
+    zeron_client::runtime::run(async move { client.read_attachment(HOST, &path).await })
+        .await
+        .unwrap()
+        .to_vec()
+}
+
+/// A relaunch: the process ends without a word, so nothing is cleared.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_file_seen_before_shows_after_a_relaunch_with_no_network() {
+    let edge = MockEdge::start().await;
+    let service = Arc::new(HostService::default());
+    let relay = reachable_host(&edge, &service).await;
+    let dir = tempfile::tempdir().unwrap();
+    let page = format!(
+        "/Users/dev/.zeron/uploads/html/chat-live/{:x}.html",
+        Sha256::digest(host_page())
+    );
+    for (old, kept) in [(true, false), (false, true)] {
+        service.old.store(old, std::sync::atomic::Ordering::Relaxed);
+        *service.chart.lock().unwrap() = b"first".to_vec();
+        let client = phone(&edge, dir.path());
+        assert_eq!(read(&client, &page).await, host_page());
+        assert_eq!(read(&client, CHART).await, b"first");
+        drop(client);
+
+        service.asked.lock().unwrap().clear();
+        let client = phone(&edge, dir.path());
+        assert_eq!(read(&client, &page).await, host_page());
+        assert_eq!(*service.asked.lock().unwrap(), [], "a page never changes");
+        *service.chart.lock().unwrap() = b"second".to_vec();
+        let shown = read(&client, CHART).await;
+        assert_eq!(shown == b"first", kept, "an old host cannot say it changed");
+        let asked = |at| {
+            service
+                .asked
+                .lock()
+                .unwrap()
+                .contains(&(CHART.to_owned(), at))
+        };
+        while kept && !(asked(u64::MAX) && asked(0)) {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        while read(&client, CHART).await != b"second" {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    drop(relay);
+    let client = phone(&edge, dir.path());
+    assert_eq!(read(&client, CHART).await, b"second");
+    client.shutdown();
+    let mut left = std::fs::read_dir(dir.path().join("attachments")).unwrap();
+    assert!(left.next().is_none(), "signing out takes the files");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_file_is_fetched_once_for_all_who_ask_and_goes_on_without_them() {
+    let edge = MockEdge::start().await;
+    let service = Arc::new(HostService::default());
+    let _relay = reachable_host(&edge, &service).await;
+    let dir = tempfile::tempdir().unwrap();
+    let client = phone(&edge, dir.path());
+    let hold = |on: bool| *service.left.lock().unwrap() = on.then_some(0);
+    let asked = |path: &str| service.pieces_of(path);
+    let ask = async |path: &'static str| {
+        let before = asked(path).len();
+        let client = client.clone();
+        let asker = tokio::spawn(async move { client.read_attachment(HOST, path).await });
+        let start = Instant::now();
+        while asked(path).len() == before && start.elapsed() < Duration::from_millis(500) {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        asker
+    };
+
+    hold(true);
+    let gone = ask(HOST_PAGE).await;
+    let stays = ask(HOST_PAGE).await;
+    gone.abort();
+    client.on_background();
+    let before = asked(HOST_PAGE);
+    hold(false);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(
+        asked(HOST_PAGE),
+        before,
+        "nothing is asked for in the background"
+    );
+    client.on_foreground();
+    assert_eq!(**stays.await.unwrap().unwrap(), host_page());
+    let mut once = asked(HOST_PAGE);
+    once.dedup();
+    assert_eq!(asked(HOST_PAGE), once);
+
+    hold(true);
+    ask(HOST_IMAGE).await.abort();
+    hold(false);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let landed = asked(HOST_IMAGE);
+    assert_eq!(read(&client, HOST_IMAGE).await, host_image());
+    let mut again = asked(HOST_IMAGE);
+    again.retain(|piece| *piece != u64::MAX);
+    assert_eq!(again, landed, "it arrived with nobody waiting");
+
+    hold(true);
+    let asker = ask(CHART).await;
+    client.shutdown();
+    assert!(matches!(asker.await.unwrap(), Err(ClientError::Closed)));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_closed_viewer_ends_its_download_unless_a_row_waits_for_it() {
+    let edge = MockEdge::start().await;
+    let service = Arc::new(HostService::default());
+    let _relay = reachable_host(&edge, &service).await;
+    let dir = tempfile::tempdir().unwrap();
+    let client = phone(&edge, dir.path());
+    let look = |path: &str| {
+        let load = Arc::new(client.open_attachment(HOST, path, true, None));
+        let looking = load.clone();
+        (load, tokio::spawn(async move { looking.next().await }))
+    };
+
+    *service.left.lock().unwrap() = Some(6);
+    let (load, looking) = look(HOST_PAGE);
+    while load.progress().is_none_or(|part| part < 0.25) {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    load.close();
+    assert!(matches!(looking.await.unwrap(), Err(ClientError::Closed)));
+    *service.left.lock().unwrap() = None;
+    let before = service.pieces_of(HOST_PAGE);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(service.pieces_of(HOST_PAGE), before, "nobody wants it");
+
+    let (load, looking) = look(HOST_PAGE);
+    assert_eq!(**looking.await.unwrap().unwrap().unwrap(), host_page());
+    assert!(load.next().await.unwrap().is_none());
+    let all = service.pieces_of(HOST_PAGE);
+    let mut once = all.clone();
+    once.dedup();
+    assert!(
+        all.len() - once.len() <= 4,
+        "only what was on its way is fetched again: {all:?}"
+    );
+
+    *service.left.lock().unwrap() = Some(0);
+    let (load, looking) = look(HOST_IMAGE);
+    let row = tokio::spawn({
+        let client = client.clone();
+        async move { client.read_attachment(HOST, HOST_IMAGE).await }
+    });
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    load.close();
+    assert!(looking.await.unwrap().is_err());
+    *service.left.lock().unwrap() = None;
+    assert_eq!(**row.await.unwrap().unwrap(), host_image());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_projects_file_shows_again_with_no_network() {
+    let edge = MockEdge::start().await;
+    let service = Arc::new(HostService::default());
+    let first = vec![b'a'; 100_000];
+    for path in ["shots/chart.png", "docs/notes.md"] {
+        let relay = reachable_host(&edge, &service).await;
+        let dir = tempfile::tempdir().unwrap();
+        let look = |client: &Client| client.open_project_file(HOST, SPACE, path, None);
+        *service.chart.lock().unwrap() = first.clone();
+        let client = phone(&edge, dir.path());
+        assert_eq!(**look(&client).next().await.unwrap().unwrap(), first);
+        drop(client);
+
+        *service.chart.lock().unwrap() = b"second".to_vec();
+        let client = phone(&edge, dir.path());
+        let load = look(&client);
+        assert_eq!(**load.next().await.unwrap().unwrap(), first);
+        let now = load.next().await.unwrap().unwrap();
+        assert_eq!(**now, b"second"[..], "{path} changed since");
+        assert!(load.next().await.unwrap().is_none());
+        drop((client, load, relay));
+
+        let client = phone(&edge, dir.path());
+        let load = look(&client);
+        assert_eq!(**load.next().await.unwrap().unwrap(), b"second"[..]);
+        assert!(load.next().await.unwrap().is_none());
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_picture_shows_as_a_lighter_copy_until_somebody_looks_closer() {
+    async fn next(load: &zeron_client::attachments::FileLoad) -> Option<String> {
+        let shown = load.next().await.unwrap()?;
+        Some(String::from_utf8(shown.to_vec()).unwrap())
+    }
+    let edge = MockEdge::start().await;
+    let service = Arc::new(HostService::default());
+    let mut relay = Some(reachable_host(&edge, &service).await);
+    let screen = Some([1320, 2868]);
+    type Open = fn(&Client, Option<[u32; 2]>) -> zeron_client::attachments::FileLoad;
+    let ways: [Open; 2] = [
+        |client, fit| client.open_attachment(HOST, CHART, true, fit),
+        |client, fit| client.open_project_file(HOST, SPACE, "chart.png", fit),
+    ];
+    let dirs = [tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap()];
+    for (open, dir) in ways.iter().zip(&dirs) {
+        *service.chart.lock().unwrap() = b"large".to_vec();
+        let client = phone(&edge, dir.path());
+        let load = open(&client, screen);
+        assert_eq!(next(&load).await.unwrap(), "large in 440");
+        assert_eq!(next(&load).await.unwrap(), "large in 1320");
+        assert_eq!(next(&load).await, None);
+        drop((load, client));
+
+        *service.chart.lock().unwrap() = b"large, new".to_vec();
+        let client = phone(&edge, dir.path());
+        let load = open(&client, screen);
+        assert_eq!(next(&load).await.unwrap(), "large in 1320");
+        assert_eq!(next(&load).await.unwrap(), "large, new in 1320");
+        assert_eq!(**load.original().await.unwrap(), b"large, new"[..]);
+        assert_eq!(next(&load).await, None);
+
+        *service.chart.lock().unwrap() = b"small".to_vec();
+        let load = open(&client, screen);
+        assert_eq!(next(&load).await.unwrap(), "large, new in 1320");
+        assert_eq!(next(&load).await.unwrap(), "small");
+        let load = open(&client, screen);
+        assert_eq!(
+            next(&load).await.unwrap(),
+            "small",
+            "the copy is out of date"
+        );
+        assert_eq!(next(&load).await, None);
+        assert_eq!(**load.original().await.unwrap(), b"small"[..]);
+        *service.chart.lock().unwrap() = b"large".to_vec();
+        let load = open(&client, screen);
+        while next(&load).await.is_some() {}
+        load.original().await.unwrap();
+    }
+    relay.take();
+    for (open, dir) in ways.iter().zip(&dirs) {
+        let client = phone(&edge, dir.path());
+        let load = open(&client, screen);
+        assert_eq!(next(&load).await.unwrap(), "large in 1320");
+        assert_eq!(
+            **load.original().await.unwrap(),
+            b"large"[..],
+            "offline too"
+        );
+    }
+
+    let _relay = reachable_host(&edge, &service).await;
+    service
+        .old
+        .store(true, std::sync::atomic::Ordering::Relaxed);
+    let dir = tempfile::tempdir().unwrap();
+    let client = phone(&edge, dir.path());
+    let load = ways[0](&client, screen);
+    assert_eq!(next(&load).await.unwrap(), "large", "an older host");
+    assert_eq!(next(&load).await, None);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_open_chats_newest_pages_are_on_their_way_before_their_rows() {
+    let edge = MockEdge::start().await;
+    let _host = HostRegistry::start(&edge).await;
+    let service = Arc::new(HostService::default());
+    let _relay = reachable_host(&edge, &service).await;
+    let path = |name: &str| format!("/Users/dev/.zeron/uploads/html/chat-live/{name}.html");
+    let host_doc = LoroDoc::new();
+    let publish = |name: &str| {
+        let before = host_doc.oplog_vv();
+        let entry = serde_json::json!({ "id": name, "role": "assistant", "createdAt": 1000, "deviceId": HOST,
+            "status": "complete", "parts": [{ "kind": "tool", "id": "h1", "resolved": true, "isError": false,
+                "call": { "kind": "mcp", "server": "zeron", "tool": "html_render", "input": {} },
+                "htmlRender": { "path": path(name), "title": name, "height": 400 } }] });
+        SessionDoc::from_doc(host_doc.clone())
+            .push_message(&serde_json::from_value(entry).unwrap())
+            .unwrap();
+        host_doc.commit();
+        let update = host_doc.export(ExportMode::updates(&before)).unwrap();
+        edge.inject(CHAT, HOST, update);
+    };
+    let asked = |name: &str| service.pieces_of(&path(name)).len();
+    let whole = host_page().len().div_ceil(48 * 1024);
+    let until = async |what: &str, done: &dyn Fn() -> bool| {
+        let start = Instant::now();
+        while !done() {
+            assert!(start.elapsed() < Duration::from_secs(10), "{what}");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    for name in ["first", "second", "third"] {
+        publish(name);
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let client = phone(&edge, dir.path());
+    await_chat(&client, CHAT).await;
+    let session = client.open_session(CHAT).unwrap();
+    session.set_view_attached(true);
+    until("the newest two", &|| {
+        asked("second") + asked("third") == 2 * whole
+    })
+    .await;
+    assert_eq!(asked("first"), 0);
+    publish("fourth");
+    until("one published meanwhile", &|| asked("fourth") == whole).await;
+    let row = client.open_attachment(HOST, &path("fourth"), false, None);
+    assert_eq!(**row.next().await.unwrap().unwrap(), host_page());
+    assert_eq!(asked("fourth"), whole, "its row finds it here");
+
+    session.set_view_attached(false);
+    publish("fifth");
+    until("the chat goes on", &|| {
+        session.snapshot().entry("fifth").is_some()
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(asked("fifth"), 0, "nobody is in the chat");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

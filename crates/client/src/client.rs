@@ -16,7 +16,7 @@ use zeron_proto::{
     SidebarSettle, clear_out,
 };
 
-use crate::attachments::{self, AttachmentCache};
+use crate::attachments::{self, AttachmentCache, Place, Remote};
 use crate::auth::TokenProvider;
 use crate::catalog::{self, HarnessInfo, ModelInfo};
 use crate::config::{AuthTokens, ClientConfig, Credentials};
@@ -820,7 +820,7 @@ impl Client {
             workspace: WorkspaceStore::new(registry),
             events: events.clone(),
             tokens,
-            attachment_cache: AttachmentCache::new(ATTACHMENT_CACHE_BYTES),
+            attachment_cache: AttachmentCache::new(ATTACHMENT_CACHE_BYTES, &config, &credentials),
             backend: OnceLock::new(),
             sessions: Mutex::new(HashMap::new()),
             loading: Mutex::new(HashSet::new()),
@@ -2445,17 +2445,11 @@ impl Client {
     }
 
     pub async fn read_attachment(&self, device_id: &str, path: &str) -> Result<Arc<Vec<u8>>> {
-        if let Some(hit) = self.inner.attachment_cache.get(device_id, path) {
-            return Ok(hit);
-        }
-        let bytes = match self.inner.backend() {
-            Backend::Demo(demo) => demo.read_attachment(path).await?,
-            Backend::Live(live) => Arc::new(live.relay.read_attachment(device_id, path).await?),
-        };
-        self.inner
-            .attachment_cache
-            .put(device_id, path, bytes.clone());
-        Ok(bytes)
+        let place = Place::Whole(path.to_owned());
+        let device = device_id.to_owned();
+        let fit = None;
+        let file = attachments::read(self, &Remote { device, place, fit }).await?;
+        Ok(file.bytes)
     }
 
     pub fn set_network_online(&self, online: bool) {
