@@ -4,8 +4,6 @@ import UIKit
 final class AccountOrb: UIImageView {
     init(seed: String, size: CGFloat) {
         super.init(image: Self.drawing(seed, size))
-        layer.cornerRadius = size / 2
-        clipsToBounds = true
         isAccessibilityElement = false
         NSLayoutConstraint.activate([widthAnchor.constraint(equalToConstant: size), heightAnchor.constraint(equalToConstant: size)])
     }
@@ -46,23 +44,26 @@ final class AccountOrb: UIImageView {
         let (turn, scale, shiftX, shiftY) = (next() * 2 * .pi, 2.2 + next() * 2.4, next() * 2 * .pi, next() * 2 * .pi)
 
         let side = Int(size * 3)
-        var pixels = [UInt8](repeating: 255, count: side * side * 4)
+        var pixels = [UInt8](repeating: 0, count: side * side * 4)
         for y in 0..<side {
             for x in 0..<side {
                 let u = (Double(x) + 0.5) / Double(side) - 0.5
                 let v = (Double(y) + 0.5) / Double(side) - 0.5
+                // The circle is in the picture: a clipped view shows its corners while cards cross-fade.
+                let inside = min(1, max(0, (0.5 - (u * u + v * v).squareRoot()) * Double(side) + 0.5))
                 let rx = cos(turn) * u - sin(turn) * v
                 let ry = sin(turn) * u + cos(turn) * v
                 let t1 = 0.5 + 0.5 * sin(rx * scale + shiftX + 1.6 * sin(ry * scale * 1.3 + shiftY))
                 let t2 = 0.5 + 0.5 * sin(ry * scale * 0.9 - shiftY + 1.3 * sin(rx * scale * 1.1 + shiftX))
                 var color = first + (second - first) * smooth(0.15, 0.85, t1)
                 color += (third - color) * (0.65 * smooth(0.3, 0.95, t2))
-                for channel in 0..<3 { pixels[(y * side + x) * 4 + channel] = UInt8(min(1, max(0, color[channel])) * 255) }
+                for channel in 0..<3 { pixels[(y * side + x) * 4 + channel] = UInt8(min(1, max(0, color[channel])) * inside * 255) }
+                pixels[(y * side + x) * 4 + 3] = UInt8(inside * 255)
             }
         }
         guard let data = CGDataProvider(data: Data(pixels) as CFData),
               let space = CGColorSpace(name: CGColorSpace.sRGB),
-              let cg = CGImage(width: side, height: side, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: side * 4, space: space, bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipLast.rawValue), provider: data, decode: nil, shouldInterpolate: true, intent: .defaultIntent)
+              let cg = CGImage(width: side, height: side, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: side * 4, space: space, bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue), provider: data, decode: nil, shouldInterpolate: true, intent: .defaultIntent)
         else { return nil }
         let image = UIImage(cgImage: cg, scale: 3, orientation: .up)
         drawn.setObject(image, forKey: key)
