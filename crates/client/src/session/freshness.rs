@@ -19,6 +19,7 @@ pub(super) struct Doubt {
     asked_ms: i64,
     patience_ms: i64,
     ticket: Option<u64>,
+    took_ms: Option<i64>,
 }
 
 impl Doubt {
@@ -28,6 +29,7 @@ impl Doubt {
             asked_ms: now,
             patience_ms,
             ticket: None,
+            took_ms: None,
         }
     }
 
@@ -99,13 +101,24 @@ impl SessionCore {
             let (Some(doubt), Some(room)) = (&mut st.doubt, &room) else {
                 return Duration::from_secs(1);
             };
-            let quiet = shown.working && now - quiet_since.max(doubt.asked_ms) >= QUIET_MS;
-            if quiet && !doubt.open(room) {
-                *doubt = Doubt::new(now, LOOKING_PATIENCE_MS);
-            }
-            if quiet || doubt.ticket.is_none() {
-                doubt.ticket = room.ask_host();
-                doubt.asked_ms = now;
+            if let Some(ticket) = doubt.ticket.filter(|_| doubt.open(room)) {
+                if shown.working && now - doubt.asked_ms >= QUIET_MS {
+                    room.ask_host_again(ticket);
+                    doubt.asked_ms = now;
+                }
+            } else {
+                if doubt.ticket.is_some() {
+                    doubt.took_ms.get_or_insert(now - doubt.since_ms);
+                }
+                if shown.working && now - quiet_since.max(doubt.asked_ms) >= QUIET_MS {
+                    // A host that is slow each time must not make the notice come and go.
+                    let slow = doubt.took_ms.unwrap_or(0).min(QUIET_MS);
+                    *doubt = Doubt::new(now, LOOKING_PATIENCE_MS + slow);
+                }
+                if doubt.ticket.is_none() {
+                    doubt.ticket = room.ask_host();
+                    doubt.asked_ms = now;
+                }
             }
             (
                 doubt.open(room),
