@@ -204,6 +204,11 @@ impl RelayHandle {
         ticket
     }
 
+    /// The same question once more, in case it was given up; nothing happens while it is on its way.
+    pub fn ask_host_again(&self, ticket: u64) {
+        let _ = self.tx.send(Input::AskHost(ticket));
+    }
+
     pub fn host_answered(&self, ticket: u64) -> bool {
         self.counters.host_answered.load(Relaxed) >= ticket
     }
@@ -480,6 +485,9 @@ impl Driver {
         }
         if hello && self.sink.relay_behind(&frame.payload) {
             self.announce(false);
+        }
+        if hello && self.host.as_deref() == Some(from.as_str()) {
+            self.want_host_answer(now);
         }
         self.peers.insert(from, frame.payload);
     }

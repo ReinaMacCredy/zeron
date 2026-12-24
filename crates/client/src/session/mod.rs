@@ -1942,6 +1942,7 @@ impl SessionHandle {
         self.core.take_staged_comments(&staged);
         self.core.update_state(|st| st.prediction = None);
         client.after_command(&self.core, !refs.is_empty());
+        self.core.ask_again();
         Ok(outcome)
     }
 

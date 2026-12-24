@@ -77,6 +77,18 @@ impl SessionCore {
         });
     }
 
+    /// The question may have been given up while the host was away, and until it is answered the
+    /// reply to a message sent now reads as old text.
+    pub(super) fn ask_again(&self) {
+        let ticket = lock(&self.state)
+            .doubt
+            .as_ref()
+            .and_then(|doubt| doubt.ticket);
+        if let (Some(ticket), Some(room)) = (ticket, self.room()) {
+            room.ask_host_again(ticket);
+        }
+    }
+
     fn ask_when_in_doubt(&self) -> Duration {
         let room = self.room();
         let shown = self.snapshot();
