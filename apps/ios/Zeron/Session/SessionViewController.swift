@@ -421,11 +421,9 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
             while let next = top.presentedViewController, !next.isBeingDismissed { top = next }
             top.present(vc, animated: true)
         }
-        source.attach(engine)
         render(animated: false)
         pendingToken = app.observeNeedsYou { [weak self] in self?.syncNeedsYou(animated: true) }
         syncNeedsYou(animated: false)
-        app.markSeen(chatId)
         Self.liveSessions[chatId, default: []].append(WeakSession(self))
         companionTokens = [
             app.observeSession(chatId) { [weak self] in self?.scheduleCompanionSync() },
@@ -440,6 +438,9 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
             },
         ]
         syncCompanions(animated: false)
+        // Last: it changes the chat list, which the core then reads again for whoever asks it something about a chat.
+        source.attach(engine)
+        app.markSeen(chatId)
     }
 
     private final class WeakSession {

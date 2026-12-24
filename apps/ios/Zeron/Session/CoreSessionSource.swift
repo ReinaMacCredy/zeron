@@ -44,7 +44,7 @@ final class CoreSessionSource: SessionSource {
         _ = engine.attach(client: client, chatId: chatId)
         self.engine = engine
         connectVisuals()
-        handle.setViewAttached(attached: true)
+        app?.setAttached(handle, true)
     }
 
     private func connectVisuals() {
@@ -53,7 +53,7 @@ final class CoreSessionSource: SessionSource {
     }
 
     func detach() {
-        handle.setViewAttached(attached: false)
+        app?.setAttached(handle, false)
     }
 
     var isUnused: Bool {
@@ -62,7 +62,7 @@ final class CoreSessionSource: SessionSource {
     }
 
     func reattach() {
-        handle.setViewAttached(attached: true)
+        app?.setAttached(handle, true)
     }
 
     private func refresh() { TranscriptPerf.time(.refresh) { reload() } }

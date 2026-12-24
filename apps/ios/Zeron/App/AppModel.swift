@@ -140,6 +140,9 @@ final class AppModel {
     private var refreshAgain = false
     private let listQueue = DispatchQueue(label: "sh.zeron.list", qos: .userInitiated)
     private let loadQueue = DispatchQueue(label: "sh.zeron.load", qos: .utility)
+    /// Which chats are looked at, told to the core in the order it happened. The core lists every chat again before it
+    /// answers, so never on the main thread, and not behind the chats that `loadQueue` reads ahead.
+    private let seenQueue = DispatchQueue(label: "sh.zeron.seen", qos: .userInitiated)
     private var loadingAsks = Set<String>()
     private var clock: Timer?
     private let path = NWPathMonitor()
@@ -842,7 +845,8 @@ final class AppModel {
     func deleteSection(_ id: String) { attempt("delete section") { try client?.deleteSection(sectionId: id) } }
     func createSection(_ name: String) { attempt("section") { _ = try client?.createSection(name: name) } }
     func rename(_ id: String, _ title: String) { attempt("rename") { try client?.renameSession(chatId: id, title: title) } }
-    func markSeen(_ id: String) { attempt("seen") { try client?.markSeen(chatId: id) } }
+    func markSeen(_ id: String) { seenQueue.async { [client] in client?.markSeen(chatId: id) } }
+    func setAttached(_ handle: SessionHandle, _ attached: Bool) { seenQueue.async { handle.setViewAttached(attached: attached) } }
 
     func isLoaded(_ chatId: String) -> Bool { client?.session(chatId: chatId) != nil }
 
