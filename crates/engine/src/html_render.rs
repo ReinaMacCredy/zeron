@@ -351,7 +351,8 @@ pub fn publish(
     height: f64,
 ) -> Result<HtmlRenderRef, PrepareError> {
     let title = validate(html, title)?;
-    let (page, _) = inline_local_images(html, true)?;
+    // (Trimmed, so an agent that writes out a file it read makes the file's page: see `holders`.)
+    let (page, _) = inline_local_images(html.trim(), true)?;
     let path = store_page(uploads, chat_id, page.as_bytes())
         .map_err(|_| PrepareError::Invalid("The page could not be saved. Try again.".into()))?;
     Ok(HtmlRenderRef {
@@ -430,6 +431,27 @@ pub fn store_page(uploads: &Uploads, chat_id: &str, page: &[u8]) -> std::io::Res
     temporary.as_file().sync_all()?;
     temporary.persist(&path)?;
     Ok(path.to_string_lossy().into_owned())
+}
+
+/// The other chats that hold this very document, the first to store it first.
+pub fn holders(uploads: &Uploads, page: &HtmlRenderRef) -> Vec<String> {
+    let path = std::path::Path::new(&page.path);
+    let (Some(own), Some(file)) = (path.parent(), path.file_name()) else {
+        return Vec::new();
+    };
+    let Ok(chats) = std::fs::read_dir(uploads.dir().join("html")) else {
+        return Vec::new();
+    };
+    let mut found: Vec<_> = chats
+        .flatten()
+        .filter(|chat| chat.path() != own)
+        .filter_map(|chat| {
+            let at = std::fs::metadata(chat.path().join(file)).ok()?.modified().ok()?;
+            Some((at, chat.file_name().to_string_lossy().into_owned()))
+        })
+        .collect();
+    found.sort();
+    found.into_iter().map(|(_, chat)| chat).collect()
 }
 
 /// A deleted chat takes its pages with it.
