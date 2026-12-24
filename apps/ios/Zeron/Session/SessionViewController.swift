@@ -46,6 +46,8 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
     private var routedPanel = false
     private var sought: MessagePlace?
     private var landedOnSought = false
+    /// The words sought are in work that is just unfolding.
+    private var unfolding = false
 
     init(app: AppModel, chatId: String, embedded: Bool = false) {
         self.app = app
@@ -750,7 +752,7 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
     }
 
     private func showTranscriptIfReady() {
-        guard holdingTranscript, landed, reportedOpen else { return }
+        guard holdingTranscript, landed, reportedOpen, !unfolding else { return }
         holdingTranscript = false
         list.settleEdgeEffect()
         let reveal = {
@@ -1386,9 +1388,22 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
         let landing = list.land(on: place, flash: hasAppeared)
         guard landing != .missing else { return }
         landedOnSought = true
-        guard landing == .landed, hasAppeared else { return }
-        sought = nil
-        list.stirEdgeEffect()
+        if landing == .opening {
+            unfolding = true
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in self?.unfolded() }
+            return
+        }
+        if hasAppeared {
+            sought = nil
+            list.stirEdgeEffect()
+        }
+        unfolded()
+    }
+
+    private func unfolded() {
+        guard unfolding else { return }
+        unfolding = false
+        showTranscriptIfReady()
     }
 
     private func applyFrame() {
