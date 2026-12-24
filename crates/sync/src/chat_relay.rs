@@ -121,6 +121,7 @@ impl RelayHandle {
             fruitless: 0,
             stalls: 0,
             exporting: HashSet::new(),
+            served: HashSet::new(),
             announce_soon: None,
             announce_settle: None,
             exports: HashMap::new(),
@@ -315,6 +316,8 @@ struct Driver {
     fruitless: u32,
     stalls: u32,
     exporting: HashSet<String>,
+    /// Whose request got here since this device joined, and since they did.
+    served: HashSet<String>,
     announce_soon: Option<Instant>,
     announce_settle: Option<Instant>,
     exports: HashMap<String, (Export, Instant)>,
@@ -386,6 +389,7 @@ impl Driver {
                 self.held.clear();
                 self.round = None;
                 self.peers.clear();
+                self.served.clear();
                 self.queue_req_owed = false;
                 self.send_queue_req();
                 self.announce(true);
@@ -460,7 +464,7 @@ impl Driver {
         };
         self.want = None;
         self.fruitless = 0;
-        self.start_round(host, now);
+        self.start_round(host, now, false);
         if let Some(round) = self.round.as_mut() {
             round.opening = true;
         }
@@ -495,7 +499,7 @@ impl Driver {
             && now >= at
         {
             self.want = None;
-            self.start_round(peer, now);
+            self.start_round(peer, now, false);
         }
         if self.announce_soon.is_some_and(|at| now >= at) {
             self.announce_soon = None;
@@ -559,10 +563,12 @@ impl Driver {
 
     fn announced(&mut self, from: String, frame: WireFrame, now: Instant) {
         let hello = frame.header["hello"].as_bool() == Some(true);
+        if hello {
+            self.served.remove(&from);
+        }
         if hello && let Some(round) = self.round.as_mut().filter(|round| round.peer == from) {
             if round.xfer.is_empty() && round.buf.is_empty() {
-                self.round = None;
-                self.want = Some((from.clone(), now));
+                self.start_round(from.clone(), now, true);
             } else {
                 round.last_progress = now;
                 round.requested = round.buf.len() + SYNC_WINDOW;
@@ -596,7 +602,8 @@ impl Driver {
         }
     }
 
-    fn start_round(&mut self, peer: String, now: Instant) {
+    /// With `again` the peer has just joined, and may have got the request before this one.
+    fn start_round(&mut self, peer: String, now: Instant, again: bool) {
         let Some(version) = self.sink.relay_version() else {
             return;
         };
@@ -613,7 +620,10 @@ impl Driver {
             host_ask,
             opening: false,
         });
-        let header = if self.offer_deflate { json!({ "enc": [DEFLATE] }) } else { json!({}) };
+        let mut header = if self.offer_deflate { json!({ "enc": [DEFLATE] }) } else { json!({}) };
+        if again {
+            header["again"] = json!(true);
+        }
         self.direct(&peer, frame_type::SYNC_REQ, header, &version);
     }
 
@@ -629,6 +639,10 @@ impl Driver {
             } else {
                 self.direct(&from, frame_type::SYNC_DATA, json!({ "xfer": "", "offset": 0, "total": 0, "gone": true }), &[]);
             }
+            return;
+        }
+        let answered = !self.served.insert(from.clone());
+        if answered && frame.header["again"].as_bool() == Some(true) {
             return;
         }
         if !self.exporting.insert(from.clone()) {
