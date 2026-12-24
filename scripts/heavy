@@ -79,7 +79,8 @@ alive() {
 drop() {
   local state
   { IFS=$'\t' read -r _ state _ <"$1"; } 2>/dev/null
-  [ "$state" = waiting ] && touch "$1" && mv -f "$1" "$STATE/left/" 2>/dev/null || rm -f "$1"
+  # (-c: another waiter may have moved the file already, and a new empty one would replace it in left/.)
+  [ "$state" = waiting ] && touch -c "$1" && mv -f "$1" "$STATE/left/" 2>/dev/null || rm -f "$1"
 }
 
 # When the same command, stopped in the last 15 min, came from this folder; now when there was none.
@@ -155,8 +156,7 @@ run() {
   nice -n 10 "$@"
   code=$?
   record mac $((start - ${since:-start})) $(($(date +%s) - start)) "$code" "$*"
-  # A job that fails in its first 4 min keeps its place once, so a slip costs no second wait. Not after a full
-  # disk, which fails the same way again.
+  # A job that fails in its first 4 min keeps its place once, so a slip costs no second wait.
   if [ "$code" -ne 0 ] && [ $(($(date +%s) - start)) -lt 240 ] && [ ! -e "$again" ]; then
     printf '%s\tfailed\t%s\t%s\n' "${since:-$start}" "$PWD" "${ZERON_MAC:+($ZERON_MAC) }${*##*/}" >"$left"
     say "failed in its first 4 min: the same command from this folder within 15 min takes its old place, once"
