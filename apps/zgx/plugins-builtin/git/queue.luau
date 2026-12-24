@@ -508,9 +508,28 @@ return function(zeron: any)
 		}
 	end
 
+	-- Why a device does not run the check now.
+	local function held_words(held: any): string
+		return zeron.s("queue.check.held." .. held["is"], { why = held.detail or "" })
+	end
+
+	local function waiting_words(list: { any }): string
+		if #list == 1 then
+			local one = list[1]
+			return zeron.s(if one["is"] == "failed" then "queue.check.not_run_on" else "queue.check.waiting", { device = one.name, why = held_words(one) })
+		end
+		local out: { string } = {}
+		for _, held in list do
+			table.insert(out, zeron.s("queue.check.held_on", { device = held.name, why = held_words(held) }))
+		end
+		return zeron.s("queue.check.waiting_any", { devices = table.concat(out, "; ") })
+	end
+
 	local function check_words(c: any, target: string): string
 		local is = c["is"]
-		if is == "running" then
+		if is == "waiting" then
+			return waiting_words(c.waiting or {})
+		elseif is == "running" then
 			return zeron.s(if c.onTarget then "queue.check.on_target" else "queue.check.running", { target = target })
 		elseif is == "queued" then
 			return zeron.s("queue.check.queued")
@@ -528,6 +547,14 @@ return function(zeron: any)
 			return zeron.s("queue.check.skipped")
 		end
 		return zeron.s("queue.check.not_run")
+	end
+
+	local function with_device(words: string, device: string?): string
+		if not device then
+			return words
+		end
+		local on = zeron.s("queue.check.on", { device = device })
+		return if words == "" then on else on .. " · " .. words
 	end
 
 	local function check_glyph(is: string): string
@@ -574,7 +601,7 @@ return function(zeron: any)
 				id = prefix .. c.name,
 				glyph = glyph(check_glyph(c["is"])),
 				name = c.name,
-				words = check_words(c, target),
+				words = with_device(check_words(c, target), c.device),
 				right = if c["is"] == "running" and type(c.startedAt) == "number"
 					then Elapsed { since = c.startedAt }
 					else ui.text { literal = true, took(c.durationMs), tabular = true, shrink = 0, text_size = "$font.size.sm", color = "$text.tertiary" },
@@ -709,13 +736,26 @@ return function(zeron: any)
 		}
 	end
 
-	local function check_list_box(checks: { any }): Node
+	-- Where each check runs is said only when one of them may leave this device.
+	local function check_list_box(checks: { any }, devices: any): Node
 		local rows: { Node } = {}
+		local elsewhere = false
+		for _, c in checks do
+			elsewhere = elsewhere or (c.devices ~= nil and #c.devices > 0)
+		end
 		for i, c in checks do
 			if i > 1 then
 				table.insert(rows, rule())
 			end
 			local when = if c.paths and #c.paths > 0 then zeron.s("queue.setup.when", { paths = table.concat(c.paths, ", ") }) else zeron.s("queue.setup.every")
+			if elsewhere then
+				local on: { string } = {}
+				for _, id in c.devices or {} do
+					local d = devices[id] or { name = id }
+					table.insert(on, if d.shell then `{d.name} ({d.shell})` else d.name)
+				end
+				when = (if #on > 0 then zeron.s("queue.setup.on", { devices = table.concat(on, ", ") }) else zeron.s("queue.setup.on_this")) .. " · " .. when
+			end
 			table.insert(rows, ui.row {
 				w_full = true,
 				h = ROW,
@@ -758,7 +798,7 @@ return function(zeron: any)
 				local asked = ask_of(now, "checks")
 				if now.checks ~= nil and not asked then
 					add(heading(zeron.s("queue.title.checks"), zeron.s("queue.lead.checks")))
-					add(if #now.checks > 0 then check_list_box(now.checks) else ui.text { literal = true, zeron.s("queue.setup.none"), text_size = "$font.size.md", color = "$text.secondary" })
+					add(if #now.checks > 0 then check_list_box(now.checks, now.devices or {}) else ui.text { literal = true, zeron.s("queue.setup.none"), text_size = "$font.size.md", color = "$text.secondary" })
 					add(act(sec(zeron.s("queue.change"), function()
 						if manager then
 							zeron.open({ session = manager })
@@ -768,7 +808,7 @@ return function(zeron: any)
 					add(heading(zeron.s("queue.title.setup"), zeron.s(if asked then "queue.lead.setup" else "queue.lead.setup_wait")))
 					if asked then
 						add(bot_line(zeron.s("queue.setup.proposed"), asked.chat))
-						add(check_list_box(asked.kind.checks or {}))
+						add(check_list_box(asked.kind.checks or {}, now.devices or {}))
 						add(act(
 							pri(zeron.s("queue.approve_checks"), nil, function()
 								answer(props.space, q, { action = "allow_checks", requestId = asked.requestId })

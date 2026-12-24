@@ -946,16 +946,17 @@ fn thread_tool_list() -> Value {
                     "name": { "type": "string", "description": "For ask_waive: a check that fails without the batch too." },
                     "checks": {
                         "type": "array",
-                        "description": "For ask_checks; default the ones in the batch's zeron.json. `paths` (gitignore patterns): needed only when those files change. `heavy`: one such check at a time on this device.",
+                        "description": "For ask_checks; default the ones in the batch's zeron.json. `paths` (gitignore patterns): needed only when those files change. `heavy`: one such check at a time on a device. `devices` (ids or names from list_devices, this one included): the free one with the most memory runs it; default this device. Without `command` it changes only what you give of that check.",
                         "items": {
                             "type": "object",
                             "properties": {
                                 "name": { "type": "string" },
                                 "command": { "type": "string" },
                                 "paths": { "type": "array", "items": { "type": "string" } },
-                                "heavy": { "type": "boolean" }
+                                "heavy": { "type": "boolean" },
+                                "devices": { "type": "array", "items": { "type": "string" } }
                             },
-                            "required": ["name", "command"],
+                            "required": ["name"],
                             "additionalProperties": false
                         }
                     }
