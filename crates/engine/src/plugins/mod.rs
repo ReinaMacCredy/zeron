@@ -191,6 +191,15 @@ fn verify_packaged_builtin_package(
             zeron_update::PACKAGE_MANIFEST_FILE
         )));
     };
+    packaged_builtin_root(resource_root, os, engine_version, manifest)
+}
+
+fn packaged_builtin_root(
+    resource_root: &Path,
+    os: &str,
+    engine_version: &str,
+    manifest: zeron_update::PackageManifest,
+) -> Result<BuiltinRoot, zeron_update::PackageVerifyError> {
     if manifest.engine_version.trim() != engine_version {
         return Err(zeron_update::PackageVerifyError::Integrity(format!(
             "package manifest engine_version {:?} does not match {engine_version:?}",
@@ -2899,11 +2908,15 @@ impl Plugins {
                                 }
                             });
                         }
-                        let reverified = match verify_packaged_builtin_package(
-                            &spec.resource_root,
-                            &spec.os,
-                            &spec.engine_version,
-                        ) {
+                        let builtins = zeron_update::verify_packaged_builtins(&spec.resource_root);
+                        let reverified = match builtins.and_then(|manifest| {
+                            packaged_builtin_root(
+                                &spec.resource_root,
+                                &spec.os,
+                                &spec.engine_version,
+                                manifest,
+                            )
+                        }) {
                             Ok(v) => v,
                             Err(zeron_update::PackageVerifyError::Transient(msg)) => {
                                 return Err(BuiltinScanError::Transient(msg));

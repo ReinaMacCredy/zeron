@@ -13378,6 +13378,15 @@ async fn drive_run(
                 }
                 let was_clean = !sink.dirty;
                 zeron_doc::fold_event_into_parts(&mut sink.folded, sub_event);
+                if let AgentEvent::ToolResult { id, .. } = sub_event.as_ref()
+                    && let Some(work_trees) = inner.work_trees.get()
+                    && sink.folded.iter().any(|part| {
+                        matches!(part, MessagePart::Tool { id: part, call, .. }
+                            if part == id && !crate::work_trees::only_reads(call))
+                    })
+                {
+                    work_trees.note_work(&chat_id);
+                }
                 if let Some(ref key) = sub_exec_key {
                     let mut inner_ev = sub_event.as_ref();
                     while let AgentEvent::Subagent { event: child, .. } = inner_ev {
@@ -14006,6 +14015,7 @@ async fn drive_run(
                         work_trees.note_tool_call(&chat_id, call, true);
                     }
                 }
+                AgentEvent::Done { .. } => work_trees.note_work(&chat_id),
                 _ => {}
             }
         }

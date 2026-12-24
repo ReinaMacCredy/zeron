@@ -223,7 +223,8 @@ pub(crate) const READ_PIECE_BYTES: u64 = 48 * 1024;
 const READ_AHEAD_BYTES: u64 = 24 * 1024;
 /// The most a host sends in one answer. One answer is of one state of the file, however often it is written.
 const READ_ANSWER_BYTES: u64 = 384 * 1024;
-/// Pieces on their way at once: two keep a slow link busy, and more join while they come quickly.
+/// Pieces on their way at once: two keep a slow link busy, and more join while they come quickly. Then they grow, or
+/// each of them would wait for a host far away.
 const READ_START: usize = 2;
 const READ_WINDOW: usize = 4;
 const READ_QUICK: Duration = Duration::from_secs(1);
@@ -389,6 +390,7 @@ where
     let mut flying = futures::stream::FuturesUnordered::new();
     let mut asked = Vec::new();
     let mut window = READ_START;
+    let (mut least, mut size) = (READ_PIECE_BYTES, READ_PIECE_BYTES);
     let (mut failures, mut restarts) = (0, 0);
     let mut trouble = None;
     loop {
@@ -397,8 +399,7 @@ where
         }
         let (most, limit) = match have.is_ahead() {
             true => (1, READ_AHEAD_BYTES),
-            false if restarts > 0 => (window, READ_ANSWER_BYTES),
-            false => (window, READ_PIECE_BYTES),
+            false => (window, size),
         };
         while trouble.is_none() && flying.len() < most {
             let pieces = lock(&have.0);
@@ -415,11 +416,15 @@ where
             match reply.and_then(|reply| have.add(offset, limit, &reply)) {
                 Ok(()) if took <= READ_QUICK => {
                     failures = 0;
-                    window = (window + 1).min(READ_WINDOW);
+                    if window < READ_WINDOW {
+                        window += 1;
+                    } else if limit == size && took <= READ_QUICK / 2 {
+                        size = (size * 2).min(READ_ANSWER_BYTES);
+                    }
                 }
                 Ok(()) => {
                     failures = 0;
-                    window = READ_START;
+                    (window, size) = (READ_START, least);
                 }
                 Err(err @ ClientError::HostUnavailable(_)) => trouble = Some(err),
                 Err(err @ ClientError::HostError(_)) if !have.is_empty() => trouble = Some(err),
@@ -427,7 +432,7 @@ where
             }
             continue;
         }
-        window = READ_START;
+        (window, size) = (READ_START, least);
         match trouble.take() {
             Some(err @ ClientError::HostUnavailable(_)) => {
                 let Some(wait) = READ_RETRY_BACKOFF.get(failures) else {
@@ -438,6 +443,7 @@ where
             }
             Some(err) => {
                 have.clear();
+                (least, size) = (READ_ANSWER_BYTES, READ_ANSWER_BYTES);
                 restarts += 1;
                 if restarts > READ_RESTARTS {
                     return Err(err);
@@ -1472,6 +1478,20 @@ mod tests {
             assert_eq!(most.get(), window);
             assert!(started.elapsed() <= Duration::from_secs(longest));
         }
+
+        // Far away each round costs time: larger ones as long as they come quickly.
+        let large = self::page(3_000_000);
+        let started = tokio::time::Instant::now();
+        let read = read_chunks(&Arrived::default(), |offset, limit| {
+            let reply = serve(&large, offset, limit as usize);
+            async move {
+                tokio::time::sleep(Duration::from_millis(250)).await;
+                reply
+            }
+        })
+        .await;
+        assert_eq!(*read.unwrap().bytes, large);
+        assert!(started.elapsed() <= Duration::from_secs(2));
     }
 
     #[tokio::test(start_paused = true)]

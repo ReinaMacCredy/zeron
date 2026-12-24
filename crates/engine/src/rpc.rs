@@ -7,7 +7,7 @@
 //! - `QueueCommand {chatId, command}` → `{commandId}` (durable doc command)
 //! - `WatchDocMessages {chatId}` → stream of joined `SessionMessageEntry[]`,
 //!   re-emitted on every doc change
-//! - `WatchChats` / `WatchDevices` → streams of the workspace doc's entity rows
+//! - `WatchChats {ids?}` / `WatchDevices` → streams of the workspace doc's entity rows
 //! - `WatchSessions` → stream of `Session[]`: this engine's live statuses merged with
 //!   remote devices' workspace session rows
 //! - `Mutate {op, …}` → `{ok}` — workspace entity mutations (createChat, renameChat,
@@ -3153,14 +3153,14 @@ impl EngineRpc {
         let mut spaces_rx = self.workspace.watch_spaces();
         let deadline = tokio::time::Instant::now() + Duration::from_millis(250);
         loop {
-            let chats = chats_rx.borrow_and_update().clone();
-            if chats.iter().any(|chat| {
+            let known = chats_rx.borrow_and_update().iter().any(|chat| {
                 chat.device_id == local_device
                     && (chat.cwd.as_deref().map(std::path::Path::new) == Some(requested.as_path())
                         || chat.source_context.as_ref().is_some_and(|source| {
                             std::path::Path::new(&source.repo_root) == requested.as_path()
                         }))
-            }) {
+            });
+            if known {
                 return if crate::repos::Repos::path_exists(&requested).await {
                     Ok(requested)
                 } else {
@@ -3168,13 +3168,15 @@ impl EngineRpc {
                 };
             }
 
-            let spaces = spaces_rx.borrow_and_update().clone();
-            for space in spaces
+            let spaces: Vec<(String, bool)> = spaces_rx
+                .borrow_and_update()
                 .iter()
                 .filter(|space| space.device_id == local_device)
-            {
-                let space_path = std::path::Path::new(&space.path);
-                if !space.git_detected {
+                .map(|space| (space.path.clone(), space.git_detected))
+                .collect();
+            for (path, git_detected) in &spaces {
+                let space_path = std::path::Path::new(path);
+                if !git_detected {
                     if let Some(folder) = self.repos.same_folder(space_path, &requested).await {
                         return Ok(folder);
                     }
@@ -5155,6 +5157,39 @@ where
             }
         }
     })
+    .boxed()
+}
+
+/// The chats of `ids`, sent again only when one of them changed.
+fn chats_of_stream(
+    rx: watch::Receiver<Vec<zeron_proto::Chat>>,
+    ids: std::collections::HashSet<String>,
+    changes: bool,
+) -> BoxStream<'static, serde_json::Value> {
+    futures::stream::unfold(
+        (rx, None::<SentRows>, ids),
+        move |(mut rx, mut last, ids)| async move {
+            loop {
+                if last.is_some() {
+                    rx.changed().await.ok()?;
+                }
+                let rows: Vec<serde_json::Value> = {
+                    let chats = rx.borrow_and_update();
+                    let asked = chats.iter().filter(|chat| ids.contains(&chat.id));
+                    asked
+                        .filter_map(|chat| serde_json::to_value(chat).ok())
+                        .collect()
+                };
+                let whole = serde_json::Value::Array(rows.clone());
+                let (frame, sent) = keyed_frame(rows, "id", last.take());
+                last = Some(sent);
+                if let Some(frame) = frame {
+                    let frame = if changes { frame } else { whole };
+                    return Some((frame, (rx, last, ids)));
+                }
+            }
+        },
+    )
     .boxed()
 }
 
@@ -7692,11 +7727,16 @@ impl EngineRpc {
                 );
                 Ok(RpcReply::Stream(Box::pin(stream)))
             }
-            methods::WATCH_CHATS if wants_changes(&params) => Ok(RpcReply::Stream(
-                keyed_changes_stream(self.workspace.watch_chats(), "id"),
-            )),
             methods::WATCH_CHATS => {
-                Ok(RpcReply::Stream(watch_stream(self.workspace.watch_chats())))
+                let (chats, changes) = (self.workspace.watch_chats(), wants_changes(&params));
+                let ids = params
+                    .get("ids")
+                    .and_then(|ids| serde_json::from_value(ids.clone()).ok());
+                Ok(RpcReply::Stream(match ids {
+                    Some(ids) => chats_of_stream(chats, ids, changes),
+                    None if changes => keyed_changes_stream(chats, "id"),
+                    None => watch_stream(chats),
+                }))
             }
             methods::WATCH_SIDEBAR_PREFERENCES => Ok(RpcReply::Stream(watch_stream(
                 self.workspace.watch_sidebar_preferences(),
@@ -10517,6 +10557,30 @@ mod tests {
             Some(json!({ "changed": [{ "id": "d", "seen": 0 }], "removed": ["b"], "order": ["c", "a", "d"] }))
         );
         assert_eq!(frames[4], Some(json!({ "changed": [], "removed": ["c", "a", "d"] })));
+    }
+
+    #[tokio::test]
+    async fn a_watch_of_named_chats_is_quiet_about_the_others() {
+        let chat = |id: &str, title: &str| -> zeron_proto::Chat {
+            serde_json::from_value(serde_json::json!({
+                "id": id, "deviceId": "dev", "title": title, "archived": false,
+                "createdAt": "2026-09-18T10:00:00Z",
+            }))
+            .unwrap()
+        };
+        let (tx, rx) = watch::channel(vec![chat("a", "one"), chat("b", "one")]);
+        let mut rows = chats_of_stream(rx, ["a".to_owned()].into(), false);
+        assert_eq!(
+            rows.next().await,
+            Some(serde_json::json!([chat("a", "one")]))
+        );
+        tx.send_replace(vec![chat("a", "one"), chat("b", "two")]);
+        assert!(futures::poll!(rows.next()).is_pending());
+        tx.send_replace(vec![chat("a", "two"), chat("b", "two")]);
+        assert_eq!(
+            rows.next().await,
+            Some(serde_json::json!([chat("a", "two")]))
+        );
     }
 
     #[test]
