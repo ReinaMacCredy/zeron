@@ -9,6 +9,7 @@ const JUMP_THRESHOLD: Duration = Duration::from_secs(5);
 
 static CHANNEL: OnceLock<broadcast::Sender<()>> = OnceLock::new();
 static ONLINE: OnceLock<broadcast::Sender<()>> = OnceLock::new();
+static PATH_RESTORED: OnceLock<broadcast::Sender<()>> = OnceLock::new();
 static PATH_OFFLINE: AtomicBool = AtomicBool::new(false);
 
 static RESTING: OnceLock<watch::Sender<bool>> = OnceLock::new();
@@ -117,11 +118,22 @@ pub fn notify_online() {
     let _ = online_channel().send(());
 }
 
+fn path_restored_channel() -> &'static broadcast::Sender<()> {
+    PATH_RESTORED.get_or_init(|| broadcast::channel(4).0)
+}
+
+/// Only a network that was really gone and came back: [`subscribe_online`] also hears of every dial that
+/// succeeds, far too often to put each open socket to a test.
+pub fn subscribe_path_restored() -> broadcast::Receiver<()> {
+    path_restored_channel().subscribe()
+}
+
 pub fn set_path_online(online: bool) {
     let was_offline = PATH_OFFLINE.swap(!online, Ordering::Relaxed);
     if online && was_offline {
         tracing::info!("wake: network path restored");
         notify_online();
+        let _ = path_restored_channel().send(());
     } else if !online && !was_offline {
         tracing::info!("wake: network path lost; parking reconnect backoffs");
     }

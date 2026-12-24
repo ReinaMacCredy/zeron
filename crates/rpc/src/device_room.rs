@@ -568,35 +568,68 @@ async fn host_session(
     if let Some(on_connected) = on_connected {
         on_connected();
     }
+    Ok(serve_room(ws, service, on_nudge).await)
+}
+
+/// Until the socket ends. The words say how.
+async fn serve_room<S>(
+    ws: zeron_sync::socket::Connection<S>,
+    service: &Arc<dyn RpcService>,
+    on_nudge: &NudgeHandler,
+) -> &'static str
+where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+{
     let outbox = Outbox::new();
     let _session = outbox::Session(outbox.clone());
-    let (out_tx, out_rx) = mpsc::channel::<Vec<u8>>(1);
-    let (in_tx, mut in_rx) = mpsc::channel::<Vec<u8>>(1);
+    let (out_tx, out_rx) = mpsc::channel::<WsMessage>(1);
+    let (in_tx, mut in_rx) = mpsc::channel::<WsMessage>(1);
+    let (ask, heard) = (tokio::sync::Notify::new(), tokio::sync::Notify::new());
     let feed = async {
         while let Ok(room) = out_tx.reserve().await {
-            room.send(outbox.next().await);
+            let frame = tokio::select! {
+                biased;
+                _ = ask.notified() => WsMessage::Text("ping".into()),
+                frame = outbox.next() => WsMessage::Binary(frame),
+            };
+            room.send(frame);
         }
     };
     let transport = zeron_sync::socket::pump_with_timing(
         ws,
         out_rx,
         in_tx,
-        WsMessage::Binary,
-        binary_frame,
+        |frame| frame,
+        Some,
         PING_INTERVAL,
         SILENCE_LEASE,
     );
     let mut conns: HashMap<String, VirtualConn> = HashMap::new();
     let dispatch = async {
-        while let Some(bytes) = in_rx.recv().await {
-            handle_host_frame(&bytes, &mut conns, service, &outbox, on_nudge).await;
+        while let Some(frame) = in_rx.recv().await {
+            heard.notify_waiters();
+            if let WsMessage::Binary(bytes) = frame {
+                handle_host_frame(&bytes, &mut conns, service, &outbox, on_nudge).await;
+            }
         }
     };
-    Ok(tokio::select! {
+    let mut restored = zeron_sync::wake::subscribe_path_restored();
+    let silent_after_a_change = async {
+        while !ended(&restored.recv().await) {
+            let answer = heard.notified();
+            ask.notify_one();
+            if tokio::time::timeout(CHECK_PATIENCE, answer).await.is_err() {
+                return;
+            }
+        }
+        std::future::pending().await
+    };
+    tokio::select! {
         _ = transport => "the room or the network ended the socket",
         _ = dispatch => "frames from the room could no longer be read",
         _ = feed => "answers could no longer be sent",
-    })
+        _ = silent_after_a_change => "nothing came from the room after the network was back",
+    }
 }
 
 fn binary_frame(frame: WsMessage) -> Option<Vec<u8>> {
@@ -1041,6 +1074,7 @@ impl LinkCache {
             tokio::spawn(async move {
                 let mut wake = zeron_sync::wake::subscribe();
                 let mut online = zeron_sync::wake::subscribe_online();
+                let mut restored = zeron_sync::wake::subscribe_path_restored();
                 let mut token_changes = weak
                     .upgrade()
                     .and_then(|cache| cache.config.token.subscribe());
@@ -1057,6 +1091,11 @@ impl LinkCache {
                             if ended(&result) { return; }
                             let Some(cache) = weak.upgrade() else { return };
                             lock(&cache.dial_state).clear();
+                        }
+                        result = restored.recv() => {
+                            if ended(&result) { return; }
+                            let Some(cache) = weak.upgrade() else { return };
+                            cache.check_all();
                         }
                         _ = token_changed(&mut token_changes) => {
                             let Some(cache) = weak.upgrade() else { return };
@@ -1721,6 +1760,60 @@ mod tests {
         assert_eq!(next.as_str().unwrap(), text_of(31_000), "nothing of theirs is in it");
         assert!(asked.elapsed() < Duration::from_secs(2));
         assert_eq!(client.outstanding(), 0);
+    }
+
+    /// The network as the system reports it is the whole process's.
+    fn network_goes_and_comes_back() {
+        zeron_sync::wake::set_path_online(false);
+        zeron_sync::wake::set_path_online(true);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_network_that_is_back_puts_the_open_sockets_to_the_test() {
+        use futures::{SinkExt, StreamExt};
+        use tokio_tungstenite::{WebSocketStream, tungstenite::protocol::Role};
+        let answers = Arc::new(AtomicBool::new(true));
+        let socket = async |answers: Arc<AtomicBool>| {
+            let (ours, room) = tokio::io::duplex(4096);
+            let (ours, progress) = zeron_sync::socket::ProgressIo::new(ours);
+            tokio::spawn(async move {
+                let mut room = WebSocketStream::from_raw_socket(room, Role::Server, None).await;
+                while let Some(Ok(frame)) = room.next().await {
+                    let answer = match frame {
+                        WsMessage::Text(_) => WsMessage::Text("pong".into()),
+                        frame => frame,
+                    };
+                    if answers.load(Ordering::Acquire) {
+                        let _ = room.send(answer).await;
+                    }
+                }
+            });
+            zeron_sync::socket::Connection {
+                socket: WebSocketStream::from_raw_socket(ours, Role::Client, None).await,
+                progress,
+            }
+        };
+        let room = socket(answers.clone()).await;
+        let host = tokio::spawn(async move {
+            serve_room(room, &(Arc::new(Library) as Arc<dyn RpcService>), &(Arc::new(|_| true) as NudgeHandler)).await
+        });
+        let links = LinkCache::new(LinkCacheConfig::new("http://nowhere", Arc::new(crate::StaticToken("t".into()))));
+        let link = Arc::new(DeviceLink::from_socket(socket(answers.clone()).await));
+        lock(&links.links).insert("dev-a".into(), link.clone());
+        tokio::time::sleep(Duration::from_secs(1)).await;
+
+        network_goes_and_comes_back();
+        tokio::time::sleep(SILENCE_LEASE * 2).await;
+        assert!(!host.is_finished() && !link.is_closed(), "both answered and stay");
+
+        answers.store(false, Ordering::Release);
+        network_goes_and_comes_back();
+        let gone = tokio::time::Instant::now();
+        assert_eq!(host.await.unwrap(), "nothing came from the room after the network was back");
+        println!("a dead host session ended {:?} after the network was back", gone.elapsed());
+        let mut closed = link.closed();
+        closed.wait_for(Option::is_some).await.unwrap();
+        assert!(gone.elapsed() <= CHECK_PATIENCE + Duration::from_secs(1), "{:?}", gone.elapsed());
     }
 
     #[tokio::test(start_paused = true)]
