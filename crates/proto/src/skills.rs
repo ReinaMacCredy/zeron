@@ -3,7 +3,7 @@
 //! folder moved to the Trash. The desktop and a phone list them the same way.
 
 use std::collections::{BTreeMap, HashMap};
-use std::path::{Component, Path};
+use std::path::Path;
 
 use serde_json::Value as Json;
 
@@ -30,30 +30,30 @@ pub enum Owner {
     Person,
     Agent,
     Plugin,
+    /// Its SKILL.md isn't in a folder of its own under a skills folder, so moving that folder away
+    /// would take more than the skill: a project, or every skill beside it.
+    Shared,
 }
 
 /// Who a listed skill belongs to, by where it lives: an agent's own come with no file or in its
-/// `.system` folder, a plugin's under a `plugins` folder above its skills folder.
+/// `.system` folder, a plugin's under a `plugins` folder above its skills folder. A phone reads a
+/// Windows computer's paths too, so both separators count.
 pub fn owner(path: &str) -> Owner {
     if native(path) {
         return Owner::Agent;
     }
-    let parts: Vec<&std::ffi::OsStr> = Path::new(path)
-        .components()
-        .filter_map(|c| match c {
-            Component::Normal(part) => Some(part),
-            _ => None,
-        })
-        .collect();
-    if parts.iter().any(|part| *part == ".system") {
+    let parts: Vec<&str> = path.split(['/', '\\']).filter(|p| !p.is_empty()).collect();
+    if parts.contains(&".system") {
         return Owner::Agent;
     }
     let root = parts
         .iter()
         .rposition(|part| *part == "skills" || *part == "commands");
     match root {
-        Some(root) if parts[..root].iter().any(|part| *part == "plugins") => Owner::Plugin,
-        _ => Owner::Person,
+        Some(root) if parts[..root].contains(&"plugins") => Owner::Plugin,
+        _ if parts.last() != Some(&"SKILL.md") => Owner::Person,
+        Some(root) if root + 2 < parts.len() => Owner::Person,
+        _ => Owner::Shared,
     }
 }
 
@@ -191,6 +191,23 @@ mod tests {
         assert_eq!(
             owner("/home/ada/.codex/skills/.system/imagegen/SKILL.md"),
             Owner::Agent
+        );
+        for shared in [
+            "/home/ada/SKILL.md",
+            "/home/ada/Code/shop/SKILL.md",
+            "/home/ada/.claude/skills/SKILL.md",
+            "C:\\Code\\shop\\SKILL.md",
+        ] {
+            assert_eq!(owner(shared), Owner::Shared, "{shared}");
+        }
+        assert_eq!(owner("/home/ada/.claude/commands/ship.md"), Owner::Person);
+        assert_eq!(
+            owner("C:\\Users\\ada\\.codex\\skills\\x\\SKILL.md"),
+            Owner::Person
+        );
+        assert_eq!(
+            owner("C:\\Users\\ada\\.claude\\plugins\\cache\\pdf\\skills\\pdf\\SKILL.md"),
+            Owner::Plugin
         );
         assert_eq!(owner("harness-skill:pi:review"), Owner::Agent);
         assert_eq!(owner("opencode-skill:ui"), Owner::Agent);

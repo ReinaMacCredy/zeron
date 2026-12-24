@@ -38,6 +38,10 @@ pub(super) fn uninstall(skill: &Skill, trash: &Path) -> Result<(), RpcError> {
             "{} comes with a plugin. Remove the plugin to remove it.",
             skill.name
         ))),
+        Owner::Shared => Err(RpcError::Failed(format!(
+            "{} has no folder of its own under a skills folder, so removing it would take more than the skill. Remove it on the computer itself.",
+            skill.name
+        ))),
         Owner::Person => {
             zeron_proto::skills::move_to_trash(Path::new(&skill.path), trash).map_err(|e| {
                 RpcError::Failed(format!("Couldn't move {} to the Trash: {e}", skill.name))
@@ -131,6 +135,13 @@ mod tests {
         uninstall(&review, &trash).unwrap();
         assert!(!mine.exists());
         assert!(trash.join("review/SKILL.md").exists());
+
+        let project = skill("elsewhere", &other.join("SKILL.md"));
+        assert!(uninstall(&project, &trash).is_err());
+        assert!(
+            other.exists(),
+            "a project with a SKILL.md at its root stays"
+        );
 
         let listed_now = with_digests(list().unwrap());
         assert_eq!(
