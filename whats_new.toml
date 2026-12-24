@@ -52,6 +52,12 @@ text = "On iPhone, the sidebar and the pane on the right of a chat come in under
 text = "On iPhone, Settings opens on top of the sidebar and closes back to it, and a thread you open from Activity, or New from the sidebar, comes up at once instead of after a look at the chat you were in."
 
 [[entry.improvements]]
+text = "On iPhone, Search finds what was said in a thread, not only its name: tap a result to open the thread at that message. Projects, tasks, files and docs come up too, each in a group. It is one search on More and in the sidebar, where the button grows into the field as the keyboard comes up."
+
+[[entry.improvements]]
+text = "On iPhone, a tile on More grows into its page and the page shrinks back into the tile, by the back button or a swipe from anywhere on it. Pages that wait for a computer show their shape first."
+
+[[entry.improvements]]
 text = "Threads is one list in order of what matters: waiting on you, ready for review, stopped, working, and last your own threads: the ones you started from the chat, forks and the ones an agent opened for you. A batch of threads with numbered names folds into one row, and Select all turns into Unselect all. Press a group's title to fold it, here and in Activity on iPhone, and a long group you opened has Show less."
 
 [[entry.improvements]]
