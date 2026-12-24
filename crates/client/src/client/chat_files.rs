@@ -246,27 +246,29 @@ impl Client {
     }
 
     /// Whether a copy from before is worth another read: a picture's host says so, a text is read again.
-    pub(crate) async fn may_have_changed(&self, file: &Remote, known: &HostFile) -> bool {
+    pub(crate) async fn may_have_changed(&self, file: &Remote, known: &HostFile) -> Result<bool> {
         let Revision::At(revision) = &known.revision else {
-            return false;
+            return Ok(false);
         };
-        match self.asked(file).await {
-            Ok(Asked::Whole(path)) => {
+        match self.asked(file).await? {
+            Asked::Whole(path) => {
                 let Some(live) = self.inner.live() else {
-                    return false;
+                    return Ok(false);
                 };
-                let now = live.relay.attachment_revision(&file.device, &path).await;
-                now.is_ok_and(|now| now != known.revision)
+                let now = live.relay.attachment_revision(&file.device, &path).await?;
+                Ok(now != known.revision)
             }
-            Ok(Asked::Picture(params)) => {
+            Asked::Picture(params) => {
                 let (end, fit) = (known.bytes.len() as u64, file.fit.filter(|_| known.reduced));
                 let params = piece_of(&params, (end, READ_PIECE_BYTES), Some(revision), fit);
                 let method = methods::READ_WORKSPACE_IMAGE;
-                let same = self.inner.host_rpc(&file.device, method, params).await;
-                matches!(same, Err(ClientError::HostError(_)))
+                match self.inner.host_rpc(&file.device, method, params).await {
+                    Ok(_) => Ok(false),
+                    Err(ClientError::HostError(_)) => Ok(true),
+                    Err(err) => Err(err),
+                }
             }
-            Ok(Asked::Text { .. }) => true,
-            Err(_) => false,
+            Asked::Text { .. } => Ok(true),
         }
     }
 

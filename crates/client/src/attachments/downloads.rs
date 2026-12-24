@@ -4,6 +4,7 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use tokio::sync::{Notify, watch};
 use tokio_util::sync::CancellationToken;
@@ -19,6 +20,10 @@ const MAX_WAITING: usize = 8;
 
 /// How much smaller than what is asked for a picture's first look is.
 const GLANCE: u32 = 3;
+
+/// How long a host that does not answer is asked again whether a copy from before is still right.
+const CHECK_FOR: Duration = Duration::from_secs(5);
+const CHECK_AGAIN: Duration = Duration::from_secs(1);
 
 type Key = (String, String);
 type Outcome = watch::Receiver<Option<Result<HostFile>>>;
@@ -190,12 +195,26 @@ pub(super) async fn read_ahead(client: &Client, file: &Remote) {
 }
 
 /// What the file holds now, if that is something else.
-async fn newer(client: &Client, file: &Remote, known: &HostFile, who: For) -> Option<HostFile> {
-    if !matches!(known.revision, Revision::At(_)) || !client.may_have_changed(file, known).await {
-        return None;
+async fn newer(
+    client: &Client,
+    file: &Remote,
+    known: &HostFile,
+    who: For,
+) -> Result<Option<HostFile>> {
+    let began = tokio::time::Instant::now();
+    loop {
+        let now = match client.may_have_changed(file, known).await {
+            Ok(false) => return Ok(None),
+            Ok(true) => download(client, file, Some(&known.revision), who).await,
+            Err(err) => Err(err),
+        };
+        match now {
+            Err(ClientError::HostUnavailable(_)) if began.elapsed() < CHECK_FOR => {
+                tokio::time::sleep(CHECK_AGAIN).await;
+            }
+            now => return now.map(|now| Some(now).filter(|now| now.bytes != known.bytes)),
+        }
     }
-    let now = download(client, file, Some(&known.revision), who).await;
-    now.ok().filter(|now| now.bytes != known.bytes)
 }
 
 async fn download(
@@ -245,7 +264,7 @@ async fn download(
 fn start(client: &Client, file: &Remote, key: &Key, files: &mut Files, ahead: bool) -> Running {
     let waited = files.waiting.iter().position(|(of, _)| of == key);
     let waited = waited.and_then(|at| files.waiting.remove(at));
-    let arrived = waited.map_or_else(Default::default, |(_, arrived)| arrived);
+    let arrived = waited.map_or_else(Default::default, |(_, arrived)| Arc::new(arrived.take()));
     arrived.set_ahead(ahead);
     let stop = client.inner.cancel.child_token();
     let (done, outcome) = watch::channel(None);
@@ -323,7 +342,7 @@ struct Shown {
     then: Then,
 }
 
-#[derive(Default)]
+#[derive(Clone, Copy, Default)]
 enum Then {
     #[default]
     First,
@@ -367,7 +386,7 @@ impl FileLoad {
 
     /// What there is to show next: the copy from before, then what the file holds now if that is something else;
     /// or a first look at a picture, then one that fits. `None` once there is nothing better. After an error it can
-    /// be asked again and goes on from there.
+    /// be asked again and goes on from there; what is shown by then may be out of date.
     pub async fn next(&self) -> Result<Option<Arc<Vec<u8>>>> {
         self.until_closed(self.step()).await
     }
@@ -375,7 +394,7 @@ impl FileLoad {
     async fn step(&self) -> Result<Option<Arc<Vec<u8>>>> {
         let mut shown = self.shown.lock().await;
         let (client, who) = (&self.client, self.who());
-        let (next, then) = match (&shown.then, &shown.file) {
+        let (next, then) = match (shown.then, shown.file.clone()) {
             (Then::First, _) => match (kept(client, &self.file).await, self.glance()) {
                 (Some(kept), _) => (Some(kept), Then::Newer),
                 (None, Some(glance)) => {
@@ -397,7 +416,14 @@ impl FileLoad {
                 Then::Nothing,
             ),
             (Then::Newer, Some(kept)) => {
-                (newer(client, &self.file, kept, who).await, Then::Nothing)
+                // A closer look at the copy shown does not wait for this.
+                drop(shown);
+                let now = newer(client, &self.file, &kept, who).await?;
+                shown = self.shown.lock().await;
+                let closer = shown.file.as_ref().filter(|file| !file.reduced);
+                let closer = closer.map(|file| &file.revision);
+                let now = now.filter(|now| Some(&now.revision) != closer);
+                (now, Then::Nothing)
             }
             _ => (None, Then::Nothing),
         };
@@ -420,10 +446,12 @@ impl FileLoad {
         let whole = self.file.whole();
         let kept = kept(&self.client, &whole).await;
         let seen = shown.file.as_ref().map(|file| &file.revision);
+        // Only a file named by its whole path has one revision for itself and its copies.
+        let other = matches!(whole.place, Place::Whole(_));
         let file = match kept {
             Some(kept)
                 if Some(&kept.revision) == seen
-                    || !self.client.may_have_changed(&whole, &kept).await =>
+                    || !(self.client.may_have_changed(&whole, &kept).await).unwrap_or(other) =>
             {
                 kept
             }
@@ -433,10 +461,10 @@ impl FileLoad {
             }
         };
         let bytes = file.bytes.clone();
-        *shown = Shown {
-            file: Some(file),
-            then: Then::Nothing,
-        };
+        shown.file = Some(file);
+        if !matches!(shown.then, Then::Newer) {
+            shown.then = Then::Nothing;
+        }
         Ok(bytes)
     }
 

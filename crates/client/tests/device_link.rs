@@ -576,11 +576,23 @@ async fn a_page_goes_on_after_a_cut_with_the_pieces_it_lacks() {
 
 const SHOT: &str = "/Users/dev/live/s01.png";
 
+/// Like a picture's own bytes: a relay answer that is zipped gets no smaller by it.
+fn noise(len: usize) -> Vec<u8> {
+    let mut x = len as u64 | 1;
+    let next = |_| {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        x as u8
+    };
+    (0..len).map(next).collect()
+}
+
 /// The sizes are those of a 2070 x 1992 screenshot and of its copies 440 and 1320 pixels wide.
 fn give_screenshot(rig: &Rig) {
     let mut files = rig.host.files.lock().unwrap();
     for (name, bytes) in [("", 666_000), (" in 440", 25_000), (" in 1320", 134_000)] {
-        files.insert(format!("{SHOT}{name}"), vec![7; bytes]);
+        files.insert(format!("{SHOT}{name}"), noise(bytes));
     }
 }
 

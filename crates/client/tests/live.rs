@@ -1256,7 +1256,10 @@ async fn a_projects_file_shows_again_with_no_network() {
         let client = phone(&edge, dir.path());
         let load = look(&client);
         assert_eq!(**load.next().await.unwrap().unwrap(), b"second"[..]);
-        assert!(load.next().await.unwrap().is_none());
+        assert!(
+            load.next().await.is_err(),
+            "{path} may have changed since, and nothing says so"
+        );
     }
 }
 

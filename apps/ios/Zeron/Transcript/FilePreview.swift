@@ -121,7 +121,7 @@ final class FileOpenController: UIViewController {
                 }
             } catch {
                 guard let self else { return }
-                if shown { Toast.show("Couldn't load the sharp picture", in: view.window) } else { status.fail(error) }
+                if shown { Toast.show("Couldn't load the current file. This copy may be old.", in: view.window) } else { status.fail(error) }
             }
         }
     }

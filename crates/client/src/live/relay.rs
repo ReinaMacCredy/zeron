@@ -221,6 +221,8 @@ const READ_RETRY_BACKOFF: [Duration; 3] = [
 pub(crate) const READ_PIECE_BYTES: u64 = 48 * 1024;
 /// Of a file nobody waits for yet: what a person asks for meanwhile waits behind one of these.
 const READ_AHEAD_BYTES: u64 = 24 * 1024;
+/// The most a host sends in one answer. One answer is of one state of the file, however often it is written.
+const READ_ANSWER_BYTES: u64 = 384 * 1024;
 /// Pieces on their way at once: two keep a slow link busy, and more join while they come quickly.
 const READ_START: usize = 2;
 const READ_WINDOW: usize = 4;
@@ -250,19 +252,18 @@ struct Pieces {
     reduced: bool,
 }
 
-impl Arrived {
+impl Pieces {
     /// Where the first byte is that neither came nor is on its way: `asked` holds where each piece starts and ends.
     fn missing(&self, asked: &[(u64, u64)]) -> Option<u64> {
-        let pieces = lock(&self.0);
         let mut at = 0;
         loop {
-            if pieces.size.is_some_and(|size| at >= size) {
+            if self.size.is_some_and(|size| at >= size) {
                 return None;
             }
-            if pieces.by_offset.is_empty() {
+            if self.by_offset.is_empty() {
                 return asked.is_empty().then_some(at);
             }
-            let here = pieces.by_offset.range(..=at).next_back();
+            let here = self.by_offset.range(..=at).next_back();
             let here = here.map(|(from, data)| from + data.len() as u64);
             let coming = asked.iter().filter(|(from, _)| *from <= at);
             match here.max(coming.map(|(_, to)| *to).max()) {
@@ -270,6 +271,14 @@ impl Arrived {
                 _ => return Some(at),
             }
         }
+    }
+}
+
+impl Arrived {
+    /// What came, for a download that begins again: the one that was stopped may still be about to end, and knows
+    /// that it is no longer the one that runs by this not being its own.
+    pub(crate) fn take(&self) -> Self {
+        Self(Mutex::new(std::mem::take(&mut *lock(&self.0))))
     }
 
     fn add(&self, offset: u64, limit: u64, reply: &Value) -> Result<()> {
@@ -327,8 +336,13 @@ impl Arrived {
         };
     }
 
-    fn whole(&self) -> HostFile {
-        let pieces = std::mem::take(&mut *lock(&self.0));
+    /// Once every piece is there.
+    fn whole(&self) -> Option<HostFile> {
+        let mut pieces = lock(&self.0);
+        if pieces.missing(&[]).is_some() {
+            return None;
+        }
+        let pieces = std::mem::take(&mut *pieces);
         let mut bytes: Vec<u8> = Vec::with_capacity(pieces.size.unwrap_or_default() as usize);
         for (from, data) in pieces.by_offset {
             let known = bytes.len().checked_sub(from as usize);
@@ -338,11 +352,11 @@ impl Arrived {
                     .unwrap_or_default(),
             );
         }
-        HostFile {
+        Some(HostFile {
             bytes: bytes.into(),
             revision: pieces.revision.unwrap_or(Revision::Unsaid),
             reduced: pieces.reduced,
-        }
+        })
     }
 
     pub(crate) fn revision(&self) -> Option<String> {
@@ -377,17 +391,22 @@ where
     let mut window = READ_START;
     let (mut failures, mut restarts) = (0, 0);
     let mut trouble = None;
-    while have.missing(&[]).is_some() {
+    loop {
+        if let Some(file) = have.whole() {
+            return Ok(file);
+        }
         let (most, limit) = match have.is_ahead() {
             true => (1, READ_AHEAD_BYTES),
+            false if restarts > 0 => (window, READ_ANSWER_BYTES),
             false => (window, READ_PIECE_BYTES),
         };
         while trouble.is_none() && flying.len() < most {
-            let Some(offset) = have.missing(&asked) else {
+            let pieces = lock(&have.0);
+            let Some(offset) = pieces.missing(&asked) else {
                 break;
             };
-            let stride = lock(&have.0).stride;
-            asked.push((offset, offset + stride.unwrap_or(limit)));
+            asked.push((offset, offset + pieces.stride.unwrap_or(limit)));
+            drop(pieces);
             let (began, reply) = (tokio::time::Instant::now(), call(offset, limit));
             flying.push(async move { (offset, limit, reply.await, began.elapsed()) });
         }
@@ -427,7 +446,6 @@ where
             None => {}
         }
     }
-    Ok(have.whole())
 }
 
 fn map_rpc(device_id: &str, method: &str, err: RpcError) -> ClientError {
@@ -1500,6 +1518,20 @@ mod tests {
         .unwrap();
         assert_eq!(*read.bytes, new);
         assert_eq!(read.revision, Revision::At("900".into()));
+
+        // Written anew before every answer, it is whole only in one.
+        let read = read_chunks(&Arrived::default(), |offset, limit| {
+            calls.set(calls.get() + 1);
+            let now = page(300_000 + calls.get());
+            let reply = serve(&now, offset, limit as usize).map(|mut reply| {
+                reply["revision"] = json!(calls.get().to_string());
+                reply
+            });
+            std::future::ready(reply)
+        })
+        .await
+        .unwrap();
+        assert_eq!(*read.bytes, page(300_000 + calls.get()));
     }
 
     #[tokio::test(start_paused = true)]

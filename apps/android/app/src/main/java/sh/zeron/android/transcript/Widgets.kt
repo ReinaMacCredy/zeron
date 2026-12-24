@@ -332,13 +332,21 @@ object IconAssets {
     }
 }
 
-private val images = LruCache<String, ImageBitmap>(48)
+/** `last`: nothing better will come. */
+private class RowPicture(val image: ImageBitmap, val last: Boolean)
+
+private val images = LruCache<String, RowPicture>(48)
 
 @Composable
 private fun RemoteImage(reference: String, w: Widget, actions: TranscriptActions, progress: () -> Double?) {
-    val image by produceState(images.get(reference), reference) {
-        if (value != null) return@produceState
-        runCatching { actions.loadImage(reference) { value = it } }.onSuccess { value?.let { images.put(reference, it) } }
+    val image by produceState(images.get(reference)?.image, reference) {
+        if (value != null && images.get(reference)?.last != false) return@produceState
+        runCatching {
+            actions.loadImage(reference) {
+                value = it
+                images.put(reference, RowPicture(it, last = false))
+            }
+        }.onSuccess { value?.let { images.put(reference, RowPicture(it, last = true)) } }
     }
     val radius = if (minOf(w.w, w.h) > 120) 14.dp else 12.dp
     val pending = reference.startsWith("pending://")

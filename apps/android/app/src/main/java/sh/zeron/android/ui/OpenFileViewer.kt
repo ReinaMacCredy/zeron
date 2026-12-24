@@ -55,7 +55,8 @@ fun OpenFileViewer(file: OpenFile, openUrl: (String) -> Unit, onDismiss: () -> U
             throw e
         } catch (e: Exception) {
             when {
-                content != null -> Toast.makeText(context, "Couldn't load the sharp picture", Toast.LENGTH_SHORT).show()
+                content is Content.Picture -> Toast.makeText(context, "Couldn't load the current picture. This copy may be old or blurred.", Toast.LENGTH_LONG).show()
+                content != null -> Toast.makeText(context, "Couldn't load the current file. This copy may be old.", Toast.LENGTH_LONG).show()
                 e is CoreException.Unsupported -> failure = "This file has no preview on the phone."
                 else -> failure = "Couldn't load this file."
             }
