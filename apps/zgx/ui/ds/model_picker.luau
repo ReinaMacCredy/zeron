@@ -30,6 +30,9 @@ local FadeText = require("@self/fade_text")
 local RollText = require("@self/roll_text")
 local Tooltip = require("@self/tooltip")
 local PrivateText = require("@self/private_text")
+local Button = require("@self/button")
+local Avatar = require("@self/avatar")
+local ProviderCard = require("@self/provider_card")
 local motion = require("@self/motion")
 local context_usage = require("@self/context_usage")
 local Kbd = require("@self/kbd")
@@ -73,10 +76,10 @@ export type Account = {
 	detail: string,
 	active: boolean,
 	can_switch: boolean,
-	-- Its plan's windows, for the footer's plan chip and card.
+	-- The selected model's plan windows.
 	windows: { { label: string, used: number, resets: number? } }?,
 }
-export type AccountGroup = { name: string, add: string?, on_add: (() -> ())? }
+export type AccountGroup = { name: string?, add: string?, on_add: (() -> ())?, on_manage: (() -> ())? }
 export type Props = {
 	accounts: ((harness: string, model: string, provider: string?) -> { Account }?)?,
 	account_group: ((harness: string, provider: string?) -> AccountGroup?)?,
@@ -1283,7 +1286,7 @@ return ui.component(function(props: Props): Node
 	end
 	local function account_label(): string
 		local g = group()
-		return if g then locale.s("ds.model_picker.account_of", { name = g.name }) else locale.s("ds.model_picker.account")
+		return if g and g.name then locale.s("ds.model_picker.account_of", { name = g.name }) else locale.s("ds.model_picker.account")
 	end
 	local function account_by_id(id: string?): Account?
 		for _, a in accounts() do
@@ -1301,131 +1304,484 @@ return ui.component(function(props: Props): Node
 		end
 		return nil
 	end
-	local function used(a: Account?): number
-		return if a and a.used then a.used else 0
+	local account_open = ui.use_state(false)
+	local account_hi = ui.use_state(1)
+	local showing = props.showing or ui.use_state(false)
+	local close_with = ui.use_state(0)
+	if props.close_with then
+		local external = props.close_with
+		ui.effect(function()
+			local _n = external:get()
+			close_with:set(close_with:peek() + 1)
+		end)
+	end
+	ui.effect(function()
+		local _model = props.model:get()
+		local _open = showing:get()
+		account_open:set(false)
+	end)
+	local account_fold = ui.use_state(0)
+	local account_alpha = ui.use_state(0)
+	local account_angle = ui.use_state(0)
+	ui.effect(function()
+		local open = account_open:get()
+		local reduced = motion.reduced()
+		if reduced then
+			anime.utils.remove(account_fold)
+			anime.utils.remove(account_alpha)
+			anime.utils.remove(account_angle)
+			account_fold:set(if open then 1 else 0)
+			account_alpha:set(if open then 1 else 0)
+			account_angle:set(if open then 180 else 0)
+			return
+		end
+		local ease = "cubicBezier(.2,.8,.2,1)"
+		anime.animate(account_fold, { value = if open then 1 else 0, duration = 200, ease = ease })
+		anime.animate(account_alpha, { value = if open then 1 else 0, duration = 140, ease = "out(2)" })
+		anime.animate(account_angle, { value = if open then 180 else 0, duration = 180, ease = ease })
+	end)
+	local function can_add(): boolean
+		local g = group()
+		return g ~= nil and g.add ~= nil and g.on_add ~= nil
+	end
+	local function can_manage(): boolean
+		local g = group()
+		return g ~= nil and g.on_manage ~= nil
+	end
+	local function can_open_accounts(): boolean
+		return #accounts() > 1 or can_add()
+	end
+	ui.effect(function()
+		if not can_open_accounts() then
+			account_open:set(false)
+		end
+	end)
+	local function other_accounts(): { Account }
+		local out: { Account } = {}
+		local seen: { [string]: boolean } = {}
+		for _, a in accounts() do
+			if not a.active and not seen[a.id] then
+				seen[a.id] = true
+				table.insert(out, a)
+			end
+		end
+		return out
+	end
+	local function switchable_accounts(): { Account }
+		local out: { Account } = {}
+		for _, a in other_accounts() do
+			if a.can_switch then
+				table.insert(out, a)
+			end
+		end
+		return out
+	end
+	local function fold_accounts()
+		account_open:set(false)
+	end
+	local function toggle_accounts()
+		if can_open_accounts() then
+			account_hi:set(1)
+			account_open:set(not account_open:peek())
+		end
+	end
+	local function choose_account(a: Account)
+		if not a.can_switch then
+			return
+		end
+		local m = current()
+		if m and props.on_account then
+			props.on_account(m.harness, a.id)
+		end
+		fold_accounts()
+	end
+	local function add_account()
+		local g = group()
+		fold_accounts()
+		if g and g.on_add then
+			g.on_add()
+		end
+	end
+	local function manage_accounts()
+		local g = group()
+		fold_accounts()
+		close_with:set(close_with:peek() + 1)
+		if g and g.on_manage then
+			g.on_manage()
+		end
+	end
+	local function account_keys(e: any): boolean
+		if not account_open:peek() then
+			return false
+		end
+		local list = switchable_accounts()
+		local count = #list + (if can_add() then 1 else 0) + (if can_manage() then 1 else 0)
+		if e.key == "Escape" or e.key == "ArrowLeft" then
+			fold_accounts()
+		elseif e.key == "ArrowDown" or e.key == "ArrowUp" or e.key == "Tab" then
+			local by = if e.key == "ArrowUp" or (e.key == "Tab" and e.shift) then -1 else 1
+			account_hi:set(if count > 0 then (account_hi:peek() + by - 1) % count + 1 else 1)
+		elseif e.key == "Home" or e.key == "End" then
+			account_hi:set(if e.key == "Home" then 1 else math.max(1, count))
+		elseif e.key == "Enter" or e.key == " " then
+			local a = list[account_hi:peek()]
+			if a then
+				choose_account(a)
+			elseif can_add() and account_hi:peek() == #list + 1 then
+				add_account()
+			elseif can_manage() then
+				manage_accounts()
+			end
+		end
+		return true
 	end
 	local function percent(f: number): string
-		return locale.s("ds.composer.context.percent", { n = math.floor(f * 100 + 0.5) })
+		return locale.s("ds.composer.context.percent", { n = math.floor(math.clamp(f, 0, 1) * 100 + 0.5) })
 	end
 
 	local function account_row(): Node
-		local value = ui.use_state(nil :: string?)
-		local function sync()
-			local a = in_use()
-			value:set(if a then a.id else nil)
+		local function height(a: Account?): number
+			local n = if a then #(a.windows or {}) else 0
+			return if n > 0 then 48 + 17 * (math.ceil(n / 2) - 1) else 32
 		end
-		ui.effect(sync)
-		return Dropdown {
-			value = value,
-			items = function(): { Dropdown.Item }
-				local out: { Dropdown.Item } = {}
-				local seen: { [string]: boolean } = {}
-				for _, a in accounts() do
-					if type(a) == "table" and a.id ~= nil and not seen[a.id] then
-						seen[a.id] = true
-						local words = { a.plan or "", a.detail or "" }
-						table.insert(out, {
-							value = a.id,
-							label = a.email,
-							private = true,
-							disabled = not a.active and not a.can_switch,
-							description = if words[1] ~= "" and words[2] ~= ""
-								then `{words[1]} · {words[2]}`
-								else words[1] .. words[2],
-						})
-					end
-				end
-				return out
-			end,
-			label = account_label,
-			search = false,
-			width = 300,
-			placement = { side = "right", align = "start", offset = 7 },
-			on_open = sync,
-			actions = {
-				{
-					label = function(): string
-						local g = group()
-						return if g and g.add then g.add else ""
-					end,
-					icon = "plus",
-					shown = function(): boolean
-						local g = group()
-						return g ~= nil and g.add ~= nil and g.on_add ~= nil
-					end,
-					on_click = function()
-						local g = group()
-						if g and g.on_add then
-							g.on_add()
+		local function row(get: () -> Account?, main: boolean, clickable: boolean): Node
+			local p: any = {
+				id = if main then "model-picker-account" else nil,
+				label = if main then account_label else nil,
+				w_full = true,
+				h = function(): number
+					return height(get())
+				end,
+				shrink = 0,
+				px = "$space.2",
+				py = 0,
+				gap = 0,
+				justify = "center",
+				direction = "column",
+				rounded = "$radius.md",
+				bg = function(): string
+					return if main and account_open:get() then "$hover" else "#00000000"
+				end,
+				text_size = "$font.size.md",
+				color = "$text.primary",
+			}
+			if clickable then
+				p.hover = { bg = "$hover" }
+				p.on_click = if main
+					then toggle_accounts
+					else function()
+						local a = get()
+						if a then
+							choose_account(a)
 						end
-					end,
-				},
-			},
-			trailing_item = function(item: Dropdown.Item): Node?
-				return ui.show(function(): boolean
-					local a = account_by_id(item.value)
-					return a ~= nil and a.used ~= nil
-				end, ui.div {
-					self = "center",
-					shrink = 0,
-					context_usage.Ring {
-						ink = context_usage.usage_ink,
-						fraction = function(): number
-							return used(account_by_id(item.value))
-						end,
-					},
-				})
-			end,
-			on_choose = function(id: string)
-				local m = current()
-				if m and props.on_account then
-					props.on_account(m.harness, id)
+					end
+				p.disabled = if main
+					then nil
+					else function(): boolean
+						local a = get()
+						return a == nil or not a.can_switch
+					end
+				p.on_key = function(e: any): boolean
+					if account_open:peek() then
+						return account_keys(e)
+					end
+					if main and (e.key == "Enter" or e.key == " " or e.key == "ArrowRight") then
+						toggle_accounts()
+						return true
+					end
+					return false
 				end
-			end,
-			trigger = function(menu: Dropdown.Menu): Node
-				local row: ContainerProps = {
-					id = "model-picker-account",
-					label = account_label,
-					bg = function()
-						return if menu.open:get() then "$hover" else "#00000000"
-					end,
-					on_click = menu.toggle,
-					ui.text { account_label, text_size = "$font.size.md", color = "$text.primary", grow = 1, min_w = 0, truncate = true },
-					ui.show(function(): boolean
-						return in_use() == nil
-					end, ui.text { locale.t("ds.model_picker.no_account"), shrink = 0, text_size = "$font.size.md", color = "$text.tertiary" }),
-					PrivateText {
+			end
+			table.insert(
+				p,
+				ui.row {
+					w_full = true,
+					h = 18,
+					shrink = 0,
+					gap = "$space.2",
+					items = "center",
+					ui.presence(function(): string
+						local a = get()
+						return if a then a.email else ""
+					end, function(id: string): Node
+						return Avatar { seed = id, size = 18, label = locale.t("ds.provider_card.account") }
+					end, { w = 18, h = 18, shrink = 0 }),
+					ui.presence(function(): string
+						local a = get()
+						if not a then
+							return "none"
+						end
+						return if PrivateText.hidden:get() and a.plan and a.plan ~= "" then "plan" else "email"
+					end, function(name: string): Node
+						if name ~= "email" then
+							return ui.text {
+								function(): string
+									local a = get()
+									return if a then a.plan or "" else locale.s("ds.model_picker.no_account")
+								end,
+								grow = 1,
+								min_w = 0,
+								truncate = true,
+								weight = "$font.weight.medium",
+								color = "$text.primary",
+							}
+						end
+						return ui.row {
+							grow = 1,
+							min_w = 0,
+							gap = "$space.1",
+							items = "center",
+							PrivateText {
+								function(): string
+									local a = get()
+									return if a then a.email else ""
+								end,
+								reveal = false,
+								truncate = true,
+								shrink = 1,
+								min_w = 0,
+								text_size = "$font.size.md",
+								weight = "$font.weight.medium",
+							},
+							ui.show(
+								function(): boolean
+									local a = get()
+									return not PrivateText.hidden:get() and a ~= nil and a.plan ~= nil and a.plan ~= ""
+								end,
+								ui.text {
+									function(): string
+										local a = get()
+										return if a then a.plan or "" else ""
+									end,
+									text_size = ui.raw(11.5, "Q1's secondary line"),
+									color = "$text.tertiary",
+									shrink = 0,
+								}
+							),
+						}
+					end, { grow = 1, min_w = 0 }),
+					ui.text {
 						function(): string
-							local a = in_use()
-							return if a then a.email else ""
+							local a = get()
+							if not a then
+								return ""
+							end
+							local best: context_usage.Window? = nil
+							for _, w in a.windows or {} do
+								if w.resets and w.label ~= "Session" and w.label ~= "5h" and (best == nil or w.used > best.used) then
+									best = w
+								end
+							end
+							if not best then
+								for _, w in a.windows or {} do
+									if w.resets and (best == nil or w.used > best.used) then
+										best = w
+									end
+								end
+							end
+							if not best then
+								return if not a.can_switch and not a.active then a.detail else ""
+							end
+							return locale.s("ds.model_picker.window_resets", {
+								window = if best.label == "Week" or best.label == "Weekly"
+									then locale.s("ds.model_picker.week")
+									else context_usage.window_short(best.label),
+								words = ProviderCard.reset_words(best.resets, ui.now() / 1000) or "",
+							})
 						end,
-						reveal = false,
-						truncate = true,
-						text_size = "$font.size.md",
+						text_size = ui.raw(11.5, "Q1's reset wording"),
 						color = "$text.tertiary",
-						max_w = 128,
-						shrink = 1,
-					},
-					ui.show(function(): boolean
-						local a = in_use()
-						return a ~= nil and a.used ~= nil
-					end, ui.text {
-						function(): string
-							return percent(used(in_use()))
-						end,
-						tabular = true,
 						shrink = 0,
-						text_size = "$font.size.md",
-						color = function(): string
-							local f = used(in_use())
-							return if f >= 0.8 then context_usage.usage_ink(f) else "$text.tertiary"
+					},
+					if main and clickable
+						then ui.div {
+							shrink = 0,
+							rotate = account_angle,
+							Icon { name = "alt-arrow-down", size = 14, color = "$text.tertiary" },
+						}
+						else nil,
+				}
+			)
+			table.insert(
+				p,
+				ui.show(
+					function(): boolean
+						local a = get()
+						return a ~= nil and #(a.windows or {}) > 0
+					end,
+					ui.column {
+						w_full = true,
+						shrink = 0,
+						mt = ui.raw(2, "Q1's gap between lines"),
+						pl = ui.raw(26, "under the email, past the orb"),
+						ui.each(
+							ui.computed(function(): { { context_usage.Window } }
+								local a = get()
+								local groups: { { context_usage.Window } } = {}
+								for i, w in if a then a.windows or {} else {} do
+									if i % 2 == 1 then
+										table.insert(groups, {} :: { context_usage.Window })
+									end
+									table.insert(groups[#groups], w)
+								end
+								return groups
+							end),
+							function(pair: { context_usage.Window }): Node
+								local cells: any = { w_full = true, h = 15, shrink = 0, gap = "$space.3" }
+								for _, w in pair do
+									table.insert(
+										cells,
+										ui.row {
+											grow = 1,
+											basis = 0,
+											min_w = 0,
+											gap = ui.raw(6, "Q1's meter spacing"),
+											items = "center",
+											text_size = ui.raw(11.5, "Q1's meter line"),
+											line_height = 15,
+											ui.text {
+												if w.label == "Week" or w.label == "Weekly"
+													then locale.s("ds.model_picker.week")
+													else context_usage.window_short(w.label),
+												color = "$text.tertiary",
+												shrink = 1,
+												min_w = 0,
+												truncate = true,
+											},
+											ui.div {
+												grow = 1,
+												min_w = ui.raw(14, "Q1's shortest bar"),
+												shrink = 0,
+												basis = 14,
+												h = 4,
+												rounded = "$radius.full",
+												overflow = "hidden",
+												bg = "$hover",
+												ui.div {
+													h_full = true,
+													w = `{math.clamp(w.used, 0, 1) * 100}%`,
+													rounded = "$radius.full",
+													bg = context_usage.usage_ink(w.used),
+												},
+											},
+											ui.text {
+												percent(w.used),
+												color = if w.used >= 0.8 then context_usage.usage_ink(w.used) else "$text.primary",
+												tabular = true,
+												shrink = 0,
+											},
+										}
+									)
+								end
+								local a = get()
+								if #pair == 1 and a and #(a.windows or {}) > 2 then
+									table.insert(cells, ui.div { grow = 1, basis = 0, min_w = 0 })
+								end
+								return ui.row(cells)
+							end,
+							{ w_full = true, gap = ui.raw(2, "Q1's gap between meter lines") }
+						),
+					}
+				)
+			)
+			return if clickable then ui.button(p) else ui.column(p)
+		end
+		return ui.column {
+			w_full = true,
+			gap = 0,
+			ui.scroll {
+				id = "model-picker-accounts-fold",
+				w_full = true,
+				scrollbar = false,
+				h = function(): number
+					local h = 33 + (if can_add() then 30 else 0)
+					for _, a in other_accounts() do
+						h += height(a)
+					end
+					return h * account_fold:get()
+				end,
+				ui.column {
+					w_full = true,
+					shrink = 0,
+					gap = 0,
+					pointer_events = function(): PointerEvents
+						return if account_open:get() then "auto" else "none"
+					end,
+					opacity = account_alpha,
+					ui.row {
+						w_full = true,
+						h = 26,
+						px = "$space.2",
+						items = "center",
+						ui.text { locale.t("ds.model_picker.switch_account"), grow = 1, color = "$text.tertiary", text_size = "$font.size.xs" },
+						ui.show(
+							can_manage,
+							Button {
+								id = "model-picker-manage-accounts",
+								tone = "ghost",
+								size = "xs",
+								p = 0,
+								weight = "$font.weight.regular",
+								bg = function(): string
+									return if account_hi:get() > #switchable_accounts() + (if can_add() then 1 else 0) then "$hover" else "#00000000"
+								end,
+								on_click = manage_accounts,
+								ui.text {
+									locale.t("ds.model_picker.manage_accounts"),
+									text_size = "$font.size.xs",
+									color = "$text.tertiary",
+								},
+							}
+						),
+					},
+					ui.each(ui.computed(other_accounts), function(a: Account): Node
+						return ui.div {
+							w_full = true,
+							rounded = "$radius.md",
+							bg = function(): string
+								local list = switchable_accounts()
+								return if list[account_hi:get()] and list[account_hi:get()].id == a.id then "$hover" else "#00000000"
+							end,
+							row(function(): Account?
+								return account_by_id(a.id)
+							end, false, true),
+						}
+					end, {
+						key = function(a: Account): string
+							return a.id
 						end,
 					}),
-					Menu.chevron(),
-				}
-				Menu.look(row)
-				return ui.row(row)
-			end,
+					ui.show(
+						can_add,
+						Button {
+							h = 30,
+							tone = "ghost",
+							size = "xs",
+							font = "$font.sans",
+							weight = "$font.weight.regular",
+							px = "$space.2",
+							py = 0,
+							bg = function(): string
+								return if account_hi:get() == #switchable_accounts() + 1 then "$hover" else "#00000000"
+							end,
+							on_click = add_account,
+							ui.text {
+								function(): string
+									local g = group()
+									return if g then g.add or "" else ""
+								end,
+								text_size = "$font.size.xs",
+								color = "$text.tertiary",
+							},
+						}
+					),
+					ui.div { h = 1, mx = "$space.2", my = ui.raw(3, "Q1's separator spacing"), bg = "$border" },
+				},
+			},
+			ui.switch(can_open_accounts, {
+				[true] = row(in_use, true, true),
+				[false] = row(in_use, true, false),
+			}),
 		}
 	end
 
@@ -2765,6 +3121,9 @@ return ui.component(function(props: Props): Node
 		return false
 	end
 	local function on_key(e: any, hi: string?, panel_api: { close: () -> (), choose: (value: string) -> () }): boolean
+		if account_keys(e) then
+			return true
+		end
 		local key: string = e.key
 		-- ⌘⇧F stars the highlighted model, picking nothing.
 		if e.cmd and e.shift and not e.alt and string.lower(key) == "f" then
@@ -3088,6 +3447,10 @@ return ui.component(function(props: Props): Node
 		end,
 		on_key = on_key,
 		on_escape = function(): boolean
+			if account_open:peek() then
+				fold_accounts()
+				return true
+			end
 			-- On the list, Escape steps back to the panel; on the panel, it closes.
 			if COMPACT:peek() and listing:peek() then
 				listing:set(false)
@@ -3099,8 +3462,8 @@ return ui.component(function(props: Props): Node
 			return if compact() then COMPACT_W else FULL_W
 		end,
 		open_with = props.open_with,
-		close_with = props.close_with,
-		showing = props.showing,
+		close_with = close_with,
+		showing = showing,
 		outside = props.outside,
 		head = ui.column {
 			w_full = true,
