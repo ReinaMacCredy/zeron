@@ -222,10 +222,7 @@ end
 
 local has_page = Pages.has_page
 
--- (screens/panel/init draws it over the tab: the bar under the page says it now.)
-function M.agent_line(_id: string): Node
-	return ui.div {}
-end
+M.agent_has = Presence.held
 
 function M.title(tab: Tab): string?
 	local t = titles:get()[tab.id]

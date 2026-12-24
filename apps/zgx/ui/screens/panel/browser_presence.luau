@@ -2,6 +2,7 @@
 -- The agent's hold on this window's browser tabs (src/browser_control.rs: whose each is, who has it now, the step it is at) and how that looks: its cursor on the page, and the bar under a page in the panel.
 
 local ds = require("@ds")
+local ControlCard = require("@ds/control_card")
 local Icon = require("@ds/icon")
 local IconButton = require("@ds/icon_button").IconButton
 local motion = require("@ds/motion")
@@ -25,6 +26,7 @@ export type Held = {
 	label: string?,
 }
 local presence = ui.shared("browser_presence", nil :: any)
+local sessions = ui.shared("control_sessions", {} :: { [string]: any })
 local targets = ui.state("panel_browser_agent_target", {} :: { [string]: any })
 
 function M.all(peek: boolean?): { [string]: Held }
@@ -47,10 +49,11 @@ function M.tab_of(chat: string, peek: boolean?): string?
 	return nil
 end
 
-local function held(tab: string): boolean
+function M.held(tab: string): boolean
 	local r = M.all()[tab]
 	return r ~= nil and r.held == true
 end
+local held = M.held
 
 function M.take(tab: string)
 	pcall(ui.invoke, "browser_control.person", { tab = tab })
@@ -220,6 +223,26 @@ M.Cursor = ui.component(function(props: CursorProps): Node
 	}
 end)
 
+-- The steps of the turn that has the tab. The chat's own card may be scrolled away, so the bar watches the run itself.
+local Marks = ui.component(function(props: { tab: string }): Node
+	local r = M.all(true)[props.tab]
+	if not r then
+		return ui.div {}
+	end
+	local chat = r.chat
+	ControlCard.host.follow(chat, {}, "browser")
+	ui.on_cleanup(function()
+		ControlCard.host.unfollow(chat)
+	end)
+	return ControlCard.Marks(function(): { any }
+		local of = sessions:get()[chat]
+		local run = if of and of.live then of.turns[of.live] else nil
+		return if type(run) == "table" and run.state ~= "stopped" then run.steps or {} else {}
+	end, function(): boolean
+		return held(props.tab)
+	end)
+end)
+
 -- Under a page in the panel, as under one in the chat's card: the step, and who has the page.
 function M.Bar(tab: string): Node
 	local mode = ui.computed(function(): string
@@ -237,6 +260,7 @@ function M.Bar(tab: string): Node
 		return ui.row {
 			id = `panel-browser-agent-{tab}`,
 			role = "group",
+			relative = true,
 			w_full = true,
 			h = 44,
 			shrink = 0,
@@ -246,6 +270,7 @@ function M.Bar(tab: string): Node
 			items = "center",
 			border_sides = { 1, 0, 0, 0 },
 			border_color = "$border.subtle",
+			Marks { tab = tab },
 			ui.div { shrink = 0, color = ink, Icon { name = icon, size = 15 } },
 			ui.text { said, live = "polite", grow = 1, min_w = 0, wrap = false, truncate = true, text_size = "$font.size.md", line_height = "$font.line.md", color = "$text.primary" },
 			...,
