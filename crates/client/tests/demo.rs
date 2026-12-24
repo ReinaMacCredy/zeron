@@ -134,6 +134,22 @@ fn front_page_mirrors_the_desktop_sidebar() {
 
     let hits = client.search("scroll", 5);
     assert_eq!(hits[0].session.id, "chat-ios-scroll");
+
+    assert_eq!(ws.unsearched_devices(), ["Mac Studio"]);
+    let mut projects: Vec<String> = ws.search_projects("ZER").into_iter().map(|p| p.id).collect();
+    projects.sort();
+    assert_eq!(projects, ["space-fork", "space-mobile", "space-zeron", "space-zeron-vps"]);
+    let rt = zeron_client::runtime::shared();
+    // Both words, in one thread, and only one of them in its title.
+    let search = client.search_messages("veil CLÁMP");
+    let page = rt.block_on(search.next());
+    assert_eq!(page.hits[0].chat_id, "chat-veil");
+    assert!(page.hits[0].snippet.to_lowercase().contains("veil") || page.hits[0].snippet.contains("clamp"));
+    assert!(page.unreached.is_empty() && !page.more);
+    assert!(rt.block_on(client.search_messages("veil zzqx").next()).hits.is_empty());
+    let files = rt.block_on(client.search_recent_files("layout rows"));
+    assert!(files.iter().all(|file| file.path == "crates/mobile/src/layout/rows.rs"), "{files:?}");
+    assert!(!files.is_empty());
 }
 
 #[test]
@@ -1053,7 +1069,7 @@ fn the_roster_lists_subagents_and_shells_and_stops_them() {
 
 #[test]
 fn the_model_menu_lists_instances_and_applies_profiles() {
-    use zeron_client::model_menu::InstanceCatalog;
+    use zeron_client::model_menu::{MenuModels, MenuScope, ModelProvider};
     let (client, _dir) = demo(fast());
     let session = client.open_session("chat-home").unwrap();
     session.set_view_attached(true);
@@ -1072,13 +1088,20 @@ fn the_model_menu_lists_instances_and_applies_profiles() {
         .unwrap();
     let labels: Vec<_> = instances.iter().map(|i| i.label.as_str()).collect();
     assert_eq!(labels, ["Claude · Personal", "Codex · Work", "Work", "Gemini CLI"]);
-    assert_eq!(
-        rt.block_on(client.list_instance_models(&device, "codex", "codex_work", true)),
-        InstanceCatalog::Failed("timed out after 20s".into())
-    );
-    let InstanceCatalog::Ready(models) =
-        rt.block_on(client.list_instance_models(&device, "claude-code", "claude_personal", false))
-    else {
+    let scope = MenuScope { agents: false, accounts: true };
+    let menu = client.open_model_menu(&device, vec![ModelProvider::agent("claude-code")], scope, || {});
+    let account = |id: &str| {
+        let groups = menu.groups().into_iter();
+        groups.filter(|g| g.provider.instance_id.as_deref() == Some(id)).last()
+    };
+    let settled = |id: &str| account(id).is_some_and(|g| g.models != MenuModels::Loading);
+    wait_for("the accounts' models", Duration::from_secs(5), || {
+        settled("codex_work") && settled("claude_personal")
+    });
+    let failing = account("codex_work").unwrap();
+    assert_eq!(failing.account.as_deref(), Some("Codex · Work"));
+    assert_eq!(failing.models, MenuModels::Failed(Some("timed out after 20s".into())));
+    let MenuModels::Ready(models) = account("claude_personal").unwrap().models else {
         panic!("a working instance lists its models");
     };
     assert!(!models.is_empty());
@@ -1488,3 +1511,45 @@ fn delegation_lists_its_children_as_subagents_and_answers_them_in_their_own_chat
     assert!(session.composer().live.can_interrupt);
 }
 
+#[test]
+fn the_plugins_page_has_every_state_to_film_offline() {
+    use zeron_client::plugins::{McpStatus, PluginStatus};
+    let (client, _dir) = demo(fast());
+    let rt = zeron_client::runtime::shared();
+    let mac = "dev-mac";
+    assert_eq!(client.device_key_state(), zeron_client::device_key::DeviceKeyState::Confirmed);
+
+    let plugins = rt.block_on(client.plugins(mac)).unwrap();
+    let status = |id: &str, list: &[zeron_client::plugins::PluginInfo]| list.iter().find(|p| p.id == id).map(|p| p.status);
+    assert_eq!(status("companion", &plugins), Some(PluginStatus::Broken));
+    let price = plugins.iter().find(|p| p.id == "price").unwrap();
+    assert_eq!((price.status, price.author.as_str()), (PluginStatus::Waiting, "by @mira"));
+    assert_eq!(price.asks[0].title, "Connect to these places: api.prices.example");
+    let git = plugins.iter().find(|p| p.id == "git").unwrap();
+    assert!(git.builtin && git.asks.iter().any(|a| a.title == "Run git on MacBook Pro as you"), "{git:?}");
+    let allowed = rt.block_on(client.allow_plugin(mac, "price", &price.hash)).unwrap();
+    assert_eq!(status("price", &allowed), Some(PluginStatus::On));
+    assert!(rt.block_on(client.remove_plugin(mac, "git")).is_err(), "a built-in plugin isn't removed");
+
+    let servers = rt.block_on(client.mcp_servers(mac)).unwrap();
+    let sentry = servers.servers.iter().find(|s| s.id == "sentry").unwrap();
+    assert_eq!(sentry.status, McpStatus::SignInAgain);
+    assert!(servers.servers.iter().any(|s| s.runs_command));
+    assert!(!servers.presets.iter().any(|p| p.id == "linear"), "an added service isn't offered again");
+    let added = rt.block_on(client.add_mcp_preset(mac, "context7")).unwrap();
+    assert_eq!(added.servers.iter().find(|s| s.id == "context7").map(|s| s.status), Some(McpStatus::Connected));
+    let sign_in = rt.block_on(client.sign_in_mcp_server(mac, "sentry", "zeron://done")).unwrap();
+    assert_eq!(
+        rt.block_on(client.poll_mcp_sign_in(mac, &sign_in.flow_id)).unwrap(),
+        zeron_client::plugins::McpSignInStatus::Done
+    );
+
+    let skills = rt.block_on(client.skills(mac)).unwrap();
+    assert_eq!(skills.skills.len(), 15);
+    let review = skills.skills.iter().find(|s| s.name == "code-review").unwrap();
+    assert_eq!(review.agents, ["claude-code", "codex", "antigravity"], "equal copies are one skill");
+    assert_eq!(review.folder, "~/.claude/skills/code-review");
+    assert!(rt.block_on(client.read_skill(mac, review)).unwrap().contains("## Steps"));
+    let after = rt.block_on(client.uninstall_skill(mac, review)).unwrap();
+    assert!(after.skills.iter().all(|s| s.name != "code-review"));
+}

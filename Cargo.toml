@@ -122,7 +122,7 @@ unicode-segmentation = "1"
 unicode-width = "0.2"
 fontdb = "0.23"
 ttf-parser = "0.25.1"
-reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "stream", "system-proxy"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "stream", "system-proxy", "gzip"] }
 ignore = "0.4"
 # Pinned exactly: crates.io also carries `0.11.1-nightly.*` prereleases.
 fff-search = "=0.11.0"

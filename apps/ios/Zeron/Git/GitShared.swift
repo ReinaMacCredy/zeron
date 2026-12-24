@@ -51,7 +51,7 @@ enum GitText {
     static func changes(_ text: String, font: UIFont = Fonts.ui(.monoMedium, 12)) -> NSAttributedString {
         let out = NSMutableAttributedString()
         for (i, part) in text.split(separator: " ").enumerated() {
-            if i > 0 { out.append(NSAttributedString(string: " ")) }
+            if i > 0 { out.append(NSAttributedString(string: "\u{A0}")) }
             let color = part.hasPrefix("+") ? Palette.success : Palette.danger
             out.append(NSAttributedString(string: String(part), attributes: [.foregroundColor: color, .font: font]))
         }

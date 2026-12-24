@@ -11,12 +11,14 @@ import android.os.SystemClock
 import android.provider.Settings
 import android.util.Log
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
 import sh.zeron.android.design.Appearance
 import sh.zeron.android.design.ThemeMode
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import uniffi.zeron_core.ConnectivityState
 import uniffi.zeron_core.ProjectView
@@ -197,7 +199,8 @@ class AppModel(private val app: Application) {
         private set
 
     val isDemo: Boolean get() = _client.value?.isDemo() == true
-    private var refreshScheduled = false
+    private var refreshing = false
+    private var refreshAgain = false
     private var authState: String?
         get() = settings.getString("authState", null)
         set(value) = settings.edit().putString("authState", value).apply()
@@ -232,7 +235,7 @@ class AppModel(private val app: Application) {
         scope.launch {
             while (true) {
                 delay(30_000)
-                if (inForeground) refreshWorkspace()
+                if (inForeground) scheduleRefresh()
             }
         }
     }
@@ -284,7 +287,7 @@ class AppModel(private val app: Application) {
             _client.value = client
             client.setNetworkOnline(networkPath.online)
             refreshWorkspace()
-            client.preloadSessions()
+            scope.launch(Dispatchers.IO) { runCatching { client.preloadSessions() } }
             cloud.refresh()
             backfillProfile()
             true
@@ -418,14 +421,28 @@ class AppModel(private val app: Application) {
     }
 
     private fun scheduleRefresh() {
-        if (refreshScheduled) return
-        refreshScheduled = true
-        main.post {
-            refreshScheduled = false
-            refreshWorkspace()
+        val client = _client.value ?: return
+        if (refreshing) {
+            refreshAgain = true
+            return
+        }
+        refreshing = true
+        scope.launch {
+            val list = withContext(Dispatchers.Default) { runCatching { client.workspace() }.getOrNull() }
+            refreshing = false
+            val current = _client.value === client && list != null && list.revision >= (_workspace.value?.revision ?: 0uL)
+            if (current) {
+                _workspace.value = list
+                sweepFreshSideChats()
+            }
+            if (refreshAgain) {
+                refreshAgain = false
+                scheduleRefresh()
+            }
         }
     }
 
+    /** What the person just did shows in the same frame. */
     fun refreshWorkspace() {
         val client = _client.value ?: return
         _workspace.value = client.workspace()

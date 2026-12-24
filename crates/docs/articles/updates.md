@@ -47,7 +47,7 @@ After an update, a card at the bottom of the sidebar shows the release: a moving
 
 To open it any time, choose **Help > What's New…** in the menu bar.
 
-On iPhone, the same card shows above the tabs after an update, and **Settings** > **Help** > **What's New** opens the release and the changelog. See [Zeron on iPhone](zeron://docs/mobile).
+On iPhone, the same card shows above the tabs after an update, and **What's New**, under the info button at the top of **Settings**, opens the release and the changelog. See [Zeron on iPhone](zeron://docs/mobile).
 
 ## The Help menu
 

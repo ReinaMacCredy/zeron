@@ -210,8 +210,7 @@ async fn a_quiet_working_child_wakes_its_owner_once_per_quiet_spell_and_activity
     .await;
     assert!(
         core.doc_host
-            .task_status("lead", &child, false)
-            .await
+            .task_status("lead", &child)
             .unwrap()
             .status
             == "running",
@@ -226,8 +225,7 @@ async fn a_quiet_working_child_wakes_its_owner_once_per_quiet_spell_and_activity
     assert_eq!(kept.lead, "stored");
     let view = core
         .doc_host
-        .task_status("lead", &child, false)
-        .await
+        .task_status("lead", &child)
         .unwrap();
     assert_eq!(view.report.as_deref(), Some("halfway"));
     assert!(

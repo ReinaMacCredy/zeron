@@ -125,6 +125,8 @@ export type Message = {
 	standing: Tandem.Standing?,
 	-- Who plans and who runs (line "tandem_start").
 	start: Tandem.Start?,
+	-- The page of another thread the person answered from here, with that answer (line "page_answer").
+	page_from: HtmlCard.From?,
 }
 
 export type Props = {
@@ -269,6 +271,9 @@ export type Block = {
 	blocks: { Block }?,
 	height: number?,
 	url: string?,
+	closed: boolean?,
+	-- The thread an agent's page belongs to, when that is another's.
+	from: HtmlCard.From?,
 	targets: { { dest: string, linked: boolean } }?,
 	-- Work handed to other chats ("delegated"): how, and to which.
 	what: ("subagents" | "chats" | "message")?,
@@ -1148,6 +1153,8 @@ local function blocks_of(list: () -> { Block }, m: Message, now: () -> Message, 
 				height = b.height or 600,
 				device = b.device,
 				source = b.source,
+				from = b.from,
+				chat_of = if view then view.chat_of else nil,
 				pages = if view then view.pages else nil,
 				on_select = if view then view.page_selection else nil,
 				on_mention = if view then view.page_mention else nil,
@@ -3981,6 +3988,17 @@ local function Transcript(props: Props): Node
 					}
 					elseif m.role == "system" and m.line == "review" then (if props.review_block then props.review_block(m) else ui.div {})
 					elseif m.role == "system" and m.line == "relay" then relay_line(m, find_for)
+					elseif m.role == "system" and m.line == "page" then blocks_of(function(): { Block }
+						return state:get().blocks or {}
+					end, m, function(): Message
+						return state:get()
+					end, nil, { pages = props.pages, chat_of = props.chat_of, page_selection = if props.annotate then page_selection else nil, page_mention = if props.annotate then page_mention else nil } :: any)
+					elseif m.role == "system" and m.line == "page_answer" and m.page_from then HtmlCard.Answered {
+						id = `page-answer-{m.id}`,
+						from = m.page_from,
+						listed = props.chat_of,
+						open = if props.pages then props.pages.open_page else nil,
+					}
 					elseif m.role == "system" and m.line == "tandem_start" and m.start then Tandem.Start {
 						id = m.id,
 						start = function(): Tandem.Start

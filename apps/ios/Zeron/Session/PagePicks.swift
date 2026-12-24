@@ -1,5 +1,13 @@
 import UIKit
 
+/// The page a chat is being opened at.
+@MainActor
+struct PageLanding {
+    var chatId: String
+    var card: String
+    static var next: PageLanding?
+}
+
 /// Options picked on the agent's pages in one chat (`data-zeron-pick`): the draft the next
 /// message carries, the menus the pages reported, and the marks each live page shows.
 @MainActor
@@ -22,7 +30,16 @@ final class PagePicks {
         view.picksState = script(card)
     }
 
+    /// Picks sent to other threads from this phone, by card, until that thread's word on them arrives.
+    private static var answered: [String: [DraftPick]] = [:]
+
     func update(pages: [PickPage]) {
+        let pages = pages.map { page in
+            guard page.thread != nil, let picks = Self.answered[page.card] else { return page }
+            let waiting = picks.filter { p in !page.sent.contains { $0.group == p.group && $0.code == p.code } }
+            Self.answered[page.card] = waiting.isEmpty ? nil : waiting
+            return pageAnswered(page: page, picks: waiting)
+        }
         guard pages != self.pages else { return }
         self.pages = pages
         let cards = Set(pages.map(\.card))
@@ -43,6 +60,38 @@ final class PagePicks {
         carried = false
         draft = []
         focus = nil
+        changed()
+    }
+
+    /// The other threads the draft's picks go to.
+    var threads: [PickThread] {
+        var out: [PickThread] = []
+        for pick in draft {
+            if let thread = page(pick.card)?.thread, !out.contains(where: { $0.chatId == thread.chatId }) { out.append(thread) }
+        }
+        return out
+    }
+
+    /// Whether the draft also picks on a page of this chat's own.
+    var picksHere: Bool {
+        draft.contains { page($0.card)?.thread == nil }
+    }
+
+    func answers(_ words: String) -> [PageAnswer] {
+        pageAnswers(words: words, pages: pages, draft: draft, menus: pageMenus)
+    }
+
+    func answerSent(_ answer: PageAnswer) {
+        let cards = Set(answer.cards)
+        for card in cards { Self.answered[card, default: []] += draft.filter { $0.card == card } }
+        pages = pages.map { cards.contains($0.card) ? pageAnswered(page: $0, picks: Self.answered[$0.card] ?? []) : $0 }
+        draft.removeAll { cards.contains($0.card) }
+        focus = nil
+        changed()
+    }
+
+    func clearAway() {
+        draft.removeAll { page($0.card)?.thread != nil }
         changed()
     }
 

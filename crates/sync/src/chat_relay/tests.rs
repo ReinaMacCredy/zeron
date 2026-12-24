@@ -80,6 +80,14 @@ struct RoomState {
     held: Vec<(String, wire::WireFrame)>,
     relayed_frames: usize,
     delivered: Vec<String>,
+    /// From one device to another, through the room, and what each SYNC_DATA frame then adds to the line.
+    trip: Duration,
+    pace: Duration,
+    /// Whom each SYNC_REQ without a transfer was sent to.
+    asked: Vec<String>,
+    /// Neither side has heard of compressed answers.
+    before_deflate: bool,
+    sync_bytes: usize,
 }
 
 #[derive(Clone, Default)]
@@ -94,12 +102,36 @@ impl Room {
         let device = device.to_string();
         let stop = CancellationToken::new();
         let stopped = stop.clone();
+        let (line, mut arriving) = mpsc::unbounded_channel::<(tokio::time::Instant, wire::WireFrame)>();
+        {
+            let (room, device) = (room.clone(), device.clone());
+            tokio::spawn(async move {
+                while let Some((at, frame)) = arriving.recv().await {
+                    tokio::time::sleep_until(at).await;
+                    room.handle(&device, frame);
+                }
+            });
+        }
         tokio::spawn(async move {
+            let mut last = tokio::time::Instant::now();
             loop {
                 tokio::select! {
                     _ = stopped.cancelled() => break,
                     frame = rx.recv() => match frame {
-                        Some(bytes) => room.handle(&device, wire::decode(&bytes).expect("frame")),
+                        Some(bytes) => {
+                            let frame = wire::decode(&bytes).expect("frame");
+                            let (trip, pace) = {
+                                let room = room.0.lock().unwrap();
+                                (room.trip, room.pace)
+                            };
+                            if trip.is_zero() {
+                                room.handle(&device, frame);
+                                continue;
+                            }
+                            let takes = if frame.kind == frame_type::SYNC_DATA { pace } else { Duration::ZERO };
+                            last = (tokio::time::Instant::now() + trip).max(last + takes);
+                            let _ = line.send((last, frame));
+                        }
                         None => break,
                     },
                 }
@@ -154,8 +186,17 @@ impl Room {
                     *budget -= 1;
                 }
                 let to = frame.header["to"].as_str().expect("directed").to_string();
+                if frame.kind == frame_type::SYNC_REQ && frame.header["xfer"].is_null() {
+                    room.asked.push(to.clone());
+                }
                 let mut header = frame.header.clone();
                 header.as_object_mut().unwrap().remove("to");
+                if room.before_deflate {
+                    header.as_object_mut().unwrap().remove("enc");
+                }
+                if frame.kind == frame_type::SYNC_DATA {
+                    room.sync_bytes += frame.payload.len();
+                }
                 header["device"] = json!(from);
                 if let Some(peer) = room.sockets.get(&to) {
                     let forwarded = wire::WireFrame {
@@ -176,7 +217,7 @@ impl Room {
                 }
             }
             frame_type::QUEUE_REQ => {
-                let peer = room.sockets.get(from).expect("joined");
+                let Some(peer) = room.sockets.get(from) else { return };
                 for (device, batch, bytes) in &room.queue {
                     peer.room_frame(wire::WireFrame {
                         kind: frame_type::RELAY,
@@ -370,6 +411,87 @@ async fn a_chat_larger_than_several_windows_transfers_whole() {
     let _late_socket = room.join("late", &late.relay);
     converged(&[&host, &late]).await;
     assert_eq!(late.body().len(), text.len());
+    let packed = std::mem::take(&mut room.0.lock().unwrap().sync_bytes);
+
+    room.0.lock().unwrap().before_deflate = true;
+    let old = Device::viewer("old");
+    let _old_socket = room.join("old", &old.relay);
+    converged(&[&host, &old]).await;
+    let plain = room.0.lock().unwrap().sync_bytes;
+    eprintln!("a first copy: {plain} bytes to a peer from before, {packed} packed");
+    assert!(plain > text.len());
+    assert!(packed < plain * 2 / 3);
+}
+
+/// What a build from before early asking and packed answers does, spelled out.
+#[tokio::test(start_paused = true)]
+async fn a_viewer_from_before_gets_the_windows_it_asks_for_as_they_are() {
+    let host = Device::host("host");
+    let text = noise(200_000);
+    host.commit(&text);
+    let (tx, mut rx) = mpsc::channel::<Vec<u8>>(super::PATH_QUEUE);
+    host.relay.room_up(tx);
+    let ask = |header: serde_json::Value, payload: Vec<u8>| {
+        host.relay.room_frame(wire::WireFrame { kind: frame_type::SYNC_REQ, header, payload });
+    };
+    ask(json!({ "device": "old" }), VersionVector::default().encode());
+    let mut got = Vec::new();
+    loop {
+        let frame = wire::decode(&rx.recv().await.unwrap()).unwrap();
+        if frame.kind != frame_type::SYNC_DATA {
+            continue;
+        }
+        assert!(frame.header["enc"].is_null());
+        assert_eq!(frame.header["offset"], got.len());
+        got.extend_from_slice(&frame.payload);
+        if got.len() as u64 == frame.header["total"].as_u64().unwrap() {
+            break;
+        }
+        if got.len() % super::SYNC_WINDOW == 0 {
+            ask(json!({ "device": "old", "xfer": frame.header["xfer"], "offset": got.len() }), Vec::new());
+        }
+    }
+    let old = LoroDoc::new();
+    old.import(&got).unwrap();
+    assert!(old.get_text("body").to_string() == text);
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_answer_that_cant_be_unpacked_is_asked_for_as_it_is() {
+    let bomb = {
+        let zeros = std::io::Read::take(std::io::repeat(0), super::MAX_ANSWER as u64 + 1);
+        let mut packed = Vec::new();
+        std::io::Read::read_to_end(&mut flate2::read::ZlibEncoder::new(zeros, flate2::Compression::default()), &mut packed).unwrap();
+        packed
+    };
+    for broken in [b"not deflate".to_vec(), bomb] {
+        let host = Device::host("host");
+        host.commit("readable");
+        let viewer = opened_by("viewer");
+        let (tx, mut rx) = mpsc::channel::<Vec<u8>>(super::PATH_QUEUE);
+        viewer.relay.room_up(tx);
+        let mut asked = Vec::new();
+        while viewer.body() != "readable" {
+            let frame = wire::decode(&rx.recv().await.unwrap()).unwrap();
+            if frame.kind != frame_type::SYNC_REQ {
+                continue;
+            }
+            let plain = host.doc.export(ExportMode::all_updates()).unwrap();
+            let (mut header, payload) = if frame.header["enc"].is_null() {
+                (json!({}), plain)
+            } else {
+                (json!({ "enc": "deflate" }), broken.clone())
+            };
+            header["device"] = json!("host");
+            header["xfer"] = json!("");
+            header["offset"] = json!(0);
+            header["total"] = json!(payload.len());
+            viewer.relay.room_frame(wire::WireFrame { kind: frame_type::SYNC_DATA, header, payload });
+            asked.push(frame.header["enc"].clone());
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(asked, [json!(["deflate"]), json!(null)]);
+    }
 }
 
 #[tokio::test(start_paused = true)]
@@ -699,6 +821,7 @@ async fn a_transfer_cut_off_by_a_reconnecting_host_resumes_when_it_rejoins() {
     converged(&[&host, &phone]).await;
     let took = rejoined.elapsed();
     assert!(took < Duration::from_secs(10), "took {took:?}");
+    assert_eq!(host.sink.exports.load(Ordering::SeqCst), 1, "resumed");
 }
 
 #[tokio::test(start_paused = true)]
@@ -898,9 +1021,130 @@ async fn an_ask_of_a_host_that_has_left_is_answered_when_it_joins() {
     let ticket = viewer.relay.ask_host();
     tokio::time::sleep(Duration::from_secs(10)).await;
     assert!(!viewer.relay.host_answered(ticket), "nobody to answer");
-    let _back = room.join("host", &host.relay);
+    let back = room.join("host", &host.relay);
     let joined = tokio::time::Instant::now();
     converged(&[&host, &viewer]).await;
     until("the host's answer", || viewer.relay.host_answered(ticket)).await;
     assert!(joined.elapsed() < Duration::from_secs(5), "took {:?}", joined.elapsed());
+
+    back.cancel();
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let ticket = viewer.relay.ask_host();
+    tokio::time::sleep(super::SYNC_STALL * (super::MAX_STALLS + 1)).await;
+    assert!(!viewer.relay.host_answered(ticket), "nobody to answer");
+    let _again = room.join("host", &host.relay);
+    let joined = tokio::time::Instant::now();
+    until("an answer though the host has nothing new", || viewer.relay.host_answered(ticket)).await;
+    assert!(joined.elapsed() < Duration::from_secs(5), "took {:?}", joined.elapsed());
+}
+
+/// 55 ms from a device to the room, and 55 ms on to the other device.
+const TRIP: Duration = Duration::from_millis(110);
+
+fn opened_by(name: &str) -> Device {
+    let viewer = Device::viewer(name);
+    viewer.relay.set_hello(true, false);
+    viewer.relay.set_host(Some("host".into()));
+    viewer
+}
+
+fn noise(count: u64) -> String {
+    (0..count).map(|i| format!("{:x}", i.wrapping_mul(0x9E3779B97F4A7C15))).collect()
+}
+
+async fn text_after(device: &Device, wanted: &str) -> Duration {
+    let started = tokio::time::Instant::now();
+    while device.body() != wanted {
+        assert!(started.elapsed() < Duration::from_secs(600), "{} never got it", device.name);
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+    started.elapsed()
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_viewer_asks_a_host_that_is_here_as_it_joins() {
+    let room = Room::default();
+    room.0.lock().unwrap().trip = TRIP;
+    let host = Device::host("host");
+    let _host_socket = room.join("host", &host.relay);
+    host.commit("written while nobody watched");
+    tokio::time::sleep(Duration::from_secs(60)).await;
+
+    let viewer = opened_by("viewer");
+    let _socket = room.join("viewer", &viewer.relay);
+    let took = text_after(&viewer, "written while nobody watched").await;
+    eprintln!("joined to first text: {took:?}");
+    assert!(took < Duration::from_millis(250), "took {took:?}");
+
+    tokio::time::sleep(Duration::from_secs(60)).await;
+    assert_eq!(room.0.lock().unwrap().asked, ["host"], "the host's own announce asks for nothing more");
+
+    host.stream(" and live");
+    assert!(text_after(&viewer, "written while nobody watched and live").await < Duration::from_millis(150));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_host_that_is_off_is_asked_once_and_another_device_answers() {
+    let room = Room::default();
+    room.0.lock().unwrap().trip = TRIP;
+    let host = Device::host("host");
+    host.commit("the only text");
+    let viewer = opened_by("viewer");
+    let host_socket = room.join("host", &host.relay);
+    let socket = room.join("viewer", &viewer.relay);
+    converged(&[&host, &viewer]).await;
+    // The viewer hears of text it lacks just before the host goes.
+    room.0.lock().unwrap().drop_sync = true;
+    host.commit(", continued");
+    host.relay.ask_peers();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    host_socket.cancel();
+    socket.cancel();
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    {
+        let mut room = room.0.lock().unwrap();
+        room.drop_sync = false;
+        room.asked.clear();
+    }
+
+    let socket = room.join("viewer", &viewer.relay);
+    tokio::time::sleep(Duration::from_secs(300)).await;
+    assert_eq!(room.0.lock().unwrap().asked, ["host"], "one request in five minutes");
+    socket.cancel();
+    tokio::time::sleep(Duration::from_secs(1)).await;
+
+    let other = Device::viewer("other");
+    other.doc.import(&host.doc.export(ExportMode::all_updates()).unwrap()).unwrap();
+    let _other_socket = room.join("other", &other.relay);
+    let _socket = room.join("viewer", &viewer.relay);
+    let took = text_after(&viewer, "the only text, continued").await;
+    eprintln!("no host, joined to another device's text: {took:?}");
+    assert!(took < Duration::from_millis(1300), "took {took:?}");
+    assert_eq!(room.0.lock().unwrap().asked, ["host", "host", "other"]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_next_window_is_on_its_way_before_this_one_ends() {
+    let room = Room::default();
+    {
+        let mut room = room.0.lock().unwrap();
+        room.trip = TRIP;
+        // 64 KB at 20 Mbit/s.
+        room.pace = Duration::from_millis(26);
+    }
+    let host = Device::host("host");
+    let _host_socket = room.join("host", &host.relay);
+    let text = noise(400_000);
+    host.commit(&text);
+    tokio::time::sleep(Duration::from_secs(60)).await;
+    let viewer = opened_by("viewer");
+    let _socket = room.join("viewer", &viewer.relay);
+    let took = text_after(&viewer, &text).await;
+    let sent = room.0.lock().unwrap().sync_bytes;
+    let windows = sent / super::SYNC_WINDOW;
+    let line = Duration::from_millis(26) * (sent / super::SYNC_FRAGMENT) as u32;
+    eprintln!("{sent} bytes, over {windows} windows: {took:?}, of which the line {line:?}");
+    assert_eq!(host.sink.exports.load(Ordering::SeqCst), 1, "one transfer, start to finish");
+    let waited = took - line;
+    assert!(waited < TRIP * 2 + (TRIP * 2 - Duration::from_millis(80)) * windows as u32, "waited {waited:?}");
 }

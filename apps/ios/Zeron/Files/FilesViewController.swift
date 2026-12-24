@@ -308,7 +308,7 @@ final class FilesViewController: UIViewController, UITableViewDelegate, UITextFi
             if item.retry, case let .note(folder) = row { load(folder) }
             return
         }
-        guard entry.isDir else { return openFile(entry) }
+        guard entry.isDir else { return openFile(entry, from: tableView.cellForRow(at: indexPath)) }
         if case .match = row { return reveal(entry.path) }
         if open.remove(entry.path) == nil {
             open.insert(entry.path)
@@ -328,20 +328,19 @@ final class FilesViewController: UIViewController, UITableViewDelegate, UITextFi
         endSearch()
     }
 
-    private func openFile(_ entry: FileEntry) {
+    private func openFile(_ entry: FileEntry, from cell: UIView?) {
         guard let client = app.client else { return }
         let place = place
         view.endEditing(true)
-        FilePreviewController.open(name: entry.name, path: entry.path, from: self, fetch: { path in
-            if let chat = place.chatId { return try await client.readChatFile(chatId: chat, path: path) }
-            return try await client.readProjectFile(deviceId: place.deviceId, spaceId: place.projectId ?? "", path: path)
-        }, showText: { [weak self] text in
-            let page = FileViewerController(title: entry.name, path: entry.path, text: text)
-            page.loadViewIfNeeded()
-            page.navigationItem.leftBarButtonItem = nil
+        let load = if let chat = place.chatId {
+            client.openChatFile(chatId: chat, path: entry.path, fit: .screen)
+        } else {
+            client.openProjectFile(deviceId: place.deviceId, spaceId: place.projectId ?? "", path: entry.path, fit: .screen)
+        }
+        FileOpenController.open(name: entry.name, path: entry.path, load: load, from: self, source: cell) { [weak self] page in
             page.navigationItem.subtitle = (entry.path as NSString).deletingLastPathComponent
             self?.navigationController?.pushViewController(page, animated: true)
-        })
+        }
     }
 }
 

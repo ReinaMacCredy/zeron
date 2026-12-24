@@ -9,17 +9,17 @@ pub(crate) mod room;
 pub(crate) mod urls;
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
+use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
 use futures::future::BoxFuture;
 use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
-use zeron_doc::{REGISTRY_DOC_ID, RegistryDoc};
+use zeron_doc::RegistryDoc;
 use zeron_sync::{
-    DocsStore, RegistryClient, RegistryEvent, RegistryTransport, RegistryTuning, SyncError,
-    UrlProvider,
+    DocsStore, RegistryClient, RegistryEvent, RegistrySaver, RegistryTransport, RegistryTuning,
+    SyncError, UrlProvider,
 };
 
 use crate::client::ClientInner;
@@ -31,6 +31,8 @@ pub(crate) const JOIN_RETRY_CAP: Duration = Duration::from_secs(16);
 const PRESENCE_INTERVAL: Duration = Duration::from_secs(15);
 const REGISTRY_SAVE_DEBOUNCE: Duration = Duration::from_secs(1);
 const OFFLINE_PARK: Duration = Duration::from_secs(30);
+/// The first pull brings every row, which a slow link carries for longer than any other request.
+const WHOLE_REGISTRY_TIMEOUT: Duration = Duration::from_secs(180);
 
 pub(crate) async fn wait_backoff(cancel: &CancellationToken, wait: Duration) -> bool {
     let mut wake = zeron_sync::wake::subscribe();
@@ -123,12 +125,11 @@ impl RegistryTransport for RegistryHttp {
         let url = urls::registry_rows(&self.edge, &self.org_id, &self.device_id, since, self.relay);
         Box::pin(async move {
             let token = bearer.get().await?;
-            let response = crate::auth::http()
-                .get(url)
-                .bearer_auth(token)
-                .send()
-                .await
-                .map_err(http_err)?;
+            let mut request = crate::auth::http().get(url).bearer_auth(token);
+            if since == 0 {
+                request = request.timeout(WHOLE_REGISTRY_TIMEOUT);
+            }
+            let response = request.send().await.map_err(http_err)?;
             if !response.status().is_success() {
                 return Err(SyncError::Protocol(format!(
                     "registry pull http {}",
@@ -185,8 +186,7 @@ pub(crate) struct LiveBackend {
     registry_retry_at: AtomicI64,
     registry_failure: Mutex<Option<String>>,
     registry_save: Arc<Notify>,
-    registry_save_gate: Mutex<()>,
-    registry_dirty: Arc<AtomicBool>,
+    registry_saver: RegistrySaver,
     last_liveness_probe: AtomicI64,
     pub(crate) relay: relay::Relay,
     pub(crate) direct: std::sync::OnceLock<Option<zeron_preview::viewer::ViewerPeers>>,
@@ -203,14 +203,14 @@ impl LiveBackend {
     ) -> Result<(DocsStore, RegistryDoc)> {
         std::fs::create_dir_all(data_dir).map_err(|e| ClientError::Storage(e.to_string()))?;
         let store = DocsStore::open(data_dir).map_err(|e| ClientError::Storage(e.to_string()))?;
-        let registry = match store.load_snapshot(REGISTRY_DOC_ID) {
-            Ok(Some(bytes)) => RegistryDoc::from_bytes(&bytes, device_id).unwrap_or_else(|err| {
-                tracing::warn!(error = %err, "registry snapshot unreadable; starting fresh");
-                RegistryDoc::new(device_id.to_owned())
-            }),
-            _ => RegistryDoc::new(device_id.to_owned()),
-        };
-        Ok((store, registry))
+        let registry = zeron_sync::load_registry(&store, device_id).unwrap_or_else(|err| {
+            tracing::warn!(error = %err, "registry snapshot unreadable; starting fresh");
+            None
+        });
+        Ok((
+            store,
+            registry.unwrap_or_else(|| RegistryDoc::new(device_id)),
+        ))
     }
 
     pub(crate) fn new(inner: &Arc<ClientInner>, store: DocsStore) -> Self {
@@ -229,8 +229,7 @@ impl LiveBackend {
             registry_retry_at: AtomicI64::new(0),
             registry_failure: Mutex::new(None),
             registry_save: Arc::new(Notify::new()),
-            registry_save_gate: Mutex::new(()),
-            registry_dirty: Arc::new(AtomicBool::new(false)),
+            registry_saver: RegistrySaver::default(),
             last_liveness_probe: AtomicI64::new(0),
             cancel: inner.cancel.child_token(),
         }
@@ -274,7 +273,6 @@ impl LiveBackend {
             crate::runtime::shared().spawn(client.shutdown());
         }
         self.relay.shutdown();
-        self.flush_registry_now_with(None);
     }
 
     pub(crate) fn registry_posture(&self) -> RegistryPosture {
@@ -313,7 +311,6 @@ impl LiveBackend {
     }
 
     pub(crate) fn mark_registry_dirty(&self) {
-        self.registry_dirty.store(true, Ordering::Release);
         self.registry_save.notify_one();
     }
 
@@ -362,42 +359,29 @@ impl LiveBackend {
         zeron_sync::wake::notify_online();
     }
 
-    fn flush_registry_now_with(&self, inner: Option<&ClientInner>) {
-        if !self.registry_dirty.swap(false, Ordering::AcqRel) {
-            return;
-        }
-        let Some(inner) = inner else { return };
-        if let Err(err) = self.persist_registry(inner) {
-            self.registry_dirty.store(true, Ordering::Release);
-            tracing::warn!(error = %err, "registry snapshot save failed");
-        }
-    }
-
     pub(crate) fn persist_registry(&self, inner: &ClientInner) -> Result<()> {
-        let _gate = lock(&self.registry_save_gate);
-        let bytes = inner.workspace.mutate(|doc| doc.to_bytes())?;
-        self.store
-            .save_snapshot(REGISTRY_DOC_ID, &bytes)
+        self.registry_saver
+            .save(&self.store, inner.workspace.doc(), false)
+            .map(drop)
             .map_err(|err| ClientError::Storage(err.to_string()))
     }
 
     pub(crate) fn flush_registry(&self, inner: &ClientInner) {
-        self.flush_registry_now_with(Some(inner));
+        if let Err(err) = self.persist_registry(inner) {
+            self.mark_registry_dirty();
+            tracing::warn!(error = %err, "registry snapshot save failed");
+        }
     }
 
     fn spawn_registry_saver(&self, inner: &Arc<ClientInner>) {
         let weak = Arc::downgrade(inner);
         let cancel = self.cancel.clone();
         let wake = self.registry_save.clone();
-        let dirty = self.registry_dirty.clone();
         crate::runtime::shared().spawn(async move {
             loop {
-                let wait = wake.notified();
-                if !dirty.load(Ordering::Acquire) {
-                    tokio::select! {
-                        _ = cancel.cancelled() => return,
-                        _ = wait => {}
-                    }
+                tokio::select! {
+                    _ = cancel.cancelled() => return,
+                    _ = wake.notified() => {}
                 }
                 tokio::select! {
                     _ = cancel.cancelled() => {}
@@ -517,6 +501,16 @@ impl LiveBackend {
                 }
             }
         });
+    }
+
+    /// Replaces the registry's socket without asking it: one the system cut only shows it by its silence.
+    pub(crate) fn redial_registry(&self) {
+        if let Some(client) = lock(&self.registry).as_ref()
+            && client.stats().connected
+        {
+            client.redial();
+        }
+        zeron_sync::wake::notify_online();
     }
 }
 

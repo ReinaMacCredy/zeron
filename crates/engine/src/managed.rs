@@ -1375,6 +1375,12 @@ impl Engine {
                 Ok(())
             }
             _ = crate::wait_for_signed_out(&mut auth_state), if synced => {
+                // The rest of the way down takes up to 15 s. An engine still being put together is aborted below.
+                if let Ok(runtime) = engine.runtime.try_lock()
+                    && let Some(runtime) = runtime.as_ref()
+                {
+                    runtime.disconnect_edge();
+                }
                 tracing::info!("signed out; stopping the synced background engine");
                 tokio::time::sleep(Duration::from_millis(100)).await;
                 Ok(())

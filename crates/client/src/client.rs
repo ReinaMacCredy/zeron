@@ -3,17 +3,20 @@
 pub(crate) mod chat_files;
 mod host_git;
 
-use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::Duration;
 
 use chrono::{TimeZone, Utc};
 use tokio_util::sync::CancellationToken;
 use zeron_doc::RegistryDoc;
-use zeron_proto::{Chat, ChatConfig, ChatIndicator, SidebarPinChange, SidebarSectionChange, SidebarSettle, clear_out};
+use zeron_proto::{
+    Chat, ChatConfig, ChatIndicator, SessionStatus, SidebarPinChange, SidebarSectionChange,
+    SidebarSettle, clear_out,
+};
 
-use crate::attachments::{self, AttachmentCache};
+use crate::attachments::{self, AttachmentCache, Place, Remote};
 use crate::auth::TokenProvider;
 use crate::catalog::{self, HarnessInfo, ModelInfo};
 use crate::config::{AuthTokens, ClientConfig, Credentials};
@@ -24,6 +27,7 @@ use crate::demo::DemoHost;
 use crate::error::{ClientError, Result};
 use crate::events::{ClientEvent, ClientListener, EventPump};
 use crate::live::LiveBackend;
+use crate::model_menu::ModelProvider;
 use crate::rpc::{FolderListing, ProgressFn, QUEUED_ATTACHMENTS_MIN, RepoRef, capability};
 use crate::session::{HostCapabilities, OutgoingAttachment, RoomState, SessionCore, SessionHandle};
 use crate::workspace::{
@@ -74,6 +78,9 @@ pub(crate) struct ClientInner {
     pub(crate) attachment_cache: AttachmentCache,
     backend: OnceLock<Backend>,
     sessions: Mutex<HashMap<String, Arc<SessionCore>>>,
+    /// Chats on their way into `sessions`; whoever opens one meanwhile waits for that load.
+    loading: Mutex<HashSet<String>>,
+    load_ended: std::sync::Condvar,
     pub(crate) cancel: CancellationToken,
     connectivity_tracker: Mutex<ConnectivityTracker>,
     connectivity: RwLock<Connectivity>,
@@ -90,12 +97,26 @@ pub(crate) struct ClientInner {
     pub(crate) cloud_stages: Mutex<crate::cloud_stage::CloudStages>,
     pub(crate) remote_terminals: zeron_term_link::remote::RemoteTerminals,
     pub(crate) terminals_wake: Arc<tokio::sync::Notify>,
-    backgrounded_at: Mutex<Option<std::time::Instant>>,
+    backgrounded_at: Mutex<Option<zeron_sync::wake::Moment>>,
+    foregrounded_ms: AtomicI64,
+    pub(crate) device_keys: crate::device_key::DeviceKeys,
 }
 
 impl Drop for ClientInner {
     fn drop(&mut self) {
         self.cancel.cancel();
+    }
+}
+
+struct Loading<'a> {
+    client: &'a ClientInner,
+    chat_id: &'a str,
+}
+
+impl Drop for Loading<'_> {
+    fn drop(&mut self) {
+        lock(&self.client.loading).remove(self.chat_id);
+        self.client.load_ended.notify_all();
     }
 }
 
@@ -217,10 +238,16 @@ impl ClientInner {
     }
 
     fn adopt_presence(&self, live: &LiveBackend, presence: HashMap<String, i64>) {
-        let back = newly_fresh(&self.workspace.presence(), &presence, now_ms());
+        let before = self.workspace.presence();
+        let back = newly_fresh(&before, &presence, now_ms());
         self.workspace.replace_presence(presence);
+        let front = self.foregrounded_ms.load(Ordering::Relaxed);
         for device in &back {
             live.relay.peer_alive(device);
+            // While the phone rests every beat runs out; a device was away only when its last one did so in front of it.
+            if before.get(device).is_some_and(|at| at + crate::connectivity::PRESENCE_FRESH_MS > front) {
+                live.relay.watch_again(|key| key.device_id == *device);
+            }
         }
     }
 
@@ -242,18 +269,10 @@ impl ClientInner {
             .chats
             .iter()
             .filter(|c| !c.archived && c.is_person_opened())
-            .filter_map(|c| {
-                let source = c.source_context.as_ref()?;
-                let branch = source.branch.trim();
-                (!branch.is_empty() && !source.repo_root.is_empty()).then(|| {
-                    crate::live::relay::WatchKey {
-                        device_id: c.device_id.clone(),
-                        cwd: source.repo_root.clone(),
-                        branch: branch.to_owned(),
-                    }
-                })
-            })
+            .filter_map(crate::live::relay::WatchKey::of)
             .collect();
+        let at_work = self.folders_at_work();
+        live.relay.watch_again(|key| at_work.contains(key));
         live.relay.reconcile_watches(self, targets);
         let hosts = self
             .workspace
@@ -278,6 +297,23 @@ impl ClientInner {
             .map(|d| d.id.clone())
             .collect();
         live.relay.reconcile_limit_watches(self, limits);
+    }
+
+    /// The folders of running turns. A turn makes a deleted one again, so a watch there is not over.
+    pub(crate) fn folders_at_work(&self) -> HashSet<crate::live::relay::WatchKey> {
+        let (state, _) = self.workspace.state();
+        let working: HashSet<&str> = state
+            .sessions
+            .iter()
+            .filter(|s| s.status == SessionStatus::Working)
+            .map(|s| s.chat_id.as_str())
+            .collect();
+        state
+            .chats
+            .iter()
+            .filter(|c| working.contains(c.id.as_str()))
+            .filter_map(crate::live::relay::WatchKey::of)
+            .collect()
     }
 
     pub(crate) fn limits_changed(
@@ -559,6 +595,14 @@ impl ClientInner {
     }
 
     pub(crate) fn evict_sessions(&self) {
+        let workspace = self.workspace.snapshot();
+        let waits = |chat_id: &str| {
+            workspace
+                .session(chat_id)
+                .is_some_and(|row| {
+                    !row.archived && row.indicator == zeron_proto::ChatIndicator::AwaitingInput
+                })
+        };
         let mut sessions = lock(&self.sessions);
         let mut idle: Vec<(i64, String)> = sessions
             .values()
@@ -567,6 +611,7 @@ impl ClientInner {
                     && !core.has_pending_sends()
                     && !core.snapshot().streaming
                     && core.composer().open_input.is_none()
+                    && !waits(&core.chat_id)
             })
             .map(|core| (core.touched_ms(), core.chat_id.clone()))
             .collect();
@@ -575,10 +620,14 @@ impl ClientInner {
         }
         idle.sort();
         let excess = idle.len() - WARM_SESSION_CAP;
+        let mut evicted = Vec::new();
         for (_, chat_id) in idle.into_iter().take(excess) {
             tracing::debug!(chat = %chat_id, "evicting warm session");
-            sessions.remove(&chat_id);
+            evicted.extend(sessions.remove(&chat_id));
         }
+        // Their last save happens as they go, and must not hold up the others.
+        drop(sessions);
+        drop(evicted);
     }
 
     fn tick(self: &Arc<Self>) {
@@ -772,9 +821,11 @@ impl Client {
             workspace: WorkspaceStore::new(registry),
             events: events.clone(),
             tokens,
-            attachment_cache: AttachmentCache::new(ATTACHMENT_CACHE_BYTES),
+            attachment_cache: AttachmentCache::new(ATTACHMENT_CACHE_BYTES, &config, &credentials),
             backend: OnceLock::new(),
             sessions: Mutex::new(HashMap::new()),
+            loading: Mutex::new(HashSet::new()),
+            load_ended: std::sync::Condvar::new(),
             cancel: CancellationToken::new(),
             connectivity_tracker: Mutex::new(ConnectivityTracker::default()),
             connectivity: RwLock::new(Connectivity {
@@ -797,6 +848,8 @@ impl Client {
             remote_terminals: Default::default(),
             terminals_wake: Arc::new(tokio::sync::Notify::new()),
             backgrounded_at: Mutex::new(None),
+            foregrounded_ms: AtomicI64::new(now_ms()),
+            device_keys: Default::default(),
             credentials: credentials.clone(),
             config,
         });
@@ -1451,41 +1504,12 @@ impl Client {
             }
         };
         let chat = Chat {
-            id,
-            device_id,
             title: new.title.filter(|t| !t.trim().is_empty()),
-            archived: false,
             cwd: Some(cwd),
             branch: new.branch,
-            checkout_id: None,
-            source_context: None,
             config: new.config,
-            last_message_preview: None,
-            last_reply_preview: None,
-            last_message_at: None,
-            created_at: now,
-            harness_session_id: None,
-            harness_session_cwd: None,
-            harness_session_harness: None,
             space_id,
-            last_seen_at: None,
-            room_gen: Some(2),
-            thread: None,
-            sidechat_source_chat_id: None,
-            created_by_chat_id: None,
-            child_kind: None,
-            watching: Vec::new(),
-            order: None,
-            forked_from_chat_id: None,
-            previous_harnesses: Vec::new(),
-            delegation: None,
-            settle: None,
-            work_tree: None,
-            unsettled_at: None,
-            sleep: None,
-            plan: None,
-            plan_pending: false,
-            moved: None,
+            ..Chat::blank(id, device_id, now)
         };
         let id = chat.id.clone();
         self.inner.registry_write(|doc| doc.upsert_chat(&chat))?;
@@ -1733,11 +1757,18 @@ impl Client {
     }
 
     fn pin_change(&self, change: SidebarPinChange) -> Result<()> {
+        self.pin_changes(&[change])
+    }
+
+    fn pin_changes(&self, changes: &[SidebarPinChange]) -> Result<()> {
         if !self.workspace().pins_ready {
             return Err(ClientError::Unsupported("pins are not synced yet".into()));
         }
-        self.inner
-            .registry_write(|doc| doc.change_sidebar_pin(&change))
+        self.inner.registry_write(|doc| {
+            changes
+                .iter()
+                .try_for_each(|change| doc.change_sidebar_pin(change))
+        })
     }
 
     pub fn pin_session(&self, chat_id: &str) -> Result<()> {
@@ -1761,11 +1792,26 @@ impl Client {
         after: Option<String>,
         before: Option<String>,
     ) -> Result<()> {
-        self.pin_change(SidebarPinChange::Pin {
+        let pin = SidebarPinChange::Pin {
             session_id: chat_id.to_owned(),
             after,
             before,
-        })
+        };
+        let grouped = self
+            .workspace()
+            .session(chat_id)
+            .is_some_and(|row| row.section_id.is_some());
+        if !grouped {
+            return self.pin_change(pin);
+        }
+        // A pin on a member pins its whole group, so one dropped among the pins leaves the group first.
+        let leave = SidebarSectionChange::Assign {
+            session_id: chat_id.to_owned(),
+            section_id: None,
+            after: None,
+            before: None,
+        };
+        self.pin_changes(&[SidebarPinChange::Section { change: leave }, pin])
     }
 
     pub fn unpin_session(&self, chat_id: &str) -> Result<()> {
@@ -1976,9 +2022,27 @@ impl Client {
     /// Open (or return the already-open) session. Instant: the local
     /// snapshot renders first; sync follows in the background.
     pub fn open_session(&self, chat_id: &str) -> Result<SessionHandle> {
+        let mut loading = lock(&self.inner.loading);
+        while loading.contains(chat_id) {
+            loading = self
+                .inner
+                .load_ended
+                .wait(loading)
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+        }
         if let Some(core) = self.inner.session_core(chat_id) {
             return Ok(SessionHandle { core });
         }
+        loading.insert(chat_id.to_owned());
+        drop(loading);
+        let _load = Loading {
+            client: &self.inner,
+            chat_id,
+        };
+        self.load_session(chat_id)
+    }
+
+    fn load_session(&self, chat_id: &str) -> Result<SessionHandle> {
         if self.inner.workspace.chat(chat_id).is_none() {
             return Err(ClientError::NotFound(chat_id.to_owned()));
         }
@@ -1993,13 +2057,17 @@ impl Client {
         };
         let core = SessionCore::new(chat_id, &self.inner, doc, cursor);
         core.set_journaled(journaled);
-        let core = {
+        {
             let mut sessions = lock(&self.inner.sessions);
-            sessions
-                .entry(chat_id.to_owned())
-                .or_insert_with(|| core.clone())
-                .clone()
-        };
+            if self.inner.cancel.is_cancelled() {
+                return Err(ClientError::Closed);
+            }
+            // Deleted while it was read: whoever deleted it has looked in the map, or waits here to.
+            if self.inner.workspace.chat(chat_id).is_none() {
+                return Err(ClientError::NotFound(chat_id.to_owned()));
+            }
+            sessions.insert(chat_id.to_owned(), core.clone());
+        }
         if hydrated {
             core.set_hydrated();
         }
@@ -2046,7 +2114,12 @@ impl Client {
         Ok(SessionHandle { core })
     }
 
+    /// The session if it is loaded: `None` as well while another caller loads it.
     pub fn session(&self, chat_id: &str) -> Option<SessionHandle> {
+        let loading = lock(&self.inner.loading);
+        if loading.contains(chat_id) {
+            return None;
+        }
         self.inner
             .session_core(chat_id)
             .map(|core| SessionHandle { core })
@@ -2117,41 +2190,17 @@ impl Client {
     }
 
     pub async fn list_models(&self, device_id: &str, harness: &str) -> Vec<ModelInfo> {
-        match self.inner.backend() {
-            Backend::Demo(demo) => demo.list_models(harness).await,
-            Backend::Live(_) if zeron_proto::is_cloud_device(device_id, "") => {
-                self.cloud_models(harness).await
-            }
-            Backend::Live(live) => {
-                let cache = catalog::DiskCatalog::new(&self.inner.config.data_dir);
-                let reply = live
-                    .relay
-                    .call(
-                        device_id,
-                        zeron_rpc::methods::LIST_MODELS,
-                        serde_json::json!({ "harness": harness }),
-                    )
-                    .await
-                    .and_then(|v| {
-                        catalog::decode_models(v).map_err(|e| ClientError::HostError(e.to_string()))
-                    });
-                match reply {
-                    Ok(list) if !list.is_empty() => {
-                        let list = catalog::normalize_models(harness, list);
-                        cache.put_models(device_id, harness, &list);
-                        self.inner.recompute_workspace();
-                        list
-                    }
-                    _ => match cache.models(device_id, harness) {
-                        Some(list) => {
-                            catalog::learn_labels(harness, &list);
-                            list
-                        }
-                        None => catalog::fallback_models(harness),
-                    },
-                }
-            }
+        let provider = ModelProvider::agent(harness);
+        match self.ask_models(device_id, &provider, false).await {
+            Ok(list) if !list.is_empty() => return list,
+            _ => {}
         }
+        let known = self.known_models(device_id, harness);
+        if known.is_empty() {
+            return catalog::fallback_models(harness);
+        }
+        catalog::learn_labels(harness, &known);
+        known
     }
 
     pub async fn register_push_target(
@@ -2241,10 +2290,10 @@ impl Client {
     ) -> Result<Vec<zeron_proto::FileSearchMatch>> {
         match self.inner.backend() {
             Backend::Demo(_) => {
-                let q = query.to_lowercase();
+                let terms = crate::search::terms(query);
                 Ok(crate::demo::files::PROJECT
                     .iter()
-                    .filter(|p| q.is_empty() || p.to_lowercase().contains(&q))
+                    .filter(|p| crate::search::all_in(p, &terms))
                     .map(|p| zeron_proto::FileSearchMatch {
                         path: (*p).to_owned(),
                         is_dir: false,
@@ -2369,17 +2418,11 @@ impl Client {
     }
 
     pub async fn read_attachment(&self, device_id: &str, path: &str) -> Result<Arc<Vec<u8>>> {
-        if let Some(hit) = self.inner.attachment_cache.get(device_id, path) {
-            return Ok(hit);
-        }
-        let bytes = match self.inner.backend() {
-            Backend::Demo(demo) => demo.read_attachment(path).await?,
-            Backend::Live(live) => Arc::new(live.relay.read_attachment(device_id, path).await?),
-        };
-        self.inner
-            .attachment_cache
-            .put(device_id, path, bytes.clone());
-        Ok(bytes)
+        let place = Place::Whole(path.to_owned());
+        let device = device_id.to_owned();
+        let fit = None;
+        let file = attachments::read(self, &Remote { device, place, fit }).await?;
+        Ok(file.bytes)
     }
 
     pub fn set_network_online(&self, online: bool) {
@@ -2427,6 +2470,7 @@ impl Client {
 
     pub fn on_foreground(&self) {
         self.inner.foreground.store(true, Ordering::Release);
+        self.inner.foregrounded_ms.store(now_ms(), Ordering::Relaxed);
         if !self.inner.is_demo() {
             zeron_sync::wake::set_resting(false);
         }
@@ -2435,22 +2479,28 @@ impl Client {
         }
         let away = lock(&self.inner.backgrounded_at)
             .take()
-            .map(|at| at.elapsed())
+            .map(|at| at.age())
             .unwrap_or_default();
         if let Some(direct) = self.inner.live().and_then(|live| live.direct()) {
             direct.foreground(away);
         }
         self.inner.terminals_wake.notify_waiters();
         if let Some(live) = self.inner.live() {
-            live.kick();
+            let sockets_cut = away >= SUSPENSION_CUTS_SOCKETS;
+            if sockets_cut {
+                live.redial_registry();
+            } else {
+                live.kick();
+            }
             live.probe_health();
             self.kick_rooms();
-            if away >= SUSPENSION_CUTS_SOCKETS {
+            if sockets_cut {
                 for core in self.inner.cores() {
                     if core.view_attached()
                         && let Some(room) = core.room()
                     {
                         room.redial();
+                        core.doubt_the_text();
                     }
                 }
                 live.relay.redial();
@@ -2463,7 +2513,7 @@ impl Client {
 
     pub fn on_background(&self) {
         self.inner.foreground.store(false, Ordering::Release);
-        *lock(&self.inner.backgrounded_at) = Some(std::time::Instant::now());
+        *lock(&self.inner.backgrounded_at) = Some(zeron_sync::wake::Moment::now());
         if let Some(live) = self.inner.live() {
             live.relay.stop_watches();
             live.flush_registry(&self.inner);

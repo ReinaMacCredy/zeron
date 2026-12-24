@@ -40,6 +40,46 @@ pub struct PublishHtmlRenderParams {
     pub height: f64,
     #[serde(default)]
     pub close: Vec<String>,
+    /// Shows a page of this thread here instead of a new one.
+    #[serde(default)]
+    pub thread: Option<String>,
+    /// Whether the chat that opened this thread shows the page too.
+    #[serde(default)]
+    pub in_opener: Option<bool>,
+}
+
+/// A chat asks the host of thread `chat_id` for a page of its, to show it as well.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SharePageParams {
+    pub chat_id: String,
+    pub to: String,
+    #[serde(default)]
+    pub title: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SharedPage {
+    pub entry: String,
+    /// The tool part that made it, its name in every chat that shows it.
+    pub part: String,
+    pub page: HtmlRenderRef,
+    #[serde(default)]
+    pub sent: Vec<Pick>,
+}
+
+/// A message's id and its picks by page title.
+pub type PageAnswer = (String, Vec<(String, Vec<Pick>)>);
+
+/// Where the pages of thread `from` that `chat_id` shows stand, and the messages that answered them.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PageNewsParams {
+    pub chat_id: String,
+    pub from: String,
+    pub pages: Vec<SharedPage>,
+    pub answers: Vec<PageAnswer>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -220,6 +260,52 @@ pub struct HtmlRenderRef {
     pub groups: Vec<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub closed: bool,
+    /// The other chats that show it.
+    #[serde(default, rename = "shownIn", skip_serializing_if = "Vec::is_empty")]
+    pub shown_in: Vec<String>,
+    /// The thread it belongs to, on the copy another chat shows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<Box<PageFrom>>,
+}
+
+/// A page of another thread, as the chat that shows it keeps it: picks go to `chat`, and what
+/// was sent there is copied here.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PageFrom {
+    pub chat: String,
+    /// The message and the tool part that made it there.
+    pub entry: String,
+    pub part: String,
+    /// The page's title in its own thread: this chat may show two of one title.
+    pub title: String,
+    /// The thread's name when the page was shown.
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sent: Vec<Pick>,
+    /// The codes sent before this chat showed the page: no line here says so.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub before: Vec<String>,
+    /// What this chat's agent last heard of it (`HtmlRenderRef::news`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub told: Option<String>,
+}
+
+impl HtmlRenderRef {
+    /// Where the page stands, for the agent of a chat that shows it.
+    pub fn news(&self) -> String {
+        let sent = self
+            .from
+            .as_ref()
+            .map(|f| f.sent.as_slice())
+            .unwrap_or_default();
+        let codes: Vec<&str> = sent.iter().map(|p| p.code.as_str()).collect();
+        match (codes.is_empty(), self.closed) {
+            (true, false) => "shown".into(),
+            (true, true) => "closed".into(),
+            (false, _) => codes.join(","),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -267,14 +353,20 @@ pub fn render_input<'a>(
     }
 }
 
+/// The page to publish; none when the call only shows `thread`'s page or closes some.
 pub fn render_request<'a>(
     html: Option<&'a str>,
     path: Option<&'a str>,
     url: Option<&'a str>,
+    thread: Option<&str>,
     close: &[String],
 ) -> Result<Option<RenderInput<'a>>, String> {
     let blank = |text: Option<&str>| text.is_none_or(|text| text.trim().is_empty());
-    if !close.is_empty() && blank(html) && blank(path) && blank(url) {
+    let own = !blank(html) || !blank(path) || !blank(url);
+    if !blank(thread) && own {
+        return Err("give `thread` (another thread's page) or a page of your own, not both".into());
+    }
+    if !own && (!close.is_empty() || !blank(thread)) {
         return Ok(None);
     }
     render_input(html, path, url).map(Some)
@@ -299,8 +391,9 @@ pub fn stale_engine_reply(error: &str, sent: RenderInput<'_>) -> Option<String> 
 
 pub const PICK_GUIDE: &str = "Options: when the person is to decide between options (A/B variants, including toggles that switch what the page shows), make each option a <button> with data-zeron-pick=\"A2\" (its code), data-zeron-group=\"A\" (one pick per group; leave it out for options picked freely) and data-zeron-label=\"Floating tab\", and data-zeron-desc for a one-line description; the person sees each group by name, so wrap its buttons in an element with data-zeron-group-label=\"Plan size\"; without it they see the raw group code. Controls that only change the view, such as Reset or slow motion, stay plain buttons. A click puts the pick in the person's composer; the host marks chosen buttons data-zeron-chosen and sent ones data-zeron-locked, and fills an element with data-zeron-count. Style the chosen look on [data-zeron-chosen] alone, never a class or attribute your own script sets: a pick the person deletes from the composer clears only the host's mark, so a button your onclick marked still looks chosen (a toggle's onclick may switch the view, not mark the button). You receive the picks with their message. A page stays open until every group is picked and sent, or until it is closed: once the person answers a page or moves past it, in words or with a newer page, pass its title in `close` (with a new page or alone), and leave a page they haven't answered open.";
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Pick {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub group: Option<String>,
     pub code: String,
     pub label: String,
@@ -485,7 +578,10 @@ pub fn with_picks(words: &str, cards: &[(String, Vec<Pick>, Vec<PickGroup>)]) ->
 /// Only trailing blocks in exactly `with_picks`'s form read back, so typed text stays words.
 pub fn extract_picks(text: &str) -> (String, Vec<(String, Vec<Pick>)>) {
     let (rest, blocks, _) = split_picks(text);
-    (rest.to_owned(), blocks.into_iter().filter_map(picks_of_block).collect())
+    (
+        rest.to_owned(),
+        blocks.into_iter().filter_map(picks_of_block).collect(),
+    )
 }
 
 /// A prompt's words, then its pick blocks and its Open pages block as written.
@@ -1158,6 +1254,33 @@ pub fn rendered_message(html: &str) -> String {
     }
 }
 
+/// What an agent hears after its page went to other chats too.
+pub fn also_shown(chats: &[String]) -> String {
+    let names: Vec<String> = chats
+        .iter()
+        .map(|name| format!("\"{}\"", one_line(name)))
+        .collect();
+    format!(
+        " It also shows in {}, where the person asked for this work. That chat is told, so don't message it about the page. The person can answer it there, and their picks reach you as their message here.",
+        names.join(" and ")
+    )
+}
+
+/// What an agent hears after it showed another thread's page.
+pub fn taken_message(page: &HtmlRenderRef) -> String {
+    let from = page.from.as_ref();
+    let mut out = format!(
+        "Shown to the reader here: the page \"{}\" of thread {} (\"{}\"). The person picks on it here, in this chat, and the picks go to that thread by themselves as their message; you hear of them with the person's next message here. Don't send the person there to pick, describe the page or relay the picks.",
+        page.title,
+        from.map(|f| f.chat.as_str()).unwrap_or_default(),
+        from.map(|f| f.name.as_str()).unwrap_or_default(),
+    );
+    if page.closed {
+        out.push_str(" That thread has closed it, so it takes no picks.");
+    }
+    out
+}
+
 pub const CHAT_FOLDER: &str = "this chat's folder";
 pub const CURRENT_FOLDER: &str = "the current folder";
 
@@ -1497,12 +1620,17 @@ mod tests {
     #[test]
     fn a_close_alone_shows_nothing_and_a_page_still_needs_one_source() {
         let close = ["Round 1".to_owned()];
-        assert_eq!(render_request(None, Some(" "), None, &close), Ok(None));
         assert_eq!(
-            render_request(Some("<p>x</p>"), None, None, &close),
+            render_request(None, Some(" "), None, None, &close),
+            Ok(None)
+        );
+        assert_eq!(render_request(None, None, None, Some("t"), &[]), Ok(None));
+        assert!(render_request(Some("<p>x</p>"), None, None, Some("t"), &[]).is_err());
+        assert_eq!(
+            render_request(Some("<p>x</p>"), None, None, None, &close),
             Ok(Some(RenderInput::Html("<p>x</p>")))
         );
-        assert!(render_request(None, None, None, &[]).is_err());
+        assert!(render_request(None, None, None, None, &[]).is_err());
         assert_eq!(title_key("  Gom trang\n vòng 1 "), "Gom trang vòng 1");
         let p: PublishHtmlRenderParams = serde_json::from_value(serde_json::json!({
             "chatId": "c", "runSecret": "s", "close": ["Round 1"]
@@ -1519,6 +1647,8 @@ mod tests {
             url: None,
             groups: vec!["A".into()],
             closed: true,
+            shown_in: Vec::new(),
+            from: None,
         };
         let json = serde_json::to_value(&r).unwrap();
         assert_eq!(
@@ -1644,6 +1774,8 @@ mod tests {
             url: None,
             groups: Vec::new(),
             closed: false,
+            shown_in: Vec::new(),
+            from: None,
         };
         let json = serde_json::to_value(&r).unwrap();
         assert_eq!(
@@ -1756,6 +1888,8 @@ mod tests {
             url: Some("http://localhost:5391/".into()),
             groups: Vec::new(),
             closed: false,
+            shown_in: Vec::new(),
+            from: None,
         };
         let json = serde_json::to_value(&live).unwrap();
         assert_eq!(json["url"], "http://localhost:5391/");

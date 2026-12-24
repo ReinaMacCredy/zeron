@@ -14,10 +14,14 @@
 mod claude_config;
 mod cloud;
 pub(crate) mod companions;
+mod files;
+mod plugins;
+pub use plugins::*;
 mod providers;
 pub use providers::UsageWindowInfo;
 mod git;
 mod review;
+mod search;
 mod composer;
 mod session;
 mod settings;
@@ -424,17 +428,6 @@ impl CoreClient {
             .collect()
     }
 
-    pub async fn cloud_models(&self, harness: String) -> Vec<ModelInfo> {
-        let client = self.client.clone();
-        let fallback = harness.clone();
-        on_runtime(async move { Ok(client.cloud_models(&harness).await) })
-            .await
-            .unwrap_or_else(|_| zc::catalog::fallback_models(&fallback))
-            .into_iter()
-            .map(Into::into)
-            .collect()
-    }
-
     pub async fn register_push_target(
         &self,
         token: String,
@@ -533,17 +526,6 @@ impl CoreClient {
         })
     }
 
-    pub async fn read_project_file(
-        &self,
-        device_id: String,
-        space_id: String,
-        path: String,
-    ) -> CoreResult<Vec<u8>> {
-        let client = self.client.clone();
-        on_runtime(async move { client.read_project_file(&device_id, &space_id, &path).await })
-            .await
-    }
-
     pub async fn list_folders(
         &self,
         device_id: String,
@@ -606,11 +588,6 @@ impl CoreClient {
         let bytes =
             on_runtime(async move { client.read_attachment(&device_id, &path).await }).await?;
         Ok(bytes.as_ref().clone())
-    }
-
-    pub async fn read_chat_file(&self, chat_id: String, path: String) -> CoreResult<Vec<u8>> {
-        let client = self.client.clone();
-        on_runtime(async move { client.read_chat_file(&chat_id, &path).await }).await
     }
 
     pub fn set_network_online(&self, online: bool) {
@@ -692,14 +669,6 @@ pub async fn auth_refresh(
 #[uniffi::export]
 pub fn jwt_expiry(jwt: String) -> Option<i64> {
     zc::auth::jwt_expiry(&jwt)
-}
-
-#[uniffi::export]
-pub fn fallback_harnesses() -> Vec<HarnessInfo> {
-    zc::catalog::fallback_harnesses()
-        .into_iter()
-        .map(Into::into)
-        .collect()
 }
 
 #[uniffi::export]

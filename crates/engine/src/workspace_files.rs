@@ -1607,7 +1607,18 @@ fn read_image_blocking(
             "Image changed during read or exceeds preview limit".into(),
         ));
     }
-    let hash = hash_bytes(&bytes);
+    let copy = request.fit.and_then(|fit| {
+        let (path, revision) = (
+            root.join(relative.as_path()),
+            crate::uploads::revision(&after),
+        );
+        crate::picture_copy::copy(&path, &revision, fit, || Some(bytes.clone()))
+    });
+    let (bytes, mime) = match &copy {
+        Some(copy) => (&copy.bytes, copy.mime),
+        None => (&bytes, mime),
+    };
+    let hash = hash_bytes(bytes);
     if request
         .expected_content_hash
         .as_ref()
@@ -1620,10 +1631,9 @@ fn read_image_blocking(
     if request.offset > bytes.len() {
         return Err(bad_path("Invalid image offset"));
     }
-    let end = request
-        .offset
-        .saturating_add(WORKSPACE_IMAGE_CHUNK_BYTES)
-        .min(bytes.len());
+    let limit = request.limit.unwrap_or(WORKSPACE_IMAGE_CHUNK_BYTES);
+    let limit = limit.clamp(1, WORKSPACE_IMAGE_CHUNK_BYTES);
+    let end = request.offset.saturating_add(limit).min(bytes.len());
     Ok(zeron_proto::WorkspaceImageChunk {
         checkout_id: request.expected_checkout_id.clone(),
         content_hash: hash,
@@ -1632,6 +1642,7 @@ fn read_image_blocking(
         next_offset: end,
         size: bytes.len(),
         done: end == bytes.len(),
+        reduced: copy.is_some(),
     })
 }
 
@@ -3147,6 +3158,8 @@ mod tests {
             expected_checkout_id: String::new(),
             offset: 0,
             expected_content_hash: None,
+            limit: None,
+            fit: None,
         };
         let chunk = read_image_blocking(&base, &relative, &request).unwrap();
         assert_eq!(chunk.mime_type, "image/png");
@@ -3732,6 +3745,8 @@ mod image_tests {
             expected_checkout_id: "checkout".into(),
             offset: 0,
             expected_content_hash: None,
+            limit: None,
+            fit: None,
         }
     }
     #[test]

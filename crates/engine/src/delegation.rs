@@ -654,6 +654,11 @@ impl Supervisor {
         let mut wake = zeron_sync::wake::subscribe();
         let mut known: HashSet<String> = HashSet::new();
         self.redeliver().await;
+        for review in self.doc_host.reviews_under_way() {
+            if let Err(error) = self.tasks.register(review) {
+                tracing::warn!(%error, "a review under way was not recorded as a task");
+            }
+        }
         loop {
             let sessions = rows.borrow_and_update().clone();
             let chat_rows = chats.borrow_and_update().clone();
@@ -710,7 +715,7 @@ impl Supervisor {
 
     fn wake_landed(&self, parent: &str, message_id: &str) -> bool {
         self.doc_host
-            .open(parent)
+            .open_to_read(parent)
             .ok()
             .and_then(|handle| handle.doc().read_entries_shared().ok())
             .is_some_and(|entries| entries.iter().any(|e| e.id == message_id))
@@ -832,6 +837,7 @@ impl Supervisor {
         {
             next = Some(next.map_or(QUESTION_RETRY, |n| n.min(QUESTION_RETRY)));
         }
+        self.doc_host.follow_shown_pages(chats);
         next
     }
 
@@ -1265,7 +1271,7 @@ enum Reply {
 
 fn read_reply(doc_host: &DocHost, task: &DelegatedTask) -> Reply {
     let Some(entries) = doc_host
-        .open(&task.child_chat_id)
+        .open_to_read(&task.child_chat_id)
         .ok()
         .and_then(|handle| handle.doc().read_entries_shared().ok())
     else {
@@ -1303,7 +1309,7 @@ fn read_reply(doc_host: &DocHost, task: &DelegatedTask) -> Reply {
 }
 
 fn open_question(doc_host: &DocHost, chat: &str) -> Option<(String, Vec<zeron_proto::UserInputQuestion>)> {
-    let entries = doc_host.open(chat).ok()?.doc().read_entries_shared().ok()?;
+    let entries = doc_host.open_to_read(chat).ok()?.doc().read_entries_shared().ok()?;
     entries.iter().rev().flat_map(|e| e.parts.iter().rev()).find_map(|part| match part {
         MessagePart::Input {
             request_id,
@@ -1317,7 +1323,7 @@ fn open_question(doc_host: &DocHost, chat: &str) -> Option<(String, Vec<zeron_pr
 
 pub(crate) fn current_turn(doc_host: &DocHost, chat: &str) -> String {
     doc_host
-        .open(chat)
+        .open_to_read(chat)
         .ok()
         .and_then(|handle| handle.doc().read_entries_shared().ok())
         .and_then(|entries| {

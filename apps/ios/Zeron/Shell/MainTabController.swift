@@ -46,6 +46,8 @@ final class MainTabController: UITabBarController, UIGestureRecognizerDelegate, 
             v.translatesAutoresizingMaskIntoConstraints = false
             view.addSubview(v)
         }
+        search.frame = view.bounds
+        view.addSubview(search)
         NSLayoutConstraint.activate([
             bar.centerXAnchor.constraint(equalTo: view.centerXAnchor),
             bar.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor),
@@ -67,7 +69,9 @@ final class MainTabController: UITabBarController, UIGestureRecognizerDelegate, 
         applyInsets()
         accessoryContent.onNeedsYou = { [weak self] in
             guard let self else { return }
-            NeedsYou.present(app: self.app, from: self, excluding: nil)
+            NeedsYou.present(app: self.app, from: self, excluding: nil, source: self.accessoryContent.needsChip, confirm: { [weak self] word in
+                self?.accessoryContent.confirm(word)
+            })
         }
         accessoryContent.onWorking = { [weak self] in self?.showWorking() }
         accessoryContent.update(app.live)
@@ -79,7 +83,11 @@ final class MainTabController: UITabBarController, UIGestureRecognizerDelegate, 
             self.updateTasksBadge()
             self.updateDrawerBadges()
         }
-        needsYouToken = app.observeNeedsYou { [weak self] in self?.updateDrawerBadges() }
+        needsYouToken = app.observeNeedsYou { [weak self] in
+            guard let self else { return }
+            self.accessoryContent.update(self.app.live)
+            self.updateDrawerBadges()
+        }
         let voice = accessoryContent.voice
         voice.onStart = { [weak self] source in
             guard let self else { return }
@@ -101,6 +109,7 @@ final class MainTabController: UITabBarController, UIGestureRecognizerDelegate, 
 
     override var selectedTab: UITab? {
         didSet {
+            if selectedTab !== oldValue { search.close(animated: false) }
             accessoryContent.setSearching(selectedTab?.identifier == "more")
             syncBar()
         }
@@ -108,8 +117,32 @@ final class MainTabController: UITabBarController, UIGestureRecognizerDelegate, 
 
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
-        for v in [barFade, capsule, bar] as [UIView] { view.bringSubviewToFront(v) }
+        for v in [barFade, capsule, bar, search] as [UIView] { view.bringSubviewToFront(v) }
         applyInsets()
+    }
+
+    /// More's search: the capsule is its field.
+    private lazy var search: SearchDeck = {
+        let results = SearchResults(app: app)
+        results.host = self
+        results.onOpen = { [weak self] in self?.open($0) }
+        return SearchDeck(results: results, rest: { [unowned self] in
+            SearchDeck.Rest(view: capsule, inset: 24, tail: accessoryContent.idleVoice ? VoiceAccessoryView.wave(true) : nil, worded: !accessoryContent.voice.live)
+        }, covers: { [unowned self] in [page("more").view] })
+    }()
+
+    func open(_ found: SearchResults.Target) {
+        switch found {
+        case let .thread(id):
+            router?.openSession(id)
+        case let .message(id, place):
+            router?.openSession(id)
+            (sessionsStack?.topViewController as? SessionViewController)?.seek(place)
+        case let .project(id):
+            home?.pick(project: id)
+            showTab("sessions")
+            if presentedViewController != nil { dismiss(animated: true) }
+        }
     }
 
     private static let barHeight: CGFloat = 48
@@ -125,6 +158,7 @@ final class MainTabController: UITabBarController, UIGestureRecognizerDelegate, 
     }
 
     private func pick(_ tab: UITab) {
+        search.close(animated: selectedTab === tab)
         if selectedTab === tab {
             (tab.viewController as? UINavigationController)?.popToRootViewController(animated: true)
         } else {
@@ -150,7 +184,7 @@ final class MainTabController: UITabBarController, UIGestureRecognizerDelegate, 
 
     func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
         guard gestureRecognizer is UIScreenEdgePanGestureRecognizer || gestureRecognizer === drawerPan || gestureRecognizer === panePan else { return true }
-        guard presentedViewController == nil, let nav = selectedTab?.viewController as? UINavigationController else { return false }
+        guard presentedViewController == nil, !search.isOpen, let nav = selectedTab?.viewController as? UINavigationController else { return false }
         if gestureRecognizer === panePan {
             let page = nav.topViewController
             return (page is SessionViewController || page === home && homePlace != nil) && PaneSwipe.mayBegin(panePan, in: view, toward: .left, blocked: Self.keepsSwipe)
@@ -368,7 +402,7 @@ final class MainTabController: UITabBarController, UIGestureRecognizerDelegate, 
 
     private lazy var accessoryContent: AskAnythingAccessory = AskAnythingAccessory { [weak self] in
         guard let self else { return }
-        if self.accessoryContent.searching { self.showSearch() } else { self.presentNewSession() }
+        if self.accessoryContent.searching { self.search.open() } else { self.presentNewSession() }
     }
     private var liveToken: AnyObject?
     private var voiceToken: AnyObject?
@@ -590,14 +624,12 @@ final class MainTabController: UITabBarController, UIGestureRecognizerDelegate, 
     }
 
     func openSession(_ chatId: String, handoff: DraftHandoff?) {
-        guard let handoff, let window = view.window,
+        guard let handoff, let window = view.window, app.isLoaded(chatId),
               let tab = tabs.first(where: { $0.identifier == "sessions" })
         else { return openSession(chatId) }
         selectedTab = tab
         guard let nav = tab.viewController as? UINavigationController else { return openSession(chatId) }
-        guard let session = SessionViewController(app: app, chatId: chatId) else {
-            return showSessionOpenError()
-        }
+        let session = SessionViewController(app: app, chatId: chatId)
         UIView.performWithoutAnimation {
             restHome()
             nav.popToRootViewController(animated: false)
@@ -638,25 +670,12 @@ final class MainTabController: UITabBarController, UIGestureRecognizerDelegate, 
         return session
     }
 
-    func showSessionOpenError() {
-        if presentedViewController != nil { dismiss(animated: false) }
-        view.endEditing(true)
-        restHome()
-        selectedTab = tabs.first { $0.identifier == "sessions" }
-        popToFrontPage()
-        syncAccessory()
-        view.layoutIfNeeded()
-        Toast.show("Couldn't open session. Try again.", in: view.window)
-    }
-
     /// Push a session on the Sessions tab (from new-session, deep links, search).
     func openSession(_ chatId: String) {
         guard let tab = tabs.first(where: { $0.identifier == "sessions" }) else { return }
         selectedTab = tab
         guard let nav = tab.viewController as? UINavigationController else { return }
-        guard let session = SessionViewController(app: app, chatId: chatId) else {
-            return showSessionOpenError()
-        }
+        let session = SessionViewController(app: app, chatId: chatId)
         let covered = presentedViewController != nil
         restHome()
         // (In one step: Home would show between the two.)
@@ -679,7 +698,7 @@ final class AskAnythingAccessory: UIView {
     private let cells = StatusGlyph()
     private let mark = UIImageView(image: UIImage(systemName: "plus", withConfiguration: UIImage.SymbolConfiguration(pointSize: 15, weight: .semibold)))
     private let plate = UIView()
-    private let needsChip = NeedsYouChip()
+    let needsChip = NeedsYouChip()
     private let workingButton = UIControl()
     private var summaryEnd: NSLayoutConstraint!
     private var chipEnd: NSLayoutConstraint!
@@ -690,6 +709,10 @@ final class AskAnythingAccessory: UIView {
     private var voiceLive = false
     private var live = AppModel.LiveCounts()
     private(set) var searching = false
+    /// A call can be started from here and none runs.
+    var idleVoice: Bool { voiceShown && !voiceLive }
+    private var labelLead: NSLayoutConstraint!
+    private var labelMiddle: NSLayoutConstraint!
     private var restConstraints: [NSLayoutConstraint] = []
     private var idleVoiceConstraints: [NSLayoutConstraint] = []
     private var liveVoiceConstraints: [NSLayoutConstraint] = []
@@ -733,8 +756,12 @@ final class AskAnythingAccessory: UIView {
         addSubview(voice)
         summaryEnd = summary.trailingAnchor.constraint(equalTo: newSession.trailingAnchor, constant: -16)
         chipEnd = needsChip.trailingAnchor.constraint(equalTo: newSession.trailingAnchor, constant: -8)
+        labelLead = label.leadingAnchor.constraint(equalTo: plate.trailingAnchor, constant: 11)
+        labelMiddle = label.centerXAnchor.constraint(equalTo: centerXAnchor)
         voice.isHidden = true
         summary.lineBreakMode = .byTruncatingTail
+        // Faded out it still has its width; without this it can keep that and cut the count to "…".
+        label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         NSLayoutConstraint.activate([
             newSession.leadingAnchor.constraint(equalTo: leadingAnchor),
             newSession.topAnchor.constraint(equalTo: topAnchor),
@@ -745,7 +772,7 @@ final class AskAnythingAccessory: UIView {
             plate.heightAnchor.constraint(equalToConstant: 34),
             mark.centerXAnchor.constraint(equalTo: plate.centerXAnchor),
             mark.centerYAnchor.constraint(equalTo: plate.centerYAnchor),
-            label.leadingAnchor.constraint(equalTo: plate.trailingAnchor, constant: 11),
+            labelLead,
             label.centerYAnchor.constraint(equalTo: newSession.centerYAnchor),
             summaryEnd,
             chipEnd,
@@ -804,8 +831,14 @@ final class AskAnythingAccessory: UIView {
     func setSearching(_ on: Bool) {
         guard on != searching else { return }
         searching = on
-        mark.image = UIImage(systemName: on ? "magnifyingglass" : "plus", withConfiguration: UIImage.SymbolConfiguration(pointSize: 15, weight: .semibold))
+        mark.image = UIImage(systemName: on ? "magnifyingglass" : "plus", withConfiguration: UIImage.SymbolConfiguration(pointSize: on ? 17 : 15, weight: on ? .medium : .semibold))
+        mark.tintColor = on ? Palette.text : Palette.accent
+        plate.backgroundColor = on ? .clear : Palette.accentSoft
+        voice.bare = on
         label.text = on ? "Search" : "New session"
+        label.textColor = on ? Palette.tertiary : Palette.text
+        NSLayoutConstraint.deactivate([on ? labelLead : labelMiddle])
+        NSLayoutConstraint.activate([on ? labelMiddle : labelLead])
         newSession.accessibilityIdentifier = on ? "accessory-search" : "new-session"
         update(live)
     }
@@ -822,13 +855,31 @@ final class AskAnythingAccessory: UIView {
         fit()
     }
 
+    /// What became of the last answer stands on the chip for a moment, then the chip goes or counts on.
+    func confirm(_ word: String) {
+        needsChip.note = word
+        fit()
+        layoutIfNeeded()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
+            guard let self, self.needsChip.note != nil else { return }
+            Ease.run(0.16, Ease.soft, { self.needsChip.alpha = 0 }) {
+                self.needsChip.note = nil
+                self.needsChip.alpha = 1
+                Ease.run(UIAccessibility.isReduceMotionEnabled ? 0 : 0.32) {
+                    self.fit()
+                    self.layoutIfNeeded()
+                }
+            }
+        }
+    }
+
     /// Drops content by priority instead of overlapping: first the
     /// "New session" title, then the working count; "N needs you" is a
-    /// chip of its own that opens the Needs you sheet.
+    /// chip of its own that opens the question.
     private func fit() {
         let working = live.working > 0 && !searching ? "\(live.working) working" : ""
-        let needs = live.awaiting > 0 && !voiceLive && !searching
-        if needs { needsChip.count = live.awaiting }
+        let needs = (live.awaiting > 0 || needsChip.note != nil) && !voiceLive && !searching
+        if live.awaiting > 0 { needsChip.count = live.awaiting }
         needsChip.isHidden = !needs
         func width(_ s: String, _ f: UIFont) -> CGFloat { ceil((s as NSString).size(withAttributes: [.font: f]).width) }
         let chip = needs ? needsChip.intrinsicContentSize.width + 8 : 0
@@ -838,7 +889,7 @@ final class AskAnythingAccessory: UIView {
         let row = (showWorking ? workingRow : 0) + chip
         let title = 11 + width(label.text ?? "", label.font) + 10
         let inline = traitCollection.tabAccessoryEnvironment == .inline
-        label.alpha = !inline && !voiceLive && title + row <= room ? 1 : 0
+        label.alpha = !inline && !voiceLive && (searching || title + row <= room) ? 1 : 0
         let text = showWorking ? working : ""
         if summary.text != text { summary.text = text }
         let cluster = (showWorking ? workingRow - 11 : 0) + (needs ? needsChip.intrinsicContentSize.width + (showWorking ? 8 : 0) : 0)

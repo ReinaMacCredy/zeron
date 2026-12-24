@@ -116,6 +116,15 @@ end
 -- Each chat's place as it was left (its `anchor`; none, its end), by
 -- session id: switched back to, a chat opens where it was read.
 M.places = ui.shared("chat.transcript.places", {} :: { [string]: any })
+-- The page a chat is being opened at (screens/chat/pages `land`).
+M.landing = ui.shared("chat.transcript.landing", nil :: { chat: string, message: string, card: string }?)
+function M.open_page(from: { chat: string, message: string, part: string })
+	local all = table.clone(M.places:peek())
+	all[from.chat] = { id = from.message, dy = 24 }
+	M.places:set(all)
+	M.landing:set({ chat = from.chat, message = from.message, card = `{from.message}-{from.part}-html` })
+	route.open_session(from.chat)
+end
 local KEPT_PLACES = 200
 local saved_places = ui.persist("chat_places", {} :: { [string]: any })
 do
@@ -427,7 +436,7 @@ function M.show(key: string)
 end
 
 -- (By the list `take` hands out, so `restore` needs no key from its caller.)
-local taken: { [any]: { key: string, raw: string, quotes: { [string]: string } } } = setmetatable({}, { __mode = "k" }) :: any
+local taken: { [any]: { key: string, raw: string, quotes: { [string]: string }, back: boolean? } } = setmetatable({}, { __mode = "k" }) :: any
 
 -- What was typed and carried, taken for sending (the composer cleared).
 function M.take(of: string?): (string, { any })
@@ -560,6 +569,31 @@ function M.restore(text: string, cargo: { any })
 			end)
 		end
 	end)
+end
+
+-- `restore` for a send that went to several threads and reached some: the words come back once, with what of the cargo is `mine`, the part's that did not go.
+function M.restore_part(text: string, cargo: { any }, mine: (item: any) -> boolean)
+	local from: any = taken[cargo]
+	local raw = if from then from.raw else text
+	local list, chips = {}, {}
+	for _, item in cargo do
+		if mine(item) then
+			table.insert(list, item)
+			if item.kind == "pick" then
+				table.insert(chips, item.shown)
+			end
+		elseif item.shown then
+			local at, to = M.find_chip(raw, item.shown)
+			if at and to then
+				raw = string.sub(raw, 1, at - 1) .. string.sub(raw, if string.sub(raw, to + 1, to + 1) == " " then to + 2 else to + 1)
+			end
+		end
+	end
+	if from then
+		taken[list] = { key = from.key, raw = if from.back then table.concat(chips, " ") else raw, quotes = from.quotes }
+		from.back = true
+	end
+	M.restore(raw, list)
 end
 
 -- Text selected in a transcript or a rendered file, staged on chat `key`'s

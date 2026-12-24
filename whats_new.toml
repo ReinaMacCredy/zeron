@@ -37,6 +37,9 @@ visual = "thread-change"
 text = "The sidebar is simpler. Each group is a block of its own, a chat is one line, and the chats it handed work to fold under it. Hover a finished chat, or a group, for Mark done and Archive."
 
 [[entry.improvements]]
+text = "A thread that an agent calls off on your other computer leaves the Threads list, as one on this computer does. It used to stand under Stopped, as if it waited for you. A side thread you fork from a chat marked done no longer starts out done."
+
+[[entry.improvements]]
 text = "Clear a group in one step. Archive all but main, in the menu of a chat with threads under it, archives those threads and takes the group away, and Undo brings it all back. If some still work, Zeron asks whether to keep them or stop them. It is the same on iPhone, and a group you made yourself has Archive all threads."
 
 [[entry.improvements]]
@@ -49,13 +52,31 @@ text = "On iPhone, a thread you open from the sidebar goes back to the sidebar, 
 text = "On iPhone, the sidebar and the pane on the right of a chat come in under your finger. The page stays where it is and blurs from the edge you pull, and you can catch either one on its way and turn it back."
 
 [[entry.improvements]]
+text = "On iPhone, the sidebar begins with Home, your Bot and More as plain, larger rows that scroll away with the list. The list's menu is at the end of the device chips. Pull requests are on More, and the ones that need you are under Needs you."
+
+[[entry.improvements]]
 text = "On iPhone, Settings opens on top of the sidebar and closes back to it, and a thread you open from Activity, or New from the sidebar, comes up at once instead of after a look at the chat you were in."
+
+[[entry.improvements]]
+text = "On iPhone, Settings is one short list: your account, your computers and agents, the phone itself, and Sign Out. A setting with a few choices, such as Theme or Effect, shows the one in use and opens a small menu on its row."
 
 [[entry.improvements]]
 text = "On iPhone and Android, Move Up and Move Down on a group you made move it again, and it stays where you put it."
 
 [[entry.improvements]]
+text = "On iPhone, Search finds what was said in a thread, not only its name: tap a result to open the thread at that message. Projects, tasks, files and docs come up too, each in a group. It is one search on More and in the sidebar, where the button grows into the field as the keyboard comes up."
+
+[[entry.improvements]]
+text = "On iPhone, a tile on More grows into its page and the page shrinks back into the tile, by the back button or a swipe from anywhere on it. Pages that wait for a computer show their shape first."
+
+[[entry.improvements]]
 text = "On iPhone and iPad, a picture you copied pastes straight into the message, from the Paste menu or from the suggestion above the keyboard."
+
+[[entry.improvements]]
+text = "On iPhone, a picture you open from a chat or from Files closes when you swipe it down, and goes back to where you tapped it. Zoomed in, the same drag moves the picture."
+
+[[entry.improvements]]
+text = "On iPhone, dragging a thread out of its group into Pinned pins that thread alone, as on your computer. It used to pin the whole group."
 
 [[entry.improvements]]
 text = "Threads is one list in order of what matters: waiting on you, ready for review, stopped, working, and last your own threads: the ones you started from the chat, forks and the ones an agent opened for you. A batch of threads with numbered names folds into one row, and Select all turns into Unselect all. Press a group's title to fold it, here and in Activity on iPhone, and a long group you opened has Show less."
@@ -65,6 +86,9 @@ text = "A thread an agent opened for you now tells you when it finishes, asks so
 
 [[entry.improvements]]
 text = "On a phone, and on your other computers, the thread list now has Watching too: the chats an agent is waiting to hear from."
+
+[[entry.improvements]]
+text = "A review your chat's agent asks for now comes back like any other work it hands out: the chat reads as waiting until the review is in, and gets the findings when its turn ends. In Threads, a finished thread whose report the lead is still reading stands under Working, not under Ready for review."
 
 [[entry.improvements]]
 text = "A delegated result, or the end of a command an agent left running, no longer counts as you writing in that chat. Before, chats that watch it were not told when it finished within the next 10 minutes, and its lead could read that you had written to it."
@@ -77,6 +101,9 @@ text = "The top right corner has one status button. It reads 1 needs you and ope
 
 [[entry.improvements]]
 text = "The rail is for getting around: the marks of open chats are gone from it. A dot on Settings says an update is waiting, and the updates for Zeron and your agents are listed in Settings, under About & updates."
+
+[[entry.improvements]]
+text = "A page that a thread makes for you to choose from also shows in the chat where you asked for it. Pick there: the message box says which thread it goes to, and the choice shows in both. Click the thread's name on the page to go to it."
 
 [[entry.improvements]]
 text = "What you have selected is tinted with your accent color everywhere, in place of a bright grey."

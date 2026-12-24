@@ -64,6 +64,7 @@ struct Shared {
     http: Mutex<bool>,
     relay_tx: broadcast::Sender<RelayOut>,
     kick_tx: broadcast::Sender<String>,
+    hush_tx: broadcast::Sender<()>,
     downloads: Mutex<HashMap<String, usize>>,
     probes: Mutex<HashMap<String, usize>>,
     pulls: Mutex<HashMap<String, Vec<String>>>,
@@ -114,6 +115,7 @@ impl MockEdge {
             http: Mutex::new(false),
             relay_tx: broadcast::channel(4096).0,
             kick_tx: broadcast::channel(64).0,
+            hush_tx: broadcast::channel(4).0,
             downloads: Mutex::new(HashMap::new()),
             probes: Mutex::new(HashMap::new()),
             pulls: Mutex::new(HashMap::new()),
@@ -260,7 +262,7 @@ impl MockEdge {
                         ["device", device, "ws"] => {
                             serve_relay(ws, device.to_string(), query, shared).await
                         }
-                        ["registry", _, "ws"] => proxy(ws, &registry_url).await,
+                        ["registry", _, "ws"] => proxy(ws, &registry_url, shared.hush_tx.subscribe()).await,
                         ["chat2", chat, "ws"] => {
                             if *shared.refuse_chat.lock().unwrap() {
                                 return;
@@ -463,6 +465,11 @@ impl MockEdge {
             .is_some_and(|r| r.host.is_some())
     }
 
+    /// The registry sockets open now stay open and carry nothing more, like the ones a phone finds after a suspension.
+    pub fn hush_registry(&self) {
+        let _ = self.shared.hush_tx.send(());
+    }
+
     pub fn refuse_chat_joins(&self, refuse: bool) {
         *self.shared.refuse_chat.lock().unwrap() = refuse;
     }
@@ -476,7 +483,7 @@ impl Drop for MockEdge {
 
 type Ws = tokio_tungstenite::WebSocketStream<tokio::net::TcpStream>;
 
-async fn proxy(client: Ws, upstream: &str) {
+async fn proxy(client: Ws, upstream: &str, mut hush: broadcast::Receiver<()>) {
     let Ok((server, _)) = tokio_tungstenite::connect_async(upstream).await else {
         return;
     };
@@ -501,6 +508,7 @@ async fn proxy(client: Ws, upstream: &str) {
     tokio::select! {
         _ = up => {}
         _ = down => {}
+        Ok(()) = hush.recv() => futures::future::pending().await,
     }
 }
 

@@ -11,6 +11,7 @@ use crate::client::SessionTarget;
 use crate::error::{ClientError, Result};
 
 const CLOUD_HOME: &str = "/home/user";
+pub(crate) const CLOUD_CATALOG: &str = "cloud";
 
 enum Failure {
     Missing(ClientError),
@@ -590,51 +591,21 @@ impl Client {
             .await
             .map_err(Failure::into_error)?;
         let chat = Chat {
-            id: chat_id.clone(),
-            device_id: session.device_id,
             title: title.filter(|t| !t.trim().is_empty()),
-            archived: false,
             cwd: session.path.or_else(|| {
                 let name = repo.full_name.rsplit('/').next().unwrap_or("repo");
                 Some(format!("{CLOUD_HOME}/{name}"))
             }),
             branch: branch.or(Some(repo.default_branch)),
-            checkout_id: None,
-            source_context: None,
             config,
-            last_message_preview: None,
-            last_reply_preview: None,
-            last_message_at: None,
-            created_at: Utc::now(),
-            harness_session_id: None,
-            harness_session_harness: None,
-            harness_session_cwd: None,
             space_id: Some(space_id.to_owned()),
-            last_seen_at: None,
-            room_gen: Some(2),
-            thread: None,
-            sidechat_source_chat_id: Default::default(),
-            created_by_chat_id: Default::default(),
-            child_kind: None,
-            watching: Vec::new(),
-            order: None,
-            forked_from_chat_id: Default::default(),
-            previous_harnesses: Default::default(),
-            delegation: Default::default(),
-            settle: Default::default(),
-            work_tree: None,
-            unsettled_at: Default::default(),
-            sleep: None,
-            plan: None,
-            plan_pending: false,
-            moved: None,
+            ..Chat::blank(chat_id.clone(), session.device_id, Utc::now())
         };
         self.inner.registry_write(|doc| doc.upsert_chat(&chat))?;
         Ok(chat_id)
     }
 
     pub async fn cloud_models(&self, harness: &str) -> Vec<crate::catalog::ModelInfo> {
-        const CLOUD_CATALOG: &str = "cloud";
         #[derive(Deserialize)]
         struct Models {
             #[serde(default)]

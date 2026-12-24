@@ -52,21 +52,16 @@ import sh.zeron.android.design.HarnessMark
 import sh.zeron.android.design.ZIcon
 import sh.zeron.android.design.ZIcons
 import uniffi.zeron_core.ModelInfo
-import uniffi.zeron_core.fallbackHarnesses
+import uniffi.zeron_core.ModelProvider
 import uniffi.zeron_core.fallbackModels
 import uniffi.zeron_core.modelLabel
 import uniffi.zeron_core.harnessLabel
 import uniffi.zeron_core.reasoningLabel
 
-private data class ModelChoice(val harness: String, val harnessLabel: String, val model: ModelInfo)
+private data class ModelChoice(val harness: String, val model: ModelInfo)
 
-private const val CLOUD_MODELS = "\u0000cloud"
-
-private val modelCache = HashMap<String, List<ModelChoice>>()
-
-private fun catalogModels(): List<ModelChoice> = fallbackHarnesses().filter { it.offered }.flatMap { h ->
-    fallbackModels(h.id).map { ModelChoice(h.id, h.label, it) }
-}
+/** The core reads a device by this prefix as Cloud, whichever machine it is. */
+private const val CLOUD_MODELS = "cloud-"
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -151,35 +146,20 @@ fun NewSessionScreen(
     val deviceId = project?.deviceId ?: draft.hostId ?: ""
     val modelsKey = if (runsOnCloud) CLOUD_MODELS else deviceId
 
-    var models by remember(modelsKey) {
-        mutableStateOf(modelCache[modelsKey] ?: catalogModels().filter { !runsOnCloud || it.harness in sh.zeron.android.core.CloudStore.harnesses })
+    val menu = remember(modelsKey, client) {
+        val agents = if (runsOnCloud) sh.zeron.android.core.CloudStore.agents.map { ModelProvider(it.harness, null) } else emptyList()
+        client?.takeIf { modelsKey.isNotEmpty() }?.let { ModelMenuState(it, modelsKey, agents, agents = !runsOnCloud, accounts = false) }
     }
-    var harnesses by remember(modelsKey) { mutableStateOf<List<uniffi.zeron_core.HarnessInfo>>(emptyList()) }
+    val groups = menu?.groups.orEmpty()
+    // The draft's chip and efforts stand on the built-in list until the host's is known.
+    val models = remember(groups) {
+        groups.flatMap { group ->
+            val harness = group.provider.harness
+            group.models.ifEmpty { fallbackModels(harness) }.map { ModelChoice(harness, it) }
+        }
+    }
     LaunchedEffect(modelsKey, models) {
         if (runsOnCloud && models.none { it.harness == draft.harness }) models.firstOrNull()?.let { draft = draft.copy(harness = it.harness, model = null, effort = null) }
-    }
-    LaunchedEffect(modelsKey, client) {
-        val c = client ?: return@LaunchedEffect
-        if (runsOnCloud) {
-            val fresh = sh.zeron.android.core.CloudStore.agents.flatMap { a ->
-                runCatching { c.cloudModels(a.harness) }.getOrNull().orEmpty().map { ModelChoice(a.harness, a.name, it) }
-            }
-            if (fresh.isNotEmpty()) {
-                modelCache[CLOUD_MODELS] = fresh
-                models = fresh
-            }
-            return@LaunchedEffect
-        }
-        if (deviceId.isEmpty()) return@LaunchedEffect
-        val listed = runCatching { c.listHarnesses(deviceId) }.getOrNull() ?: return@LaunchedEffect
-        harnesses = listed
-        val fresh = listed.filter { it.offered }.flatMap { h ->
-            (runCatching { c.listModels(deviceId, h.id) }.getOrNull() ?: fallbackModels(h.id)).map { ModelChoice(h.id, h.label, it) }
-        }
-        if (fresh.isNotEmpty()) {
-            modelCache[deviceId] = fresh
-            models = fresh
-        }
     }
     val choice = models.firstOrNull { it.harness == draft.harness && it.model.id == draft.model }
         ?: models.firstOrNull { it.harness == draft.harness }
@@ -374,7 +354,7 @@ fun NewSessionScreen(
             val effort = if (efforts.isEmpty()) null else draft.effort?.takeIf { it in efforts } ?: modelInfo?.defaultReasoning ?: efforts[efforts.size / 2]
             val fast = modelInfo?.let { uniffi.zeron_core.fastModeOn(it, draft.config()) } == true
             val contextCard = modelInfo?.let { uniffi.zeron_core.contextCard(it, draft.config(), null) }
-            val harness = harnesses.firstOrNull { it.id == draft.harness }
+            val harness = menu?.harnesses?.firstOrNull { it.id == draft.harness }
             val offered = harness?.accessModes
             val access = uniffi.zeron_core.resolveAccess(draft.access ?: uniffi.zeron_core.AccessMode.FULL_ACCESS, offered)
             val plan = if (harness?.supportsPlan == true) draft.plan else null
@@ -407,12 +387,9 @@ fun NewSessionScreen(
                     AccessTag(access, offered, plan, onPlan = { draft = draft.copy(plan = it) }) { draft = draft.copy(access = it) }
                 }
                 if (modelCard) {
-                    val order = (listOf(draft.harness) + models.map { it.harness }).distinct()
-                    val tabs = order.mapNotNull { h ->
-                        val list = models.filter { it.harness == h }
-                        val first = list.firstOrNull() ?: return@mapNotNull null
-                        val rows = list.map { ModelPickerRow(it.model.id, it.model.label, it.model.description) }
-                        ModelPickerTab(h, first.harnessLabel) { rows }
+                    val tabs = groups.sortedByDescending { it.provider.harness == draft.harness }.map { group ->
+                        val id = group.provider.harness
+                        menu!!.tab(group, menu.harnesses.firstOrNull { it.id == id }?.label ?: harnessLabel(id))
                     }
                     ModelCard(
                         ModelCardState(draft.harness, modelTitle, efforts, effort, modelInfo?.let { uniffi.zeron_core.speedToggle(it, draft.config()) }, access, offered, plan),

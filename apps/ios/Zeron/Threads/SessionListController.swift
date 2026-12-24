@@ -25,7 +25,8 @@ class SessionListController: UIViewController, UICollectionViewDelegate {
     private var groups: [String: TreePlace.Group] = [:]
     /// The drawer's groups and rows; the iPad sidebar keeps its own.
     var treed = false
-    var deviceChips: UIView?
+    var filter: SidebarFilter?
+    private var greetingHoldsMenu = false
     private(set) var folders: [String: FolderRowVM] = [:]
     private var headers: [String: String] = [:]
     private var token: AnyObject?
@@ -70,7 +71,13 @@ class SessionListController: UIViewController, UICollectionViewDelegate {
             config.leadingSwipeActionsConfigurationProvider = { [weak self] path in self?.leadingSwipe(path) }
             config.trailingSwipeActionsConfigurationProvider = { [weak self] path in self?.trailingSwipe(path) }
         }
-        collectionView = UICollectionView(frame: view.bounds, collectionViewLayout: UICollectionViewCompositionalLayout.list(using: config))
+        // The sidebar's rows stand in line with Home and More above them.
+        let layout = treed ? UICollectionViewCompositionalLayout { _, environment in
+            let section = NSCollectionLayoutSection.list(using: config, layoutEnvironment: environment)
+            section.contentInsets.leading += 8
+            return section
+        } : UICollectionViewCompositionalLayout.list(using: config)
+        collectionView = UICollectionView(frame: view.bounds, collectionViewLayout: layout)
         collectionView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         collectionView.backgroundColor = .clear
         collectionView.delegate = self
@@ -109,11 +116,12 @@ class SessionListController: UIViewController, UICollectionViewDelegate {
         }
         let lineReg = UICollectionView.CellRegistration<TodayLineCell, Item> { [weak self] cell, _, _ in
             guard let page = self?.shownToday else { return }
-            cell.configure(page)
+            cell.configure(page, options: self?.filter.flatMap { $0.hasChips ? nil : $0.options })
         }
         let devicesReg = UICollectionView.CellRegistration<DeviceChipsCell, Item> { [weak self] cell, _, _ in
-            guard let chips = self?.deviceChips else { return }
-            cell.host(chips)
+            guard let filter = self?.filter else { return }
+            filter.holdOptions()
+            cell.host(filter)
         }
         let headerReg = UICollectionView.CellRegistration<UICollectionViewListCell, String> { [weak self] cell, _, id in
             var c = UIListContentConfiguration.plainHeader()
@@ -267,11 +275,13 @@ class SessionListController: UIViewController, UICollectionViewDelegate {
         var nextGroups: [String: TreePlace.Group] = [:]
         var changed: [Item] = []
         let today = todayPage()
+        let holdsMenu = filter?.hasChips == false
         if let today {
             snapshot.appendSections(["today"])
             snapshot.appendItems([.today], toSection: "today")
-            if shownToday != nil, shownToday != today { changed.append(.today) }
+            if shownToday != nil, shownToday != today || holdsMenu != greetingHoldsMenu { changed.append(.today) }
         }
+        greetingHoldsMenu = holdsMenu
         shownToday = today
         if shelvesDevices() {
             if today == nil { snapshot.appendSections(["today"]) }
@@ -481,11 +491,7 @@ class SessionListController: UIViewController, UICollectionViewDelegate {
             router?.openSession(id)
             return
         }
-        guard let session = SessionViewController(app: app, chatId: id) else {
-            mainShell?.showSessionOpenError()
-            return
-        }
-        navigationController?.pushViewController(session, animated: true)
+        navigationController?.pushViewController(SessionViewController(app: app, chatId: id), animated: true)
     }
 
     /// Archives a group's threads but its main one, and the group with them.
@@ -864,8 +870,6 @@ extension SessionListController: UICollectionViewDragDelegate, UICollectionViewD
 
 class SessionsViewController: SessionListController {
     weak var follower: UIScrollViewDelegate?
-    /// Search is open: only rows show.
-    var bare = false
     private var tree: SidebarTree?
     var query = "" { didSet { if query != oldValue { reload(animated: true) } } }
     var device: String? { didSet { if device != oldValue { reload(animated: true) } } }
@@ -893,7 +897,7 @@ class SessionsViewController: SessionListController {
     }
 
     override func todayPage() -> TodayPage? {
-        query.trimmingCharacters(in: .whitespaces).isEmpty && !bare ? app.today : nil
+        query.trimmingCharacters(in: .whitespaces).isEmpty ? app.today : nil
     }
 
     override func openToday() {
@@ -936,34 +940,13 @@ class SessionsViewController: SessionListController {
 
     override func treeLines(_ id: String, _ rows: [SessionRowVM]) -> (lines: [SidebarTree.Line], group: TreePlace.Group?, headless: Bool)? {
         guard let tree else { return nil }
-        if id == "needs-you" || id == "results" { return (rows.map { .row(SidebarTree.solo($0)) }, nil, false) }
+        if id == "needs-you" { return (rows.map { .row(SidebarTree.solo($0)) }, nil, false) }
         if tree.headed(id) { return (tree.headed(id, rows), nil, true) }
         guard userSection(id) != nil else { return (tree.loose(rows), nil, false) }
         return (tree.grouped(id, rows), tree.group(id, rows), false)
     }
 
-    override func reload(animated: Bool) {
-        super.reload(animated: animated)
-        guard treed else { return }
-        let asked = query.trimmingCharacters(in: .whitespaces)
-        guard !asked.isEmpty, sessions.isEmpty else {
-            collectionView.backgroundView = nil
-            return
-        }
-        let none = UILabel()
-        none.text = "No sessions match “\(asked)”"
-        none.font = Fonts.ui(.sans, TypeScale.size(15))
-        none.textColor = Palette.secondary
-        none.textAlignment = .center
-        none.numberOfLines = 2
-        none.frame = CGRect(x: 30, y: collectionView.adjustedContentInset.top + 50, width: collectionView.bounds.width - 60, height: 44)
-        none.autoresizingMask = .flexibleWidth
-        let page = UIView(frame: collectionView.bounds)
-        page.addSubview(none)
-        collectionView.backgroundView = page
-    }
-
-    override func shelvesDevices() -> Bool { treed && !bare && deviceChips?.isHidden == false }
+    override func shelvesDevices() -> Bool { treed && filter != nil && (filter?.hasChips == true || app.today == nil) }
 
     override func groupMenu(_ id: String) -> UIMenu? {
         guard let section = tree?.section(of: id), let menu = headerMenu(section) else { return nil }

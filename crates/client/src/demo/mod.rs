@@ -23,6 +23,7 @@ mod terminal;
 mod tools;
 mod transcripts;
 mod pages;
+pub(crate) mod plugins;
 mod visuals;
 
 use std::collections::{HashMap, HashSet};
@@ -37,6 +38,7 @@ use zeron_doc::{
     SessionCommandPayload, SessionCommandStatus, SessionDoc, SessionMessageEntry,
 };
 use zeron_proto::computer::cards::{COMPUTER_DESKTOP_REVOKED_NOTE, RevokeSource};
+use zeron_proto::fold::fold;
 use zeron_proto::{Chat, FolderEntry, FolderListing, RepoRef, Session, SessionStatus};
 
 use crate::catalog::{self, HarnessInfo, ModelInfo};
@@ -306,6 +308,36 @@ impl DemoHost {
         }
         composer::seed_meta(chat_id, &doc, now_ms()).map_err(doc_err)?;
         Ok(doc)
+    }
+
+    fn search_threads(&self, params: &serde_json::Value) -> Result<serde_json::Value> {
+        let list = |key: &str| -> Vec<String> {
+            serde_json::from_value(params[key].clone()).unwrap_or_default()
+        };
+        let terms: Vec<String> = list("terms").iter().map(|term| fold(term)).collect();
+        let has = |text: &str| terms.iter().any(|term| fold(text).contains(term.as_str()));
+        let mut threads = Vec::new();
+        for chat_id in list("chatIds") {
+            let doc = self.session_doc(&chat_id)?;
+            let mut prose = zeron_doc::transcript_prose(doc.doc());
+            prose.retain(|entry| has(&entry.text));
+            let Some(last) = prose.last() else { continue };
+            let line = last.text.lines().find(|line| has(line)).unwrap_or_default();
+            let matched: Vec<&String> = terms
+                .iter()
+                .filter(|term| prose.iter().any(|entry| fold(&entry.text).contains(term.as_str())))
+                .collect();
+            threads.push(serde_json::json!({
+                "chatId": chat_id,
+                "matched": matched,
+                "hitCount": prose.len(),
+                "hits": [{
+                    "entryId": last.id, "role": last.role, "createdAt": last.created_at,
+                    "snippet": line.chars().take(240).collect::<String>(),
+                }],
+            }));
+        }
+        Ok(serde_json::json!({ "threads": threads }))
     }
 
     pub(crate) fn session_opened(self: &Arc<Self>, core: &Arc<SessionCore>) {
@@ -974,6 +1006,7 @@ impl DemoHost {
             }
             m::READ_TOOL_OUTPUT => return tools::output(device_id, &params),
             m::GET_SESSION_STATS => return Ok(tasks::session_stats(&params)),
+            m::SEARCH_THREADS => return self.search_threads(&params),
             m::LIST_WORKSPACE_DIRECTORY => {
                 return Ok(files::list(params["directory"].as_str().unwrap_or_default()));
             }
@@ -987,6 +1020,9 @@ impl DemoHost {
                 return Ok(limit_rpc(&client, method == m::SET_LIMIT_RESUME, &params));
             }
             _ => {}
+        }
+        if let Some(reply) = plugins::answer(device_id, method, &params) {
+            return reply;
         }
         if let Some(reply) = self.review_call(&client, device_id, method, &params) {
             return reply;

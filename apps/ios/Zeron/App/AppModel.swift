@@ -119,20 +119,31 @@ final class AppModel {
     private(set) var frontPage = FrontPage()
     private(set) var archived: [SessionRowVM] = []
     private(set) var connectivity: Connectivity?
-    private(set) var live = LiveCounts()
+    var live: LiveCounts { LiveCounts(working: working.count, awaiting: needsYou.count) }
     private(set) var tasks = TasksPage(needsYou: [], working: [], toDo: [], done: [], board: [], needsYouCount: 0)
     private(set) var needsYou: [NeedsYouAsk] = []
+    /// Answered here: the question closes before the host's row stops saying it waits.
+    private var answeredChats: Set<String> = []
     private(set) var today = TodayPage(greeting: "", summary: "", tasks: [], openTasks: 0, prompts: 0, digest: [], slots: [], usage: nil, pullRequests: nil, runsLoaded: false, updated: nil)
     private var needsYouObservers: [UUID: () -> Void] = [:]
     private var rows: [String: SessionRow] = [:]
     private var rawProjects: [ProjectView] = []
     private var lastHosts: [HostOption] = []
+    /// What each computer last said about its accounts, so the model sheet opens on numbers.
+    var deviceAccounts: [String: [DeviceAccountInfo]] = [:]
     private var workspaceRevision: UInt64 = 0
     private var observers: [UUID: () -> Void] = [:]
     private var sessionObservers: [String: [UUID: () -> Void]] = [:]
     private var workspaceObservers: [UUID: () -> Void] = [:]
     private lazy var bridge = ListenerBridge(app: self)
-    private var refreshScheduled = false
+    private var refreshing = false
+    private var refreshAgain = false
+    private let listQueue = DispatchQueue(label: "sh.zeron.list", qos: .userInitiated)
+    private let loadQueue = DispatchQueue(label: "sh.zeron.load", qos: .utility)
+    /// Which chats are looked at, told to the core in the order it happened. The core lists every chat again before it
+    /// answers, so never on the main thread, and not behind the chats that `loadQueue` reads ahead.
+    private let seenQueue = DispatchQueue(label: "sh.zeron.seen", qos: .userInitiated)
+    private var loadingAsks = Set<String>()
     private var clock: Timer?
     private let path = NWPathMonitor()
     private var pathShape: String?
@@ -195,6 +206,12 @@ final class AppModel {
             start(.dev(userId: args[i + 1], orgId: args[i + 2]))
             return
         }
+        // A Live Activity button starts the app without arguments; "demo" or "user/org" is kept for that launch.
+        if let kept = Endpoints.debugOverride("-keep", key: "debugKeep") {
+            let parts = kept.split(separator: "/").map(String.init)
+            start(parts.count == 2 ? .dev(userId: parts[0], orgId: parts[1]) : .demo(options: Self.demoOptions()))
+            return
+        }
         #endif
         if args.contains("-demo") {
             let i = args.firstIndex(of: "-activity")
@@ -214,7 +231,8 @@ final class AppModel {
 
     static func demoOptions() -> DemoOptions {
         let args = ProcessInfo.processInfo.arguments
-        let scale: TranscriptScale = args.contains("-huge") ? .huge : args.contains("-big") ? .big : .normal
+        let turns = args.firstIndex(of: "-turns").flatMap { $0 + 1 < args.count ? UInt32(args[$0 + 1]) : nil }
+        let scale: TranscriptScale = turns.map { .turns(count: $0) } ?? (args.contains("-huge") ? .huge : args.contains("-big") ? .big : .normal)
         return DemoOptions(
             fixture: args.contains("-no-projects") ? .noProjects : args.contains("-ios-only") ? .iosOnly : .standard,
             transcriptScale: scale,
@@ -269,10 +287,10 @@ final class AppModel {
             // (and would be rejected by the production edge next launch).
             if case .workOs = credentials { Credentials.store(credentials) }
             refreshWorkspace()
-            client?.preloadSessions()
+            loadQueue.async { [client] in client?.preloadSessions() }
             backfillProfile()
             clock?.invalidate()
-            clock = Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { [weak self] _ in self?.refreshWorkspace() }
+            clock = Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { [weak self] _ in self?.scheduleRefresh() }
             return true
         } catch {
             NSLog("core start failed: \(error)")
@@ -344,8 +362,9 @@ final class AppModel {
         rows = [:]
         rawProjects = []
         lastHosts = []
+        deviceAccounts = [:]
         connectivity = nil
-        live = LiveCounts()
+        needsYou = []
         workspaceRevision = 0
         lastDraft = NewSessionDraft()
         newSessionText = ""
@@ -385,6 +404,16 @@ final class AppModel {
         client?.onForeground()
         refreshWorkspace()
         WallpaperSync.refresh(self)
+    }
+
+    /// A Live Activity button runs in a process with no scene in front, or with none at all.
+    func wakeForButton() {
+        client?.onForeground()
+        refreshWorkspace()
+    }
+
+    func restAfterButton() {
+        client?.onBackground()
     }
 
     func refresh(minimum: TimeInterval = 0.6, maximum: TimeInterval = 3, completion: @escaping () -> Void) {
@@ -475,76 +504,104 @@ final class AppModel {
     }
 
     private func scheduleRefresh() {
-        guard !refreshScheduled else { return }
-        refreshScheduled = true
-        DispatchQueue.main.async { [weak self] in
-            self?.refreshScheduled = false
-            self?.refreshWorkspace()
+        guard let client else { return }
+        guard !refreshing else { return refreshAgain = true }
+        refreshing = true
+        listQueue.async { [weak self] in
+            let list = ListCopy(client)
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.refreshing = false
+                if self.client === client, list.revision >= self.workspaceRevision { self.show(list) }
+                guard self.refreshAgain else { return }
+                self.refreshAgain = false
+                self.scheduleRefresh()
+            }
         }
     }
 
     func workspaceDidChange() { refreshWorkspace() }
 
+    /// What the person just did shows in the same frame.
     private func refreshWorkspace() {
         guard let client else { return }
-        let ws = client.workspace()
-        workspaceRevision = ws.revision
-        var all: [String: SessionRow] = [:]
-        func vm(_ r: SessionRow) -> SessionRowVM {
-            all[r.id] = r
-            return Self.vm(r)
-        }
-        var page = FrontPage()
-        let pinned = ws.front.pinned.map(vm)
-        if !pinned.isEmpty {
-            page.folders.append(FolderRowVM(id: "pinned", name: "Pinned", count: pinned.count, symbol: "pin"))
-        }
-        page.sectionSessions["pinned"] = pinned
-        for s in ws.front.sections {
-            let list = s.sessions.map(vm).map { row -> SessionRowVM in
-                var on = row
-                on.railed = true
-                return on
+        show(ListCopy(client))
+    }
+
+    private struct ListCopy {
+        let revision: UInt64
+        let pinsReady: Bool
+        let projects: [ProjectView]
+        let page: FrontPage
+        let archived: [SessionRowVM]
+        let rows: [String: SessionRow]
+        let tasks: TasksPage
+        let today: TodayPage
+
+        init(_ client: CoreClient) {
+            let ws = client.workspace()
+            var all: [String: SessionRow] = [:]
+            func vm(_ r: SessionRow) -> SessionRowVM {
+                all[r.id] = r
+                return AppModel.vm(r)
             }
-            let pinnedGroup = s.sessions.first?.pinned == true
-            page.folders.append(FolderRowVM(id: s.id, name: s.name, count: list.count, symbol: pinnedGroup ? "pin" : "list.bullet.indent", collapsed: s.collapsed))
-            page.sectionSessions[s.id] = list
+            var page = FrontPage()
+            let pinned = ws.front.pinned.map(vm)
+            if !pinned.isEmpty {
+                page.folders.append(FolderRowVM(id: "pinned", name: "Pinned", count: pinned.count, symbol: "pin"))
+            }
+            page.sectionSessions["pinned"] = pinned
+            for s in ws.front.sections {
+                let list = s.sessions.map(vm).map { row -> SessionRowVM in
+                    var on = row
+                    on.railed = true
+                    return on
+                }
+                let pinnedGroup = s.sessions.first?.pinned == true
+                page.folders.append(FolderRowVM(id: s.id, name: s.name, count: list.count, symbol: pinnedGroup ? "pin" : "list.bullet.indent", collapsed: s.collapsed))
+                page.sectionSessions[s.id] = list
+            }
+            page.sessions = ws.front.recent.map(vm)
+            page.groups = ws.front.groups.map { GroupVM(id: "group:" + $0.id, name: $0.name, sessions: $0.sessions.map(vm)) }
+            page.settled = ws.front.settled.map(vm)
+            page.nested = ws.front.nested.mapValues { $0.map(vm) }
+            for p in ws.projects {
+                for r in p.sessions where all[r.id] == nil { all[r.id] = r }
+            }
+            archived = ws.archived.map(vm)
+            revision = ws.revision
+            pinsReady = ws.pinsReady
+            projects = ws.projects
+            self.page = page
+            rows = all
+            tasks = client.tasksPage()
+            today = client.todayPage()
         }
-        page.sessions = ws.front.recent.map(vm)
-        page.groups = ws.front.groups.map { GroupVM(id: "group:" + $0.id, name: $0.name, sessions: $0.sessions.map(vm)) }
-        page.settled = ws.front.settled.map(vm)
-        page.nested = ws.front.nested.mapValues { $0.map(vm) }
-        rawProjects = ws.projects
-        for p in ws.projects {
-            for r in p.sessions where all[r.id] == nil { all[r.id] = r }
-        }
-        let archivedVMs = ws.archived.map(vm)
-        var counts = LiveCounts()
-        counts.working = Self.working(in: page).count
-        let rowsChanged = all.count != rows.count || all.contains { rows[$0.key]?.revision != $0.value.revision }
-        rows = all
-        let nextNeeds = waitingAsks()
-        counts.awaiting = nextNeeds.count
+    }
+
+    private func show(_ list: ListCopy) {
+        workspaceRevision = list.revision
+        rawProjects = list.projects
+        let rowsChanged = list.rows.count != rows.count || list.rows.contains { rows[$0.key]?.revision != $0.value.revision }
+        rows = list.rows
+        let nextNeeds = waitingAsks(loading: true)
         // Devices coming and going (Settings, host pickers) count as changes.
         let hosts = hostOptions
-        let tasksPage = client.tasksPage()
-        let todayPage = client.todayPage()
-        let changed = rowsChanged || page != frontPage || archivedVMs != archived || counts != live || hosts != lastHosts
-            || tasksPage != tasks || nextNeeds != needsYou || todayPage != today
+        let changed = rowsChanged || list.page != frontPage || list.archived != archived || hosts != lastHosts
+            || list.tasks != tasks || nextNeeds != needsYou || list.today != today
         let needsChanged = nextNeeds != needsYou
         if hosts != lastHosts { refreshToday() }
         lastHosts = hosts
-        today = todayPage
-        tasks = tasksPage
-        live = counts
+        today = list.today
+        tasks = list.tasks
         if !freshSideChats.isEmpty { sweepFreshSideChats() }
-        frontPage = page
-        archived = archivedVMs
+        frontPage = list.page
+        archived = list.archived
         needsYou = nextNeeds
         if changed { observers.values.forEach { $0() } }
         if needsChanged { needsYouObservers.values.forEach { $0() } }
         workspaceObservers.values.forEach { $0() }
-        sweepIdle(pinsReady: ws.pinsReady)
+        sweepIdle(pinsReady: list.pinsReady)
     }
 
     private func sweepIdle(pinsReady: Bool, now: Date = Date()) {
@@ -580,16 +637,31 @@ final class AppModel {
         }
     }
 
-    private func waitingAsks() -> [NeedsYouAsk] {
+    private func waitingAsks(loading: Bool = false) -> [NeedsYouAsk] {
         guard let client else { return [] }
-        return rows.values
-            .filter { !$0.archived && $0.indicator == .awaitingInput }
+        let waiting = rows.values.filter { !$0.archived && $0.indicator == .awaitingInput }
+        answeredChats.formIntersection(waiting.map(\.id))
+        return waiting
             .sorted { ($0.workingSinceMs ?? $0.lastActivityMs, $0.id) > ($1.workingSinceMs ?? $1.lastActivityMs, $1.id) }
             .compactMap { row -> NeedsYouAsk? in
-                let input = (try? client.openSession(chatId: row.id))?.composer().openInput
-                if input?.answered == true { return nil }
+                let handle = client.session(chatId: row.id)
+                if handle == nil, loading { loadAsk(row.id) }
+                let input = handle?.composer().openInput
+                if input?.answered == true || input == nil && answeredChats.contains(row.id) { return nil }
                 return NeedsYouAsk(chatId: row.id, requestId: input?.requestId, questions: input?.questions ?? [], approval: input?.approval, destructive: input?.destructive ?? false, hostName: row.deviceName ?? "", atMs: row.workingSinceMs ?? row.lastActivityMs)
             }
+    }
+
+    private func loadAsk(_ chatId: String) {
+        guard let client, loadingAsks.insert(chatId).inserted else { return }
+        loadQueue.async { [weak self] in
+            let handle = try? client.openSession(chatId: chatId)
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.loadingAsks.remove(chatId)
+                if handle != nil, self.client === client { self.setNeedsYou(self.waitingAsks()) }
+            }
+        }
     }
 
     private func setNeedsYou(_ next: [NeedsYouAsk]) {
@@ -650,11 +722,9 @@ final class AppModel {
         rows[id].map(Self.vm) ?? client?.sessionRow(chatId: id).map(Self.vm)
     }
 
-    var working: [SessionRowVM] { Self.working(in: frontPage) }
-
-    private static func working(in page: FrontPage) -> [SessionRowVM] {
+    var working: [SessionRowVM] {
         var seen = Set<String>()
-        return (page.sessions + page.sectionSessions.values.flatMap { $0 } + page.nested.values.flatMap { $0 })
+        return (frontPage.sessions + frontPage.sectionSessions.values.flatMap { $0 } + frontPage.nested.values.flatMap { $0 })
             .filter { $0.status == .working && seen.insert($0.id).inserted }
     }
 
@@ -791,17 +861,33 @@ final class AppModel {
     func deleteSection(_ id: String) { attempt("delete section") { try client?.deleteSection(sectionId: id) } }
     func createSection(_ name: String) { attempt("section") { _ = try client?.createSection(name: name) } }
     func rename(_ id: String, _ title: String) { attempt("rename") { try client?.renameSession(chatId: id, title: title) } }
-    func markSeen(_ id: String) { attempt("seen") { try client?.markSeen(chatId: id) } }
+    func markSeen(_ id: String) { seenQueue.async { [client] in client?.markSeen(chatId: id) } }
+    func setAttached(_ handle: SessionHandle, _ attached: Bool) { seenQueue.async { handle.setViewAttached(attached: attached) } }
 
+    func isLoaded(_ chatId: String) -> Bool { client?.session(chatId: chatId) != nil }
+
+    /// Only of a chat that is loaded; `loadSession` loads one.
     func sessionSource(_ chatId: String) -> SessionSource? {
-        guard let client else { return nil }
-        do {
-            let handle = try client.openSession(chatId: chatId)
-            return CoreSessionSource(app: self, client: client, handle: handle, chatId: chatId)
-        } catch {
-            NSLog("open session failed: \(error)")
-            return nil
+        guard let client, let handle = client.session(chatId: chatId) else { return nil }
+        return CoreSessionSource(app: self, client: client, handle: handle, chatId: chatId)
+    }
+
+    /// Off the main thread; `nil` when the chat can't be opened.
+    func loadSession(_ chatId: String, then done: @escaping (SessionSource?) -> Void) {
+        guard let client else { return }
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let handle: SessionHandle?
+            do { handle = try client.openSession(chatId: chatId) } catch {
+                NSLog("open session failed: \(error)")
+                handle = nil
+            }
+            DispatchQueue.main.async {
+                guard let self, self.client === client else { return }
+                done(handle.map { CoreSessionSource(app: self, client: client, handle: $0, chatId: chatId) })
+            }
         }
+        // It may be the chat `loadQueue` is reading: a wait in the core doesn't lift that thread, work queued behind it does.
+        loadQueue.async(qos: .userInitiated, flags: .enforceQoS) {}
     }
 
     func answer(chatId: String, requestId: String, _ answers: [(questionId: String, labels: [String])]) -> Bool {
@@ -819,7 +905,13 @@ final class AppModel {
             return false
         }
         noteDeliveryActivity()
+        answeredChats.insert(chatId)
         setNeedsYou(waitingAsks())
+        // It may be waiting again by then, on something that has no question to show.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 5) { [weak self] in
+            guard let self, self.answeredChats.remove(chatId) != nil else { return }
+            self.setNeedsYou(self.waitingAsks())
+        }
         return true
     }
 
@@ -941,39 +1033,11 @@ final class AppModel {
         client?.devices().first { $0.id == id }?.name ?? "Unknown device"
     }
 
-    func models(for deviceId: String) async -> (harnesses: [HarnessInfo], models: [ModelChoice]) {
-        guard let client else { return ([], []) }
-        let harnesses = (try? await client.listHarnesses(deviceId: deviceId)) ?? fallbackHarnesses()
-        var out: [ModelChoice] = []
-        for h in harnesses where h.offered {
-            let models = (try? await client.listModels(deviceId: deviceId, harness: h.id)) ?? fallbackModels(harness: h.id)
-            out += models.map { ModelChoice(harness: h.id, harnessLabel: h.label, id: $0.id, label: $0.label, efforts: $0.reasoningLevels, detail: $0.description, info: $0) }
-        }
-        return (harnesses, out)
-    }
-
     private var unsentCloudChat: (key: String, chatId: String)?
 
     static let cloudHarnesses = [
         "claude-code", "codex", "cursor", "devin", "grok", "hermes", "fx", "pi", "opencode", "antigravity", "muse",
     ]
-
-    func cloudModels() async -> [ModelChoice] {
-        guard let client else { return [] }
-        let lists = await withTaskGroup(of: (Int, [ModelChoice]).self) { group in
-            for (i, h) in Self.cloudHarnesses.enumerated() {
-                group.addTask {
-                    let label = HarnessNames.label(h)
-                    let models = await client.cloudModels(harness: h).map { ModelChoice(harness: h, harnessLabel: label, id: $0.id, label: $0.label, efforts: $0.reasoningLevels, detail: $0.description, info: $0) }
-                    return (i, models)
-                }
-            }
-            var byIndex: [Int: [ModelChoice]] = [:]
-            for await (i, models) in group { byIndex[i] = models }
-            return byIndex
-        }
-        return Self.cloudHarnesses.indices.flatMap { lists[$0] ?? [] }
-    }
 
     func listFolders(deviceId: String, path: String?) async -> FolderListing? {
         try? await client?.listFolders(deviceId: deviceId, path: path)

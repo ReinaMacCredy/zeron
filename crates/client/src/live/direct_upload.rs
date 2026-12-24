@@ -1,77 +1,30 @@
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
 
 use serde_json::Value;
-use zeron_rpc::{DIRECT_UPLOADS, RpcClient, RpcError};
+use zeron_rpc::RpcError;
+use zeron_term_link::files::DirectCalls;
 use zeron_term_link::remote::Direct;
 
 use crate::error::{ClientError, Result};
 
-const OPEN_BUDGET: Duration = Duration::from_secs(3);
-const CALL_BUDGET: Duration = Duration::from_secs(10);
-
-/// One picture's way past the edge: slices go straight to the host once the two devices reach each other,
-/// which on one Wi-Fi is most of the time, and over the relay before that and whenever it fails.
-pub(crate) struct DirectUpload {
-    direct: Option<Arc<dyn Direct>>,
-    device_id: String,
-    link: tokio::sync::Mutex<Option<Arc<RpcClient>>>,
-    gone: AtomicBool,
-}
+/// One picture's way past the edge: slices go straight to the host once the two devices reach each other, and
+/// over the relay before that and whenever it fails.
+pub(crate) struct DirectUpload(DirectCalls);
 
 impl DirectUpload {
     pub(crate) fn new(direct: Option<Arc<dyn Direct>>, device_id: &str) -> Self {
-        Self {
-            gone: AtomicBool::new(direct.is_none()),
-            direct,
-            device_id: device_id.to_owned(),
-            link: tokio::sync::Mutex::new(None),
-        }
-    }
-
-    async fn link(&self) -> Option<Arc<RpcClient>> {
-        let direct = self
-            .direct
-            .as_ref()
-            .filter(|_| !self.gone.load(Ordering::Acquire))?;
-        let mut link = self.link.lock().await;
-        if let Some(link) = &*link {
-            return Some(link.clone());
-        }
-        if self.gone.load(Ordering::Acquire) || !direct.ready(&self.device_id).await {
-            return None;
-        }
-        let opened =
-            tokio::time::timeout(OPEN_BUDGET, direct.open(&self.device_id, DIRECT_UPLOADS));
-        match opened.await {
-            Ok(Ok(io)) => {
-                tracing::info!(device = %self.device_id, "upload goes over the direct connection");
-                *link = Some(Arc::new(zeron_rpc::stream_client(io)));
-                link.clone()
-            }
-            // A host from before it took files this way refuses.
-            Ok(Err(_)) | Err(_) => {
-                self.gone.store(true, Ordering::Release);
-                None
-            }
-        }
+        Self(DirectCalls::new(direct, device_id))
     }
 
     /// `None`: ask the relay.
     pub(crate) async fn call(&self, method: &str, params: &Value) -> Option<Result<Value>> {
-        let link = self.link().await?;
-        match tokio::time::timeout(CALL_BUDGET, link.call(method, params.clone())).await {
-            Ok(Ok(reply)) => Some(Ok(reply)),
-            Ok(Err(RpcError::Failed(why) | RpcError::BadParams(why))) => {
-                Some(Err(ClientError::HostError(format!("{method}: {why}"))))
+        let answer = self.0.call(method, params).await?;
+        Some(answer.map_err(|err| match err {
+            RpcError::Failed(why) | RpcError::BadParams(why) => {
+                ClientError::HostError(format!("{method}: {why}"))
             }
-            Ok(Err(_)) | Err(_) => {
-                tracing::info!(device = %self.device_id, "the direct connection failed; the relay takes over");
-                self.gone.store(true, Ordering::Release);
-                None
-            }
-        }
+            other => ClientError::HostError(format!("{method}: {other}")),
+        }))
     }
 }
 
@@ -79,19 +32,35 @@ impl DirectUpload {
 mod tests {
     use super::*;
 
-    use std::sync::atomic::AtomicUsize;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Duration;
 
     use serde_json::json;
     use zeron_preview::mux::{BoxIo, Connector};
     use zeron_preview::peer::Peers;
-    use zeron_rpc::{RpcReply, RpcService, methods};
+    use zeron_rpc::{DIRECT_UPLOADS, RpcReply, RpcService, methods};
+    use zeron_term_link::files::DirectDevices;
+
+    use crate::Client;
+    use crate::config::{ClientConfig, Credentials, DemoOptions};
+    use crate::events::NullListener;
+    use crate::live::{Bearer, relay::Relay};
 
     #[derive(Clone, Default)]
     struct Host(Arc<AtomicUsize>);
 
     #[async_trait::async_trait]
     impl RpcService for Host {
-        async fn handle(&self, _: &str, params: Value) -> std::result::Result<RpcReply, RpcError> {
+        async fn handle(
+            &self,
+            method: &str,
+            params: Value,
+        ) -> std::result::Result<RpcReply, RpcError> {
+            if method == methods::READ_ATTACHMENT_CHUNK {
+                return Ok(RpcReply::Value(
+                    json!({ "data": "x".repeat(40_000), "of": params["path"] }),
+                ));
+            }
             let bytes = params["data"].as_str().unwrap_or_default().len();
             self.0.fetch_add(bytes, Ordering::SeqCst);
             Ok(RpcReply::Value(json!({ "ok": true })))
@@ -186,12 +155,29 @@ mod tests {
         }
         println!("4 MB over the direct connection in {:?}", began.elapsed());
         assert_eq!(host.0.load(Ordering::SeqCst), 4_000_000);
+        let piece = json!({ "path": "page.html", "offset": 0 });
+        let began = std::time::Instant::now();
+        for _ in 0..10 {
+            let read = upload.call(methods::READ_ATTACHMENT_CHUNK, &piece).await;
+            assert_eq!(read.expect("direct").unwrap()["of"], "page.html");
+        }
+        println!(
+            "300 KB read over the direct connection in {:?}",
+            began.elapsed()
+        );
 
         mac.clear().await;
         phone.clear().await;
         assert!(
             upload.call(methods::UPLOAD_CHUNK, &slice).await.is_none(),
             "gone: the relay's again"
+        );
+        assert!(
+            upload
+                .call(methods::READ_ATTACHMENT_CHUNK, &piece)
+                .await
+                .is_none(),
+            "from the very next piece"
         );
         stop.cancel();
     }
@@ -205,9 +191,84 @@ mod tests {
                 .await
                 .is_none()
         );
-        assert!(
-            upload.gone.load(Ordering::SeqCst),
-            "and it isn't asked for every slice"
-        );
+        assert!(upload.0.is_gone(), "and it isn't asked for every slice");
+    }
+
+    /// A computer within reach. One from before files were read this way too knows none of those methods.
+    #[derive(Clone)]
+    struct Near {
+        reads: bool,
+        opened: Arc<AtomicUsize>,
+    }
+
+    #[async_trait::async_trait]
+    impl RpcService for Near {
+        async fn handle(
+            &self,
+            method: &str,
+            params: Value,
+        ) -> std::result::Result<RpcReply, RpcError> {
+            if !self.reads {
+                return Err(RpcError::UnknownMethod(method.to_owned()));
+            }
+            Ok(RpcReply::Value(json!({ "of": params["path"] })))
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl Direct for Near {
+        async fn ready(&self, _: &str) -> bool {
+            true
+        }
+        async fn open(&self, _: &str, _: &str) -> anyhow::Result<BoxIo> {
+            self.opened.fetch_add(1, Ordering::SeqCst);
+            let (ours, theirs) = tokio::io::duplex(1024);
+            tokio::spawn(zeron_rpc::serve_stream(Arc::new(self.clone()), ours));
+            Ok(Box::new(theirs))
+        }
+    }
+
+    #[tokio::test]
+    async fn files_are_read_straight_and_all_else_is_asked_over_the_relay() {
+        let dir = tempfile::tempdir().unwrap();
+        let client = Client::new(
+            ClientConfig::new("https://edge.invalid", dir.path()),
+            Credentials::Demo(DemoOptions::default()),
+            Arc::new(NullListener),
+        )
+        .unwrap();
+        for reads in [true, false] {
+            // No edge there: what goes over the relay gets no answer.
+            let relay = Relay::new(
+                &client.inner,
+                "http://127.0.0.1:1",
+                Bearer(Arc::downgrade(&client.inner)),
+            );
+            let opened = Arc::new(AtomicUsize::new(0));
+            let near = Near {
+                reads,
+                opened: opened.clone(),
+            };
+            assert!(relay.direct.set(DirectDevices::new(Arc::new(near))).is_ok());
+            let straight = async |method: &str| {
+                let call = relay.call("device-a", method, json!({ "path": "page.html" }));
+                tokio::time::timeout(Duration::from_millis(300), call)
+                    .await
+                    .is_ok_and(|read| read.is_ok_and(|read| read["of"] == "page.html"))
+            };
+            for method in [
+                methods::READ_ATTACHMENT_CHUNK,
+                methods::READ_WORKSPACE_FILE,
+                methods::READ_WORKSPACE_IMAGE,
+            ] {
+                assert_eq!(straight(method).await, reads, "{method}");
+            }
+            assert!(!straight(methods::LIST_FOLDERS).await);
+            assert_eq!(
+                opened.load(Ordering::SeqCst),
+                1,
+                "an older host isn't asked for every piece"
+            );
+        }
     }
 }
