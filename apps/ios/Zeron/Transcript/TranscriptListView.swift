@@ -741,7 +741,7 @@ final class TranscriptListView: UIScrollView, RowViewDelegate, UIScrollViewDeleg
             return
         }
         if url.scheme == "zeron-file-card" {
-            FilePreviewController.open(url, from: vc, fetch: fileFetcher)
+            FilePreviewController.open(url, from: vc, source: view, fetch: fileFetcher)
             return
         }
         if url.scheme == "zeron-badge" {
