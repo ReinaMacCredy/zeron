@@ -433,16 +433,16 @@ final class AppModel {
         }
         client?.onForeground()
         refreshWorkspace()
-        refreshToday()
+        refreshToday(now: true)
         DispatchQueue.main.asyncAfter(deadline: .now() + maximum) {
             finish()
             _ = token
         }
     }
 
-    func refreshToday() {
+    func refreshToday(now: Bool = false) {
         guard let client else { return }
-        Task { await client.refreshToday() }
+        Task { now ? await client.refreshTodayNow() : await client.refreshToday() }
     }
 
     func addTodayTask(_ title: String) async throws {

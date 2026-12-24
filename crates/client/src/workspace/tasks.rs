@@ -9,7 +9,7 @@ use zeron_proto::{
     Chat, ChatIndicator, HarnessId, NeedsYou, Session, SessionStats, Task, TaskStatus,
 };
 
-use super::view::{DeriveContext, DeviceView, ProjectRef, SessionRow, project_color_index};
+use super::view::{DeriveContext, DeviceView, ProjectRef, Rows, project_color_index};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HostRef {
@@ -69,7 +69,7 @@ pub struct TaskDraft {
 
 struct Ctx<'a> {
     state: &'a WorkspaceState,
-    rows: &'a HashMap<String, Arc<SessionRow>>,
+    rows: &'a Rows,
     devices: &'a [DeviceView],
     transcripts: &'a HashMap<String, Vec<Arc<SessionMessageEntry>>>,
     now: DateTime<Utc>,
@@ -82,7 +82,7 @@ impl Ctx<'_> {
 
     fn indicator(&self, chat: &Chat) -> ChatIndicator {
         self.rows
-            .get(&chat.id)
+            .get(chat.id.as_str())
             .map_or(ChatIndicator::Idle, |row| row.indicator)
     }
 
@@ -140,7 +140,7 @@ impl Ctx<'_> {
                 .into_iter()
                 .collect(),
             working_since_ms: lead
-                .and_then(|chat| self.rows.get(&chat.id))
+                .and_then(|chat| self.rows.get(chat.id.as_str()))
                 .and_then(|row| row.working_since_ms),
             created_at_ms: task.created_at.timestamp_millis(),
             completed_at_ms: task.completed_at.map(|at| at.timestamp_millis()),
@@ -226,7 +226,7 @@ pub(crate) fn task_device(state: &WorkspaceState, task: &Task) -> Option<String>
 
 pub(crate) fn derive(
     state: &WorkspaceState,
-    rows: &HashMap<String, Arc<SessionRow>>,
+    rows: &Rows,
     devices: &[DeviceView],
     cx: &DeriveContext<'_>,
 ) -> TasksPage {

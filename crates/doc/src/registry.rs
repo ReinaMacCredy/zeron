@@ -412,6 +412,72 @@ struct PersistedDelta {
     pending: Vec<PendingBatch>,
 }
 
+/// The rows written since they were last taken ([`RegistryDoc::take_touched`]).
+#[derive(Debug, Default)]
+pub struct Touched {
+    everything: bool,
+    rows: HashMap<String, HashSet<String>>,
+}
+
+impl Touched {
+    pub fn everything() -> Self {
+        Self {
+            everything: true,
+            rows: HashMap::new(),
+        }
+    }
+
+    pub fn is_everything(&self) -> bool {
+        self.everything
+    }
+
+    pub fn is_empty(&self) -> bool {
+        !self.everything && self.rows.is_empty()
+    }
+
+    pub fn any(&self, kind: &str) -> bool {
+        self.everything || self.rows.contains_key(kind)
+    }
+
+    /// Whether [`RegistryDoc::sidebar_preferences`] may read otherwise.
+    pub fn sidebar(&self) -> bool {
+        [KIND_PREFERENCES, KIND_SIDEBAR_PINS, "sidebarSections", "sidebarLocations"]
+            .iter()
+            .any(|kind| self.any(kind))
+    }
+
+    /// The rows of `kind` by name; none of them when it is everything.
+    pub fn ids(&self, kind: &str) -> impl Iterator<Item = &str> {
+        self.rows.get(kind).into_iter().flatten().map(String::as_str)
+    }
+
+    pub fn add(&mut self, other: &Touched) {
+        self.everything |= other.everything;
+        if self.everything {
+            self.rows.clear();
+            return;
+        }
+        for (kind, ids) in &other.rows {
+            self.rows.entry(kind.clone()).or_default().extend(ids.iter().cloned());
+        }
+    }
+
+    fn note(&mut self, kind: &str, id: &str) {
+        if self.everything {
+            return;
+        }
+        match self.rows.get_mut(kind) {
+            Some(ids) if ids.contains(id) => {}
+            Some(ids) => {
+                ids.insert(id.to_owned());
+            }
+            None => {
+                self.rows.insert(kind.to_owned(), HashSet::from([id.to_owned()]));
+            }
+        }
+    }
+}
+
 /// One save taken from a [`RegistryDoc`] and not written yet ([`RegistryDoc::take_save`]).
 pub struct RegistrySave {
     pub bytes: Vec<u8>,
@@ -431,6 +497,8 @@ pub struct RegistryDoc {
     local_writes: bool,
     generation: u64,
     cache: std::sync::Mutex<row_cache::RowCache>,
+    /// Noted once somebody has asked for them, so an engine's doc keeps none.
+    touched: Option<Touched>,
     unsaved: Option<HashSet<(String, String)>>,
     /// Sessions of a shared beat the room refused, each until the room takes
     /// a batch of its own ([`RegistryDoc::touch_sessions`]).
@@ -451,6 +519,7 @@ impl RegistryDoc {
             local_writes: false,
             generation: 0,
             cache: std::sync::Mutex::new(row_cache::RowCache::default()),
+            touched: None,
             unsaved: Some(HashSet::new()),
             beats_alone: HashSet::new(),
             rows_parsed: std::sync::atomic::AtomicU64::new(0),
@@ -462,7 +531,7 @@ impl RegistryDoc {
     }
 
     fn touch_row(&mut self, kind: &str, id: &str) {
-        self.cache_mut().touch(kind, id);
+        self.touch_overlay(kind, id);
         if let Some(unsaved) = &mut self.unsaved {
             unsaved.insert((kind.to_owned(), id.to_owned()));
         }
@@ -470,6 +539,16 @@ impl RegistryDoc {
 
     fn touch_overlay(&mut self, kind: &str, id: &str) {
         self.cache_mut().touch(kind, id);
+        if let Some(touched) = &mut self.touched {
+            touched.note(kind, id);
+        }
+    }
+
+    fn touch_overlays(&mut self) {
+        self.cache_mut().touch_all();
+        if let Some(touched) = &mut self.touched {
+            *touched = Touched::everything();
+        }
     }
 
     fn touch_ops<'a>(&mut self, ops: impl IntoIterator<Item = &'a RowOp>) {
@@ -481,7 +560,7 @@ impl RegistryDoc {
     }
 
     fn touch_everything(&mut self) {
-        self.cache_mut().touch_all();
+        self.touch_overlays();
         self.unsaved = None;
     }
 
@@ -687,7 +766,7 @@ impl RegistryDoc {
         for row in delta.rows {
             self.put_authoritative(row);
         }
-        self.cache_mut().touch_all();
+        self.touch_overlays();
     }
 
     pub fn from_bytes(bytes: &[u8], device_id: &str) -> Result<Self, DocError> {
@@ -1320,10 +1399,7 @@ impl RegistryDoc {
                         })
                         .collect()
                 },
-                |id| {
-                    self.overlay_row(kind, id)
-                        .and_then(|row| self.parse_row(kind, &row, convert))
-                },
+                |id| self.reread_row(kind, id, convert),
             );
         #[cfg(test)]
         {
@@ -2305,6 +2381,51 @@ impl RegistryDoc {
         })
     }
 
+    /// What was written since the last call, for the one reader that keeps a [`WorkspaceState`]
+    /// up to date with [`RegistryDoc::reread`]. The first call says everything.
+    pub fn take_touched(&mut self) -> Touched {
+        self.touched
+            .replace(Touched::default())
+            .unwrap_or_else(Touched::everything)
+    }
+
+    /// Makes `state`, right but for the `touched` rows, what [`RegistryDoc::read_all`] says now.
+    pub fn reread(&self, state: &mut WorkspaceState, touched: &Touched) -> Result<(), DocError> {
+        if touched.everything {
+            *state = self.read_all()?;
+            return Ok(());
+        }
+        if touched.any(KIND_DEVICES) {
+            state.devices = self.read_devices()?;
+        }
+        if touched.any(KIND_SPACES) || touched.any(KIND_REPOSITORY_LOOKS) {
+            state.spaces = self.read_spaces()?;
+        }
+        if touched.any(KIND_TASKS) {
+            state.tasks = self.read_tasks()?;
+        }
+        for id in touched.ids(KIND_CHATS) {
+            let chat = self.reread_row::<crate::workspace::RawChat, _>(KIND_CHATS, id, Chat::from);
+            put_sorted(&mut state.chats, id, chat, |chat| &chat.id);
+        }
+        for id in touched.ids(KIND_SESSIONS) {
+            let session =
+                self.reread_row::<crate::workspace::RawSession, _>(KIND_SESSIONS, id, Session::from);
+            put_sorted(&mut state.sessions, id, session, |session| &session.chat_id);
+        }
+        Ok(())
+    }
+
+    fn reread_row<R: serde::de::DeserializeOwned, T>(
+        &self,
+        kind: &str,
+        id: &str,
+        convert: fn(R) -> T,
+    ) -> Option<T> {
+        self.overlay_row(kind, id)
+            .and_then(|row| self.parse_row(kind, &row, convert))
+    }
+
     pub fn seed_from_workspace(&mut self, state: &WorkspaceState) -> Result<usize, DocError> {
         let mut ops: Vec<RowOp> = Vec::new();
         let mut seed = |kind: &str, id: &str, ms: i64, set: BTreeMap<String, Value>| {
@@ -2461,6 +2582,17 @@ impl RegistryDoc {
             self.enqueue_ops(chunk.to_vec());
         }
         Ok(count)
+    }
+}
+
+fn put_sorted<T>(rows: &mut Vec<T>, id: &str, row: Option<T>, id_of: impl Fn(&T) -> &str) {
+    match (rows.binary_search_by(|row| id_of(row).cmp(id)), row) {
+        (Ok(at), Some(row)) => rows[at] = row,
+        (Ok(at), None) => {
+            rows.remove(at);
+        }
+        (Err(at), Some(row)) => rows.insert(at, row),
+        (Err(_), None) => {}
     }
 }
 
