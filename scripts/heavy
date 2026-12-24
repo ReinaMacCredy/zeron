@@ -79,20 +79,22 @@ alive() {
 drop() {
   local state
   { IFS=$'\t' read -r _ state _ <"$1"; } 2>/dev/null
-  [ "$state" = waiting ] && touch "$1" && mv -f "$1" "$STATE/left/" 2>/dev/null || rm -f "$1"
+  # (-c: another waiter may have moved the file already, and a new empty one would replace it in left/.)
+  [ "$state" = waiting ] && touch -c "$1" && mv -f "$1" "$STATE/left/" 2>/dev/null || rm -f "$1"
 }
 
 # When the same command, stopped in the last 15 min, came from this folder; now when there was none.
 came() { # what
-  local file since dir what found first
+  local file since state dir what found first again
   first="$(date +%s)"
   for file in "$STATE"/jobs/*; do [ ! -e "$file" ] || alive "$file" || drop "$file"; done
   find "$STATE/left" -type f -mmin +15 -delete
   for file in "$STATE"/left/*; do
-    { IFS=$'\t' read -r since _ dir what <"$file"; } 2>/dev/null || continue
-    [ "$dir" = "$PWD" ] && [ "$what" = "$1" ] && [ "$since" -lt "$first" ] && { first="$since"; found="$file"; }
+    { IFS=$'\t' read -r since state dir what <"$file"; } 2>/dev/null || continue
+    [ "$dir" = "$PWD" ] && [ "$what" = "$1" ] && [ "$since" -lt "$first" ] && { first="$since"; found="$file"; again="$state"; }
   done
   [ -z "$found" ] || rm -f "$found"
+  [ "$again" != failed ] || { mkdir -p "$STATE/again"; touch "$STATE/again/$$"; }
   echo "$first"
 }
 
@@ -125,26 +127,30 @@ queue() {
   exec /usr/bin/lockf -k "$LOCK" "$SELF" --run "$$" "$@"
 }
 
-place() { # when it came, folder, pid: the merge gate's worktree goes first
-  case "$2/" in */.maestro/worktree/batch/*) printf '0%012d%07d' "$1" "$3" ;; *) printf '1%012d%07d' "$1" "$3" ;; esac
+# The merge gate's worktree goes first, and with it a round (worktree round-*): one build of several threads'
+# branches that stands for a turn of each. Then single cargo commands, then scripts: on 2026-12-24 sixteen
+# cargo jobs of 85 min in all waited 28 h behind turns of up to 47 min each.
+place() { # when it came, folder, pid, command
+  case "$2/" in */.maestro/worktree/batch/* | */.maestro/worktree/round-*/*) printf '0%012d%07d' "$1" "$3"; return ;; esac
+  case "$4" in cargo\ * | \(*\)\ cargo\ *) printf '1%012d%07d' "$1" "$3" ;; *) printf '2%012d%07d' "$1" "$3" ;; esac
 }
 
 # Whether no other job waits in a better place than this one.
 first() {
-  local file since state dir _ mine
-  IFS=$'\t' read -r since state dir _ <"$STATE/jobs/$$"
-  mine="$(place "$since" "$dir" "$$")"
+  local file since state dir what mine
+  IFS=$'\t' read -r since state dir what <"$STATE/jobs/$$"
+  mine="$(place "$since" "$dir" "$$" "$what")"
   for file in "$STATE"/jobs/*; do
     state=''
-    { IFS=$'\t' read -r since state dir _ <"$file"; } 2>/dev/null
-    [ "$state" = waiting ] && [[ "$(place "$since" "$dir" "${file##*/}")" < "$mine" ]] || continue
+    { IFS=$'\t' read -r since state dir what <"$file"; } 2>/dev/null
+    [ "$state" = waiting ] && [[ "$(place "$since" "$dir" "${file##*/}" "$what")" < "$mine" ]] || continue
     alive "$file" && return 1
     drop "$file"
   done
 }
 
 run() {
-  local job="$STATE/jobs/$1" start since code
+  local job="$STATE/jobs/$1" again="$STATE/again/$1" left="$STATE/left/$1" start since code
   shift
   start="$(date +%s)"
   since="$(cut -f1 "$job" 2>/dev/null)"
@@ -154,7 +160,12 @@ run() {
   nice -n 10 "$@"
   code=$?
   record mac $((start - ${since:-start})) $(($(date +%s) - start)) "$code" "$*"
-  rm -f "$job"
+  # A job that fails in its first 4 min keeps its place once, so a slip costs no second wait.
+  if [ "$code" -ne 0 ] && [ $(($(date +%s) - start)) -lt 240 ] && [ ! -e "$again" ]; then
+    printf '%s\tfailed\t%s\t%s\n' "${since:-$start}" "$PWD" "${ZERON_MAC:+($ZERON_MAC) }${*##*/}" >"$left"
+    say "failed in its first 4 min: the same command from this folder within 15 min takes its old place, once"
+  fi
+  rm -f "$job" "$again"
   exit "$code"
 }
 
