@@ -32,7 +32,7 @@ import sh.zeron.android.ui.rememberReduceMotion
 import sh.zeron.android.ui.warningColor
 import uniffi.zeron_core.AgentRunState
 
-class ActivitySummary(val asks: Int, val working: Int, val shells: Int, val terminals: Int, val threads: Int, val review: Boolean) {
+data class ActivitySummary(val asks: Int, val working: Int, val shells: Int, val terminals: Int, val threads: Int, val review: Boolean) {
     private val parts: List<String> = listOfNotNull(
         when {
             asks > 0 -> "$asks need${if (asks == 1) "s" else ""} you"

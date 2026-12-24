@@ -56,8 +56,6 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import sh.zeron.android.design.LocalDarkTheme
 import sh.zeron.android.design.ZIcons
 import sh.zeron.android.design.TranscriptPalette
-import uniffi.zeron_core.LayoutFrame
-import uniffi.zeron_core.RowPlacement
 import kotlin.math.abs
 import kotlin.math.exp
 import kotlin.math.floor
@@ -163,13 +161,12 @@ fun Transcript(state: TranscriptState, actions: TranscriptActions, modifier: Mod
                 tween(motion.durationMs, easing = if (motion.expo) CubicBezierEasing(0.16f, 1f, 0.3f, 1f) else FastOutSlowInEasing),
             )
         }
-        val placements = remember(frame, band, heightDp) {
-            frame.rowsIn(band, band + heightDp + OVERSCAN * 2 + BAND)
-        }
+        val rows = remember(frame, band, heightDp) { state.rowsIn(frame, band, band + heightDp + OVERSCAN * 2 + BAND) }
         Layout(
             content = {
-                for (p in placements) {
-                    key(p.key) { RowHost(state, frame, p, palette, actions) }
+                // A row is given only what changes with its own version, so the others are skipped.
+                for ((p, model) in rows) {
+                    key(p.key) { RowHost(state, p.key, model, palette, actions) }
                 }
             },
         ) { measurables, constraints ->
@@ -178,14 +175,14 @@ fun Transcript(state: TranscriptState, actions: TranscriptActions, modifier: Mod
             val from = if (t < 1f) motion?.from else null
             fun lerp(a: Float, b: Float) = a + (b - a) * t
             val placeables = measurables.mapIndexed { i, m ->
-                val p = placements[i]
+                val p = rows[i].first
                 val h = from?.get(p.key)?.let { lerp(it.second, p.height) } ?: p.height
                 m.measure(Constraints.fixed(w, (h * d).roundToInt().coerceAtLeast(0)))
             }
             layout(w, constraints.maxHeight) {
                 val off = state.offset
                 placeables.forEachIndexed { i, pl ->
-                    val p = placements[i]
+                    val p = rows[i].first
                     val y = from?.get(p.key)?.let { lerp(it.first, p.y) } ?: p.y
                     pl.placeRelative(0, ((y - off) * d).roundToInt())
                 }
@@ -197,18 +194,17 @@ fun Transcript(state: TranscriptState, actions: TranscriptActions, modifier: Mod
 @Composable
 private fun RowHost(
     state: TranscriptState,
-    frame: LayoutFrame,
-    p: RowPlacement,
+    key: ULong,
+    model: RowModel,
     palette: TranscriptPalette,
     actions: TranscriptActions,
 ) {
-    val model = remember(p.key, p.version, frame.width()) { state.model(frame, p.index, p.key, p.version) } ?: return
     val d = LocalDensity.current.density
     val fonts = state.fonts
 
-    val veil = remember(p.key) { Veil() }
+    val veil = remember(key) { Veil() }
     remember(model) { veil.grow(model); Unit }
-    val clock = remember(p.key) { mutableLongStateOf(0L) }
+    val clock = remember(key) { mutableLongStateOf(0L) }
     LaunchedEffect(model) {
         while (veil.active(System.nanoTime())) {
             withFrameNanos { clock.longValue = it }
@@ -216,8 +212,8 @@ private fun RowHost(
         clock.longValue = System.nanoTime()
     }
 
-    val appear = remember(p.key) { Animatable(if (state.knownKeys.add(p.key) && state.settled) 0f else 1f) }
-    LaunchedEffect(p.key) { if (appear.value < 1f) appear.animateTo(1f, tween(280)) }
+    val appear = remember(key) { Animatable(if (state.knownKeys.add(key) && state.settled) 0f else 1f) }
+    LaunchedEffect(key) { if (appear.value < 1f) appear.animateTo(1f, tween(280)) }
 
     var menuAt by remember { mutableStateOf<Offset?>(null) }
     val haptics = LocalHapticFeedback.current
@@ -253,7 +249,7 @@ private fun RowHost(
             }
         }
         RowWidgets(state, model, scroller = null, palette, actions)
-        menuAt?.let { at -> RowMenu(state, frame, p, model, at, actions) { menuAt = null } }
+        menuAt?.let { at -> RowMenu(state, key, model, at, actions) { menuAt = null } }
     }
 }
 
@@ -274,8 +270,7 @@ private fun Modifier.pointerTaps(model: RowModel, d: Float, actions: TranscriptA
 @Composable
 private fun RowMenu(
     state: TranscriptState,
-    frame: LayoutFrame,
-    p: RowPlacement,
+    key: ULong,
     model: RowModel,
     at: Offset,
     actions: TranscriptActions,
@@ -284,8 +279,10 @@ private fun RowMenu(
     val clipboard = LocalClipboardManager.current
     val density = LocalDensity.current
     val block = model.display.copyText
-    val message = remember(frame, p.index) { frame.messageText(p.index) }
-    val offer = remember(frame, p.index) { frame.branch(p.index) }
+    val frame = state.frame
+    val index = remember(frame, key) { frame?.indexOf(key) }
+    val message = remember(frame, index) { index?.let { frame?.messageText(it) } }
+    val offer = remember(frame, index) { index?.let { frame?.branch(it) } }
     val blocked by androidx.compose.runtime.produceState<String?>(null, offer) { offer?.let { value = actions.branchBlocked(it.rewind) } }
     Box(Modifier.offset(with(density) { at.x.toDp() }, with(density) { at.y.toDp() })) {
         val selectable = message ?: block
@@ -373,9 +370,7 @@ private class Veil {
         for (c in live) {
             val t = ((now - c.started).toFloat() / DURATION).coerceIn(0f, 1f)
             val alpha = 1f - (1f - t) * (1f - t)
-            val save = canvas.saveLayerAlpha(null, (alpha * 255).toInt())
-            model.draw(canvas, 0, d, fonts, palette, RowModel.Pass.Range(c.from, c.to))
-            canvas.restoreToCount(save)
+            model.draw(canvas, 0, d, fonts, palette, RowModel.Pass.Range(c.from, c.to, alpha))
         }
     }
 

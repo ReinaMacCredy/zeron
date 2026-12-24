@@ -105,12 +105,20 @@ private fun pooledPage(state: TranscriptState, id: String, source: suspend () ->
     val page = HtmlPageState(source)
     pool[id] = page
     if (pool.size > MAX_PAGES) {
-        pool.entries.firstOrNull { it.key != id && it.value.web?.parent == null }?.let {
+        // A page scrolled away keeps Compose's old holder as its parent; only the window tells it is gone.
+        pool.entries.firstOrNull { it.key != id && it.value.web?.isAttachedToWindow != true }?.let {
             pool.remove(it.key)
             it.value.destroy()
         }
     }
     return page
+}
+
+internal fun closePages(state: TranscriptState) {
+    pools.remove(state)?.values?.forEach {
+        it.onHeight = {}
+        it.destroy()
+    }
 }
 
 @Composable

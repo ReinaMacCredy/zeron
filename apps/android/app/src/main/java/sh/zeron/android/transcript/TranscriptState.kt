@@ -3,6 +3,7 @@ package sh.zeron.android.transcript
 import android.os.Handler
 import android.os.Looper
 import androidx.compose.runtime.Stable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -11,6 +12,7 @@ import sh.zeron.android.core.TextEngine
 import uniffi.zeron_core.LayoutFrame
 import uniffi.zeron_core.LayoutListener
 import uniffi.zeron_core.RowKind
+import uniffi.zeron_core.RowPlacement
 import uniffi.zeron_core.TranscriptView
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.max
@@ -80,20 +82,22 @@ class TranscriptState {
         return null
     }
 
+    // Every display frame of a scroll or a chase asks for these, and each question to the core crosses the bridge.
+    private val rowsHeight by derivedStateOf { frame?.totalHeight() ?: 0f }
+    private val turnTop by derivedStateOf {
+        val f = frame
+        ownTurn?.key?.let { f?.indexOf(it) }?.let { f?.placement(it)?.y }
+    }
+
     private val runwayHeight: Float?
         get() {
-            val turn = ownTurn ?: return null
-            val f = frame ?: return null
-            val key = turn.key ?: return null
-            val p = f.indexOf(key)?.let { f.placement(it) } ?: return null
-            val natural = f.totalHeight() + bottomInset
-            val minimum = p.y + viewport
-            return if (natural >= minimum - 0.5f) null else minimum
+            val minimum = (turnTop ?: return null) + viewport
+            return if (rowsHeight + bottomInset >= minimum - 0.5f) null else minimum
         }
 
     val runwayActive: Boolean get() = runwayHeight != null
 
-    val contentHeight: Float get() = max((frame?.totalHeight() ?: 0f) + bottomInset, runwayHeight ?: 0f)
+    val contentHeight: Float get() = max(rowsHeight + bottomInset, runwayHeight ?: 0f)
     val maxOffset: Float get() = max(0f, contentHeight - viewport)
     val distanceFromBottom: Float get() = maxOffset - offset
 
@@ -108,6 +112,7 @@ class TranscriptState {
 
     fun apply(new: LayoutFrame) {
         val old = frame
+        val oldHeight = rowsHeight
         val first = old == null || old.rowCount() == 0u
         var anchor: Pair<ULong, Float>? = null
         if (!following && old != null) {
@@ -128,10 +133,10 @@ class TranscriptState {
         val folds = pressed != null && pendingFold == null
         frame = new
         val catchesUp = following && !dragging && !folds && !runwayActive &&
-            (new.catchingUp() || old?.catchingUp() == true || new.totalHeight() - (old?.totalHeight() ?: 0f) > viewport)
+            (new.catchingUp() || old?.catchingUp() == true || rowsHeight - oldHeight > viewport)
         motion = if (catchesUp) null else step
         if ((first || catchesUp) && new.rowCount() > 0u) {
-            for (i in 0u until new.rowCount()) new.placement(i)?.let { knownKeys.add(it.key) }
+            new.rowsIn(-1f, Float.MAX_VALUE).forEach { knownKeys.add(it.key) }
             offset = if (startsAtTop) 0f else maxOffset
             settled = true
         } else if (!following) {
@@ -164,10 +169,15 @@ class TranscriptState {
         return Motion(++motionId, band.associate { it.key to (it.y to it.height) }, kind.first, kind.second)
     }
 
-    fun model(frame: LayoutFrame, index: UInt, key: ULong, version: ULong): RowModel? {
-        val k = Triple(key, version, frame.width())
+    fun rowsIn(frame: LayoutFrame, from: Float, to: Float): List<Pair<RowPlacement, RowModel>> {
+        val width = frame.width()
+        return frame.rowsIn(from, to).mapNotNull { p -> model(frame, width, p)?.let { p to it } }
+    }
+
+    private fun model(frame: LayoutFrame, width: Float, p: RowPlacement): RowModel? {
+        val k = Triple(p.key, p.version, width)
         cache[k]?.let { return it }
-        val display = frame.display(index) ?: return null
+        val display = frame.display(p.index) ?: return null
         return RowModel(display).also { cache[k] = it }
     }
 
@@ -209,6 +219,7 @@ class TranscriptState {
 
     fun close() {
         closed = true
+        closePages(this)
         engine.shutdown()
         engine.close()
     }
