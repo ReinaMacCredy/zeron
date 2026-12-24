@@ -3789,7 +3789,8 @@ async fn an_agent_started_review_names_its_findings_on_the_wake() {
     wait_for(|| idle(&rig.core, "lead"), "the wake turn").await;
     let named = reminders(&rig);
     let task = order(&rig.core, &review).expect("the lead waits for it").id;
-    let (notice, body) = zeron_proto::delegation::wake_notice(&wakes(&rig.core, "lead")[0]).unwrap();
+    let told = wakes(&rig.core, "lead");
+    let (notice, body) = zeron_proto::delegation::wake_notice(&told[0]).unwrap();
     assert_eq!((&notice.tasks[0].task_id, &notice.tasks[0].chat_id), (&task, &review));
     assert!(body.contains("Unwrap panics"), "{body}");
     assert!(named[0].contains("to resolve: F1, F2, F3."), "{}", named[0]);
