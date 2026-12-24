@@ -9,7 +9,7 @@ use zeron_proto::{
 use zeron_rpc::methods;
 
 use super::{Backend, Client};
-use crate::attachments::{FileLoad, HostFile, Place, Remote, Revision, in_foreground};
+use crate::attachments::{FileLoad, HostFile, Place, Remote, Revision, in_foreground, may_ask};
 use crate::error::{ClientError, Result};
 use crate::live::relay::{Arrived, READ_PIECE_BYTES, read_chunks};
 
@@ -83,10 +83,15 @@ impl Asked {
     }
 }
 
-fn piece_of(picture: &Value, offset: u64, known: Option<&str>, fit: Option<[u32; 2]>) -> Value {
+fn piece_of(
+    picture: &Value,
+    (offset, limit): (u64, u64),
+    known: Option<&str>,
+    fit: Option<[u32; 2]>,
+) -> Value {
     let mut params = picture.clone();
     params["offset"] = json!(offset);
-    params["limit"] = json!(READ_PIECE_BYTES);
+    params["limit"] = json!(limit);
     params["expectedContentHash"] = json!(known);
     params["fit"] = json!(fit);
     params
@@ -204,11 +209,11 @@ impl Client {
                 }
             },
             Asked::Picture(params) => {
-                read_chunks(have, |offset| {
+                read_chunks(have, |offset, limit| {
                     let known = have.revision().filter(|_| offset > 0);
-                    let params = piece_of(&params, offset, known.as_deref(), file.fit);
+                    let params = piece_of(&params, (offset, limit), known.as_deref(), file.fit);
                     async move {
-                        in_foreground(&self.inner).await;
+                        may_ask(&self.inner, have).await;
                         let method = methods::READ_WORKSPACE_IMAGE;
                         self.inner.host_rpc(&file.device, method, params).await
                     }
@@ -230,6 +235,16 @@ impl Client {
         }
     }
 
+    /// A host that names a file's revision keeps to the size it is asked for, too; an older one does neither.
+    pub(crate) async fn sends_small_pieces(&self, file: &Remote) -> bool {
+        let (Place::Whole(path), Some(live)) = (&file.place, self.inner.live()) else {
+            return false;
+        };
+        in_foreground(&self.inner).await;
+        let now = live.relay.attachment_revision(&file.device, path).await;
+        matches!(now, Ok(Revision::At(_)))
+    }
+
     /// Whether a copy from before is worth another read: a picture's host says so, a text is read again.
     pub(crate) async fn may_have_changed(&self, file: &Remote, known: &HostFile) -> bool {
         let Revision::At(revision) = &known.revision else {
@@ -245,7 +260,7 @@ impl Client {
             }
             Ok(Asked::Picture(params)) => {
                 let (end, fit) = (known.bytes.len() as u64, file.fit.filter(|_| known.reduced));
-                let params = piece_of(&params, end, Some(revision), fit);
+                let params = piece_of(&params, (end, READ_PIECE_BYTES), Some(revision), fit);
                 let method = methods::READ_WORKSPACE_IMAGE;
                 let same = self.inner.host_rpc(&file.device, method, params).await;
                 matches!(same, Err(ClientError::HostError(_)))

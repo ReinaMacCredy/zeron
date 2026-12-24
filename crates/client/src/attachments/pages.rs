@@ -4,6 +4,9 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 
+use futures::StreamExt;
+use futures::stream::FuturesUnordered;
+use tokio_util::sync::CancellationToken;
 use zeron_doc::MessagePart;
 
 use super::downloads::read_ahead;
@@ -13,31 +16,31 @@ use crate::session::{SessionCore, SessionSnapshot};
 
 const NEWEST: usize = 2;
 
-pub(crate) fn follow_pages(client: &Arc<ClientInner>, core: &Arc<SessionCore>) {
+/// Until the chat is left and the token cancelled.
+pub(crate) fn follow_pages(
+    client: &Arc<ClientInner>,
+    core: &Arc<SessionCore>,
+) -> Option<CancellationToken> {
     // The demo's first page fails on purpose, to be tried again by hand.
     if client.demo().is_some() {
-        return;
+        return None;
     }
-    let stop = client.cancel.child_token();
-    let cache = &client.attachment_cache;
-    if let Some(before) = cache.opened(&core.chat_id, stop.clone()) {
-        before.cancel();
-    }
+    let left = client.cancel.child_token();
+    let mut snapshots = core.subscribe();
     let (client, core) = (Arc::downgrade(client), Arc::downgrade(core));
-    crate::runtime::shared().spawn(async move {
-        let Some(mut snapshots) = core.upgrade().map(|core| core.subscribe()) else {
-            return;
-        };
+    let follow = async move {
         let mut last = Arc::new(SessionSnapshot::default());
         let mut asked = HashSet::new();
+        let mut loading = FuturesUnordered::new();
         loop {
             {
-                let on_screen = core.upgrade().filter(|core| core.view_attached());
-                let (Some(core), Some(inner)) = (on_screen, client.upgrade()) else {
+                let (Some(core), Some(inner)) = (core.upgrade(), client.upgrade()) else {
                     return;
                 };
                 let now = snapshots.borrow_and_update().clone();
-                for (device, path) in new_pages(&last, &now) {
+                // A chat that is still arriving may hold only its oldest pages.
+                let pages = now.hydrated.then(|| new_pages(&last, &now));
+                for (device, path) in pages.into_iter().flatten() {
                     let mut device = Some(device.to_owned()).filter(|device| !device.is_empty());
                     if device.is_none() {
                         let chats = inner.workspace.snapshot();
@@ -57,16 +60,20 @@ pub(crate) fn follow_pages(client: &Arc<ClientInner>, core: &Arc<SessionCore>) {
                     let client = Client {
                         inner: inner.clone(),
                     };
-                    crate::runtime::shared().spawn(async move { read_ahead(&client, &file).await });
+                    loading.push(async move { read_ahead(&client, &file).await });
                 }
-                last = now;
+                if now.hydrated {
+                    last = now;
+                }
             }
             tokio::select! {
-                _ = stop.cancelled() => return,
                 changed = snapshots.changed() => if changed.is_err() { return },
+                Some(()) = loading.next() => {}
             }
         }
-    });
+    };
+    crate::runtime::shared().spawn(left.clone().run_until_cancelled_owned(follow));
+    Some(left)
 }
 
 /// The newest pages of the entries that are not as they were, each with the device it is on.

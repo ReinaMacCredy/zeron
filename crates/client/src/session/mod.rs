@@ -222,6 +222,7 @@ pub(crate) struct SessionCore {
     prediction_watch: Mutex<Option<tokio_util::sync::CancellationToken>>,
     output_watch: Mutex<Option<tokio_util::sync::CancellationToken>>,
     freshness_watch: Mutex<Option<tokio_util::sync::CancellationToken>>,
+    pages_watch: Mutex<Option<tokio_util::sync::CancellationToken>>,
     /// Last open/attach/detach (warm-set eviction order).
     touched_ms: std::sync::atomic::AtomicI64,
 }
@@ -313,6 +314,7 @@ impl SessionCore {
             prediction_watch: Mutex::new(None),
             output_watch: Mutex::new(None),
             freshness_watch: Mutex::new(None),
+            pages_watch: Mutex::new(None),
             touched_ms: std::sync::atomic::AtomicI64::new(now_ms()),
         });
         let weak = Arc::downgrade(&core);
@@ -1777,7 +1779,8 @@ impl SessionHandle {
             self.core.doubt_the_text();
             if let Ok(client) = self.core.client() {
                 self.core.hear_host_session(&client);
-                crate::attachments::follow_pages(&client, &self.core);
+                *lock(&self.core.pages_watch) =
+                    crate::attachments::follow_pages(&client, &self.core);
             }
         }
         if !attached && was {
@@ -1785,6 +1788,7 @@ impl SessionHandle {
                 &self.core.prediction_watch,
                 &self.core.output_watch,
                 &self.core.freshness_watch,
+                &self.core.pages_watch,
             ] {
                 if let Some(watch) = lock(watch).take() {
                     watch.cancel();

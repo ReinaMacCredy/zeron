@@ -11,7 +11,7 @@ use zeron_term_link::files::{DirectDevices, left_for_the_relay};
 
 use super::direct_upload::DirectUpload;
 use super::{Bearer, b64};
-use crate::attachments::{HostFile, Revision, in_foreground, named_by_content};
+use crate::attachments::{HostFile, Revision, may_ask, named_by_content};
 use crate::client::ClientInner;
 use crate::error::{ClientError, Result};
 use crate::rpc::ProgressFn;
@@ -219,6 +219,8 @@ const READ_RETRY_BACKOFF: [Duration; 3] = [
 /// Small enough that a cut costs little and that what a chat says does not wait behind it; a multiple of 3, as
 /// hosts cut. A host of an older age sends its own size.
 pub(crate) const READ_PIECE_BYTES: u64 = 48 * 1024;
+/// Of a file nobody waits for yet: what a person asks for meanwhile waits behind one of these.
+const READ_AHEAD_BYTES: u64 = 24 * 1024;
 /// Pieces on their way at once: two keep a slow link busy, and more join while they come quickly.
 const READ_START: usize = 2;
 const READ_WINDOW: usize = 4;
@@ -241,16 +243,16 @@ struct Pieces {
     /// Nobody waits for it yet.
     ahead: bool,
     by_offset: BTreeMap<u64, Vec<u8>>,
-    /// How much the host sends at a time.
-    stride: u64,
+    /// How much the host sends at a time, if that is not what it is asked for.
+    stride: Option<u64>,
     size: Option<u64>,
     revision: Option<Revision>,
     reduced: bool,
 }
 
 impl Arrived {
-    /// Where the first byte is that neither came nor is on its way.
-    fn missing(&self, asked: &[u64]) -> Option<u64> {
+    /// Where the first byte is that neither came nor is on its way: `asked` holds where each piece starts and ends.
+    fn missing(&self, asked: &[(u64, u64)]) -> Option<u64> {
         let pieces = lock(&self.0);
         let mut at = 0;
         loop {
@@ -262,16 +264,15 @@ impl Arrived {
             }
             let here = pieces.by_offset.range(..=at).next_back();
             let here = here.map(|(from, data)| from + data.len() as u64);
-            let coming = asked.iter().filter(|from| **from <= at).max();
-            let coming = coming.map(|from| from + pieces.stride);
-            match here.max(coming) {
+            let coming = asked.iter().filter(|(from, _)| *from <= at);
+            match here.max(coming.map(|(_, to)| *to).max()) {
                 Some(next) if next > at => at = next,
                 _ => return Some(at),
             }
         }
     }
 
-    fn add(&self, offset: u64, reply: &Value) -> Result<()> {
+    fn add(&self, offset: u64, limit: u64, reply: &Value) -> Result<()> {
         let refused = |why: &str| Err(ClientError::HostError(why.into()));
         let Some(data) = b64::decode(reply["data"].as_str().unwrap_or_default()) else {
             return refused("bad attachment chunk");
@@ -297,7 +298,7 @@ impl Arrived {
                 .as_u64()
                 .or(Some(offset + data.len() as u64));
         } else {
-            pieces.stride = data.len() as u64;
+            pieces.stride = Some(data.len() as u64).filter(|len| *len != limit);
             pieces.size = size;
         }
         pieces.reduced = reply["reduced"].as_bool().unwrap_or_default();
@@ -312,6 +313,10 @@ impl Arrived {
 
     pub(crate) fn set_ahead(&self, ahead: bool) {
         lock(&self.0).ahead = ahead;
+    }
+
+    pub(crate) fn is_ahead(&self) -> bool {
+        lock(&self.0).ahead
     }
 
     fn clear(&self) {
@@ -364,7 +369,7 @@ impl Arrived {
 /// missing, a few pieces at once.
 pub(crate) async fn read_chunks<F, Fut>(have: &Arrived, call: F) -> Result<HostFile>
 where
-    F: Fn(u64) -> Fut,
+    F: Fn(u64, u64) -> Fut,
     Fut: std::future::Future<Output = Result<Value>>,
 {
     let mut flying = futures::stream::FuturesUnordered::new();
@@ -373,19 +378,22 @@ where
     let (mut failures, mut restarts) = (0, 0);
     let mut trouble = None;
     while have.missing(&[]).is_some() {
-        // What a chat says and what a person does wait behind one piece at most.
-        let most = if lock(&have.0).ahead { 1 } else { window };
+        let (most, limit) = match have.is_ahead() {
+            true => (1, READ_AHEAD_BYTES),
+            false => (window, READ_PIECE_BYTES),
+        };
         while trouble.is_none() && flying.len() < most {
             let Some(offset) = have.missing(&asked) else {
                 break;
             };
-            asked.push(offset);
-            let (began, reply) = (tokio::time::Instant::now(), call(offset));
-            flying.push(async move { (offset, reply.await, began.elapsed()) });
+            let stride = lock(&have.0).stride;
+            asked.push((offset, offset + stride.unwrap_or(limit)));
+            let (began, reply) = (tokio::time::Instant::now(), call(offset, limit));
+            flying.push(async move { (offset, limit, reply.await, began.elapsed()) });
         }
-        if let Some((offset, reply, took)) = flying.next().await {
-            asked.retain(|at| *at != offset);
-            match reply.and_then(|reply| have.add(offset, &reply)) {
+        if let Some((offset, limit, reply, took)) = flying.next().await {
+            asked.retain(|(from, _)| *from != offset);
+            match reply.and_then(|reply| have.add(offset, limit, &reply)) {
                 Ok(()) if took <= READ_QUICK => {
                     failures = 0;
                     window = (window + 1).min(READ_WINDOW);
@@ -728,9 +736,9 @@ impl Relay {
         fit: Option<[u32; 2]>,
         have: &Arrived,
     ) -> Result<HostFile> {
-        let mut file = read_chunks(have, |offset| async move {
-            in_foreground(inner).await;
-            self.read_piece(device_id, path, offset, fit).await
+        let mut file = read_chunks(have, |offset, limit| async move {
+            may_ask(inner, have).await;
+            self.read_piece(device_id, path, offset, limit, fit).await
         })
         .await?;
         if named_by_content(path, &file.bytes) {
@@ -744,12 +752,13 @@ impl Relay {
         device_id: &str,
         path: &str,
         offset: u64,
+        limit: u64,
         fit: Option<[u32; 2]>,
     ) -> Result<Value> {
         self.call(
             device_id,
             methods::READ_ATTACHMENT_CHUNK,
-            json!({ "path": path, "offset": offset, "limit": READ_PIECE_BYTES, "fit": fit }),
+            json!({ "path": path, "offset": offset, "limit": limit, "fit": fit }),
         )
         .await
     }
@@ -760,7 +769,9 @@ impl Relay {
         device_id: &str,
         path: &str,
     ) -> Result<Revision> {
-        let reply = self.read_piece(device_id, path, u64::MAX, None).await?;
+        let reply = self
+            .read_piece(device_id, path, u64::MAX, READ_PIECE_BYTES, None)
+            .await?;
         Ok(revision(&reply))
     }
 
@@ -1387,7 +1398,7 @@ mod tests {
         let page = page(300);
         let drops = Cell::new(3);
         let retried = Cell::new(0);
-        let read = read_chunks(&Arrived::default(), |offset| {
+        let read = read_chunks(&Arrived::default(), |offset, _| {
             let reply = if offset == 100 && drops.get() > 0 {
                 drops.set(drops.get() - 1);
                 Err(ClientError::HostUnavailable("timed out".into()))
@@ -1404,7 +1415,7 @@ mod tests {
         assert_eq!(retried.get(), 4);
 
         let calls = Cell::new(0);
-        let read = read_chunks(&Arrived::default(), |_| {
+        let read = read_chunks(&Arrived::default(), |_, _| {
             calls.set(calls.get() + 1);
             std::future::ready(Err(ClientError::HostUnavailable("asleep".into())))
         })
@@ -1423,7 +1434,7 @@ mod tests {
             let in_flight = Cell::new(0);
             let most = Cell::new(0);
             let started = tokio::time::Instant::now();
-            let read = read_chunks(&have, |offset| {
+            let read = read_chunks(&have, |offset, _| {
                 let (page, in_flight, most) = (&page, &in_flight, &most);
                 async move {
                     in_flight.set(in_flight.get() + 1);
@@ -1446,7 +1457,7 @@ mod tests {
         let gone = Cell::new(false);
         let asked = RefCell::new(Vec::new());
         let (page, gone, asked) = (&page, &gone, &asked);
-        let call = |offset| {
+        let call = |offset, _| {
             let reply = if gone.get() && offset >= 300 {
                 Err(ClientError::HostUnavailable("asleep".into()))
             } else {
@@ -1476,7 +1487,7 @@ mod tests {
     async fn a_file_that_changes_is_read_from_its_start() {
         let (old, new) = (page(1000), page(900));
         let calls = Cell::new(0);
-        let read = read_chunks(&Arrived::default(), |offset| {
+        let read = read_chunks(&Arrived::default(), |offset, _| {
             calls.set(calls.get() + 1);
             let now = if calls.get() < 5 { &old } else { &new };
             let reply = serve(now, offset, 100).map(|mut reply| {
@@ -1494,7 +1505,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn uneven_chunks_still_join_in_order() {
         let page = page(1000);
-        let read = read_chunks(&Arrived::default(), |offset| {
+        let read = read_chunks(&Arrived::default(), |offset, _| {
             std::future::ready(serve(&page, offset, 60 + (offset as usize % 7) * 10))
         })
         .await;

@@ -923,7 +923,18 @@ final class CoreSessionSource: SessionSource {
         }
     }
 
-    private static let images = NSCache<NSString, UIImage>()
+    private final class RowPicture: Sendable {
+        let image: UIImage
+        /// Nothing better will come.
+        let last: Bool
+
+        init(_ image: UIImage, last: Bool) {
+            self.image = image
+            self.last = last
+        }
+    }
+
+    private static let images = NSCache<NSString, RowPicture>()
 
     func htmlPage(deviceId: String, path: String) -> FileLoad? {
         client.openAttachment(deviceId: deviceId.isEmpty ? hostDevice : deviceId, path: path, viewer: false, fit: nil)
@@ -945,23 +956,25 @@ final class CoreSessionSource: SessionSource {
     func loadImage(_ reference: String, into view: UIImageView) {
         view.accessibilityIdentifier = reference
         if let hit = Self.images.object(forKey: reference as NSString) {
-            view.image = hit
-            return
+            view.image = hit.image
+            if hit.last { return }
         }
         let load = client.openAttachment(deviceId: hostDevice, path: reference, viewer: false, fit: .screen)
         Task.detached(priority: .userInitiated) {
+            var best: UIImage?
             do {
                 while let data = try await load.next() {
                     guard let image = UIImage(data: data)?.preparingForDisplay() else { return }
-                    Self.images.setObject(image, forKey: reference as NSString)
+                    best = image
+                    Self.images.setObject(RowPicture(image, last: false), forKey: reference as NSString)
                     await MainActor.run {
                         guard view.accessibilityIdentifier == reference else { return }
                         UIView.transition(with: view, duration: 0.2, options: .transitionCrossDissolve) { view.image = image }
                     }
                 }
+                if let best { Self.images.setObject(RowPicture(best, last: true), forKey: reference as NSString) }
             } catch {
-                // Of a picture only its first look came: the next row asks for the rest.
-                Self.images.removeObject(forKey: reference as NSString)
+                // The next row asks for the rest.
             }
         }
     }
