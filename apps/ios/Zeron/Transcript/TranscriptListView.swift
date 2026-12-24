@@ -647,7 +647,7 @@ final class TranscriptListView: UIScrollView, RowViewDelegate, UIScrollViewDeleg
                 guard let self else { return }
                 self.inflight.remove(k)
                 self.store(model, for: k)
-                if let view = self.visible[p.key], let current = self.current,
+                if let view = self.visible[p.key], let current = self.current, current.width() == k.width,
                    let i = current.indexOf(key: p.key), current.placement(index: i)?.version == p.version {
                     TranscriptPerf.time(.configure) { view.configure(model, kind: p.kind) }
                     view.uploadProgress = self.uploadProgress
