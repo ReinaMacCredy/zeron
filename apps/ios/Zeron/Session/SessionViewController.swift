@@ -1390,6 +1390,9 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
         landedOnSought = true
         if landing == .opening {
             unfolding = true
+            // (Opened from the sidebar, the chat stands on screen already, at its end.)
+            holdingTranscript = true
+            list.alpha = 0
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in self?.unfolded() }
             return
         }
