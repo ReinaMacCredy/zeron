@@ -70,7 +70,7 @@ text = "On iPhone, a tile on More grows into its page and the page shrinks back 
 text = "On iPhone and iPad, a picture you copied pastes straight into the message, from the Paste menu or from the suggestion above the keyboard."
 
 [[entry.improvements]]
-text = "On iPhone and iPad, a picture you open from a chat or from Files closes when you swipe it down, and goes back to where you tapped it. Zoomed in, the same drag moves the picture."
+text = "On iPhone, a picture you open from a chat or from Files closes when you swipe it down, and goes back to where you tapped it. Zoomed in, the same drag moves the picture."
 
 [[entry.improvements]]
 text = "On iPhone, dragging a thread out of its group into Pinned pins that thread alone, as on your computer. It used to pin the whole group."
