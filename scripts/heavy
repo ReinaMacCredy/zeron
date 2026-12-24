@@ -127,19 +127,22 @@ queue() {
   exec /usr/bin/lockf -k "$LOCK" "$SELF" --run "$$" "$@"
 }
 
-place() { # when it came, folder, pid: the merge gate's worktree goes first
-  case "$2/" in */.maestro/worktree/batch/*) printf '0%012d%07d' "$1" "$3" ;; *) printf '1%012d%07d' "$1" "$3" ;; esac
+# The merge gate's worktree goes first, then single cargo commands, then scripts: on 2026-12-24 sixteen cargo
+# jobs of 85 min in all waited 28 h behind turns of up to 47 min each.
+place() { # when it came, folder, pid, command
+  case "$2/" in */.maestro/worktree/batch/*) printf '0%012d%07d' "$1" "$3"; return ;; esac
+  case "$4" in cargo\ * | \(*\)\ cargo\ *) printf '1%012d%07d' "$1" "$3" ;; *) printf '2%012d%07d' "$1" "$3" ;; esac
 }
 
 # Whether no other job waits in a better place than this one.
 first() {
-  local file since state dir _ mine
-  IFS=$'\t' read -r since state dir _ <"$STATE/jobs/$$"
-  mine="$(place "$since" "$dir" "$$")"
+  local file since state dir what mine
+  IFS=$'\t' read -r since state dir what <"$STATE/jobs/$$"
+  mine="$(place "$since" "$dir" "$$" "$what")"
   for file in "$STATE"/jobs/*; do
     state=''
-    { IFS=$'\t' read -r since state dir _ <"$file"; } 2>/dev/null
-    [ "$state" = waiting ] && [[ "$(place "$since" "$dir" "${file##*/}")" < "$mine" ]] || continue
+    { IFS=$'\t' read -r since state dir what <"$file"; } 2>/dev/null
+    [ "$state" = waiting ] && [[ "$(place "$since" "$dir" "${file##*/}" "$what")" < "$mine" ]] || continue
     alive "$file" && return 1
     drop "$file"
   done
