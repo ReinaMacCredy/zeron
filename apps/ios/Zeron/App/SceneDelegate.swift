@@ -2,8 +2,8 @@ import UIKit
 
 final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
     var window: UIWindow?
-    private let app = AppModel()
-    private lazy var sessionActivity = SessionActivityController(app: app)
+    private let delegate = UIApplication.shared.delegate as! AppDelegate
+    private var app: AppModel { delegate.app }
 
     func scene(
         _ scene: UIScene,
@@ -52,7 +52,7 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         }
         window.makeKeyAndVisible()
         if !args.contains("-lab") { shellShown() }
-        sessionActivity.attach()
+        delegate.sessionActivity.attach()
         if let url = connectionOptions.urlContexts.first?.url {
             DispatchQueue.main.async { [weak self] in self?.open(url) }
         }

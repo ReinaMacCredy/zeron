@@ -199,6 +199,12 @@ final class AppModel {
             start(.dev(userId: args[i + 1], orgId: args[i + 2]))
             return
         }
+        // A Live Activity button starts the app without arguments; "demo" or "user/org" is kept for that launch.
+        if let kept = Endpoints.debugOverride("-keep", key: "debugKeep") {
+            let parts = kept.split(separator: "/").map(String.init)
+            start(parts.count == 2 ? .dev(userId: parts[0], orgId: parts[1]) : .demo(options: Self.demoOptions()))
+            return
+        }
         #endif
         if args.contains("-demo") {
             let i = args.firstIndex(of: "-activity")
@@ -390,6 +396,16 @@ final class AppModel {
         client?.onForeground()
         refreshWorkspace()
         WallpaperSync.refresh(self)
+    }
+
+    /// A Live Activity button runs in a process with no scene in front, or with none at all.
+    func wakeForButton() {
+        client?.onForeground()
+        refreshWorkspace()
+    }
+
+    func restAfterButton() {
+        client?.onBackground()
     }
 
     func refresh(minimum: TimeInterval = 0.6, maximum: TimeInterval = 3, completion: @escaping () -> Void) {
