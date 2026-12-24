@@ -532,6 +532,19 @@ pub(crate) fn chats() -> Vec<DemoChat> {
             )
         },
         DemoChat {
+            status: Some(SessionStatus::AwaitingInput),
+            last_ago_ms: 2 * MIN,
+            created_ago_ms: 5 * MIN,
+            parent: Some("chat-agents"),
+            ..chat(
+                "chat-tag",
+                Some("space-agents"),
+                MAC,
+                "Push the release tag",
+                "Claude wants to push the tag.",
+            )
+        },
+        DemoChat {
             status: Some(SessionStatus::Working),
             last_ago_ms: 26 * HOUR,
             created_ago_ms: 27 * HOUR,
