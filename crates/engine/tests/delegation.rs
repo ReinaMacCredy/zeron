@@ -961,12 +961,18 @@ async fn a_thread_taken_over_goes_on_for_the_person_and_one_handed_back_reports_
     let (_, body) = rig.wakes().remove(1);
     assert!(body.contains("result a") && body.contains("the person handed you this thread"), "{body}");
     rig.until("read, it is put away as any other", |r| chat(r).archived).await;
+    let here = rig.core.device_id.clone();
+    rig.core.workspace.create_chat("peer", None, Some(&here), Some(config(HarnessId::Mock)), None).unwrap();
+    rig.core.doc_host.set_thread_watches_for("parent", &["peer".into()], &[]).unwrap();
+    rig.core.workspace.set_chat_watching("parent", &[]).unwrap();
     rig.core.shutdown().await;
     let stage = rig.stage.clone();
     drop(rig);
     let rig = Rig::watch(assemble(dir.path(), &stage, true), stage);
     tokio::time::sleep(Duration::from_millis(600)).await;
     assert_eq!(rig.wakes().len(), 2, "a restart hands it over no second time");
+    let watching = rig.core.workspace.chat("parent").unwrap().unwrap().watching;
+    assert_eq!(watching, ["peer"], "what it watches is on its row again");
     rig.core.shutdown().await;
 }
 
@@ -1085,20 +1091,35 @@ async fn a_wake_lost_to_a_restart_is_sent_again() {
     rig.delegate("far", HarnessId::Codex, "hold far", "always").await;
     rig.parent_parked().await;
     let stage = rig.stage.clone();
+    let mut task = json!(rig.tasks().await.remove(0).task);
     rig.core.shutdown().await;
+    // As a build from before tasks stood on their chats left it: all in the file, nothing on the row.
+    rig.core.workspace.delete_chat("far").unwrap();
+    rig.child("far", HarnessId::Codex, "other-device");
+    rig.core.workspace.shutdown();
     drop(rig);
+    task["status"] = json!("completed");
+    task["result"] = json!("the parser is fixed");
+    task["deliveryState"] = json!("delivered");
+    task["deliveryMessageId"] = json!("delegated-lost");
     let store = find(dir.path(), "delegated-tasks.json");
-    let mut state: Value = serde_json::from_slice(&std::fs::read(&store).unwrap()).unwrap();
-    state["tasks"][0]["status"] = json!("completed");
-    state["tasks"][0]["result"] = json!("the parser is fixed");
-    state["tasks"][0]["deliveryState"] = json!("delivered");
-    state["tasks"][0]["deliveryMessageId"] = json!("delegated-lost");
-    std::fs::write(&store, serde_json::to_vec(&state).unwrap()).unwrap();
+    std::fs::write(&store, serde_json::to_vec(&json!({ "tasks": [task] })).unwrap()).unwrap();
 
     let rig = Rig::watch(assemble(dir.path(), &stage, false), stage);
     rig.finished().await;
     assert_eq!(rig.wakes().len(), 1);
     assert!(rig.wakes()[0].1.contains("the parser is fixed"));
+    let order = rig.core.workspace.chat("far").unwrap().unwrap().order.expect("it moved to its chat's row");
+    assert_eq!((json!(order.id), order.delivery), (task["taskId"].clone(), DeliveryState::Acknowledged));
+    let left: Value = serde_json::from_slice(&std::fs::read(&store).unwrap()).unwrap();
+    assert_eq!(left["tasks"], json!([]));
+    rig.core.shutdown().await;
+    rig.core.workspace.shutdown();
+    let stage = rig.stage.clone();
+    drop(rig);
+
+    let rig = Rig::watch(assemble(dir.path(), &stage, false), stage);
+    assert_eq!(rig.tasks().await[0].task.result.as_deref(), Some("the parser is fixed"));
     rig.core.shutdown().await;
 }
 

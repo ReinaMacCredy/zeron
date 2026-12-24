@@ -278,6 +278,7 @@ fn chat(id: &str, device_id: &str) -> Chat {
         created_by_chat_id: None,
         child_kind: None,
         watching: Vec::new(),
+        order: None,
         forked_from_chat_id: None,
         previous_harnesses: Vec::new(),
         delegation: None,
@@ -549,6 +550,30 @@ fn a_taken_over_thread_stays_taken_when_its_old_host_writes_late_and_a_newer_rec
     assert_eq!(read.thread, None);
     doc.upsert_chat(&read).unwrap();
     assert_eq!(doc.overlay_row(KIND_CHATS, "child").unwrap().fields["thread"], newer);
+}
+
+#[test]
+fn an_order_outlives_a_whole_row_write_and_a_late_word_from_the_lead_before() {
+    let mut doc = RegistryDoc::new("dev-a");
+    doc.upsert_chat(&chat("child", "dev-a")).unwrap();
+    let order = |by: &str, at: &str| -> zeron_proto::Order {
+        serde_json::from_value(serde_json::json!({
+            "by": by, "id": by, "message": "m", "turn": "t", "title": "Audit", "at": at, "seen": "queued",
+        }))
+        .unwrap()
+    };
+    let (first, second) = (order("one", "2026-12-22T10:00:00Z"), order("two", "2026-12-22T11:00:00Z"));
+    let read = |doc: &RegistryDoc| doc.chat("child").unwrap().unwrap().order;
+    assert!(doc.set_chat_order("child", Some(&first), "one").unwrap());
+    doc.upsert_chat(&chat("child", "dev-a")).unwrap();
+    assert_eq!(read(&doc).as_ref(), Some(&first), "a build that does not know the key leaves it");
+    assert!(doc.set_chat_order("child", Some(&second), "two").unwrap());
+    assert!(!doc.set_chat_order("child", Some(&first), "one").unwrap());
+    assert!(!doc.set_chat_order("child", None, "one").unwrap());
+    assert_eq!(read(&doc), Some(second));
+    assert!(doc.set_chat_order("child", None, "two").unwrap());
+    assert_eq!(read(&doc), None);
+    assert!(!doc.set_chat_order("nobody", Some(&first), "one").unwrap());
 }
 
 #[test]

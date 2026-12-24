@@ -1668,6 +1668,20 @@ impl RegistryDoc {
         Ok(true)
     }
 
+    /// False where there is no such chat, or another lead gave it work since.
+    pub fn set_chat_order(&mut self, chat_id: &str, order: Option<&zeron_proto::Order>, by: &str) -> Result<bool, DocError> {
+        let Some(chat) = self.chat(chat_id)? else {
+            return Ok(false);
+        };
+        let newer = |now: &zeron_proto::Order| now.by != by && order.is_none_or(|order| now.at > order.at);
+        if chat.order.as_ref().is_some_and(newer) {
+            return Ok(false);
+        }
+        let value = order.map(serde_json::to_value).transpose()?.unwrap_or(Value::Null);
+        self.write(KIND_CHATS, chat_id, OpKind::Update, fields([("order", value)]));
+        Ok(true)
+    }
+
     /// Takes a thread over, hands it over, keeps it in the sidebar or puts it back. False where the
     /// change does not apply. What it worked on is dropped: its host and its lead's act on the row.
     pub fn change_thread(&mut self, chat_id: &str, change: ThreadChange) -> Result<bool, DocError> {

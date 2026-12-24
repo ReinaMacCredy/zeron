@@ -50,6 +50,7 @@ fn chat(id: &str, device_id: &str) -> Chat {
         created_by_chat_id: None,
         child_kind: None,
         watching: Vec::new(),
+        order: None,
         forked_from_chat_id: None,
         previous_harnesses: Vec::new(),
         delegation: None,

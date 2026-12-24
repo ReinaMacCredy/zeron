@@ -457,6 +457,8 @@ pub struct Chat {
     /// The other threads this one is woken for, as its device keeps them: only that device writes it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub watching: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "lenient_option")]
+    pub order: Option<crate::delegation::Order>,
     /// The chat this one reads as background; `None` for an ordinary chat.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sidechat_source_chat_id: Option<String>,

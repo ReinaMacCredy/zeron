@@ -102,7 +102,7 @@ pub use agent::*;
 pub use cloud::*;
 pub use delegation::{
     CohortDisposition, CompletionWake, DelegatedInput, DelegatedStatus, DelegatedTask,
-    DelegatedTaskView, DelegationBaseline, DelegationMode, DeliveryState, TaskWork, WakeItem,
+    DelegatedTaskView, DelegationBaseline, DelegationMode, DeliveryState, Order, TaskWork, WakeItem,
     WakeKind, WakeNotice,
 };
 pub use entities::*;
