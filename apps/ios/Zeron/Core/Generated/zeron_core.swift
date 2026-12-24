@@ -5447,7 +5447,8 @@ public protocol LayoutFrameProtocol: AnyObject, Sendable {
     func rowCount()  -> UInt32
     
     /**
-     * The row of a message that holds one of these words, or its first row.
+     * The row of a message that holds one of these words, or its first row. Words first said in
+     * work that is folded away are behind the closed fold: its row.
      */
     func rowSaying(entryId: String, words: String)  -> UInt32?
     
@@ -5665,7 +5666,8 @@ open func rowCount() -> UInt32  {
 }
     
     /**
-     * The row of a message that holds one of these words, or its first row.
+     * The row of a message that holds one of these words, or its first row. Words first said in
+     * work that is folded away are behind the closed fold: its row.
      */
 open func rowSaying(entryId: String, words: String) -> UInt32?  {
     return try!  FfiConverterOptionUInt32.lift(try! rustCall() {
@@ -46276,7 +46278,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_zeron_mobile_checksum_method_layoutframe_row_count() != 53856) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_zeron_mobile_checksum_method_layoutframe_row_saying() != 20088) {
+    if (uniffi_zeron_mobile_checksum_method_layoutframe_row_saying() != 57823) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_zeron_mobile_checksum_method_layoutframe_rows_in() != 46617) {
