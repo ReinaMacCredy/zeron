@@ -1078,7 +1078,7 @@ impl Worker {
                     slot.snapshot()
                 }
                 rows::Content::Html(row) => {
-                    let (epoch, frame) = row.slot.snapshot();
+                    let (epoch, frame) = row.slot.snapshot(rows::column_width(px, self.width));
                     (epoch, Some(frame))
                 }
                 _ => (0, None),

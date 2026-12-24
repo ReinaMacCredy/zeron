@@ -32,6 +32,7 @@ return function(props: Props): Node
 			items = "baseline",
 			gap = "$zeron.space.tight",
 			min_w = 0,
+			flex_wrap = true,
 			ui.text {
 				function(): string
 					return read(props.value) or ""
@@ -56,6 +57,8 @@ return function(props: Props): Node
 					delta,
 					literal = true,
 					tabular = true,
+					wrap = true,
+					min_w = 0,
 					text_size = "$zeron.visual.text.sm.size",
 					line_height = "$zeron.visual.text.sm.line",
 					weight = "$font.weight.medium",
@@ -72,7 +75,8 @@ return function(props: Props): Node
 			ui.text {
 				label,
 				literal = true,
-				truncate = true,
+				wrap = true,
+				min_w = 0,
 				text_size = "$zeron.visual.text.sm.size",
 				line_height = "$zeron.visual.text.sm.line",
 				color = "$text.secondary",

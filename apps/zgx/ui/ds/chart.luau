@@ -7,6 +7,10 @@ export type Props = {
 }
 
 local PAD_TOP, PAD_RIGHT, LABEL_GAP, X_LABELS = 8, 6, 8, 22
+local PAD_TICKS = 12
+-- How much of the width the names of bars across may take before they go over their bars, and the
+-- least a crowded band's bar gets: the chart grows for its names, up to GROWN (as crates/mobile's).
+local NAMES_SHARE, BAND_GAP, BAR_LEAST, GROWN, NAME_LINES = 0.35, 6, 8, 900, 6
 local DOT = 8
 
 local function fade(color: any, alpha: number): any
@@ -28,8 +32,78 @@ local function value_at(s: any, i: number): number?
 	return if type(v) == "number" then v else nil
 end
 
+-- A drawing's own `c:measure_text` while it draws, as its text is drawn.
+type Measure = (text: string, opts: any) -> (number, number)
+local function mounted(text: string, opts: any): (number, number)
+	local size = ui.measure_text(text, { size = opts.size, tabular = opts.tabular, line_height = opts.line_height, max_w = opts.width })
+	return size.w, size.h
+end
+
+local function widest(texts: { any }, size: number, measure: Measure): number
+	local most = 0
+	for _, text in texts do
+		most = math.max(most, (measure(tostring(text), { size = size, tabular = true })))
+	end
+	return most
+end
+
+-- Every how many ticks one is labelled, so no two labels touch, counted from zero where there is one.
+-- `ends` is the room past the plot: a label wider than that leans inwards.
+local function labelled(ticks: { number }, labels: { string }, size: number, step: number, ends: number, measure: Measure): (i: number) -> boolean
+	local label = widest(labels, size, measure)
+	local every = math.max(1, math.ceil((label + math.max(0, label / 2 - ends) + LABEL_GAP) / math.max(step, 1)))
+	local from = table.find(ticks, 0) or 1
+	return function(i: number): boolean
+		return math.abs(i - from) % every == 0
+	end
+end
+
+type Names = { above: boolean, left: number, wrap: number?, lines: number, height: number }
+
+-- Where the names of a chart this wide go, and the height it takes for them.
+local function names_of(d: any, w: number, height: number, size: number, measure: Measure): Names
+	local cats, series = d.x or {}, d.series or {}
+	local count = #cats
+	for _, s in series do
+		count = math.max(count, #(s.values or {}))
+	end
+	local line = math.ceil(size * 1.45)
+	if d.horizontal == true then
+		local names = widest(cats, size, measure)
+		local above = names > w * NAMES_SHARE
+		local bars = BAR_LEAST * (if d.stacked == true then 1 else math.max(1, #series))
+		local band = (if above then line + bars else math.max(line, bars)) + BAND_GAP
+		local need = math.min(count * band + PAD_TOP + X_LABELS, GROWN)
+		return { above = above, left = if above then 0 else names + LABEL_GAP, lines = 1, height = math.max(height, need) }
+	end
+	local left = widest((d.yaxis or {}).labels or {}, size, measure) + LABEL_GAP
+	local room = math.max(1, w - left - PAD_RIGHT) / math.max(1, count) - BAND_GAP
+	local lines, wrap = 1, nil
+	if (d.type or "bar") == "bar" and widest(cats, size, measure) > room - BAND_GAP then
+		local words = {}
+		for _, name in cats do
+			for word in string.gmatch(tostring(name), "%S+") do
+				table.insert(words, word)
+			end
+		end
+		if widest(words, size, measure) <= room then
+			local tall = 0
+			for _, name in cats do
+				local _, h = measure(tostring(name), { size = size, line_height = line, width = room })
+				tall = math.max(tall, h)
+			end
+			local n_lines = math.round(tall / line)
+			if n_lines <= NAME_LINES then
+				lines, wrap = n_lines, room
+			end
+		end
+	end
+	return { above = false, left = left, wrap = wrap, lines = lines, height = height + (lines - 1) * line }
+end
+
 return ui.component(function(props: Props): Node
 	local hovered = ui.use_state(0)
+	local plot = ui.ref()
 	local geometry = { left = 0, top = 0, w = 0, h = 0, n = 0, horizontal = false }
 
 	local function data(): any
@@ -49,15 +123,15 @@ return ui.component(function(props: Props): Node
 		end
 		local size = n("zeron.visual.text.xs.size", 12)
 		local faint, grid, axis = "$text.tertiary", "$zeron.divider.subtle", "$zeron.divider.line"
-		local left_labels = if horizontal then cats else (y.labels or {})
-		local left = 0
-		for _, label in left_labels do
-			local lw = c:measure_text(tostring(label), { size = size })
-			left = math.max(left, lw)
+		local function measure(text: string, opts: any): (number, number)
+			return c:measure_text(text, opts)
 		end
-		left = math.min(left, w * 0.4) + LABEL_GAP
-		local top, bottom = PAD_TOP, X_LABELS
-		local pw, ph = math.max(1, w - left - PAD_RIGHT), math.max(1, h - top - bottom)
+		local names = names_of(d, w, props.height, size, measure)
+		local line_h = math.ceil(size * 1.45)
+		local left = names.left
+		local top, bottom = PAD_TOP, X_LABELS + (names.lines - 1) * line_h
+		local right = if horizontal or kind == "scatter" then PAD_TICKS else PAD_RIGHT
+		local pw, ph = math.max(1, w - left - right), math.max(1, h - top - bottom)
 		geometry.left, geometry.top, geometry.w, geometry.h, geometry.n = left, top, pw, ph, count
 		geometry.horizontal = horizontal
 		geometry.scatter = kind == "scatter"
@@ -70,14 +144,30 @@ return ui.component(function(props: Props): Node
 			return left + (v - lo) / span * pw
 		end
 		local hover = hovered:get()
+		-- A label under the plot, kept inside the drawing at its ends.
+		local function under(label: string, x: number, color: any)
+			local half = widest({ label }, size, measure) / 2
+			c:text(label, math.max(half, math.min(x, w - half)), top + ph + 6, { size = size, color = color, align = "center", baseline = "top", tabular = true })
+		end
+		local function step_of(ticks: { number }, from: number, reach: number, room: number): number
+			return if #ticks > 1 then (ticks[2] - ticks[1]) / reach * room else room
+		end
+		local ticks = y.ticks or {}
+		local shown = if horizontal
+			then labelled(ticks, y.labels or {}, size, step_of(ticks, lo, span, pw), math.min(left, right), measure)
+			else function(_i: number): boolean
+				return true
+			end
 
-		for i, t in y.ticks or {} do
+		for i, t in ticks do
 			local label = (y.labels or {})[i] or ""
 			local line = if t == 0 then axis else grid
 			if horizontal then
 				local x = vx(t)
 				c:rect(x - 0.5, top, 1, ph, line)
-				c:text(label, x, top + ph + 6, { size = size, color = faint, align = "center", baseline = "top", tabular = true })
+				if shown(i) then
+					under(label, x, faint)
+				end
 			else
 				local yy = vy(t)
 				c:rect(left, yy - 0.5, pw, 1, line)
@@ -92,10 +182,14 @@ return ui.component(function(props: Props): Node
 			local function sx(v: number): number
 				return left + (v - xlo) / xspan * pw
 			end
-			for i, t in xa.ticks or {} do
+			local x_ticks = xa.ticks or {}
+			local x_shown = labelled(x_ticks, xa.labels or {}, size, step_of(x_ticks, xlo, xspan, pw), math.min(left, right), measure)
+			for i, t in x_ticks do
 				local x = sx(t)
 				c:rect(x - 0.5, top, 1, ph, if t == 0 then axis else grid)
-				c:text((xa.labels or {})[i] or "", x, top + ph + 6, { size = size, color = faint, align = "center", baseline = "top", tabular = true })
+				if x_shown(i) then
+					under((xa.labels or {})[i] or "", x, faint)
+				end
 			end
 			for si, s in series do
 				local color = ink.canvas(s.color or `chart{si}`)
@@ -111,32 +205,43 @@ return ui.component(function(props: Props): Node
 			return
 		end
 		local band = (if horizontal then ph else pw) / count
-		local widest = 0
-		for _, label in cats do
-			widest = math.max(widest, (c:measure_text(tostring(label), { size = size })))
+		local head = if names.above then line_h else 0
+		local function ink_of(i: number): any
+			return if hover == i then "$text.primary" else faint
 		end
 		if horizontal then
+			local every = math.max(1, math.ceil(line_h / band))
 			for i, label in cats do
-				local yy = top + (i - 0.5) * band
-				c:text(tostring(label), left - LABEL_GAP, yy, { size = size, color = if hover == i then "$text.primary" else faint, align = "end", baseline = "middle" })
+				local from = top + (i - 1) * band
+				if names.above then
+					c:text(tostring(label), left, from + BAND_GAP / 2, { size = size, color = ink_of(i), baseline = "top" })
+				elseif (i - 1) % every == 0 then
+					c:text(tostring(label), left - LABEL_GAP, from + band / 2, { size = size, color = ink_of(i), align = "end", baseline = "middle" })
+				end
+			end
+		elseif names.wrap then
+			for i, label in cats do
+				c:text(tostring(label), left + (i - 0.5) * band, top + ph + 6, {
+					size = size,
+					color = ink_of(i),
+					align = "center",
+					baseline = "top",
+					width = names.wrap,
+					line_height = line_h,
+				})
 			end
 		else
-			local every = math.max(1, math.ceil((widest + 12) / band))
+			local every = math.max(1, math.ceil((widest(cats, size, measure) + 12) / band))
 			for i, label in cats do
 				if (i - 1) % every == 0 then
-					c:text(tostring(label), left + (i - 0.5) * band, top + ph + 6, {
-						size = size,
-						color = if hover == i then "$text.primary" else faint,
-						align = "center",
-						baseline = "top",
-					})
+					under(tostring(label), left + (i - 0.5) * band, ink_of(i))
 				end
 			end
 		end
 
 		if kind == "bar" then
 			local stacked = d.stacked == true
-			local group = band * (if count > 24 then 0.86 else 0.68)
+			local group = if head > 0 then math.max(1, band - head - BAND_GAP) else band * (if count > 24 then 0.86 else 0.68)
 			local per = if stacked then group else group / math.max(1, #series)
 			local gap = if stacked or #series < 2 then 0 else math.min(2, per * 0.15)
 			local radius = math.min(3, per / 4)
@@ -167,7 +272,7 @@ return ui.component(function(props: Props): Node
 						local color = ink.canvas(s.color or `chart{si}`)
 						local offset = if stacked then 0 else (si - 1) * per
 						if horizontal then
-							local y0 = top + (i - 1) * band + (band - group) / 2 + offset + gap / 2
+							local y0 = top + (i - 1) * band + head + (band - head - group) / 2 + offset + gap / 2
 							local x0, x1 = vx(math.max(a, lo)), vx(math.min(b, hi))
 							c:rect(x0, y0, math.max(0, x1 - x0), math.max(1, per - gap), color, radius)
 						else
@@ -338,6 +443,7 @@ return ui.component(function(props: Props): Node
 						return if v then ink.format(v, data().fmt) else ""
 					end
 					return ui.show(entries, ui.row {
+						max_w = "100%",
 						items = "center",
 						gap = "$zeron.space.tight",
 						ui.div {
@@ -354,6 +460,8 @@ return ui.component(function(props: Props): Node
 								return s().name or ""
 							end,
 							literal = true,
+							truncate = true,
+							min_w = 0,
 							text_size = text_sm.size,
 							line_height = text_sm.line,
 							color = "$text.secondary",
@@ -377,9 +485,13 @@ return ui.component(function(props: Props): Node
 			}
 		),
 		ui.canvas {
+			ref = plot,
 			class = "chart-plot",
 			w_full = true,
-			h = props.height,
+			h = function(): number
+				local w = plot.width or 0
+				return if w > 0 then names_of(data(), w, props.height, n("zeron.visual.text.xs.size", 12), mounted).height else props.height
+			end,
 			label = props.label,
 			draw = draw,
 			on_pointer_move = pointer,
