@@ -349,7 +349,9 @@
       }
     }
   },
+  // No log line per request, socket message or alarm (Workers Logs bills by GB); console lines and exceptions stay.
   "observability": {
-    "enabled": true
+    "enabled": true,
+    "logs": { "enabled": true, "invocation_logs": false }
   }
 }
