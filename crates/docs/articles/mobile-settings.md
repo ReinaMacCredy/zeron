@@ -10,7 +10,7 @@ Open **Settings** > **Devices** and tap a Mac. Its page lists:
 - **Usage**: "Plan limits and token spend". **Plan limits** from your accounts, then **Token usage** over the last 24 hours, 7, 30 or 90 days, with **Totals**, **By provider** and **Top models**, estimated from public API prices. See [Usage](zeron://docs/usage).
 - **Providers**, **Agent profiles**, **Routing** and **Tools**, below.
 - **Limits**: **Auto-resume after usage limits**, so chats on that Mac continue on their own when a limit resets.
-- **Stop computer use** stops every chat on that Mac from using apps (see [Devices and computer use on iPhone](zeron://docs/mobile-devices)).
+- **Stop computer use** stops every chat on that Mac from using the browser and apps (see [Devices and computer use on iPhone](zeron://docs/mobile-devices)).
 
 ## Providers and instances
 

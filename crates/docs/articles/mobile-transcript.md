@@ -51,4 +51,4 @@ A turn that stopped or failed can be resumed: with an empty composer, the send b
 
 ## The session's … menu
 
-The menu opens with the session's title and where it runs. From top to bottom: **Stop Computer Use** while the agent is using apps; **Pin** or **Unpin**; **Session Info**; **Terminal** and **Project Actions** (see [Devices and computer use on iPhone](zeron://docs/mobile-devices)); **Copy Transcript**; **Agents**, **New thread from this chat**, **Hand off thread** and **Compact Context**; **Archive**.
+The menu opens with the session's title and where it runs. From top to bottom: **Pin** or **Unpin**; **Session Info**; **Terminal** and **Project Actions** (see [Devices and computer use on iPhone](zeron://docs/mobile-devices)); **Copy Transcript**; **Agents**, **New thread from this chat**, **Hand off thread** and **Compact Context**; **Archive**.

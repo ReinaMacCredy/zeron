@@ -343,7 +343,7 @@ id = "computer-use"
 section = "tools"
 title = "Computer use"
 icon = "cursor"
-blurb = "Let an agent see and drive your Mac's apps, and take control back anytime."
+blurb = "Let an agent see and use your Mac's apps, watch it on a card in the chat, and take over or stop it."
 actions = ["settings/computer"]
 
 [[article]]
@@ -351,7 +351,7 @@ id = "browser"
 section = "tools"
 title = "Browser"
 icon = "globe"
-blurb = "Browse beside the chat, let agents drive a tab, annotate pages, open HTML."
+blurb = "Browse beside the chat, watch an agent use a page and take over, sign in for it, annotate pages, open HTML."
 actions = ["settings/computer"]
 
 [[article]]
@@ -471,7 +471,7 @@ id = "mobile-devices"
 section = "iphone"
 title = "Devices and computer use on iPhone"
 icon = "screen-capture"
-blurb = "Answer computer use requests, watch the still preview, stop computer use, and read terminals and run project actions from the phone."
+blurb = "Watch what an agent does in the browser and in apps, answer its questions, stop it, and read terminals and run project actions from the phone."
 actions = ["settings/computer", "docs/computer-use"]
 
 [[article]]

@@ -60,7 +60,7 @@ You can hold the phone to your ear (the screen turns off and Codex plays through
 - [The sessions list on iPhone](zeron://docs/mobile-inbox): organizing sessions.
 - [Pull requests and Git on iPhone](zeron://docs/mobile-git): the board, a pull request's page, and a checkout's working tree and history.
 - [Settings on iPhone](zeron://docs/mobile-settings): your Macs' accounts, usage, providers, profiles, routing and tools, the phone's own settings, What's New and Docs.
-- [Devices and computer use on iPhone](zeron://docs/mobile-devices): consent, the still preview, stopping computer use, terminals and project actions.
+- [Devices and computer use on iPhone](zeron://docs/mobile-devices): watching the browser and apps an agent uses, answering its questions, stopping it, terminals and project actions.
 
 ## iPad keyboard shortcuts
 
