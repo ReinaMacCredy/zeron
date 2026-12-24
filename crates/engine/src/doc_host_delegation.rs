@@ -2031,6 +2031,18 @@ impl DocHost {
         Ok(self.task_view(&child, &chats))
     }
 
+    /// The lead calls this child's work off: what ends now was cancelled, not cut off.
+    pub(super) fn note_cancelled(&self, chat_id: &str) -> Result<(), EngineError> {
+        if let Some(workspace) = self.workspace() {
+            workspace.update_chat_delegation(chat_id, |d| {
+                let running = d.is_running();
+                d.cancel_requested |= running;
+                running
+            })?;
+        }
+        Ok(())
+    }
+
     pub async fn task_cancel(
         &self,
         owner: &str,
@@ -2041,12 +2053,7 @@ impl DocHost {
         if !delegation.is_running() {
             return Ok(status_name(delegation.status));
         }
-        if let Some(workspace) = self.workspace() {
-            workspace.update_chat_delegation(&child.id, |d| {
-                d.cancel_requested = true;
-                true
-            })?;
-        }
+        self.note_cancelled(&child.id)?;
         let handle = self.open(&child.id)?;
         {
             let _drain = handle.drain_lock.lock().await;

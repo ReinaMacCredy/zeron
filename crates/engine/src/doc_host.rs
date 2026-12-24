@@ -9114,8 +9114,18 @@ impl DocHost {
                 if let Some(computer) = sessions.computer() {
                     computer.stop_chat(chat_id, handle.doc.computer_generation());
                 }
+                // (Only a lead on another device stops a chat for good this way.)
+                if *teardown {
+                    self.note_cancelled(chat_id)?;
+                }
                 self.interrupt_and_pause_queue(sessions, handle, *teardown)
                     .await?;
+                if *teardown {
+                    let host = self.clone();
+                    self.spawn_worker(async move {
+                        host.settle_delegations(None).await;
+                    });
+                }
                 Ok((SessionCommandStatus::Applied, None))
             }
             SessionCommandPayload::RespondInput {

@@ -1707,6 +1707,14 @@ impl WorkspaceHost {
 
     /// Leaves a finished child in the person's lists, with its owner's reason.
     pub fn keep_chat(&self, chat_id: &str, reason: &str) -> Result<bool, EngineError> {
+        // Its device is writing how the work goes: a copy of that sent back from here would undo it.
+        if self.chat(chat_id)?.is_some_and(|chat| {
+            chat.device_id != self.inner.config.device_id && chat.delegation.is_some_and(|d| d.is_running())
+        }) {
+            return Err(EngineError::Other(format!(
+                "thread {chat_id} still works on another device: keep it once it is done"
+            )));
+        }
         let kept = self.update_chat_delegation(chat_id, |d| {
             d.kept = Some(reason.to_owned());
             true
