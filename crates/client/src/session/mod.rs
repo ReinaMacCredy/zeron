@@ -344,13 +344,15 @@ impl SessionCore {
 
     pub(crate) fn ensure_room(self: &Arc<Self>, client: &Arc<ClientInner>) {
         let Some(live) = client.live() else { return };
-        if lock(&self.room).is_some() {
+        let mut slot = lock(&self.room);
+        if slot.is_some() {
             return;
         }
         let Some(chat) = client.workspace.chat(&self.chat_id) else {
             return;
         };
         if chat.room_gen.unwrap_or(1) < 2 {
+            drop(slot);
             let newly = !std::mem::replace(&mut lock(&self.state).hydrated, true);
             if newly {
                 self.schedule_refresh();
@@ -385,7 +387,7 @@ impl SessionCore {
                 }
             }
         });
-        let room = crate::live::room::Room::start(
+        *slot = Some(crate::live::room::Room::start(
             &self.doc,
             &self.chat_id,
             self.initial_cursor,
@@ -402,11 +404,7 @@ impl SessionCore {
                 journaled: self.journaled.load(Ordering::Acquire),
                 path: client.path_gate(),
             },
-        );
-        let mut slot = lock(&self.room);
-        if slot.is_none() {
-            *slot = Some(room);
-        }
+        ));
     }
 
     pub(crate) fn set_journaled(&self, ordinal: i64) {
