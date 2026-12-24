@@ -9,6 +9,7 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
 use crate::DoneStatus;
+use crate::delegation::DeliveryState;
 use crate::entities::{
     Chat, ChatIndicator, ChildKind, DelegationDelivery, DelegationStatus, Session, SessionStatus, TaskStep, ThreadState,
 };
@@ -266,6 +267,14 @@ impl Chat {
         Some(relation)
     }
 
+    /// The threads this one is woken for, but those it is the origin of: they stand in its list already.
+    pub fn watched<'a>(&'a self, chat: impl Fn(&str) -> Option<&'a Chat> + 'a) -> impl Iterator<Item = &'a Chat> {
+        self.watching
+            .iter()
+            .filter_map(move |id| chat(id))
+            .filter(|c| !c.archived && c.relation().is_none_or(|r| r.from != self.id))
+    }
+
     /// The person took it from its lead: a plan step it ran is without a thread again.
     pub fn left_its_step(&self) -> bool {
         self.thread.as_ref().is_some_and(|record| record.works_for == WorksFor::Person)
@@ -363,6 +372,8 @@ impl Chat {
             sidechat_source_chat_id: None,
             created_by_chat_id: None,
             child_kind: None,
+            watching: Vec::new(),
+            order: None,
             forked_from_chat_id: None,
             previous_harnesses: Vec::new(),
             delegation: None,
@@ -493,7 +504,17 @@ fn lead_reads(chat: &Chat, lead: Option<&Session>, now: DateTime<Utc>) -> bool {
     let goes = d.auto_archive
         && d.kept.is_none()
         && d.status == DelegationStatus::Completed
-        && d.delivery != Some(DelegationDelivery::Disposed);
+        && match &chat.order {
+            Some(order) => match order.delivery {
+                DeliveryState::Disposed => false,
+                DeliveryState::Pending | DeliveryState::Delivered => true,
+                // Told in an earlier turn, and still here: the lead is at something else now.
+                DeliveryState::Acknowledged => {
+                    order.told_at.zip(lead.started_at).is_none_or(|(told, began)| told + LAG >= began)
+                }
+            },
+            None => d.delivery != Some(DelegationDelivery::Disposed),
+        };
     let Some(done) = d.completed_at.filter(|_| goes) else { return false };
     let turn_running =
         matches!(lead.status, SessionStatus::Working | SessionStatus::AwaitingInput) && !lead.held_by_subagents;
@@ -765,6 +786,34 @@ mod tests {
         thread.thread = Some(handed);
         assert!(thread.awaits_its_lead());
         assert_eq!(crate::entities::chat_state(&thread, ChatIndicator::Idle), ThreadState::Working);
+    }
+
+    #[test]
+    fn a_finished_child_is_being_read_only_in_the_turn_that_was_told_of_it() {
+        let at = |minute: u32| format!("2026-12-24T10:{minute:02}:00Z");
+        let now: DateTime<Utc> = at(30).parse().unwrap();
+        let read = |delivery: &str, told: u32, began: u32| {
+            let child = chat(serde_json::json!({
+                "createdByChatId": "lead", "childKind": "subagent",
+                "delegation": {
+                    "delegatedByChatId": "lead", "depth": 1, "anchor": "m", "wake": "always", "status": "completed",
+                    "startedAt": at(0), "completedAt": at(9), "autoArchive": true, "delivery": "disposed",
+                },
+                "order": {
+                    "by": "lead", "id": "o", "message": "m", "turn": "t", "title": "Count", "at": at(0),
+                    "seen": "completed", "delivery": delivery, "toldAt": at(told),
+                },
+            }));
+            assert!(child.order.is_some());
+            let lead: Session = serde_json::from_value(serde_json::json!({
+                "chatId": "lead", "deviceId": "mac", "status": "working", "startedAt": at(began), "updatedAt": at(30),
+            }))
+            .unwrap();
+            lead_reads(&child, Some(&lead), now)
+        };
+        assert!(read("acknowledged", 10, 10), "whatever an older build left on the delegation");
+        assert!(!read("acknowledged", 10, 20), "a later turn is about something else");
+        assert!(!read("disposed", 10, 10));
     }
 
     #[test]

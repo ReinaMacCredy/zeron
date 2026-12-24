@@ -636,6 +636,11 @@ impl SessionHandle {
         Ok(self.inner.send(request.into())?.into())
     }
 
+    /// A message the person wrote in another chat for this one (`page_answers`): what is staged here stays.
+    pub fn send_from_elsewhere(&self, request: SendRequest) -> CoreResult<SendOutcome> {
+        Ok(self.inner.send_alone(request.into())?.into())
+    }
+
     /// Sends only this: comments staged for the person's own message stay staged.
     pub fn send_alone(&self, text: String, busy: BusyPolicy) -> CoreResult<SendOutcome> {
         let request = SendRequest {

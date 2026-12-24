@@ -454,6 +454,11 @@ pub struct Chat {
     /// then the four fields below only repeat it, for older builds. Read [`Chat::relation`].
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "lenient_option")]
     pub thread: Option<crate::threads::ThreadRecord>,
+    /// The other threads this one is woken for, as its device keeps them: only that device writes it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub watching: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "lenient_option")]
+    pub order: Option<crate::delegation::Order>,
     /// The chat this one reads as background; `None` for an ordinary chat.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sidechat_source_chat_id: Option<String>,
@@ -872,12 +877,6 @@ pub enum DelegationDelivery {
     Delivered,
     Acknowledged,
     Disposed,
-}
-
-impl DelegationDelivery {
-    pub fn is_final(self) -> bool {
-        !matches!(self, Self::Claimed)
-    }
 }
 
 pub const SUPERVISOR_CHAT_PREFIX: &str = "supervisor-";

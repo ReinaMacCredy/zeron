@@ -972,17 +972,18 @@ local function Fold(open: any, body: () -> Node): Node
 	}
 end
 
-local function MoreButton(id: string, left: () -> number, pl: number, on_click: () -> ()): Node
+local function MoreButton(id: string, left: () -> number, pl: number, on_click: () -> (), less: (() -> boolean)?): Node
+	local function words(): string
+		return if left() > 0 then locale.s("chat.threads.show_more", { n = math.min(CAP, left()) }) else locale.s("chat.threads.show_less")
+	end
 	return ui.show(
 		function(): boolean
-			return left() > 0
+			return left() > 0 or (less ~= nil and less())
 		end,
 		ui.button {
 			id = id,
 			class = "threads-more-rows",
-			label = function(): string
-				return locale.s("chat.threads.show_more", { n = math.min(CAP, left()) })
-			end,
+			label = words,
 			bg = "#00000000",
 			h = LINE_H,
 			px = 0,
@@ -992,12 +993,7 @@ local function MoreButton(id: string, left: () -> number, pl: number, on_click: 
 			color = "$text.secondary",
 			hover = { color = "$text.primary" },
 			on_click = on_click,
-			ui.text {
-				function(): string
-					return locale.s("chat.threads.show_more", { n = math.min(CAP, left()) })
-				end,
-				wrap = false,
-			},
+			ui.text { words, wrap = false },
 		}
 	)
 end
@@ -1433,9 +1429,17 @@ local function word_button(props: { id: string, words: () -> string, shown: (() 
 	}
 end
 
+-- A search looks through every group, folded or not.
+local function is_folded(chat: string, group: string): boolean
+	return folds:get()[`{chat}:title:{group}`] == true and not (modes:get()[chat] or NONE).find
+end
+
 local GroupTitle = ui.component(function(props: { chat: string, group: string, first: () -> boolean, n: () -> number }): Node
 	local chat, group, first, n = props.chat, props.group, props.first, props.n
 	local hovered = ui.use_state(false)
+	local function words(): string
+		return `{locale.s(`chat.threads.group.{group}`)} · {n()}`
+	end
 	local title: { any } = {
 		id = `threads-group-{group}`,
 		w_full = true,
@@ -1449,13 +1453,38 @@ local GroupTitle = ui.component(function(props: { chat: string, group: string, f
 		on_hover = function(inside: boolean)
 			hovered:set(inside)
 		end,
-		ui.text {
-			function(): string
-				return `{locale.s(`chat.threads.group.{group}`)} · {n()}`
+		ui.button {
+			id = `threads-group-{group}-fold`,
+			label = words,
+			expanded = function(): boolean
+				return not is_folded(chat, group)
 			end,
-			wrap = false,
+			grow = 1,
+			h_full = true,
+			p = 0,
+			gap = ui.raw(5, "the mockup's hook"),
+			items = "center",
+			justify = "start",
+			bg = "#00000000",
 			text_size = ui.raw(12.5, "the mockup's group title"),
 			color = "$text.secondary",
+			focus = control.ring,
+			hover = { color = "$text.primary" },
+			on_click = function()
+				local key = `{chat}:title:{group}`
+				if not (modes:peek()[chat] or NONE).find then
+					folds:set_key(key, if folds:peek()[key] then nil else true)
+				end
+			end,
+			ui.text { words, wrap = false },
+			ui.div {
+				shrink = 0,
+				color = "$text.tertiary",
+				rotate = motion.tween(ui.computed(function(): number
+					return if is_folded(chat, group) then -90 else 0
+				end), { duration = MOVE_MS, ease = EASE }),
+				Icon { name = "lucide-chevron-down", size = 12 },
+			},
 		},
 	}
 	if GOES[group] then
@@ -1947,10 +1976,13 @@ local List = ui.component(function(props: { ctx: Ctx }): Node
 			local list = groups:get()[g] or {}
 			if #list > 0 then
 				table.insert(out, { key = `title:{g}`, kind = "title", group = g })
+				if is_folded(chat, g) then
+					continue
+				end
 				for i = 1, math.min(#list, cap_of(g)) do
 					table.insert(out, { key = list[i].key, kind = "item", group = g })
 				end
-				if #list > cap_of(g) then
+				if #list > CAP then
 					table.insert(out, { key = `more:{g}`, kind = "more", group = g })
 				end
 			end
@@ -1974,7 +2006,10 @@ local List = ui.component(function(props: { ctx: Ctx }): Node
 			return MoreButton(`threads-more-{g}`, function(): number
 				return count(g) - cap_of(g)
 			end, INDENT, function()
-				caps:set_key(g, (caps:peek()[g] or CAP) + CAP)
+				local cap = caps:peek()[g] or CAP
+				caps:set_key(g, if count(g) > cap then cap + CAP else nil)
+			end, function(): boolean
+				return count(g) > CAP
 			end)
 		end
 		local last = by_key:peek()[k]

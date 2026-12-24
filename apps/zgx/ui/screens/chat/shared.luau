@@ -116,6 +116,15 @@ end
 -- Each chat's place as it was left (its `anchor`; none, its end), by
 -- session id: switched back to, a chat opens where it was read.
 M.places = ui.shared("chat.transcript.places", {} :: { [string]: any })
+-- The page a chat is being opened at (screens/chat/pages `land`).
+M.landing = ui.shared("chat.transcript.landing", nil :: { chat: string, message: string, card: string }?)
+function M.open_page(from: { chat: string, message: string, part: string })
+	local all = table.clone(M.places:peek())
+	all[from.chat] = { id = from.message, dy = 24 }
+	M.places:set(all)
+	M.landing:set({ chat = from.chat, message = from.message, card = `{from.message}-{from.part}-html` })
+	route.open_session(from.chat)
+end
 local KEPT_PLACES = 200
 local saved_places = ui.persist("chat_places", {} :: { [string]: any })
 do
@@ -427,7 +436,7 @@ function M.show(key: string)
 end
 
 -- (By the list `take` hands out, so `restore` needs no key from its caller.)
-local taken: { [any]: { key: string, raw: string, quotes: { [string]: string } } } = setmetatable({}, { __mode = "k" }) :: any
+local taken: { [any]: { key: string, raw: string, quotes: { [string]: string }, back: boolean? } } = setmetatable({}, { __mode = "k" }) :: any
 
 -- What was typed and carried, taken for sending (the composer cleared).
 function M.take(of: string?): (string, { any })
@@ -560,6 +569,31 @@ function M.restore(text: string, cargo: { any })
 			end)
 		end
 	end)
+end
+
+-- `restore` for a send that went to several threads and reached some: the words come back once, with what of the cargo is `mine`, the part's that did not go.
+function M.restore_part(text: string, cargo: { any }, mine: (item: any) -> boolean)
+	local from: any = taken[cargo]
+	local raw = if from then from.raw else text
+	local list, chips = {}, {}
+	for _, item in cargo do
+		if mine(item) then
+			table.insert(list, item)
+			if item.kind == "pick" then
+				table.insert(chips, item.shown)
+			end
+		elseif item.shown then
+			local at, to = M.find_chip(raw, item.shown)
+			if at and to then
+				raw = string.sub(raw, 1, at - 1) .. string.sub(raw, if string.sub(raw, to + 1, to + 1) == " " then to + 2 else to + 1)
+			end
+		end
+	end
+	if from then
+		taken[list] = { key = from.key, raw = if from.back then table.concat(chips, " ") else raw, quotes = from.quotes }
+		from.back = true
+	end
+	M.restore(raw, list)
 end
 
 -- Text selected in a transcript or a rendered file, staged on chat `key`'s
@@ -2400,7 +2434,7 @@ local function group_windows(account: any, harness: string, model: string): { an
 	local mine = {}
 	for _, w in account.windows do
 		if string.sub(w.label, 1, #group) == group then
-			table.insert(mine, { label = string.sub(w.label, #group + 1), used = w.used })
+			table.insert(mine, { label = string.sub(w.label, #group + 1), used = w.used, resets = w.resets })
 		end
 	end
 	return mine
@@ -2471,6 +2505,11 @@ function M.model_accounts(device: () -> string?): any
 		local on = agents.on_device:get()[account_key(device())]
 		return on and on[harness]
 	end
+	local function manage()
+		local key = account_key(device())
+		agents.target(if key == "" then nil else key)
+		route.settings("providers")
+	end
 	return {
 		accounts = function(harness: string, model: string, provider: string?): { any }?
 			local all = listed(harness)
@@ -2497,14 +2536,14 @@ function M.model_accounts(device: () -> string?): any
 					can_switch = a.can_switch,
 					used = account_used(a, harness, model),
 					detail = account_detail(a, harness, model),
-					windows = if mine and #mine > 0 then mine else a.windows,
+					windows = mine or a.windows,
 				}
 			end
 			return out
 		end,
 		account_group = function(harness: string, provider: string?): any
 			if not provider or not per_provider(harness, listed(harness)) then
-				return nil
+				return { on_manage = manage }
 			end
 			local offer = (agents.logins:get()[harness] or {})[provider]
 			local name = if offer then offer.name else nil
@@ -2514,12 +2553,13 @@ function M.model_accounts(device: () -> string?): any
 				end
 			end
 			if not name then
-				return nil
+				return { on_manage = manage }
 			end
 			local key = account_key(device())
 			if offer and offer.login then
 				return {
 					name = name,
+					on_manage = manage,
 					add = locale.s("ds.provider_card.add_named_account", { name = offer.login }),
 					on_add = function()
 						agents.target(if key == "" then nil else key)
@@ -2530,6 +2570,7 @@ function M.model_accounts(device: () -> string?): any
 			elseif offer and offer.key and key == "" then
 				return {
 					name = name,
+					on_manage = manage,
 					add = locale.s("ds.model_picker.add_key", { name = offer.key }),
 					on_add = function()
 						agents.target(nil)
@@ -2538,7 +2579,7 @@ function M.model_accounts(device: () -> string?): any
 					end,
 				}
 			end
-			return { name = name }
+			return { name = name, on_manage = manage }
 		end,
 		on_account = function(harness: string, id: string)
 			agents.switch_on(account_key(device()), harness, id):after(function() end, function()

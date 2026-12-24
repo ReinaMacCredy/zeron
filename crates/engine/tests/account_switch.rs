@@ -350,7 +350,7 @@ impl Rig {
     async fn task(&self, id: &str) -> Value {
         self.call(
             methods::TASK_STATUS,
-            json!({ "chatId": "lead", "taskId": id, "acknowledge": false }),
+            json!({ "chatId": "lead", "taskId": id }),
         )
         .await
     }

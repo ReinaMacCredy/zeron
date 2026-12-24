@@ -608,6 +608,11 @@ impl RowBuilder {
                         let open = self.expanded.contains(&row_key(&key));
                         seams::handoff(ctx, key, &entry.id, *harness, text, route, open)
                     }
+                    MessagePart::Page { id, html_render } => {
+                        self.page_rows(ctx, &mut rows, entry, id, html_render, gap, input.workspace.as_deref());
+                        return rows;
+                    }
+                    MessagePart::PageAnswer { id, page_from } => page_caption(ctx, &entry.id, id, "Sent to", page_from, &picked_codes(page_from), input.workspace.as_deref()),
                     _ => continue,
                 };
                 rows.push(Placed { core: Arc::new(core), gap });
@@ -777,8 +782,7 @@ impl RowBuilder {
                         // Outside the work fold, like the desktop: the page stays above the reply.
                         flush_tools(self, ctx, &mut rows, &mut tools, &mut group_ix, false);
                         let gap = gap_for(&rows, false);
-                        let core = self.html_row(ctx, entry, id, page);
-                        rows.push(Placed { core: Arc::new(core), gap });
+                        self.page_rows(ctx, &mut rows, entry, id, page, gap, input.workspace.as_deref());
                     }
                     if denied.contains(&id.as_str()) {
                         flush_tools(self, ctx, &mut rows, &mut tools, &mut group_ix, false);
@@ -1140,6 +1144,28 @@ impl RowBuilder {
         state.chip_room = ctx.chip_room;
         state.blocks = next.clone();
         next
+    }
+
+    /// An agent's page, under the name of its thread when that is another.
+    #[allow(clippy::too_many_arguments)]
+    fn page_rows(
+        &mut self,
+        ctx: &mut Ctx,
+        rows: &mut Vec<Placed>,
+        entry: &SessionMessageEntry,
+        part_id: &str,
+        page: &zeron_proto::html_render::HtmlRenderRef,
+        gap: Gap,
+        workspace: Option<&WorkspaceSnapshot>,
+    ) {
+        let mut gap = gap;
+        if let Some(from) = &page.from {
+            let core = page_caption(ctx, &entry.id, &format!("{part_id}-from"), "From", from, "", workspace);
+            rows.push(Placed { core: Arc::new(core), gap });
+            gap = Gap::Flush;
+        }
+        let core = self.html_row(ctx, entry, part_id, page);
+        rows.push(Placed { core: Arc::new(core), gap });
     }
 
     fn html_row(&mut self, ctx: &mut Ctx, entry: &SessionMessageEntry, part_id: &str, page: &zeron_proto::html_render::HtmlRenderRef) -> RowCore {
@@ -1676,6 +1702,37 @@ fn delegated_row_core(
     }
 }
 
+fn picked_codes(from: &zeron_proto::html_render::PageFrom) -> String {
+    from.sent.iter().map(|pick| pick.code.as_str()).collect::<Vec<_>>().join(", ")
+}
+
+/// `From [mark] Thread`: the thread a page belongs to, which a tap opens at that page.
+fn page_caption(
+    ctx: &mut Ctx,
+    entry_id: &str,
+    part: &str,
+    lead: &str,
+    from: &zeron_proto::html_render::PageFrom,
+    note: &str,
+    workspace: Option<&WorkspaceSnapshot>,
+) -> RowCore {
+    let (title, harness, listed) = recipient_chat(&from.chat, workspace);
+    let title = if listed.is_some() { title } else { from.name.clone() };
+    let open = listed.map(|id| format!("{id}&entry={}&page={}", from.entry, from.part));
+    let copy = if note.is_empty() { format!("{lead} {title}") } else { format!("{lead} {title} · {note}") };
+    RowCore {
+        key: row_key(&format!("{entry_id}#{part}")),
+        version: next_version(),
+        kind: RowKind::Markdown,
+        entry_id: Arc::from(entry_id),
+        content: Content::Caption {
+            text: chat_caption_with(ctx, lead, &title, harness.as_deref(), open.as_deref(), (!note.is_empty()).then_some((note, ColorRole::TextTertiary))),
+            pending: false,
+        },
+        copy_text: copy,
+    }
+}
+
 fn delegated_state(chat: &str, workspace: Option<&WorkspaceSnapshot>) -> Option<(&'static str, ColorRole)> {
     let row = workspace?.session(chat)?;
     match row.indicator {
@@ -1956,7 +2013,7 @@ pub(crate) fn place_row(
         Content::Files(card) => super::files::place_card(card, px, x, top, cw, out),
         Content::Merged => 0.0,
         Content::Lines(l) => super::document::place_lines(l, px, x, top, cw, out),
-        Content::Html(row) => super::html::place_html(row, visual.unwrap_or_else(|| row.slot.snapshot().1), px, x, top, cw, out),
+        Content::Html(row) => super::html::place_html(row, visual.unwrap_or_else(|| row.slot.snapshot(cw).1), px, x, top, cw, out),
         Content::Visual(slot) => {
             let h = visual.unwrap_or(px.v(VISUAL_LOADING));
             if let Some(out) = out {

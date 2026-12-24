@@ -31,6 +31,7 @@ final class WhatsNewViewController: UIViewController {
             })
         }
         let scroll = UIScrollView()
+        scroll.topEdgeEffect.style = .soft
         scroll.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(scroll)
         let stack = UIStackView()
@@ -200,70 +201,24 @@ final class WhatsNewCardView: UIView {
     }
 }
 
-final class DocsViewController: UIViewController, UICollectionViewDelegate {
-    private let sections = docsSections()
-    private var collectionView: UICollectionView!
+final class DocsViewController: SettingsListViewController {
+    override var rowPrefix: String { "doc" }
 
     override func viewDidLoad() {
         super.viewDidLoad()
         title = "Docs"
-        view.backgroundColor = Palette.background
-        navigationItem.largeTitleDisplayMode = .never
-        var config = UICollectionLayoutListConfiguration(appearance: .insetGrouped)
-        config.backgroundColor = .clear
-        config.headerMode = .supplementary
-        config.footerMode = .supplementary
-        collectionView = UICollectionView(frame: view.bounds, collectionViewLayout: UICollectionViewCompositionalLayout.list(using: config))
-        collectionView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-        collectionView.backgroundColor = .clear
-        collectionView.delegate = self
-        collectionView.dataSource = self
-        collectionView.register(UICollectionViewListCell.self, forCellWithReuseIdentifier: "cell")
-        collectionView.register(UICollectionViewListCell.self, forSupplementaryViewOfKind: UICollectionView.elementKindSectionHeader, withReuseIdentifier: "header")
-        collectionView.register(UICollectionViewListCell.self, forSupplementaryViewOfKind: UICollectionView.elementKindSectionFooter, withReuseIdentifier: "footer")
-        view.addSubview(collectionView)
+        let topics = docsSections()
+        show(topics.enumerated().map { index, topic in
+            SettingsSection(
+                id: "\(index)", header: topic.title,
+                footer: index == topics.count - 1 ? "Links to settings point at the Mac app; links to other articles open here." : nil,
+                rows: topic.articles.map { SettingsRow(id: $0.id, title: $0.title, subtitle: $0.blurb) }
+            )
+        })
     }
 
-    func collectionView(_ collectionView: UICollectionView, didSelectItemAt path: IndexPath) {
-        collectionView.deselectItem(at: path, animated: true)
-        let article = sections[path.section].articles[path.item]
-        navigationController?.pushViewController(DocArticleViewController(id: article.id, title: article.title), animated: true)
-    }
-}
-
-extension DocsViewController: UICollectionViewDataSource {
-    func numberOfSections(in collectionView: UICollectionView) -> Int { sections.count }
-
-    func collectionView(_ collectionView: UICollectionView, numberOfItemsInSection section: Int) -> Int {
-        sections[section].articles.count
-    }
-
-    func collectionView(_ collectionView: UICollectionView, cellForItemAt path: IndexPath) -> UICollectionViewCell {
-        let cell = collectionView.dequeueReusableCell(withReuseIdentifier: "cell", for: path) as! UICollectionViewListCell
-        let article = sections[path.section].articles[path.item]
-        var c = UIListContentConfiguration.subtitleCell()
-        c.text = article.title
-        c.textProperties.font = Fonts.ui(.sansMedium, 16)
-        c.textProperties.color = Palette.text
-        c.secondaryText = article.blurb
-        c.secondaryTextProperties.font = Fonts.ui(.sans, 13)
-        c.secondaryTextProperties.color = Palette.secondary
-        cell.contentConfiguration = c
-        var bg = UIBackgroundConfiguration.listGroupedCell()
-        bg.backgroundColor = Palette.elevated
-        cell.backgroundConfiguration = bg
-        cell.accessories = [.disclosureIndicator()]
-        cell.accessibilityIdentifier = "doc-\(article.id)"
-        return cell
-    }
-
-    func collectionView(_ collectionView: UICollectionView, viewForSupplementaryElementOfKind kind: String, at path: IndexPath) -> UICollectionReusableView {
-        let header = kind == UICollectionView.elementKindSectionHeader
-        let view = collectionView.dequeueReusableSupplementaryView(ofKind: kind, withReuseIdentifier: header ? "header" : "footer", for: path) as! UICollectionViewListCell
-        var c = header ? UIListContentConfiguration.groupedHeader() : UIListContentConfiguration.groupedFooter()
-        c.text = header ? sections[path.section].title : (path.section == sections.count - 1 ? "Links to settings point at the Mac app; links to other articles open here." : nil)
-        view.contentConfiguration = c
-        return view
+    override func opened(_ row: SettingsRow, from cell: UICollectionViewCell?) {
+        navigationController?.pushViewController(DocArticleViewController(id: row.id, title: row.title), animated: true)
     }
 }
 
@@ -289,6 +244,7 @@ final class DocArticleViewController: UIViewController {
         list.frame = view.bounds
         list.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         list.accessibilityIdentifier = "doc-article"
+        list.topEdgeEffect.style = .soft
         list.onLink = { [weak self] url in self?.open(url) ?? false }
         view.addSubview(list)
         setContentScrollView(list, for: .top)

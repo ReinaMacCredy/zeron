@@ -164,6 +164,40 @@ pub fn limit_group(harness: HarnessId, model: &str) -> Option<String> {
     }
 }
 
+/// The windows that bind `model`, named without the group they belong to.
+pub fn model_windows(harness: HarnessId, model: &str, windows: &[AgentUsageWindow]) -> Vec<AgentUsageWindow> {
+    let group = limit_group(harness, model);
+    let pool = cursor_pool(model);
+    windows
+        .iter()
+        .filter_map(|window| {
+            let models = limit(harness, window).models;
+            let bound = match harness {
+                HarnessId::Cursor => !CURSOR_POOLS.contains(&window.label.as_str()) || window.label == pool,
+                _ => models.is_none() || models == group,
+            };
+            let label = match (harness, &models) {
+                (HarnessId::Antigravity, Some(group)) => window.label[group.len()..].trim_start(),
+                _ => window.label.as_str(),
+            };
+            bound.then(|| AgentUsageWindow {
+                label: if label == "Session" { "5h" } else { label }.to_owned(),
+                ..window.clone()
+            })
+        })
+        .collect()
+}
+
+const CURSOR_POOLS: [&str; 2] = ["Cursor", "Other"];
+
+fn cursor_pool(model: &str) -> &'static str {
+    let id = model.split_once('/').map_or(model, |(_, id)| id);
+    let own = ["default", "auto", "composer", "vega", "grok", "cursor-grok"]
+        .into_iter()
+        .any(|name| id.strip_prefix(name).is_some_and(|rest| rest.is_empty() || rest.starts_with(['-', '.'])));
+    CURSOR_POOLS[usize::from(!own)]
+}
+
 /// Claude's `/api/oauth/usage`: the 5-hour session and weekly buckets, each
 /// a 0-100 `utilization` with an RFC3339 `resets_at`, then the per-model
 /// weekly limits (`limits[]` rows of kind `weekly_scoped`, named by model),

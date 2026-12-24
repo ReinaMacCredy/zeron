@@ -543,18 +543,41 @@ final class TranscriptListView: UIScrollView, RowViewDelegate, UIScrollViewDeleg
         guard let frame = current, let place = quote.place, let i = frame.indexOf(key: place.key), let p = frame.placement(index: i),
               let display = frame.display(index: i), quote.stands(in: display)
         else { return }
+        go(to: p, display, still: UIAccessibility.isReduceMotionEnabled, flash: true)
+    }
+
+    /// Lands on a message a search found; false while it is not laid out.
+    func land(on place: MessagePlace, flash: Bool) -> Bool {
+        guard let frame = current, let i = frame.rowSaying(entryId: place.entry, words: place.words),
+              let p = frame.placement(index: i), let display = frame.display(index: i) else { return false }
+        go(to: p, display, still: true, flash: flash)
+        return true
+    }
+
+    private func go(to p: RowPlacement, _ display: RowDisplay, still: Bool, flash: Bool) {
         heldKey = nil
         let top = adjustedContentInset.top
         let target = max(-top, min(maxOffsetY, CGFloat(p.y) - top - 58))
         let far = target - contentOffset.y
-        let still = UIAccessibility.isReduceMotionEnabled
         if abs(far) > 1 {
             if target < maxOffsetY - 1 { releaseFollow() }
             // A long way off: start one screen short instead of racing past everything between.
             if abs(far) > bounds.height * 2, !still { contentOffset.y = target - (far > 0 ? bounds.height : -bounds.height) }
             setContentOffset(CGPoint(x: contentOffset.x, y: target), animated: !still)
         }
+        guard flash else { return }
         marks.flash(CGRect(x: 0, y: CGFloat(p.y) + QuoteMarks.lineTop(display, fonts) - 5, width: layoutWidth, height: 0).insetBy(dx: 8, dy: 0), bottom: CGFloat(p.y + p.height) + 5, in: self, after: abs(far) > 1 && !still ? 0.25 : 0)
+    }
+
+    /// Puts an agent's page under the header; false while the transcript has no such row yet.
+    func reveal(page card: String) -> Bool {
+        guard let frame = current, let i = frame.indexOf(key: pageRowKey(card: card)), let p = frame.placement(index: i) else { return false }
+        heldKey = nil
+        let top = adjustedContentInset.top
+        let target = max(-top, min(maxOffsetY, CGFloat(p.y) - top - 12))
+        if target < maxOffsetY - 1 { releaseFollow() }
+        contentOffset.y = target
+        return true
     }
 
     private func model(for p: RowPlacement, frame: LayoutFrame) -> RowModel {
@@ -741,7 +764,7 @@ final class TranscriptListView: UIScrollView, RowViewDelegate, UIScrollViewDeleg
             return
         }
         if url.scheme == "zeron-file-card" {
-            FilePreviewController.open(url, from: vc, fetch: fileFetcher)
+            FilePreviewController.open(url, from: vc, source: view, fetch: fileFetcher)
             return
         }
         if url.scheme == "zeron-badge" {
@@ -781,9 +804,10 @@ final class TranscriptListView: UIScrollView, RowViewDelegate, UIScrollViewDeleg
             return
         }
         if url.scheme == "zeron-chat" {
-            guard let id = URLComponents(url: url, resolvingAgainstBaseURL: false)?
-                .queryItems?.first(where: { $0.name == "id" })?.value
-            else { return }
+            let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+            let value = { (name: String) in items.first { $0.name == name }?.value }
+            guard let id = value("id") else { return }
+            PageLanding.next = value("page").flatMap { page in value("entry").map { PageLanding(chatId: id, card: "\($0)#html-\(page)") } }
             if let onOpenChat {
                 onOpenChat(id)
             } else {
@@ -869,7 +893,7 @@ final class TranscriptListView: UIScrollView, RowViewDelegate, UIScrollViewDeleg
     }
 
     private func pageQuote(row key: UInt64) -> ((String) -> Void)? {
-        onQuote.map { quote in { quote(Quote(text: $0, user: false, whole: false, place: .init(key: key, words: nil))) } }
+        onQuote.map { quote in { quote(Quote(text: $0, whole: false, place: .init(key: key, words: nil))) } }
     }
 
     private func pageSource(deviceId: String, path: String) -> () async throws -> String {
@@ -922,18 +946,18 @@ extension TranscriptListView: UIContextMenuInteractionDelegate {
                 let image = UIImage(systemName: "text.quote")
                 if !block.isEmpty {
                     actions.append(UIAction(title: user ? "Quote message" : "Quote this paragraph", image: image) { _ in
-                        onQuote(Quote(text: block, user: user, whole: false, place: .init(key: model.display.key, words: block)))
+                        onQuote(Quote(text: block, whole: false, place: .init(key: model.display.key, words: block)))
                     })
                 }
                 if message != block {
                     actions.append(UIAction(title: user ? "Quote whole message" : "Quote whole reply", image: image) { _ in
-                        onQuote(Quote(text: message, user: user, whole: true, place: blocks.first.map { .init(key: $0.key, words: $0.text) }))
+                        onQuote(Quote(text: message, whole: true, place: blocks.first.map { .init(key: $0.key, words: $0.text) }))
                     })
                 }
             }
             if !message.isEmpty {
                 actions.append(UIAction(title: "Select Text", image: UIImage(systemName: "character.cursor.ibeam")) { [weak self] _ in
-                    self?.presentSelection(message, blocks: blocks, user: user)
+                    self?.presentSelection(message, blocks: blocks)
                 })
             }
             if let offer = frame.branch(index: index) {
@@ -965,7 +989,7 @@ extension TranscriptListView: UIContextMenuInteractionDelegate {
         return UITargetedPreview(view: row, parameters: params)
     }
 
-    private func presentSelection(_ text: String, blocks: [MessageBlock], user: Bool) {
+    private func presentSelection(_ text: String, blocks: [MessageBlock]) {
         guard let vc = findViewController() else { return }
         let sheet = SelectTextViewController(text: text)
         if let onQuote {
@@ -982,7 +1006,7 @@ extension TranscriptListView: UIContextMenuInteractionDelegate {
                     }
                     start += length + 2
                 }
-                onQuote(Quote(text: selected, user: user, whole: false, place: place))
+                onQuote(Quote(text: selected, whole: false, place: place))
             }
         }
         vc.present(UINavigationController(rootViewController: sheet), animated: true)

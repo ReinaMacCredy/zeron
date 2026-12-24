@@ -379,6 +379,7 @@ impl EngineCore {
             },
         )?;
         doc_host.set_workspace(workspace.clone());
+        sessions.delegations().attach(&workspace, default_harness);
         if runner::is_cloud_platform() {
             let workspace = workspace.clone();
             registry.follow_cloud_choices(move |harness| workspace.cloud_agent_choices(harness));
@@ -508,6 +509,7 @@ impl EngineCore {
         let project_actions = ProjectActionsStore::open(profile.store_root())?;
         doc_host.set_project_action_runtime(project_actions.clone(), terminals.clone());
         doc_host.set_thread_watches(thread_watches::ThreadWatches::open(profile.store_root())?);
+        doc_host.set_shown_pages(doc_host::ShownPages::open(profile.store_root())?);
         let settle_registry = registry.clone();
         doc_host.set_takeover(
             takeover::Takeover::open(profile.store_root())?,
@@ -1071,6 +1073,8 @@ fn relay_refused(method: &str) -> bool {
             | methods::SET_TAKEOVER
             | methods::GET_TAKEOVER
             | methods::WATCH_TAKEOVER
+            | methods::GET_MERGE_QUEUE
+            | methods::ANSWER_MERGE_QUEUE
             | methods::CLOSE_TAKEOVER_TABS
             | methods::REPORT_TABS
             | methods::REPORT_PERSON_TYPING

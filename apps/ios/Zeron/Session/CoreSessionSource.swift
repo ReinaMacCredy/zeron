@@ -21,6 +21,8 @@ final class CoreSessionSource: SessionSource {
     private weak var engine: TranscriptView?
     private var models: [ModelInfo] = []
     private var modelsKey = ""
+    /// The key `models` came for; `modelsKey` moves first, when they are asked for.
+    private var modelsFrom = ""
     private let invocationCatalogs = InvocationCatalogs()
     private weak var shownContext: ContextSheetViewController?
     private weak var shownContextCard: ContextCardViewController?
@@ -183,6 +185,7 @@ final class CoreSessionSource: SessionSource {
             let models = await self.client.listModels(deviceId: self.hostDevice, harness: harness)
             guard self.modelsKey == key else { return }
             self.models = models
+            self.modelsFrom = key
             self.refresh()
         }
     }
@@ -262,6 +265,13 @@ final class CoreSessionSource: SessionSource {
 
     func sendAlone(text: String, mode: DeliveryMode) -> Bool {
         delivered { _ = try handle.sendAlone(text: text, busy: mode == .steer ? .steer : .queue) }
+    }
+
+    func send(text: String, images: [StagedImage], to chat: String, mode: DeliveryMode) -> Bool {
+        delivered {
+            let there = try client.session(chatId: chat) ?? client.openSession(chatId: chat)
+            _ = try there.sendFromElsewhere(request: SendRequest(text: text, attachments: images.map(\.outgoing), worktree: nil, busy: mode == .steer ? .steer : .queue))
+        }
     }
 
     private func delivered(_ send: () throws -> Void) -> Bool {
@@ -423,7 +433,8 @@ final class CoreSessionSource: SessionSource {
                 self.reportFailure { try self.client.detachAgentProfile(chatId: self.chatId) }
                 self.profilesChanged()
             }),
-            groups: { [weak self] in await self?.modelGroups() ?? [] }
+            quota: app.map { app in (app, { [weak self] in self?.accountsPlace() }) },
+            groups: { [weak self] show in self?.findModels(show) }
         )
         shownModel = card
         profilesFor = nil
@@ -502,6 +513,13 @@ final class CoreSessionSource: SessionSource {
         return .device(id: hostDevice, name: app.deviceName(hostDevice), harness: harness, label: row.harnessLabel ?? HarnessNames.label(harness))
     }
 
+    private func accountsPlace() -> ModelQuota.Place? {
+        guard let app, let row = app.row(chatId) else { return nil }
+        if row.isCloud { return .init(name: "Cloud") }
+        guard !hostDevice.isEmpty else { return nil }
+        return .init(device: hostDevice, name: app.deviceName(hostDevice), instance: client.sessionConfig(chatId: chatId)?.instanceId)
+    }
+
     private func defaultModel(for row: SessionRow) -> ModelInfo? {
         let harness = row.harness ?? "claude-code"
         let key = "\(hostDevice)|\(harness)"
@@ -576,68 +594,98 @@ final class CoreSessionSource: SessionSource {
         let label: String
     }
 
+    /// Shows the chat's own models at once and adds every other provider as it answers.
     @MainActor
-    private func modelGroups() async -> [ModelCardViewController.Group] {
-        guard let row = app?.row(chatId) else { return [] }
-        let harness = row.harness ?? "claude-code"
+    private func findModels(_ show: @escaping @MainActor (ModelCardViewController.Found) -> Void) {
+        guard let harness = app?.row(chatId).map({ $0.harness ?? "claude-code" }) else { return show(.init(groups: [])) }
         let device = hostDevice
-        async let instances = client.listProviderInstances(deviceId: device)
-        let config = client.sessionConfig(chatId: chatId)
-        let current = Provider(
-            harness: harness,
-            instanceId: config?.instanceId,
-            label: (await instances).first { $0.id == config?.instanceId }?.label ?? ModelCardViewController.vendor(harness))
-        var providers = [current]
-        if current.instanceId != nil {
-            providers.append(Provider(harness: harness, instanceId: nil, label: ModelCardViewController.vendor(harness)))
+        let instance = client.sessionConfig(chatId: chatId)?.instanceId
+        let known = modelsFrom == "\(device)|\(harness)" && !models.isEmpty ? models : fallbackModels(harness: harness)
+        var listing = Listing(harness: harness, instance: instance, host: app?.deviceName(device) ?? "")
+        if !known.isEmpty { listing.answers[nil] = InstanceModels(models: known, error: nil) }
+        show(found(listing, done: false))
+
+        enum Answer {
+            case instances([ProviderInstanceRow])
+            case models(String?, InstanceModels)
         }
-        providers += await instances.filter { $0.id != current.instanceId }.map { Provider(harness: $0.harness, instanceId: $0.id, label: $0.label) }
-        let catalogs = await withTaskGroup(of: (Int, InstanceModels).self) { group in
-            for (i, provider) in providers.enumerated() {
-                group.addTask { [client] in
-                    guard let id = provider.instanceId else {
-                        return (i, InstanceModels(models: await client.listModels(deviceId: device, harness: provider.harness), error: nil))
+        Task { @MainActor [weak self, client, listing] in
+            var listing = listing
+            await withTaskGroup(of: Answer.self) { group in
+                group.addTask { .instances(await client.listProviderInstances(deviceId: device)) }
+                group.addTask { .models(nil, InstanceModels(models: await client.listModels(deviceId: device, harness: harness), error: nil)) }
+                if let instance {
+                    group.addTask { .models(instance, await client.listInstanceModels(deviceId: device, harness: harness, instanceId: instance, force: false)) }
+                }
+                for await answer in group {
+                    guard let self else { return }
+                    switch answer {
+                    case let .instances(list):
+                        listing.instances = list
+                        for other in list where other.id != instance {
+                            group.addTask { .models(other.id, await client.listInstanceModels(deviceId: device, harness: other.harness, instanceId: other.id, force: false)) }
+                        }
+                    case let .models(id, catalog):
+                        if id == nil {
+                            guard !catalog.models.isEmpty || known.isEmpty else { continue }
+                            // The chat may have opened before its host's agent updated and gained models.
+                            if self.modelsKey == "\(device)|\(harness)", catalog.models != self.models {
+                                self.models = catalog.models
+                                self.modelsFrom = self.modelsKey
+                                self.refresh()
+                            }
+                        }
+                        listing.answers[id] = catalog
                     }
-                    return (i, await client.listInstanceModels(deviceId: device, harness: provider.harness, instanceId: id, force: false))
+                    show(self.found(listing, done: false))
                 }
             }
-            var out = [Int: InstanceModels]()
-            for await (i, catalog) in group { out[i] = catalog }
-            return out
+            if let self { show(self.found(listing, done: true)) }
         }
-        // The chat may have opened before its host's agent updated and gained models.
-        if current.instanceId == nil, modelsKey == "\(device)|\(harness)", let fresh = catalogs[0]?.models, !fresh.isEmpty, fresh != models {
-            models = fresh
-            refresh()
-        }
-        var groups: [ModelCardViewController.Group] = []
-        let labels = profileMenuLabels()
-        for (i, provider) in providers.enumerated() {
-            guard let catalog = catalogs[i] else { continue }
-            let rows: [ModelCardViewController.Row]
-            if let error = catalog.error, let id = provider.instanceId {
-                rows = [
-                    .init(id: "instance-\(id)", title: provider.label, detail: error, image: UIImage(systemName: "exclamationmark.triangle"), action: .none),
-                    .init(id: "retry-\(id)", title: labels.retry, image: UIImage(systemName: "arrow.clockwise"), action: .retry { [weak self] in
-                        await self?.retryInstance(provider.label, harness: provider.harness, id: id)
-                    }),
-                ]
-            } else if i == 0 {
-                rows = catalog.models.map { m in
-                    .init(id: m.id, agent: provider.harness, title: m.label, detail: m.description, action: .pick { [weak self] in
+    }
+
+    private struct Listing {
+        let harness: String
+        let instance: String?
+        let host: String
+        var instances: [ProviderInstanceRow]?
+        /// By provider instance; nil is the provider's own login.
+        var answers: [String?: InstanceModels] = [:]
+    }
+
+    private func found(_ listing: Listing, done: Bool) -> ModelCardViewController.Found {
+        guard let row = app?.row(chatId) else { return .init(groups: []) }
+        let own = Provider(harness: listing.harness, instanceId: nil, label: ModelCardViewController.vendor(listing.harness))
+        let instances = (listing.instances ?? []).map { Provider(harness: $0.harness, instanceId: $0.id, label: $0.label) }
+        let current = listing.instance.map { id in instances.first { $0.instanceId == id } ?? Provider(harness: listing.harness, instanceId: id, label: own.label) } ?? own
+        let providers = [current] + (listing.instance == nil ? [] : [own]) + instances.filter { $0.instanceId != listing.instance }
+        let waiting = listing.instances == nil ? [] : providers.filter { listing.answers[$0.instanceId] == nil }.map(\.label)
+        return .init(
+            groups: providers.compactMap { provider in listing.answers[provider.instanceId].map { modelGroup(provider, $0, current: current, row: row) } },
+            asking: done ? nil : waiting.isEmpty ? "" : "Asking \(listing.host) for \(waiting.joined(separator: ", "))")
+    }
+
+    private func modelGroup(_ provider: Provider, _ catalog: InstanceModels, current: Provider, row: SessionRow) -> ModelCardViewController.Group {
+        let rows: [ModelCardViewController.Row]
+        if let error = catalog.error, let id = provider.instanceId {
+            rows = [
+                .init(id: "instance-\(id)", title: provider.label, detail: error, image: UIImage(systemName: "exclamationmark.triangle"), action: .none),
+                .init(id: "retry-\(id)", title: profileMenuLabels().retry, image: UIImage(systemName: "arrow.clockwise"), action: .retry { [weak self] in
+                    await self?.retryInstance(provider.label, harness: provider.harness, id: id)
+                }),
+            ]
+        } else {
+            rows = catalog.models.map { m in
+                .init(id: m.id, agent: provider.harness, title: m.label, detail: m.description, action: .pick { [weak self] in
+                    if provider.instanceId == current.instanceId {
                         self?.pickModel(m, among: catalog.models)
-                    })
-                }
-            } else {
-                rows = catalog.models.map { m in
-                    .init(id: m.id, agent: provider.harness, title: m.label, detail: m.description, action: .pick { [weak self] in
+                    } else {
                         self?.pickProvider(provider, model: m, from: current, row: row)
-                    })
-                }
+                    }
+                })
             }
-            groups.append(.init(title: provider.label, harness: provider.harness, instance: provider.instanceId, rows: rows))
         }
-        return groups
+        return .init(title: provider.label, harness: provider.harness, instance: provider.instanceId, rows: rows)
     }
 
     private func applyProfile(_ id: String) {

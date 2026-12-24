@@ -194,6 +194,14 @@ pub mod methods {
     pub const SET_THREAD_WATCHES: &str = "SetThreadWatches";
     pub const SET_TAKEOVER: &str = "SetTakeover";
     pub const MERGE_QUEUE: &str = "MergeQueue";
+    /// A project's merge queue as the person's Git page shows it.
+    /// `{spaceId}` → the queue, or null when the project has none. With
+    /// `seen` (a stamp it gave, or null) it waits for a change:
+    /// `{queue, stamp}`.
+    pub const GET_MERGE_QUEUE: &str = "GetMergeQueue";
+    /// The person's own decisions on the page (approve, send back, undo):
+    /// the local person only, never an agent or another device.
+    pub const ANSWER_MERGE_QUEUE: &str = "AnswerMergeQueue";
     pub const GET_TAKEOVER: &str = "GetTakeover";
     pub const WATCH_TAKEOVER: &str = "WatchTakeover";
     pub const CLOSE_TAKEOVER_TABS: &str = "CloseTakeoverTabs";
@@ -202,8 +210,7 @@ pub mod methods {
     // Delegated child tasks (d67-d70), IPC-only like the thread tools.
     /// `DelegateTaskParams` → `TaskView`. Failures read `"<code>: <message>"`.
     pub const DELEGATE_TASK: &str = "DelegateTask";
-    /// `{chatId, taskId, acknowledge?}` → `TaskView`; acknowledging a finished
-    /// task settles its wake.
+    /// `{chatId, taskId}` → `TaskView`.
     pub const TASK_STATUS: &str = "TaskStatus";
     /// `{chatId, taskId}` → `{status}`: `cancel_requested` or the final status.
     pub const TASK_CANCEL: &str = "TaskCancel";
@@ -227,9 +234,6 @@ pub mod methods {
     /// `{botId, key, first, notes, schedules?}` → `{adopted}`: a batch of a
     /// moving Bot's notes; the one carrying `schedules` is the last.
     pub const ADOPT_BOT_FILES: &str = "AdoptBotFiles";
-    /// `{chatId, taskId}` → `{}`: a timed-out `mode: wait` hands the result
-    /// back to the wake.
-    pub const TASK_WAKE_ALWAYS: &str = "TaskWakeAlways";
     pub const REPORT_PROGRESS: &str = "ReportProgress";
     pub const RESOLVE_REVIEW_FINDINGS: &str = "ResolveReviewFindings";
     pub const HAND_REVIEW_FINDINGS: &str = "HandReviewFindings";
@@ -309,8 +313,8 @@ pub mod methods {
     pub const WATCH_BOTS: &str = "WatchBots";
     /// Entity mutations against the workspace doc (feature-inventory §2 DataRpc).
     /// Params are tagged `{op: createChat|createSpace|renameSpace|setSpaceIcon|
-    /// deleteSpace|renameChat|setChatArchived|deleteChat|renameDevice|removeDevice|
-    /// markChatSeen, …}`.
+    /// deleteSpace|renameChat|setChatArchived|archiveChats|deleteChat|renameDevice|
+    /// removeDevice|markChatSeen, …}`.
     pub const MUTATE: &str = "Mutate";
     pub const LOCAL_DEVICE: &str = "LocalDevice";
     pub const ENGINE_INFO: &str = "EngineInfo";
@@ -452,6 +456,9 @@ pub mod methods {
     /// `html_render`: store an agent's page in its chat (run-secret gated).
     pub const PUBLISH_HTML_RENDER: &str = "PublishHtmlRender";
     pub const CLOSE_PICK_PAGE: &str = "ClosePickPage";
+    /// Between the person's devices: a thread's page for another chat to show, and news of one it shows.
+    pub const SHARE_PAGE: &str = "SharePage";
+    pub const PAGE_NEWS: &str = "PageNews";
     /// `html_preview`: lay a page out in the desktop app and return a
     /// screenshot (run-secret gated, never relay-forwarded).
     pub const HTML_PREVIEW: &str = "HtmlPreview";
@@ -760,6 +767,8 @@ pub fn local_only(method: &str) -> bool {
             | methods::CLOSE_TAKEOVER_TABS
             // It merges into this device's checkout and runs its project's commands.
             | methods::MERGE_QUEUE
+            | methods::GET_MERGE_QUEUE
+            | methods::ANSWER_MERGE_QUEUE
             | methods::REPORT_TABS
             | methods::REPORT_PERSON_TYPING
     )
@@ -938,7 +947,6 @@ pub fn fork_agent_allowed(method: &str) -> bool {
             | methods::TANDEM_RETURN
             | methods::TASK_CANCEL
             | methods::TASK_STATUS
-            | methods::TASK_WAKE_ALWAYS
             | methods::UPSERT_AGENT_PROFILE
             | methods::UPSERT_PROJECT_ACTION
             | methods::WATCH_QUEUE

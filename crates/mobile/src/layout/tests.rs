@@ -2274,7 +2274,7 @@ fn page_rows_sit_outside_the_fold_and_take_the_height_their_page_reports() {
         script: None,
         subagent_status: None,
         subagent_tail: None,
-        html_render: Some(zeron_proto::html_render::HtmlRenderRef { path: "html/a1/page.html".into(), title: "Mockup".into(), height: 600, url: None, groups: Vec::new(), closed: false }),
+        html_render: Some(zeron_proto::html_render::HtmlRenderRef { path: "html/a1/page.html".into(), title: "Mockup".into(), height: 600, url: None, groups: Vec::new(), closed: false, shown_in: Vec::new(), from: None }),
         delegate_route: None,
         exit_code: None,
         output_lines: None,
@@ -2327,6 +2327,8 @@ fn page_rows_sit_outside_the_fold_and_take_the_height_their_page_reports() {
     view.set_html_height(id.clone(), 420.0);
     assert_eq!(page_frame(420.0), (id.clone(), false), "a shorter page shrinks its frame");
     view.set_html_height(id.clone(), 900.0);
+    assert_eq!(page_frame(900.0), (id.clone(), false), "a page taller in this narrower column is shown whole");
+    view.set_html_height(id.clone(), 2400.0);
     assert_eq!(page_frame(600.0), (id.clone(), true), "an overflowing page keeps the agent's height and scrolls");
     view.set_html_height(id.clone(), 300.0);
     assert_eq!(page_frame(600.0), (id, false), "once capped it stays at the agent's height");

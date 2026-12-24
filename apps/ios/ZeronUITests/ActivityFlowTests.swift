@@ -177,13 +177,14 @@ final class ActivityFlowTests: XCTestCase {
         let working = app.switches["toggle-activity-working"]
         XCTAssertTrue(working.isEnabled)
         snapshot(app, "activity-settings-on")
-        app.buttons["activity-archive-after"].tap()
+        let archive = app.cells["settings-activity-archive-after"]
+        archive.tap()
         XCTAssertTrue(app.buttons["After 7 Days"].waitForExistence(timeout: 5))
         snapshot(app, "activity-settings-archive")
         app.buttons["After 7 Days"].tap()
         view.tap()
         XCTAssertFalse(working.isEnabled, "dimmed while off")
-        XCTAssertFalse(app.buttons["activity-archive-after"].isEnabled)
+        XCTAssertFalse(archive.isEnabled)
         snapshot(app, "activity-settings-off")
     }
 }

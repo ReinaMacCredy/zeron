@@ -171,7 +171,7 @@ test("an agent without usage still names and switches its accounts, with no ring
 	expect(app:state("calls")).to_contain("switch_on::antigravity:g2")
 end)
 
-test("Antigravity's usage is the model's group's: Gemini's for Gemini, the others' named when Gemini has none", function()
+test("Antigravity's row shows only the model's group's usage, and no meters when its group has none", function()
 	local app = with_model("opus")
 	app:set_state("chat.catalog", {
 		state = "ready",
@@ -209,19 +209,20 @@ test("Antigravity's usage is the model's group's: Gemini's for Gemini, the other
 	app:frames(10)
 	local row, list = shown()
 	expect(row).to_contain("40%")
-	expect(list).to_contain("Session 40% · Week 10%")
+	expect(row).to_contain("10%")
 	expect(string.find(list, "Claude & GPT Session", 1, true)).to_be(nil)
-	-- Gemini, which Google sets no limit for here: the limits there are say
-	-- whose.
+	-- Gemini has no window here; its row must not borrow the other group's limits.
 	app:set_state("chat_model", "antigravity/gemini-4-neon")
 	app:frames(10)
 	expect(app:has("#model-picker-usage")).to_be(false)
 	row, list = shown()
 	expect(string.find(row, "%", 1, true)).to_be(nil)
-	expect(list).to_contain("Google AI Ultra · Claude & GPT: Session 40% · Week 10%")
+	expect(list).to_contain("Google AI Ultra")
+	expect(row).never.to_contain("40%")
+	expect(row).never.to_contain("10%")
 	accounts({ window("Gemini Session", 0.7), window("Gemini Week", 0.2), window("Claude & GPT Session", 0.4) })
 	row, list = shown()
 	expect(row).to_contain("70%")
-	expect(list).to_contain("Session 70% · Week 20%")
+	expect(row).to_contain("20%")
 	expect(string.find(list, "40%", 1, true)).to_be(nil)
 end)

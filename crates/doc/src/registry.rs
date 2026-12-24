@@ -1660,6 +1660,28 @@ impl RegistryDoc {
         Ok(true)
     }
 
+    pub fn set_chat_watching(&mut self, chat_id: &str, watching: &[String]) -> Result<bool, DocError> {
+        if !self.row_exists(KIND_CHATS, chat_id) {
+            return Ok(false);
+        }
+        self.write(KIND_CHATS, chat_id, OpKind::Update, fields([("watching", json!(watching))]));
+        Ok(true)
+    }
+
+    /// False where there is no such chat, or another lead gave it work since.
+    pub fn set_chat_order(&mut self, chat_id: &str, order: Option<&zeron_proto::Order>, by: &str) -> Result<bool, DocError> {
+        let Some(chat) = self.chat(chat_id)? else {
+            return Ok(false);
+        };
+        let newer = |now: &zeron_proto::Order| now.by != by && order.is_none_or(|order| now.at > order.at);
+        if chat.order.as_ref().is_some_and(newer) {
+            return Ok(false);
+        }
+        let value = order.map(serde_json::to_value).transpose()?.unwrap_or(Value::Null);
+        self.write(KIND_CHATS, chat_id, OpKind::Update, fields([("order", value)]));
+        Ok(true)
+    }
+
     /// Takes a thread over, hands it over, keeps it in the sidebar or puts it back. False where the
     /// change does not apply. What it worked on is dropped: its host and its lead's act on the row.
     pub fn change_thread(&mut self, chat_id: &str, change: ThreadChange) -> Result<bool, DocError> {
@@ -1698,6 +1720,42 @@ impl RegistryDoc {
             fields([("archived", json!(archived))]),
         );
         Ok(true)
+    }
+
+    /// Puts chats away with the groups they were cleared out of, or brings both back.
+    pub fn archive_chats(
+        &mut self,
+        chat_ids: &[String],
+        section_ids: &[String],
+        archived: bool,
+    ) -> Result<(), DocError> {
+        let mut ops = Vec::with_capacity(chat_ids.len());
+        for id in chat_ids {
+            if !self.row_exists(KIND_CHATS, id) {
+                continue;
+            }
+            let mut set = fields([("archived", json!(archived))]);
+            // Brought back: its owner's next turn must not put it away again.
+            if !archived
+                && let Some(mut delegation) = self.chat(id)?.and_then(|chat| chat.delegation)
+                && std::mem::take(&mut delegation.auto_archive)
+            {
+                set.insert("delegation".into(), serde_json::to_value(delegation)?);
+            }
+            ops.push(RowOp {
+                kind: KIND_CHATS.into(),
+                id: id.clone(),
+                op: OpKind::Update,
+                set: Some(set),
+                hlc: self.next_hlc(),
+                clocks: None,
+            });
+        }
+        self.enqueue_ops(ops);
+        for id in section_ids {
+            self.clear_sidebar_section(id, archived);
+        }
+        Ok(())
     }
 
     pub fn set_chat_settle(
@@ -2070,8 +2128,7 @@ impl RegistryDoc {
         if !authoritative {
             return Ok(false);
         }
-        let chats = self.read_chats()?;
-        self.reconcile_sidebar_pins_with(authoritative, chats.iter().map(|c| c.id.as_str()))
+        self.unpin_unknown(|doc, id| doc.row_exists(KIND_CHATS, id))
     }
 
     pub fn reconcile_sidebar_pins_with<'a>(
@@ -2082,13 +2139,17 @@ impl RegistryDoc {
         if !authoritative {
             return Ok(false);
         }
+        let known: HashSet<&str> = chat_ids.collect();
+        self.unpin_unknown(|_, id| known.contains(id))
+    }
+
+    fn unpin_unknown(&mut self, known: impl Fn(&Self, &str) -> bool) -> Result<bool, DocError> {
         let initialized = self.sidebar_pins_initialized();
         self.initialize_sidebar_pins();
-        let known: std::collections::HashSet<String> = chat_ids.map(str::to_owned).collect();
         let removed: Vec<_> = self
             .ordered_sidebar_pins()
             .into_iter()
-            .filter(|(id, _)| !known.contains(id))
+            .filter(|(id, _)| !known(self, id))
             .collect();
         for (id, _) in &removed {
             self.change_sidebar_pin(&zeron_proto::SidebarPinChange::Unpin {

@@ -80,7 +80,13 @@ A session is in one group at most. Sessions in a group keep the order you put th
 
 Hover the header for **New chat in this group**, **Mark done** (every finished chat in it) and **Archive** (every finished chat in it, never one that is working, failed or asking, with **Undo**).
 
-Right-click the header for **Rename**, **Move to top**, **Mark all read** and **Ungroup**, which removes the group and keeps its chats.
+Right-click the header for **Rename**, **Move to top**, **Mark all read**, **Archive all threads** and **Ungroup**, which removes the group and keeps its chats.
+
+### Clearing a group
+
+**Archive all threads** archives every thread in the group, with the threads under them, and the group goes. A chat that has its own threads under it has **Archive all but main** in its right-click menu instead: they are archived, and the chat itself stays as a single row. The number beside the entry says how many threads it takes. It happens at once, and **Undo** brings the threads and the group back.
+
+If some of the threads still work, Zeron asks first. **Archive 6, Keep 2 Working** takes the others and leaves the group with those two; **Stop 2 and Archive All 8** stops them. The next thread a cleared chat starts makes its group again. After **Ungroup**, or **Delete Group** on your phone, it does not.
 
 Pinning a session in a group pins its group: the group moves into **Pinned** with all its sessions, and unpinning any of them takes the group out again. A pinned session you drag into a group pins that group; a session you drag out of its group into **Pinned** leaves the group and is pinned on its own. Pinned groups sit at the top of **Pinned**; drag a pinned group's header to reorder them.
 
@@ -94,10 +100,14 @@ Groups and pins follow your account in a synced workspace, and stay on this devi
 
 ## Inbox shelves
 
-With **Organize** set to **Inbox**, the list splits into shelves: **Inbox** for open sessions, **Working** for running ones (when **Show > Working** is on), and **Marked done** for sessions you are done with. Click a shelf's header to collapse it. A session with no activity for three days goes there on its own; choose **Mark done** from the hover button or right-click menu to do it now. Sessions that are working or waiting for you never do. On a row that is marked done, **Not done** in the right-click menu brings it back to **Inbox**.
+With **Organize** set to **Inbox**, the list has the same shelves in the same order on your computer and on your phone: **Pinned**, **Working** for running sessions (unless **Show > Working** is off), **Inbox** for open ones, and **Settled** for those you are done with. Click a shelf's header to collapse it.
 
-![Sidebar in Inbox mode with the Marked done shelf open](sidebar-inbox-shelves.jpg)
+Groups stand on the shelves too. A group, or a chat with threads under it, is in **Working** while one of them runs and in **Inbox** otherwise; if one of them asks you something, it stays in **Inbox** until you answer. On a shelf, your own groups come first, in the order you put them.
 
-The **Marked done** shelf shows ten, then a "Show N more" row loads 25 at a time. The **Archived** group is hidden in this mode.
+A session with no activity for three days goes to **Settled** on its own; choose **Mark done** from the hover button or right-click menu to do it now. Sessions that are working or waiting for you never do. On a settled row, **Not done** in the right-click menu brings it back to **Inbox**.
+
+![Sidebar in Inbox mode with the Settled shelf open](sidebar-inbox-shelves.jpg)
+
+The **Settled** shelf shows ten, then a "Show N more" row loads 25 at a time. **Archive all** on its header archives the whole shelf, the rows not shown yet included, and has **Undo**. A settled session with a thread still running under it stays. The **Archived** group is hidden in this mode.
 
 > Unsent drafts wait in a **Drafts** group under Pinned. See [Start a new chat](zeron://docs/new-chat).

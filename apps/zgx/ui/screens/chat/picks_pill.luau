@@ -76,7 +76,7 @@ local function option_row(chat: string, e: any, g: any, o: any, on: () -> boolea
 			for _, x in e.groups do
 				table.insert(groups, { code = x.code, name = x.name })
 			end
-			Pages.place(chat, e.card, e.title, { group = g.code, code = o.code, label = o.label, groups = groups }, Pages.sent_of(Pages.with_queue(chat, store.messages:peek()), e.title, e.message))
+			Pages.place(chat, e.card, e.title, { group = g.code, code = o.code, label = o.label, groups = groups }, Pages.sent_of(Pages.with_queue(chat, store.messages:peek()), e.title, e.message), e.from)
 		end,
 		ui.div { mt = raw(2, "the mockup's option marker"), shrink = 0, marker(on) },
 		ui.column {

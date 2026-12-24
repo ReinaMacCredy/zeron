@@ -3,12 +3,16 @@ import UserNotifications
 
 @main
 final class AppDelegate: UIResponder, UIApplicationDelegate {
+    private(set) lazy var app = AppModel()
+    private(set) lazy var sessionActivity = SessionActivityController(app: app)
+
     func application(
         _ application: UIApplication,
         didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?
     ) -> Bool {
         UNUserNotificationCenter.current().delegate = PushNotifications.shared
         KeyboardWindow.observe()
+        SessionActivityAction.handler = { [unowned self] in await sessionActivity.perform($0) }
         return true
     }
 

@@ -34,11 +34,17 @@ mod compare_host;
 mod delegation;
 #[path = "doc_host_merge_queue.rs"]
 mod merge_queue_host;
-pub use merge_queue_host::MergeQueueParams;
+pub use merge_queue_host::{MergeQueueParams, PersonParams};
+#[path = "doc_host_pages.rs"]
+mod pages;
+pub use pages::ShownPages;
+#[path = "doc_host_post.rs"]
+mod post;
 #[path = "doc_host_steps.rs"]
 mod steps;
 #[path = "doc_host_takeover.rs"]
 mod takeover_host;
+pub(crate) use post::Post;
 pub use takeover_host::SettleDays;
 pub use delegation::{DelegateTaskParams, ProfileParams, ResolveFindingsParams, TaskView};
 
@@ -314,6 +320,7 @@ struct DocHostInner {
     repos: OnceLock<crate::repos::Repos>,
     project_action_runtime: OnceLock<(ProjectActionsStore, Terminals)>,
     thread_watches: OnceLock<crate::thread_watches::ThreadWatches>,
+    shown_pages: OnceLock<ShownPages>,
     takeover: OnceLock<(crate::takeover::Takeover, SettleDays)>,
     merge_queue: OnceLock<(crate::merge_queue::MergeQueue, crate::commands::Commands)>,
     /// Cancels every worker spawned through `spawn_worker` — the loops'
@@ -2055,6 +2062,7 @@ impl DocHost {
                 repos: OnceLock::new(),
                 project_action_runtime: OnceLock::new(),
                 thread_watches: OnceLock::new(),
+                shown_pages: OnceLock::new(),
                 takeover: OnceLock::new(),
                 merge_queue: OnceLock::new(),
                 shutdown: CancellationToken::new(),
@@ -2365,6 +2373,7 @@ impl DocHost {
 
     pub fn set_thread_watches(&self, watches: crate::thread_watches::ThreadWatches) {
         let _ = self.inner.thread_watches.set(watches);
+        self.publish_watching();
     }
 
     pub(crate) fn thread_watches(&self) -> Option<&crate::thread_watches::ThreadWatches> {
@@ -6645,68 +6654,6 @@ impl DocHost {
         }
     }
 
-    pub(crate) async fn deliver_wake(
-        &self,
-        chat_id: &str,
-        message_id: &str,
-        text: &str,
-        dividers: &[zeron_proto::tandem::TandemRecord],
-    ) -> Result<bool, EngineError> {
-        let Some(_dispatch) = self.dispatch_guard() else {
-            return Ok(false);
-        };
-        let Some(sessions) = self.sessions() else {
-            return Ok(false);
-        };
-        if !self.is_host(chat_id) {
-            return Err(EngineError::Other(format!("this device no longer hosts chat {chat_id}")));
-        }
-        let handle = self.open(chat_id)?;
-        let _drain = handle.drain_lock.lock().await;
-        // Between two legs of a Tandem pair the chat is as busy as in a turn.
-        if sessions.turn_in_flight(chat_id) || sessions.tandem().holds(chat_id) {
-            return Ok(false);
-        }
-        // A wake that failed to dispatch comes here again under a new id: an
-        // executor's chat gets one hand-back divider after each hand-off to it.
-        let entries = if dividers.is_empty() {
-            Vec::new()
-        } else {
-            handle.doc.read_entries().unwrap_or_default()
-        };
-        let handed_back = |chat: Option<&str>| {
-            entries
-                .iter()
-                .rev()
-                .find_map(|entry| {
-                    entry.parts.iter().find_map(|part| match part {
-                        MessagePart::Tandem { record, .. } if record.chat.as_deref() == chat => {
-                            Some(record.leg == zeron_proto::tandem::TandemLeg::Planner)
-                        }
-                        _ => None,
-                    })
-                })
-                .unwrap_or(false)
-        };
-        for (at, record) in dividers.iter().enumerate() {
-            let id = format!("{message_id}-from-{at}");
-            if handed_back(record.chat.as_deref()) {
-                continue;
-            }
-            if let Err(err) = handle.write_tandem(&id, record, now_ms()) {
-                tracing::warn!(chat = %chat_id, error = %err, "tandem divider write failed");
-            }
-        }
-        let item = QueuedMessage::new(message_id, text, self.inner.config.device_id.clone());
-        if zeron_proto::is_client_chat(chat_id) {
-            handle.doc.push_queued(&item)?;
-            handle.publish_queue();
-            return Ok(true);
-        }
-        self.dispatch_queued(&handle, &item, QueueSend::NextTurn).await?;
-        Ok(true)
-    }
-
     async fn await_earlier_prompts(
         &self,
         sessions: &SessionsEngine,
@@ -7190,9 +7137,6 @@ impl DocHost {
             }
         }
         if !item.delegated_tasks.is_empty() {
-            if self.wake_owner_gone(chat_id, &item.delegated_tasks) {
-                return Ok(());
-            }
             handle.write_user_message_from(
                 &message_id,
                 &item.text,
@@ -7235,7 +7179,6 @@ impl DocHost {
                     if item.engine_sent {
                         sessions.relay_taken(chat_id, &message_id);
                     }
-                    self.wake_delivered(&item.delegated_tasks);
                     if from_person {
                         self.offer_person_message_wake(chat_id, Some(&item.id), &item.text);
                     }
@@ -7331,7 +7274,6 @@ impl DocHost {
                 tracing::warn!(chat = %chat_id, error = %err, "queued row chat config update failed");
             }
         }
-        self.wake_delivered(&item.delegated_tasks);
         if from_person {
             self.offer_person_message_wake(chat_id, Some(&item.id), &item.text);
         }
@@ -8953,15 +8895,8 @@ impl DocHost {
                 if let Some(computer) = sessions.computer() {
                     computer.stop_chat(chat_id, handle.doc.computer_generation());
                 }
-                let turn = sessions
-                    .session_status(chat_id)
-                    .and_then(|session| session.started_at);
-                let stopped = self
-                    .interrupt_and_pause_queue(sessions, handle, *teardown)
+                self.interrupt_and_pause_queue(sessions, handle, *teardown)
                     .await?;
-                if stopped && *teardown && let Some(turn) = turn {
-                    self.dispose_turn_wakes(chat_id, turn).await;
-                }
                 Ok((SessionCommandStatus::Applied, None))
             }
             SessionCommandPayload::RespondInput {

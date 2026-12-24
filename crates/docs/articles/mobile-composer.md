@@ -7,6 +7,7 @@ The composer sits at the bottom of every open session on the iPhone, and on the 
 The field reads "Message" followed by the agent's name. With a keyboard attached, Cmd+Return sends.
 
 - **+** opens the attach card in place of the keyboard: **Camera**, **Photos**, **Files**, and **Paste image** when your clipboard holds an image. **Photos** shows your recent photos; select several and tap **Add**, or open **All Photos**. Tap **+** again, or the text, to get the keyboard back.
+- Paste a picture into the text like words: hold the field and tap **Paste**, press Cmd+V on a keyboard, or tap the picture your keyboard suggests.
 - A long paste becomes a **Pasted text** tile instead of filling the field. After you send, tap its pill in the transcript to read the text.
 - Touch and hold text in the transcript and choose **Quote in reply** to stage it as a quote above the field.
 - Type `/` for commands and `$` for skills. Both lists open above the keyboard and match the ones on your computer for every agent, Zeron's own commands included (their descriptions start with **Zeron:**); those run on the phone. Commands that only run in Claude Code's terminal sit at the bottom with a **Terminal** tag. See [Commands and mentions](zeron://docs/commands-and-mentions).
@@ -23,6 +24,7 @@ The field reads "Message" followed by the agent's name. With a keyboard attached
 The chips under the field change this chat's settings.
 
 - **Model** reads the agent profile and the model. A dot after the profile name means you changed the profile's settings in this chat. The menu opens on your [agent profiles](zeron://docs/agent-profiles): apply one, **Revert** or **Save** an edited one, or choose **No profile**. Below them come the models of the current provider and of each provider instance; an instance that fails to load shows why, with **Retry**. On the **New session** canvas, each model shows its agent's mark, and a profile applies to the draft once its Mac is online. Switching models on a chat that already has messages asks **Switch model?** first, and the transcript notes the change.
+- **The line under the model's name**, at the top of the model sheet, says how much of the account in use is spent: the limit closest to running out, or when a used-up one resets. Tap it for every account signed in to the chat's computer, or to Cloud, with what each has used and when its limits reset. Tap another account to switch to it: the change applies to that whole computer, not only to this chat. The eye shows or hides the addresses, and **Manage…** opens **Providers**.
 - **Effort** offers **Low** to **Max**, plus **Fast** where the model has it. See [Models and reasoning effort](zeron://docs/models-and-effort).
 - **Access** sets the chat's access mode: **Supervised**, **Auto-accept edits**, or **Full access**. It offers only the modes the agent supports, and the chip shows the mode the chat runs with. For an agent that supports it, the menu also has **Plan mode** ("Explore and propose a plan before changing anything."), and the chip reads, for example, **Full access · Plan** while it is on. The **New session** composer has the same chip, and the session starts with that access and plan.
 - **Context** shows how full the context is, such as "92% context". It opens **Context and stats**.
@@ -42,7 +44,7 @@ The chips under the field change this chat's settings.
 
 ## While the agent works
 
-A message you send while the agent is working is queued for the next turn or steers the running turn, as set in **Settings** > **Composer**. Agents that cannot be steered say so and queue it instead.
+A message you send while the agent is working is queued for the next turn or steers the running turn, as set in **Settings** > **Chats** > **Follow-ups**. Agents that cannot be steered say so and queue it instead.
 
 Touch and hold the send button for **While the agent works**: **Queue for next turn**, **Steer now** (deliver into the running turn), or **Stop and send**. With nothing typed, the button stops the run (**Stop response**). When the turn only waits on background agents, the next message goes straight through.
 
@@ -52,7 +54,7 @@ Queued messages wait in a list above the composer. Tap the arrow on one to send 
 
 The session's **…** menu has:
 
-- **Activity**: the same list of threads as [on the desktop](zeron://docs/mission), in the same order: **Waiting on you**, **Ready for review**, **Stopped**, **Working**, then your terminals and **Your threads**. Chats this one only watches show on the computer only. Answer a question in its row, tap **Stop** to end a thread, or swipe a finished one to archive it. The turn's own subagents and background shells stand under **Agents in this turn**; a shell shows its live output. **+** on **Your threads** starts a new thread from this chat or forks it. **…** on a row, or touch and hold, takes a delegated thread over, keeps one of yours in the sidebar, or hands it to this chat; see [Side questions with /btw](zeron://docs/side-chat). Session rows also name background work, for example "1 shell" in place of **Working**.
+- **Activity**: the same list of threads as [on the desktop](zeron://docs/mission), in the same order: **Waiting on you**, **Ready for review**, **Stopped**, **Working**, **Watching** for chats this one only watches, then your terminals and **Your threads**. Answer a question in its row, tap **Stop** to end a thread, or swipe a finished one to archive it. The turn's own subagents and background shells stand under **Agents in this turn**; a shell shows its live output. **+** on **Your threads** starts a new thread from this chat or forks it. **…** on a row, or touch and hold, takes a delegated thread over, keeps one of yours in the sidebar, or hands it to this chat; see [Side questions with /btw](zeron://docs/side-chat). Session rows also name background work, for example "1 shell" in place of **Working**.
 - **New thread from this chat**: a [thread](zeron://docs/side-chat) that reads this chat and changes no files unless you ask. `/btw` and `/sidechat` start one too.
 - **Hand off thread**: continue in this thread with another agent and model, in a new thread, hand it to a project, or continue on another device with the chat's code. See [Hand off a thread](zeron://docs/handoff).
 

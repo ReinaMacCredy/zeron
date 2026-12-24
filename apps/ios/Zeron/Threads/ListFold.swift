@@ -2,16 +2,16 @@ import UIKit
 
 /// A change of a list's rows, played over the list as it already is: cells slide from where they were, and
 /// rows that are gone are drawn by stills.
-class ListMotion {
-    typealias Source = UICollectionViewDiffableDataSource<String, SessionListController.Item>
+class ListMotion<Section: Hashable, Item: Hashable> {
+    typealias Source = UICollectionViewDiffableDataSource<Section, Item>
 
     struct Row {
-        let item: SessionListController.Item
+        let item: Item
         let frame: CGRect
         let still: UIView?
     }
 
-    private static let key = "fold"
+    private static var key: String { "fold" }
 
     let list: UICollectionView
     let source: Source
@@ -22,6 +22,9 @@ class ListMotion {
         self.list = list
         self.source = source
     }
+
+    /// Sets the views into motion.
+    func play() {}
 
     func finish() {
         for view in stills { view.removeFromSuperview() }
@@ -74,15 +77,15 @@ class ListMotion {
 /// A fold in a list, moved as one piece: the rows below slide as far as the visible run opens or closes,
 /// and the run is cut at that same edge. The collection view's own update starts rows from their place in
 /// the whole run, so a long group flies past in one frame and leaves a hole behind it.
-final class ListFold: ListMotion {
-    private let head: SessionListController.Item
+final class ListFold<Section: Hashable, Item: Hashable>: ListMotion<Section, Item> {
+    private let head: Item
     private let headFoot: CGFloat
     private let rows: [Row]
-    private let old: Set<SessionListController.Item>
+    private let old: Set<Item>
     private let oldEnd: CGFloat
 
     /// Reads the list before the change; nil when the row that folds is not on screen.
-    init?(_ list: UICollectionView, _ source: Source, head: SessionListController.Item) {
+    init?(_ list: UICollectionView, _ source: Source, head: Item) {
         guard let path = source.indexPath(for: head), let cell = list.cellForItem(at: path) else { return nil }
         self.head = head
         let top = list.contentOffset.y
@@ -97,7 +100,7 @@ final class ListFold: ListMotion {
     }
 
     /// Moves everything from where it was to where the list now has it.
-    func play() {
+    override func play() {
         let snapshot = source.snapshot()
         let now = Set(snapshot.itemIdentifiers)
         guard let path = source.indexPath(for: head), let frame = list.layoutAttributesForItem(at: path)?.frame else { return }
@@ -114,7 +117,7 @@ final class ListFold: ListMotion {
 
         CATransaction.begin()
         CATransaction.setCompletionBlock { self.finish() }
-        var shown = Set<SessionListController.Item>()
+        var shown = Set<Item>()
         for at in list.indexPathsForVisibleItems {
             guard let item = source.itemIdentifier(for: at), let cell = list.cellForItem(at: at) else { continue }
             shown.insert(item)
@@ -165,17 +168,17 @@ final class ListFold: ListMotion {
 /// Rows that leave their place, come to one or make room. A row that moves past others fades out where it was
 /// and in where it goes: the collection view's own move flies it there over the rows between, from a place it
 /// has to guess when the way leads off the screen.
-final class ListMove: ListMotion {
+final class ListMove<Section: Hashable, Item: Hashable>: ListMotion<Section, Item> {
     private let rows: [Row]
-    private let left: Set<SessionListController.Item>
-    private let came: Set<SessionListController.Item>
+    private let left: Set<Item>
+    private let came: Set<Item>
 
     /// Reads the list before the change; nil when no row changes place.
-    init?(_ list: UICollectionView, _ source: Source, to next: [SessionListController.Item]) {
+    init?(_ list: UICollectionView, _ source: Source, to next: [Item]) {
         let old = source.snapshot().itemIdentifiers
         guard old != next else { return nil }
-        var left = Set<SessionListController.Item>()
-        var came = Set<SessionListController.Item>()
+        var left = Set<Item>()
+        var came = Set<Item>()
         for change in next.difference(from: old) {
             switch change {
             case let .remove(_, item, _): left.insert(item)
@@ -193,15 +196,15 @@ final class ListMove: ListMotion {
         super.init(list, source)
     }
 
-    func play() {
+    override func play() {
         let top = list.contentOffset.y
-        let shown = list.indexPathsForVisibleItems.sorted().compactMap { path -> (item: SessionListController.Item, cell: UICollectionViewCell)? in
+        let shown = list.indexPathsForVisibleItems.sorted().compactMap { path -> (item: Item, cell: UICollectionViewCell)? in
             guard let item = source.itemIdentifier(for: path), let cell = list.cellForItem(at: path) else { return nil }
             return (item, cell)
         }
         let kept = Dictionary(uniqueKeysWithValues: rows.filter { !left.contains($0.item) }.map { ($0.item, $0.frame) })
         let now = Dictionary(uniqueKeysWithValues: shown.map { ($0.item, $0.cell.frame.offsetBy(dx: 0, dy: -top)) })
-        func way(_ item: SessionListController.Item) -> CGFloat? {
+        func way(_ item: Item) -> CGFloat? {
             guard let from = kept[item], let to = now[item] else { return nil }
             return from.minY - to.minY
         }

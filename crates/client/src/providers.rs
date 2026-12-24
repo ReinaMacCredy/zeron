@@ -202,11 +202,15 @@ impl Client {
         Ok(list)
     }
 
-    pub async fn device_agent_accounts(&self, device_id: &str) -> Result<AgentAccountsSnapshot> {
+    pub async fn device_agent_accounts(
+        &self,
+        device_id: &str,
+        instance_id: Option<&str>,
+    ) -> Result<AgentAccountsSnapshot> {
         self.accounts_call(
             device_id,
             zeron_rpc::methods::LIST_AGENT_ACCOUNTS,
-            serde_json::json!({}),
+            serde_json::json!({ "instanceId": instance_id }),
         )
         .await
     }
@@ -216,6 +220,7 @@ impl Client {
         device_id: &str,
         harness: &str,
         account_id: &str,
+        instance_id: Option<&str>,
     ) -> Result<AgentAccountsSnapshot> {
         if self.inner.is_demo() {
             lock(&DEMO_ACTIVE).insert(harness.to_owned(), account_id.to_owned());
@@ -223,7 +228,7 @@ impl Client {
         self.accounts_call(
             device_id,
             zeron_rpc::methods::ACTIVATE_AGENT_ACCOUNT,
-            serde_json::json!({ "harness": harness, "accountId": account_id }),
+            serde_json::json!({ "harness": harness, "accountId": account_id, "instanceId": instance_id }),
         )
         .await
     }
@@ -354,13 +359,13 @@ fn demo_accounts() -> AgentAccountsSnapshot {
         used_fraction: used,
         resets_at: Some(chrono::Utc::now() + chrono::Duration::hours(hours)),
     };
-    let account = |id: &str, harness: HarnessId, email: &str, plan: &str| AgentAccount {
+    let account = |id: &str, harness: HarnessId, email: &str, plan: &str, usage_windows| AgentAccount {
         id: id.into(),
         harness,
         email: Some(email.into()),
         plan_label: Some(plan.into()),
         active: false,
-        usage_windows: vec![window("Session", 0.34, 3), window("Week", 0.12, 96)],
+        usage_windows,
         codex_reset_credits: None,
         usage_fetched_at: None,
         usage_error: None,
@@ -377,15 +382,23 @@ fn demo_accounts() -> AgentAccountsSnapshot {
             "demo-claude-1",
             HarnessId::ClaudeCode,
             "you@acme.dev",
-            "Max",
+            "Max 20×",
+            vec![window("Session", 0.21, 3), window("Week", 0.87, 40), window("Fable", 0.61, 40)],
         ),
         account(
             "demo-claude-2",
             HarnessId::ClaudeCode,
             "you@personal.dev",
             "Pro",
+            vec![window("Session", 0.04, 5), window("Week", 0.32, 96), window("Fable", 0.12, 96)],
         ),
-        account("demo-codex-1", HarnessId::Codex, "you@acme.dev", "Plus"),
+        account(
+            "demo-codex-1",
+            HarnessId::Codex,
+            "you@acme.dev",
+            "Plus",
+            vec![window("Session", 0.12, 2), window("Week", 0.4, 120)],
+        ),
     ];
     let forgotten = lock(&DEMO_FORGOTTEN);
     accounts.retain(|a| !forgotten.contains(&a.id));
