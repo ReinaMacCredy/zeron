@@ -137,7 +137,6 @@ final class AppModel {
     private let listQueue = DispatchQueue(label: "sh.zeron.list", qos: .userInitiated)
     private let loadQueue = DispatchQueue(label: "sh.zeron.load", qos: .utility)
     private var loadingAsks = Set<String>()
-    private var openRequest = 0
     private var clock: Timer?
     private let path = NWPathMonitor()
     private var pathShape: String?
@@ -819,28 +818,30 @@ final class AppModel {
     func rename(_ id: String, _ title: String) { attempt("rename") { try client?.renameSession(chatId: id, title: title) } }
     func markSeen(_ id: String) { attempt("seen") { try client?.markSeen(chatId: id) } }
 
-    /// Runs `open` with the chat loaded: at once when it is warm, else after a load off the main thread, unless another chat was asked for meanwhile.
-    func whenLoaded(_ chatId: String, _ open: @escaping () -> Void) {
-        openRequest += 1
-        guard let client, client.session(chatId: chatId) == nil else { return open() }
-        let request = openRequest
-        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            let handle = try? client.openSession(chatId: chatId)
-            DispatchQueue.main.async {
-                withExtendedLifetime(handle) { if self?.openRequest == request { open() } }
-            }
-        }
+    func isLoaded(_ chatId: String) -> Bool { client?.session(chatId: chatId) != nil }
+
+    /// Only of a chat that is loaded; `loadSession` loads one.
+    func sessionSource(_ chatId: String) -> SessionSource? {
+        guard let client, let handle = client.session(chatId: chatId) else { return nil }
+        return CoreSessionSource(app: self, client: client, handle: handle, chatId: chatId)
     }
 
-    func sessionSource(_ chatId: String) -> SessionSource? {
-        guard let client else { return nil }
-        do {
-            let handle = try client.openSession(chatId: chatId)
-            return CoreSessionSource(app: self, client: client, handle: handle, chatId: chatId)
-        } catch {
-            NSLog("open session failed: \(error)")
-            return nil
+    /// Off the main thread; `nil` when the chat can't be opened.
+    func loadSession(_ chatId: String, then done: @escaping (SessionSource?) -> Void) {
+        guard let client else { return }
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let handle: SessionHandle?
+            do { handle = try client.openSession(chatId: chatId) } catch {
+                NSLog("open session failed: \(error)")
+                handle = nil
+            }
+            DispatchQueue.main.async {
+                guard let self, self.client === client else { return }
+                done(handle.map { CoreSessionSource(app: self, client: client, handle: $0, chatId: chatId) })
+            }
         }
+        // It may be the chat `loadQueue` is reading: a wait in the core doesn't lift that thread, work queued behind it does.
+        loadQueue.async(qos: .userInitiated, flags: .enforceQoS) {}
     }
 
     func answer(chatId: String, requestId: String, _ answers: [(questionId: String, labels: [String])]) -> Bool {

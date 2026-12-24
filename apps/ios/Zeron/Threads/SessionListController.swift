@@ -472,14 +472,7 @@ class SessionListController: UIViewController, UICollectionViewDelegate {
             router?.openSession(id)
             return
         }
-        app.whenLoaded(id) { [weak self] in
-            guard let self else { return }
-            guard let session = SessionViewController(app: self.app, chatId: id) else {
-                self.mainShell?.showSessionOpenError()
-                return
-            }
-            self.navigationController?.pushViewController(session, animated: true)
-        }
+        navigationController?.pushViewController(SessionViewController(app: app, chatId: id), animated: true)
     }
 
     func openFolder(_ id: String) {

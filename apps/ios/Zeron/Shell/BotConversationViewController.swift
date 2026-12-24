@@ -133,7 +133,8 @@ final class BotConversationViewController: UIViewController {
 
     private func show(chat id: String) {
         guard session?.chatId != id else { return }
-        guard let bot, let next = SessionViewController(app: app, chatId: id, embedded: true) else { return showDraft() }
+        guard let bot else { return showDraft() }
+        let next = SessionViewController(app: app, chatId: id, embedded: true)
         next.placeholder = "Message \(bot.name)"
         next.onBarItemsChange = { [weak self, weak next] items in
             guard let self, let next, self.session === next else { return }
