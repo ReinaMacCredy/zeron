@@ -6,6 +6,7 @@ import UIKit
 enum TileZoom {
     static func prepare(_ page: UIViewController, from tile: UIView) {
         guard !UIAccessibility.isReduceMotionEnabled else { return page.preferredTransition = .crossDissolve }
+        page.view.backgroundColor = Palette.elevated
         let options = UIViewController.Transition.ZoomOptions()
         options.dimmingColor = Palette.dual(UIColor(white: 0, alpha: 0.175), UIColor(white: 0, alpha: 0.5))
         // Pulled down, the page scrolls or refreshes; only a swipe across carries it.
@@ -13,17 +14,22 @@ enum TileZoom {
         page.preferredTransition = .zoom(options: options) { [weak tile] _ in tile }
     }
 
-    static func tint(_ page: UIViewController, with coordinator: UIViewControllerTransitionCoordinator, opening: Bool) {
-        guard !UIAccessibility.isReduceMotionEnabled, let view = page.viewIfLoaded ?? page.view else { return }
-        if opening {
-            view.backgroundColor = Palette.elevated
-            // The zoom has all but landed by then. In step with it the colour would be gone a third of the way.
-            UIView.animate(withDuration: 0.2, delay: 0.15, options: .allowUserInteraction) { view.backgroundColor = Palette.background }
+    /// The page takes its own colour as it lands: the zoom has covered nearly all its way by then.
+    /// (Animated with the push itself, the page is not on screen yet, and the tile's colour never showed.)
+    static func land(_ page: UIViewController) {
+        guard !UIAccessibility.isReduceMotionEnabled else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak page] in
+            guard let page, page.navigationController?.topViewController === page else { return }
+            UIView.animate(withDuration: 0.2, delay: 0, options: .allowUserInteraction) { page.view.backgroundColor = Palette.background }
         }
+    }
+
+    static func lift(_ page: UIViewController, with coordinator: UIViewControllerTransitionCoordinator) {
+        guard !UIAccessibility.isReduceMotionEnabled else { return }
         coordinator.animate { _ in
-            if !opening { view.backgroundColor = Palette.elevated }
-        } completion: { context in
-            view.backgroundColor = opening && context.isCancelled ? Palette.elevated : Palette.background
+            page.view.backgroundColor = Palette.elevated
+        } completion: { _ in
+            page.view.backgroundColor = Palette.background
         }
     }
 }

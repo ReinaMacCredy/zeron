@@ -147,7 +147,8 @@ final class SearchDeck: UIView, UITextFieldDelegate {
         field.frame = CGRect(x: lead, y: 0, width: max(0, right - left - lead - 44), height: side)
         let wide = ceil(word.intrinsicContentSize.width)
         let middle = (right - left - wide) / 2
-        word.frame = CGRect(x: middle + (lead - middle) * up, y: 0, width: wide, height: side)
+        // (A keyboard of its own, as on an iPad, lifts nothing, and the caret still stands at the lead.)
+        word.frame = CGRect(x: middle + (lead - middle) * (field.isFirstResponder ? 1 : up), y: 0, width: wide, height: side)
 
         let top = safeAreaInsets.top
         panel.frame = CGRect(x: 0, y: top, width: bounds.width, height: max(0, y - side / 2 - 6 - top))
@@ -280,6 +281,9 @@ final class SearchDeck: UIView, UITextFieldDelegate {
         prompt.isHidden = !text.trimmingCharacters(in: .whitespaces).isEmpty
         results.search(text)
     }
+
+    func textFieldDidBeginEditing(_ textField: UITextField) { setNeedsLayout() }
+    func textFieldDidEndEditing(_ textField: UITextField) { setNeedsLayout() }
 
     func textFieldShouldReturn(_ textField: UITextField) -> Bool {
         textField.resignFirstResponder()
