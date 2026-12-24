@@ -775,6 +775,10 @@ final class NewSessionViewController: UIViewController, UIGestureRecognizerDeleg
         pickCheckout(pick)
     }
 
+    func pick(project id: String) {
+        if let project = app.projectOptions.first(where: { $0.id == id }) { pickCheckout(project) }
+    }
+
     private func pickCheckout(_ p: ProjectOption) {
         if p.id != draft.projectId || draft.cloud == true { draft.branch = nil }
         draft.projectId = p.id

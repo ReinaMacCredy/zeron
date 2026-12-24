@@ -134,6 +134,20 @@ fn front_page_mirrors_the_desktop_sidebar() {
 
     let hits = client.search("scroll", 5);
     assert_eq!(hits[0].session.id, "chat-ios-scroll");
+
+    assert_eq!(ws.unsearched_devices(), ["Mac Studio"]);
+    assert_eq!(ws.search_projects("ZER").len(), 2);
+    let rt = zeron_client::runtime::shared();
+    // Both words, in one thread, and only one of them in its title.
+    let search = client.search_messages("veil CLÁMP");
+    let page = rt.block_on(search.next());
+    assert_eq!(page.hits[0].chat_id, "chat-veil");
+    assert!(page.hits[0].snippet.to_lowercase().contains("veil") || page.hits[0].snippet.contains("clamp"));
+    assert!(page.unreached.is_empty() && !page.more);
+    assert!(rt.block_on(client.search_messages("veil zzqx").next()).hits.is_empty());
+    let files = rt.block_on(client.search_recent_files("layout rows"));
+    assert!(files.iter().all(|file| file.path == "crates/mobile/src/layout/rows.rs"), "{files:?}");
+    assert!(!files.is_empty());
 }
 
 #[test]

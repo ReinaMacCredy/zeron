@@ -18,6 +18,7 @@ mod providers;
 pub use providers::UsageWindowInfo;
 mod git;
 mod review;
+mod search;
 mod composer;
 mod session;
 mod settings;

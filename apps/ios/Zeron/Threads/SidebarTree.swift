@@ -506,6 +506,8 @@ final class SettledFoldCell: UICollectionViewListCell {
 /// Today in one sentence, opening its page.
 final class TodayLineCell: UICollectionViewListCell {
     private let line = UILabel()
+    private lazy var lineEnd = line.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -20)
+    private weak var options: UIButton?
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -517,7 +519,7 @@ final class TodayLineCell: UICollectionViewListCell {
         NSLayoutConstraint.activate([
             line.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 4),
             line.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 20),
-            line.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -20),
+            lineEnd,
             line.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -14),
         ])
     }
@@ -532,7 +534,15 @@ final class TodayLineCell: UICollectionViewListCell {
         }
     }
 
-    func configure(_ page: TodayPage) {
+    /// `options` is the list's menu, when no chips are there to hold it.
+    func configure(_ page: TodayPage, options: UIButton?) {
+        if let options, options.superview !== contentView {
+            options.configuration?.background.backgroundColor = .clear
+            contentView.addSubview(options)
+        }
+        self.options = options
+        lineEnd.constant = options == nil ? -20 : -58
+        setNeedsLayout()
         let size = TypeScale.size(18)
         let text = NSMutableAttributedString(attributedString: TodayText.headline(page, size: size, summary: .sansMedium))
         let paragraph = NSMutableParagraphStyle()
@@ -540,6 +550,12 @@ final class TodayLineCell: UICollectionViewListCell {
         text.addAttribute(.paragraphStyle, value: paragraph, range: NSRange(location: 0, length: text.length))
         line.attributedText = text
         accessibilityLabel = "Today. \(page.greeting). \(page.summary)"
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        guard let options, options.superview === contentView else { return }
+        options.frame = CGRect(x: contentView.bounds.width - 12 - 40, y: 4 + (TypeScale.size(18) * 1.38).rounded() / 2 - 20, width: 40, height: 40)
     }
 }
 

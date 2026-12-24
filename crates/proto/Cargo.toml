@@ -12,3 +12,4 @@ uuid.workspace = true
 chrono.workspace = true
 pulldown-cmark.workspace = true
 url = "2"
+icu_normalizer.workspace = true

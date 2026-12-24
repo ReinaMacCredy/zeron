@@ -43,6 +43,8 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
     private let openedAt = CACurrentMediaTime()
     private var reportedOpen = false
     private var routedPanel = false
+    private var sought: MessagePlace?
+    private var landedOnSought = false
 
     init?(app: AppModel, chatId: String, embedded: Bool = false) {
         guard let source = app.sessionSource(chatId) else { return nil }
@@ -745,6 +747,7 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
         if embedded { app.markSeen(chatId) }
         if !isCompanion, !embedded { (splitViewController as? SplitRootController)?.sessionDidAppear(chatId) }
         list.settleEdgeEffect()
+        landOnSought()
         setPopGestures(enabled: drawerItem == nil)
         #if DEBUG
         // Screenshots: open a companion once.
@@ -1315,9 +1318,26 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
         render(animated: true)
     }
 
+    /// Opens on a message a search found, once the transcript has it.
+    func seek(_ place: MessagePlace) {
+        sought = place
+        landedOnSought = false
+        landOnSought()
+    }
+
+    private func landOnSought() {
+        guard let place = sought else { return }
+        // The person has scrolled off on their own.
+        guard landedOnSought || list.following else { return sought = nil }
+        guard list.land(on: place, flash: hasAppeared) else { return }
+        landedOnSought = true
+        if hasAppeared { sought = nil }
+    }
+
     private func applyFrame() {
         let frame = engine.frame()
         list.apply(frame)
+        landOnSought()
         if !reportedOpen, frame.rowCount() > 0 {
             reportedOpen = true
             showTranscriptIfReady()
