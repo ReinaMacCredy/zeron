@@ -1458,7 +1458,10 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
         Task { @MainActor [weak self] in
             for _ in 0 ..< 40 {
                 guard let self, !self.list.isDragging else { return }
-                if self.list.reveal(page: landing.card) { return }
+                if self.list.reveal(page: landing.card) {
+                    self.landedOnSought = true
+                    return
+                }
                 try? await Task.sleep(for: .milliseconds(100))
             }
         }
