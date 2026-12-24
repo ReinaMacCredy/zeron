@@ -9,13 +9,11 @@ final class DrawerViewController: UIViewController, DrawerContent, UIGestureReco
     private let deck = UIView()
     private lazy var search = makeSearch()
     private var searching: Bool { search.isOpen }
-    private let nav = DrawerNavView()
-    /// Fades the rows out under the pill and under the foot: the page shows behind them, so nothing can cover them.
+    private let head = SidebarHead()
+    /// Fades the rows out under the status bar and under the foot: the page shows behind them, so nothing can cover them.
     private let veil = CALayer()
     private let veilTop = CAGradientLayer()
     private let veilFoot = CAGradientLayer()
-    /// Not in the navigation bar: its glass is there or gone, and never in between.
-    private lazy var tools = makeTools()
     private let foot = PassthroughView()
     private var footParts: [UIView] = []
     private var duo = UIView()
@@ -23,10 +21,9 @@ final class DrawerViewController: UIViewController, DrawerContent, UIGestureReco
     private var lastScroll: CGFloat = 0
     private var down: CGFloat = 0
     private var up: CGFloat = 0
-    private var settling = false
     private weak var swiped: SessionCell?
     private let rowTap = UITapGestureRecognizer()
-    private let chipScroll = FadingScrollView()
+    private lazy var filter = SidebarFilter(options: makeOptions())
     private let chips = UIStackView()
     private var devices: [(id: String, name: String)] = []
     private var token: AnyObject?
@@ -37,14 +34,14 @@ final class DrawerViewController: UIViewController, DrawerContent, UIGestureReco
         self.transition = transition
         self.list = SessionsViewController(app: app)
         list.treed = true
-        list.deviceChips = chipScroll
         super.init(nibName: nil, bundle: nil)
+        list.filter = filter
     }
 
     required init?(coder: NSCoder) { fatalError() }
 
     var carried: [UIView] { searching ? [search.panel] : [deck] }
-    var fixed: [UIView] { searching ? search.glass : [nav, tools, foot] }
+    var fixed: [UIView] { searching ? search.glass : [foot] }
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -59,10 +56,8 @@ final class DrawerViewController: UIViewController, DrawerContent, UIGestureReco
         chips.axis = .horizontal
         chips.spacing = 4
         chips.translatesAutoresizingMaskIntoConstraints = false
-        chipScroll.showsHorizontalScrollIndicator = false
-        chipScroll.contentInset = UIEdgeInsets(top: 0, left: 16, bottom: 0, right: 16)
-        chipScroll.addSubview(chips)
-        chipScroll.isHidden = true
+        filter.scroll.contentInset = UIEdgeInsets(top: 0, left: 14, bottom: 0, right: 16)
+        filter.scroll.addSubview(chips)
         addChild(list)
         list.view.translatesAutoresizingMaskIntoConstraints = false
         deck.addSubview(list.view)
@@ -74,9 +69,6 @@ final class DrawerViewController: UIViewController, DrawerContent, UIGestureReco
         // The last row stops above the fade, not under it.
         list.additionalSafeAreaInsets.bottom = 90
         list.follower = self
-        listHeight = list.collectionView.observe(\.contentSize) { [weak self] _, _ in
-            MainActor.assumeIsolated { self?.layoutTail() }
-        }
         setContentScrollView(list.collectionView, for: .top)
         // A drag that starts on the rows over the list still scrolls it.
         view.addGestureRecognizer(list.collectionView.panGestureRecognizer)
@@ -87,27 +79,20 @@ final class DrawerViewController: UIViewController, DrawerContent, UIGestureReco
 
         makeFoot()
         view.addSubview(foot)
-        nav.frame = view.bounds
-        nav.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-        nav.onSelect = { [weak self] id in
+        head.onSelect = { [weak self] id in
             self?.shell?.showTab(id)
             self?.dismiss(animated: true)
         }
-        nav.onMove = { [weak self] s in self?.moved(s) }
-        view.addSubview(nav)
-        view.addSubview(tools)
+        list.collectionView.addSubview(head)
         search.frame = view.bounds
         view.addSubview(search)
 
         NSLayoutConstraint.activate([
-            toolsTop,
-            tools.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -16),
-            tools.heightAnchor.constraint(equalToConstant: 44),
-            chips.topAnchor.constraint(equalTo: chipScroll.contentLayoutGuide.topAnchor),
-            chips.bottomAnchor.constraint(equalTo: chipScroll.contentLayoutGuide.bottomAnchor),
-            chips.leadingAnchor.constraint(equalTo: chipScroll.contentLayoutGuide.leadingAnchor),
-            chips.trailingAnchor.constraint(equalTo: chipScroll.contentLayoutGuide.trailingAnchor),
-            chips.heightAnchor.constraint(equalTo: chipScroll.frameLayoutGuide.heightAnchor),
+            chips.topAnchor.constraint(equalTo: filter.scroll.contentLayoutGuide.topAnchor),
+            chips.bottomAnchor.constraint(equalTo: filter.scroll.contentLayoutGuide.bottomAnchor),
+            chips.leadingAnchor.constraint(equalTo: filter.scroll.contentLayoutGuide.leadingAnchor),
+            chips.trailingAnchor.constraint(equalTo: filter.scroll.contentLayoutGuide.trailingAnchor),
+            chips.heightAnchor.constraint(equalTo: filter.scroll.frameLayoutGuide.heightAnchor),
             list.view.topAnchor.constraint(equalTo: view.topAnchor),
             list.view.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             list.view.trailingAnchor.constraint(equalTo: view.trailingAnchor),
@@ -135,19 +120,16 @@ final class DrawerViewController: UIViewController, DrawerContent, UIGestureReco
         NotificationCenter.default.addObserver(self, selector: #selector(voiceOverChanged), name: UIAccessibility.voiceOverStatusDidChangeNotification, object: nil)
         token = app.observe { [weak self] in
             self?.syncDevices()
-            self?.syncNav()
+            self?.syncHead()
         }
         syncDevices()
     }
-
-    private lazy var toolsTop = tools.topAnchor.constraint(equalTo: view.topAnchor)
 
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
         navigationController?.setNavigationBarHidden(true, animated: animated)
         list.rowSwipe.close(animated: false)
-        syncNav()
-        if let cv = list.collectionView { nav.jump(to: travelled(cv), animated: false) }
+        syncHead()
     }
 
     override func viewWillDisappear(_ animated: Bool) {
@@ -157,42 +139,23 @@ final class DrawerViewController: UIViewController, DrawerContent, UIGestureReco
 
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
-        nav.top = pillTop
-        toolsTop.constant = pillTop
-        layoutInset()
+        layoutHead()
         layoutVeil()
     }
 
-    /// Where a page's navigation bar begins. (The view's own inset grows by the bar while a page is pushed or popped.)
-    private var pillTop: CGFloat { view.window?.safeAreaInsets.top ?? view.safeAreaInsets.top }
+    /// (The view's own inset grows by the navigation bar while a page is pushed or popped.)
+    private var statusBar: CGFloat { view.window?.safeAreaInsets.top ?? view.safeAreaInsets.top }
 
-    private var listHeight: NSKeyValueObservation?
-
-    /// A short list still scrolls as far as the rows take to gather into the pill, so it can rest there.
-    private func layoutTail() {
+    /// Above the list's first row, and scrolled with it.
+    private func layoutHead() {
         guard let cv = list.collectionView else { return }
-        let need = cv.bounds.height + DrawerNavView.travel - pillTop - DrawerNavView.room - list.view.safeAreaInsets.bottom - cv.contentSize.height
-        let tail = max(0, need.rounded(.up))
-        if cv.contentInset.bottom != tail { cv.contentInset.bottom = tail }
-    }
-
-    private func layoutInset() {
-        layoutTail()
-        guard let cv = list.collectionView else { return }
-        let inset = pillTop + DrawerNavView.room - view.safeAreaInsets.top
+        head.frame = CGRect(x: 0, y: -head.height, width: cv.bounds.width, height: head.height)
+        let inset = statusBar + 26 + head.height - view.safeAreaInsets.top
         guard cv.contentInset.top != inset else { return }
         let atTop = cv.contentOffset.y <= -cv.adjustedContentInset.top + 1
         cv.contentInset.top = inset
         if atTop { cv.contentOffset.y = -cv.adjustedContentInset.top }
     }
-
-    private func moved(_ s: CGFloat) {
-        let t = min(1, max(0, (s - 20) / 70))
-        veiled = t * t * (3 - 2 * t)
-        layoutVeil()
-    }
-
-    private var veiled: CGFloat = 0
 
     private static let footFade: CGFloat = 150
     private static let footStops: [(Double, CGFloat)] = [(0, 0), (0.12, 0.18), (0.24, 0.5), (0.36, 0.82), (0.46, 0.96), (0.55, 1)]
@@ -206,11 +169,10 @@ final class DrawerViewController: UIViewController, DrawerContent, UIGestureReco
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         let h = max(1, host.bounds.height - Self.footFade)
-        let from = pillTop + 31
         veil.frame = host.bounds
         veilTop.frame = CGRect(x: 0, y: 0, width: host.bounds.width, height: h)
-        veilTop.colors = [UIColor(white: 0, alpha: 1 - veiled).cgColor, UIColor.black.cgColor]
-        veilTop.locations = [NSNumber(value: Double(from / h)), NSNumber(value: Double((from + 26) / h))]
+        veilTop.colors = [0, 0.4, 1].map { UIColor(white: 0, alpha: $0).cgColor }
+        veilTop.locations = [-15, 7, 38].map { NSNumber(value: Double((statusBar + $0) / h)) }
         veilFoot.frame = CGRect(x: 0, y: h, width: host.bounds.width, height: Self.footFade)
         CATransaction.commit()
     }
@@ -273,14 +235,14 @@ final class DrawerViewController: UIViewController, DrawerContent, UIGestureReco
         ])
     }
 
-    private func makeTools() -> UIView {
-        let pulls = roundButton(symbol: "arrow.triangle.pull", label: "Pull requests", identifier: "sessions-pull-requests") { [weak self] in
-            self?.router?.showPullRequests(git: false, history: false)
-        }
+    private func makeOptions() -> UIButton {
         let options = roundButton(symbol: "ellipsis", label: "Options", identifier: "sessions-options") {}
+        options.configuration?.baseForegroundColor = Palette.secondary
+        options.configuration?.cornerStyle = .capsule
+        options.configuration?.contentInsets = .zero
         options.menu = list.optionsMenu()
         options.showsMenuAsPrimaryAction = true
-        return glass([pulls, options], inset: 2.5)
+        return options
     }
 
     private func glass(_ buttons: [UIButton], inset: CGFloat) -> UIView {
@@ -339,7 +301,7 @@ final class DrawerViewController: UIViewController, DrawerContent, UIGestureReco
         results.onOpen = { [weak self] in self?.shell?.open($0) }
         let search = SearchDeck(results: results, rest: { [unowned self] in
             SearchDeck.Rest(view: duo, inset: 29, tail: UIImage(systemName: "gearshape", withConfiguration: UIImage.SymbolConfiguration(pointSize: 17, weight: .medium)), pair: true)
-        }, covers: { [unowned self] in [deck, nav, tools, foot] })
+        }, covers: { [unowned self] in [deck, foot] })
         // It takes drags on the whole drawer, and would take the results' own.
         search.onToggle = { [weak self] open in self?.list.collectionView.panGestureRecognizer.isEnabled = !open }
         return search
@@ -355,10 +317,12 @@ final class DrawerViewController: UIViewController, DrawerContent, UIGestureReco
         return button
     }
 
-    private func syncNav() {
+    private func syncHead() {
         guard let shell, isViewLoaded else { return }
-        nav.show(shell.tabs.filter { ["sessions", "bots", "more"].contains($0.identifier) }.map { tab in
-            DrawerNavView.Entry(id: tab.identifier, title: tab.title, image: tab.image, badge: tab.badgeValue, on: shell.selectedTab === tab)
+        let here = ["sessions": "house.fill", "more": "square.grid.2x2.fill"]
+        head.show(shell.tabs.filter { ["sessions", "bots", "more"].contains($0.identifier) }.map { tab in
+            let on = shell.selectedTab === tab
+            return SidebarHead.Entry(id: tab.identifier, title: tab.title, image: on ? here[tab.identifier].flatMap { UIImage(systemName: $0) } ?? tab.image : tab.image, badge: tab.badgeValue, on: on)
         })
     }
 
@@ -377,7 +341,7 @@ final class DrawerViewController: UIViewController, DrawerContent, UIGestureReco
 
     private func rebuildChips() {
         chips.arrangedSubviews.forEach { $0.removeFromSuperview() }
-        chipScroll.isHidden = devices.count < 2
+        filter.hasChips = devices.count > 1
         if list.isViewLoaded { list.reload(animated: false) }
         guard devices.count > 1 else { return }
         chips.addArrangedSubview(chip(title: "All", device: nil))
@@ -425,7 +389,7 @@ final class DrawerViewController: UIViewController, DrawerContent, UIGestureReco
         guard let pan = g as? UIPanGestureRecognizer else { return true }
         let v = pan.velocity(in: view)
         guard abs(v.x) > abs(v.y) else { return false }
-        if !searching, !chipScroll.isHidden, chipScroll.bounds.contains(pan.location(in: chipScroll)) { return false }
+        if !searching, filter.hasChips, filter.scroll.bounds.contains(pan.location(in: filter.scroll)) { return false }
         let path = row(under: pan)
         swiped = path.flatMap { list.collectionView.cellForItem(at: $0) as? SessionCell }
         guard v.x > 0 || list.rowSwipe.holds(swiped) else {
@@ -489,15 +453,11 @@ extension DrawerViewController: UIScrollViewDelegate {
 
     func scrollViewDidScroll(_ scrollView: UIScrollView) {
         guard !searching, view.window != nil else { return }
-        let s = travelled(scrollView)
-        nav.follow(s)
         let end = furthest(scrollView)
-        let at = min(max(0, s), end)
+        let at = min(max(0, travelled(scrollView)), end)
         let moved = at - lastScroll
         lastScroll = at
-        // With a tail there is nothing under the foot to uncover.
-        if at < 8 || at > end - 6 || scrollView.contentInset.bottom > 0 { return showFoot(true) }
-        guard !settling else { return }
+        if at < 8 || at > end - 6 { return showFoot(true) }
         if moved > 0 {
             down += moved
             up = 0
@@ -510,24 +470,7 @@ extension DrawerViewController: UIScrollViewDelegate {
     }
 
     func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
-        settling = false
         list.rowSwipe.close()
-    }
-
-    func scrollViewWillEndDragging(_ scrollView: UIScrollView, withVelocity velocity: CGPoint, targetContentOffset: UnsafeMutablePointer<CGPoint>) {
-        guard !searching, let rest = rest(targetContentOffset.pointee.y + scrollView.adjustedContentInset.top, scrollView) else { return }
-        settling = velocity.y == 0
-        targetContentOffset.pointee.y = rest - scrollView.adjustedContentInset.top
-    }
-
-    func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) {
-        settling = false
-    }
-
-    /// The nearer end, for a stop between the large rows and the pill.
-    private func rest(_ s: CGFloat, _ scroll: UIScrollView) -> CGFloat? {
-        guard s > 0, s < DrawerNavView.travel else { return nil }
-        return s < DrawerNavView.travel / 2 || furthest(scroll) < DrawerNavView.travel ? 0 : DrawerNavView.travel
     }
 }
 

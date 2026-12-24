@@ -2,7 +2,7 @@ This page covers how the iPhone's **Sessions** tab groups and sorts your session
 
 ## Organize the sessions list
 
-The **…** button at the top of **Sessions** sets how the list is built.
+The **…** button at the end of the device chips, or beside the greeting when you have one computer, sets how the list is built.
 
 - **Organize**: **By device** groups sessions under the computer that runs them, **By project** under their project, and **None** keeps one list. **Inbox** has the shelves your computer shows: **Pinned**, **Working**, **Inbox** and **Settled**.
 - **Sort**: **Last updated** or **Created**, and **Active first** to keep running sessions on top.
