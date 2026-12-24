@@ -67,7 +67,9 @@ pub struct MessageSearch(Arc<zc::MessageSearch>);
 impl MessageSearch {
     pub async fn next(&self) -> MessagePage {
         let search = self.0.clone();
-        let page = zc::runtime::run(async move { search.next().await }).await;
+        let page = zc::runtime::run(async move { Ok(search.next().await) })
+            .await
+            .unwrap_or_default();
         MessagePage {
             hits: page
                 .hits
@@ -133,8 +135,9 @@ impl CoreClient {
 
     pub async fn search_recent_files(&self, query: String) -> Vec<FileHit> {
         let client = self.client.clone();
-        zc::runtime::run(async move { client.search_recent_files(&query).await })
+        zc::runtime::run(async move { Ok(client.search_recent_files(&query).await) })
             .await
+            .unwrap_or_default()
             .into_iter()
             .map(|hit| FileHit {
                 path: hit.path,
