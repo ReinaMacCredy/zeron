@@ -20,8 +20,9 @@
 //! `read_chat_image_chunk` serves the images an agent's reply names in
 //! Markdown, under a narrower jail: one chat's working folder only.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::time::Duration;
 
 use base64::Engine as _;
@@ -141,6 +142,8 @@ struct UploadsInner {
     dir: PathBuf,
     tmp: PathBuf,
     read_only_roots: std::sync::RwLock<Vec<PathBuf>>,
+    /// Whoever works on an upload holds its lock: the same commit can come over two ways at once.
+    at_work: Mutex<HashMap<String, Weak<Mutex<()>>>>,
 }
 
 #[derive(Clone)]
@@ -168,6 +171,7 @@ impl Uploads {
                         .map(Path::to_path_buf)
                         .collect(),
                 ),
+                at_work: Mutex::default(),
             }),
         }
     }
@@ -187,7 +191,24 @@ impl Uploads {
         }
     }
 
+    fn turn_of(&self, upload_id: &str) -> Arc<Mutex<()>> {
+        let mut turns = self
+            .inner
+            .at_work
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        turns.retain(|_, turn| turn.strong_count() > 0);
+        let known = turns.get(upload_id).and_then(Weak::upgrade);
+        known.unwrap_or_else(|| {
+            let turn = Arc::default();
+            turns.insert(upload_id.to_owned(), Arc::downgrade(&turn));
+            turn
+        })
+    }
+
     pub fn append(&self, upload_id: &str, data: &str, seq: Option<u64>) -> Result<(), EngineError> {
+        let turn = self.turn_of(upload_id);
+        let _held = turn.lock().unwrap_or_else(PoisonError::into_inner);
         let dir = self.staging_dir(upload_id)?;
         if (data.len() as u64).saturating_mul(3) / 4 > MAX_BYTES {
             let _ = std::fs::remove_dir_all(&dir);
@@ -229,6 +250,8 @@ impl Uploads {
     }
 
     pub fn commit(&self, upload_id: &str, file_name: &str) -> Result<String, EngineError> {
+        let turn = self.turn_of(upload_id);
+        let _held = turn.lock().unwrap_or_else(PoisonError::into_inner);
         self.commit_sized(upload_id, file_name, None)
     }
 
@@ -244,17 +267,20 @@ impl Uploads {
         if chunks > MAX_CHUNKS {
             return Err(EngineError::Other("Invalid chunk count".into()));
         }
+        let turn = self.turn_of(upload_id);
+        let _held = turn.lock().unwrap_or_else(PoisonError::into_inner);
         let dir = self.staging_dir(upload_id)?;
-        if !dir.exists()
-            && let Some(path) = self.committed(upload_id, file_name)
-            && std::fs::metadata(&path)?.len() == bytes
-        {
-            return Ok(UploadCommit::Whole(path));
-        }
         let staged: std::collections::HashSet<u64> =
             chunk_files(&dir)?.into_iter().map(|(seq, _)| seq).collect();
         let missing: Vec<u64> = (0..chunks).filter(|seq| !staged.contains(seq)).collect();
         if !missing.is_empty() {
+            // It is whole already, and what is staged came late.
+            if let Some(path) = self.committed(upload_id, file_name)
+                && std::fs::metadata(&path)?.len() == bytes
+            {
+                let _ = std::fs::remove_dir_all(&dir);
+                return Ok(UploadCommit::Whole(path));
+            }
             return Ok(UploadCommit::Missing(missing));
         }
         match self.commit_sized(upload_id, file_name, Some(bytes)) {
@@ -306,6 +332,13 @@ impl Uploads {
             let _ = std::fs::remove_file(&part);
             let _ = std::fs::remove_dir_all(&dir);
             return Err(EngineError::Other("Upload is not its whole size".into()));
+        }
+        // All of it came again. Whoever reads the file by now keeps it.
+        let there = std::fs::read(&path).ok();
+        if there.is_some_and(|there| std::fs::read(&part).is_ok_and(|part| part == there)) {
+            let _ = std::fs::remove_file(&part);
+            let _ = std::fs::remove_dir_all(&dir);
+            return Ok(path.to_string_lossy().to_string());
         }
         #[cfg(windows)]
         let _ = std::fs::remove_file(&path);
@@ -1005,6 +1038,12 @@ mod tests {
             "asked again, as when the first answer was lost"
         );
         assert_eq!(uploads.commit("up-1", "a.png").unwrap(), path);
+        uploads.append("up-1", &slice(b"two"), Some(1)).unwrap();
+        assert_eq!(
+            uploads.commit_whole("up-1", "a.png", 3, 11).unwrap(),
+            UploadCommit::Whole(path.clone()),
+            "and after a slice that came late"
+        );
 
         uploads.append("up-2", &slice(b"on"), Some(0)).unwrap();
         assert_eq!(
@@ -1012,6 +1051,36 @@ mod tests {
             UploadCommit::Missing(vec![0]),
             "every slice there, and still short"
         );
+    }
+
+    /// The direct connection's commit was held up, and the relay's comes while it is at work.
+    #[test]
+    fn two_commits_of_one_upload_at_once_leave_the_whole_file() {
+        let bytes: Vec<u8> = (0..1usize << 20)
+            .map(|i| (i.wrapping_mul(7919) >> 7) as u8)
+            .collect();
+        for round in 0..20 {
+            let dir = tempfile::tempdir().unwrap();
+            let uploads = Uploads::from_root(dir.path());
+            let mut chunks = 0;
+            for slice in bytes.chunks(30_000) {
+                uploads
+                    .append("up-1", &BASE64.encode(slice), Some(chunks))
+                    .unwrap();
+                chunks += 1;
+            }
+            let commit = |after: Duration| {
+                std::thread::sleep(after);
+                uploads.commit_whole("up-1", "a.png", chunks, bytes.len() as u64)
+            };
+            let (first, second) = std::thread::scope(|scope| {
+                let first = scope.spawn(|| commit(Duration::ZERO));
+                let second = scope.spawn(|| commit(Duration::from_micros(round * 200)));
+                (first.join().unwrap(), second.join().unwrap())
+            });
+            assert!(std::fs::read(uploads.pending_target("up-1", "a.png")).unwrap() == bytes);
+            assert_eq!(first.unwrap(), second.unwrap(), "round {round}");
+        }
     }
 
     #[test]
