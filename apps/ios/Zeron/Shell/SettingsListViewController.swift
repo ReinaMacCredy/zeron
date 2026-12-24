@@ -13,8 +13,16 @@ class SettingsListViewController: UIViewController, UICollectionViewDelegate {
     private(set) lazy var list = SettingsListView(frame: .zero, collectionViewLayout: makeLayout())
     private var dataSource: UICollectionViewDiffableDataSource<String, String>!
 
-    /// What its texts stand on: the page's colour, or a tile's while the page flies from it or back.
-    private var ground = Palette.background
+    /// Between its tile and its place the page has the tile's colour, and its texts bring none of their own.
+    var aloft = false {
+        didSet {
+            eachText { text, _, _ in
+                text.backgroundConfiguration?.backgroundColor = ground
+                text.layoutIfNeeded()
+            }
+        }
+    }
+    private var ground: UIColor { aloft ? .clear : Palette.background }
 
     var rowPrefix: String { "settings" }
 
@@ -29,7 +37,7 @@ class SettingsListViewController: UIViewController, UICollectionViewDelegate {
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        view.backgroundColor = ground
+        view.backgroundColor = Palette.background
         navigationItem.largeTitleDisplayMode = .never
         navigationItem.backButtonDisplayMode = .minimal
         list.frame = view.bounds
@@ -92,12 +100,6 @@ class SettingsListViewController: UIViewController, UICollectionViewDelegate {
         snapshot.reconfigureItems(snapshot.itemIdentifiers)
         dataSource.apply(snapshot, animatingDifferences: false)
         rewriteTexts()
-    }
-
-    func paint(_ color: UIColor) {
-        ground = color
-        view.backgroundColor = color
-        eachText { text, _, _ in text.backgroundConfiguration?.backgroundColor = color }
     }
 
     private func rewriteTexts() {

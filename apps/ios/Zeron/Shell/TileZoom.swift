@@ -6,7 +6,8 @@ import UIKit
 enum TileZoom {
     static func prepare(_ page: UIViewController, from tile: UIView) {
         guard !UIAccessibility.isReduceMotionEnabled else { return page.preferredTransition = .crossDissolve }
-        paint(page, Palette.elevated)
+        page.view.backgroundColor = Palette.elevated
+        (page as? SettingsListViewController)?.aloft = true
         let options = UIViewController.Transition.ZoomOptions()
         options.dimmingColor = Palette.dual(UIColor(white: 0, alpha: 0.175), UIColor(white: 0, alpha: 0.5))
         // Pulled down, the page scrolls or refreshes; only a swipe across carries it.
@@ -20,20 +21,25 @@ enum TileZoom {
         guard !UIAccessibility.isReduceMotionEnabled else { return }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak page] in
             guard let page, page.navigationController?.topViewController === page else { return }
-            UIView.animate(withDuration: 0.2, delay: 0, options: .allowUserInteraction) { paint(page, Palette.background) }
+            UIView.animate(withDuration: 0.2, delay: 0, options: .allowUserInteraction) {
+                page.view.backgroundColor = Palette.background
+            } completion: { _ in
+                guard page.navigationController?.topViewController === page else { return }
+                (page as? SettingsListViewController)?.aloft = false
+            }
         }
     }
 
     static func lift(_ page: UIViewController, with coordinator: UIViewControllerTransitionCoordinator) {
         guard !UIAccessibility.isReduceMotionEnabled else { return }
+        let list = page as? SettingsListViewController
+        // (In step with the page they would turn slower than it, and stand out as bands.)
+        UIView.performWithoutAnimation { list?.aloft = true }
         coordinator.animate { _ in
-            paint(page, Palette.elevated)
+            page.view.backgroundColor = Palette.elevated
         } completion: { _ in
-            paint(page, Palette.background)
+            page.view.backgroundColor = Palette.background
+            list?.aloft = false
         }
-    }
-
-    private static func paint(_ page: UIViewController, _ color: UIColor) {
-        if let page = page as? SettingsListViewController { page.paint(color) } else { page.view.backgroundColor = color }
     }
 }
