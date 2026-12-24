@@ -2325,7 +2325,8 @@ impl Client {
     pub async fn read_attachment(&self, device_id: &str, path: &str) -> Result<Arc<Vec<u8>>> {
         let place = Place::Whole(path.to_owned());
         let device = device_id.to_owned();
-        let file = attachments::read(self, &Remote { device, place }).await?;
+        let fit = None;
+        let file = attachments::read(self, &Remote { device, place, fit }).await?;
         Ok(file.bytes)
     }
 

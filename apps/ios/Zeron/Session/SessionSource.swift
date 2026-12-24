@@ -158,10 +158,12 @@ protocol SessionSource: AnyObject {
     func signInTarget() -> AgentAccountsViewController.Target?
     func contextCardController() -> ComposerCard?
     func pullRequestMenu() -> UIMenuElement?
+    @MainActor
     func loadImage(_ reference: String, into view: UIImageView)
-    func image(_ reference: String) async -> UIImage?
+    @MainActor
     func openImage(_ reference: String) -> FileLoad?
     func attachmentText(_ reference: String) async -> String?
+    @MainActor
     func chatFile(_ path: String) -> FileLoad?
     /// Workspace files for `@` mentions.
     func searchFiles(_ query: String) async -> [FileMatch]
@@ -387,7 +389,6 @@ final class FixtureSessionSource: SessionSource {
         return card
     }
     func loadImage(_ reference: String, into view: UIImageView) {}
-    func image(_ reference: String) async -> UIImage? { nil }
     func openImage(_ reference: String) -> FileLoad? { nil }
     func attachmentText(_ reference: String) async -> String? { nil }
     func chatFile(_ path: String) -> FileLoad? { nil }

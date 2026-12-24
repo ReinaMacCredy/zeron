@@ -1607,7 +1607,18 @@ fn read_image_blocking(
             "Image changed during read or exceeds preview limit".into(),
         ));
     }
-    let hash = hash_bytes(&bytes);
+    let copy = request.fit.and_then(|fit| {
+        let (path, revision) = (
+            root.join(relative.as_path()),
+            crate::uploads::revision(&after),
+        );
+        crate::picture_copy::copy(&path, &revision, fit, || Some(bytes.clone()))
+    });
+    let (bytes, mime) = match &copy {
+        Some(copy) => (&copy.bytes, copy.mime),
+        None => (&bytes, mime),
+    };
+    let hash = hash_bytes(bytes);
     if request
         .expected_content_hash
         .as_ref()
@@ -1631,6 +1642,7 @@ fn read_image_blocking(
         next_offset: end,
         size: bytes.len(),
         done: end == bytes.len(),
+        reduced: copy.is_some(),
     })
 }
 
@@ -3147,6 +3159,7 @@ mod tests {
             offset: 0,
             expected_content_hash: None,
             limit: None,
+            fit: None,
         };
         let chunk = read_image_blocking(&base, &relative, &request).unwrap();
         assert_eq!(chunk.mime_type, "image/png");
@@ -3733,6 +3746,7 @@ mod image_tests {
             offset: 0,
             expected_content_hash: None,
             limit: None,
+            fit: None,
         }
     }
     #[test]

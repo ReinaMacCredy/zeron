@@ -1559,11 +1559,11 @@ public protocol CoreClientProtocol: AnyObject, Sendable {
     /**
      * A page or a picture of a chat. Its download goes on when the row scrolls away, and ends with a viewer.
      */
-    func openAttachment(deviceId: String, path: String, viewer: Bool)  -> FileLoad
+    func openAttachment(deviceId: String, path: String, viewer: Bool, fit: PictureFit?)  -> FileLoad
     
-    func openChatFile(chatId: String, path: String)  -> FileLoad
+    func openChatFile(chatId: String, path: String, fit: PictureFit?)  -> FileLoad
     
-    func openProjectFile(deviceId: String, spaceId: String, path: String)  -> FileLoad
+    func openProjectFile(deviceId: String, spaceId: String, path: String, fit: PictureFit?)  -> FileLoad
     
     func gitCheckout(projectId: String, checkoutPath: String?) throws  -> GitCheckout
     
@@ -3353,37 +3353,40 @@ open func threadMentions(deviceId: String, spaceId: String?, exclude: String?, q
     /**
      * A page or a picture of a chat. Its download goes on when the row scrolls away, and ends with a viewer.
      */
-open func openAttachment(deviceId: String, path: String, viewer: Bool) -> FileLoad  {
+open func openAttachment(deviceId: String, path: String, viewer: Bool, fit: PictureFit?) -> FileLoad  {
     return try!  FfiConverterTypeFileLoad_lift(try! rustCall() {
         uniffiCallStatus in
     uniffi_zeron_mobile_fn_method_coreclient_open_attachment(
             self.uniffiCloneHandle(),
         FfiConverterString.lower(deviceId),
         FfiConverterString.lower(path),
-        FfiConverterBool.lower(viewer),uniffiCallStatus
+        FfiConverterBool.lower(viewer),
+        FfiConverterOptionTypePictureFit.lower(fit),uniffiCallStatus
     )
 })
 }
     
-open func openChatFile(chatId: String, path: String) -> FileLoad  {
+open func openChatFile(chatId: String, path: String, fit: PictureFit?) -> FileLoad  {
     return try!  FfiConverterTypeFileLoad_lift(try! rustCall() {
         uniffiCallStatus in
     uniffi_zeron_mobile_fn_method_coreclient_open_chat_file(
             self.uniffiCloneHandle(),
         FfiConverterString.lower(chatId),
-        FfiConverterString.lower(path),uniffiCallStatus
+        FfiConverterString.lower(path),
+        FfiConverterOptionTypePictureFit.lower(fit),uniffiCallStatus
     )
 })
 }
     
-open func openProjectFile(deviceId: String, spaceId: String, path: String) -> FileLoad  {
+open func openProjectFile(deviceId: String, spaceId: String, path: String, fit: PictureFit?) -> FileLoad  {
     return try!  FfiConverterTypeFileLoad_lift(try! rustCall() {
         uniffiCallStatus in
     uniffi_zeron_mobile_fn_method_coreclient_open_project_file(
             self.uniffiCloneHandle(),
         FfiConverterString.lower(deviceId),
         FfiConverterString.lower(spaceId),
-        FfiConverterString.lower(path),uniffiCallStatus
+        FfiConverterString.lower(path),
+        FfiConverterOptionTypePictureFit.lower(fit),uniffiCallStatus
     )
 })
 }
@@ -4026,6 +4029,11 @@ public protocol FileLoadProtocol: AnyObject, Sendable {
     func next() async throws  -> Data?
     
     /**
+     * The file itself, for who looks closer than a picture's copy shows or takes it along.
+     */
+    func original() async throws  -> Data
+    
+    /**
      * How much has come, from 0 to 1; an older computer does not say.
      */
     func progress()  -> Double?
@@ -4114,6 +4122,25 @@ open func next()async throws  -> Data?  {
             completeFunc: ffi_zeron_mobile_rust_future_complete_rust_buffer,
             freeFunc: ffi_zeron_mobile_rust_future_free_rust_buffer,
             liftFunc: FfiConverterOptionData.lift,
+            errorHandler: FfiConverterTypeCoreError_lift
+        )
+}
+    
+    /**
+     * The file itself, for who looks closer than a picture's copy shows or takes it along.
+     */
+open func original()async throws  -> Data  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_zeron_mobile_fn_method_fileload_original(
+                        self.uniffiCloneHandle()
+                )
+            },
+            pollFunc: ffi_zeron_mobile_rust_future_poll_rust_buffer,
+            completeFunc: ffi_zeron_mobile_rust_future_complete_rust_buffer,
+            freeFunc: ffi_zeron_mobile_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterData.lift,
             errorHandler: FfiConverterTypeCoreError_lift
         )
 }
@@ -17902,6 +17929,63 @@ public func FfiConverterTypePickPage_lift(_ buf: RustBuffer) throws -> PickPage 
 #endif
 public func FfiConverterTypePickPage_lower(_ value: PickPage) -> RustBuffer {
     return FfiConverterTypePickPage.lower(value)
+}
+
+
+/**
+ * The largest a picture is shown, in pixels: a copy that fits comes much sooner than the file.
+ */
+public struct PictureFit: Equatable, Hashable {
+    public var width: UInt32
+    public var height: UInt32
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(width: UInt32, height: UInt32) {
+        self.width = width
+        self.height = height
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension PictureFit: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypePictureFit: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> PictureFit {
+        return
+            try PictureFit(
+                width: FfiConverterUInt32.read(from: &buf), 
+                height: FfiConverterUInt32.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: PictureFit, into buf: inout [UInt8]) {
+        FfiConverterUInt32.write(value.width, into: &buf)
+        FfiConverterUInt32.write(value.height, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypePictureFit_lift(_ buf: RustBuffer) throws -> PictureFit {
+    return try FfiConverterTypePictureFit.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypePictureFit_lower(_ value: PictureFit) -> RustBuffer {
+    return FfiConverterTypePictureFit.lower(value)
 }
 
 
@@ -35173,6 +35257,30 @@ fileprivate struct FfiConverterOptionTypeMoveBanner: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterOptionTypePictureFit: FfiConverterRustBuffer {
+    typealias SwiftType = PictureFit?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypePictureFit.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypePictureFit.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterOptionTypePrChip: FfiConverterRustBuffer {
     typealias SwiftType = PrChip?
 
@@ -41011,13 +41119,13 @@ private let initializationResult: InitializationResult = {
     if (uniffi_zeron_mobile_checksum_method_coreclient_thread_mentions() != 27556) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_zeron_mobile_checksum_method_coreclient_open_attachment() != 48740) {
+    if (uniffi_zeron_mobile_checksum_method_coreclient_open_attachment() != 23612) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_zeron_mobile_checksum_method_coreclient_open_chat_file() != 6267) {
+    if (uniffi_zeron_mobile_checksum_method_coreclient_open_chat_file() != 24038) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_zeron_mobile_checksum_method_coreclient_open_project_file() != 65149) {
+    if (uniffi_zeron_mobile_checksum_method_coreclient_open_project_file() != 22586) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_zeron_mobile_checksum_method_coreclient_git_checkout() != 58565) {
@@ -41183,6 +41291,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_zeron_mobile_checksum_method_fileload_next() != 45472) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_zeron_mobile_checksum_method_fileload_original() != 44641) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_zeron_mobile_checksum_method_fileload_progress() != 15763) {

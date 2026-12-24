@@ -333,9 +333,9 @@ final class FilesViewController: UIViewController, UITableViewDelegate, UITextFi
         let place = place
         view.endEditing(true)
         let load = if let chat = place.chatId {
-            client.openChatFile(chatId: chat, path: entry.path)
+            client.openChatFile(chatId: chat, path: entry.path, fit: .screen)
         } else {
-            client.openProjectFile(deviceId: place.deviceId, spaceId: place.projectId ?? "", path: entry.path)
+            client.openProjectFile(deviceId: place.deviceId, spaceId: place.projectId ?? "", path: entry.path, fit: .screen)
         }
         let page = FileOpenController(name: entry.name, path: entry.path, load: load)
         page.navigationItem.subtitle = (entry.path as NSString).deletingLastPathComponent

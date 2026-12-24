@@ -244,7 +244,10 @@ impl zeron_rpc::RpcService for Host {
                 self.pieces_asked.lock().unwrap().push(at);
                 let old = self.old.load(Ordering::Relaxed);
                 let files = self.files.lock().unwrap();
-                let file = &files[params["path"].as_str().unwrap()];
+                let path = params["path"].as_str().unwrap();
+                let copy = files.get(&format!("{path} in {}", params["fit"][0]));
+                let copy = copy.filter(|_| !old);
+                let file = copy.unwrap_or_else(|| &files[path]);
                 let limit = params["limit"]
                     .as_u64()
                     .filter(|_| !old)
@@ -256,6 +259,7 @@ impl zeron_rpc::RpcService for Host {
                 if !old {
                     reply["size"] = json!(file.len());
                     reply["revision"] = json!("1");
+                    reply["reduced"] = json!(copy.is_some());
                 }
                 reply
             }
@@ -570,6 +574,41 @@ async fn a_page_goes_on_after_a_cut_with_the_pieces_it_lacks() {
     rig.client.shutdown();
 }
 
+const SHOT: &str = "/Users/dev/live/s01.png";
+
+/// The sizes are those of a 2070 x 1992 screenshot and of its copies 440 and 1320 pixels wide.
+fn give_screenshot(rig: &Rig) {
+    let mut files = rig.host.files.lock().unwrap();
+    for (name, bytes) in [("", 666_000), (" in 440", 25_000), (" in 1320", 134_000)] {
+        files.insert(format!("{SHOT}{name}"), vec![7; bytes]);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_screenshot_is_there_in_seconds_on_a_slow_link() {
+    let rig = rig(SLOW).await;
+    give_screenshot(&rig);
+    let open = || {
+        rig.client
+            .open_attachment(HOST, SHOT, true, Some([1320, 2868]))
+    };
+    let (load, began) = (open(), Instant::now());
+    assert_eq!(load.next().await.unwrap().unwrap().len(), 25_000);
+    let first = began.elapsed();
+    assert_eq!(load.next().await.unwrap().unwrap().len(), 134_000);
+    let sharp = began.elapsed();
+    let (load, began) = (open(), Instant::now());
+    load.next().await.unwrap();
+    println!(
+        "a 666 KB picture: first look {first:.1?}, fits the screen {sharp:.1?}, again {:.0?}",
+        began.elapsed()
+    );
+    assert!(first < Duration::from_secs(5), "{first:?}");
+    assert!(sharp < Duration::from_secs(8), "{sharp:?}");
+    assert!(began.elapsed() < Duration::from_millis(200));
+    rig.client.shutdown();
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "measures"]
 async fn how_long_a_page_takes_from_a_host_that_sends_it_whole() {
@@ -585,6 +624,39 @@ async fn how_long_a_page_takes_from_a_host_that_sends_it_whole() {
     println!("300 KB in one answer: {:.1?}", began.elapsed());
     let (took, _) = read_with_a_cut(&rig, PAGE, 300_000, 2).await;
     println!("the same with one cut: {took:.1?}");
+    give_screenshot(&rig);
+    let began = Instant::now();
+    rig.client.read_attachment(HOST, SHOT).await.unwrap();
+    println!("a 666 KB picture in two answers: {:.1?}", began.elapsed());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "measures"]
+async fn how_much_sooner_a_first_look_is() {
+    for rate in [10_000, 45_000, 1_000_000] {
+        let rig = rig(Net {
+            host_up: rate,
+            ..SLOW
+        })
+        .await;
+        give_screenshot(&rig);
+        let began = Instant::now();
+        let alone = format!("{SHOT} in 1320");
+        rig.client.read_attachment(HOST, &alone).await.unwrap();
+        let alone = began.elapsed();
+        let load = rig
+            .client
+            .open_attachment(HOST, SHOT, true, Some([1320, 2868]));
+        let began = Instant::now();
+        load.next().await.unwrap();
+        let first = began.elapsed();
+        load.next().await.unwrap();
+        println!(
+            "at {rate} B/s: first look {first:.1?}, then the screen's {:.1?}; without a first look {alone:.1?}",
+            began.elapsed()
+        );
+        rig.client.shutdown();
+    }
 }
 
 fn sizes() -> Vec<(&'static str, usize)> {

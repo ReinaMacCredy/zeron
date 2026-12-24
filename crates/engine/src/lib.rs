@@ -88,6 +88,7 @@ pub mod playbooks;
 pub mod predictions;
 pub mod merge_queue;
 pub mod model_publish;
+mod picture_copy;
 mod plugin_agents;
 pub mod plugins;
 pub mod profile;

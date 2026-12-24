@@ -16,6 +16,9 @@ use crate::lock;
 /// Files that stopped half way and wait to be asked for again.
 const MAX_WAITING: usize = 8;
 
+/// How much smaller than what is asked for a picture's first look is.
+const GLANCE: u32 = 3;
+
 type Key = (String, String);
 type Outcome = watch::Receiver<Option<Result<HostFile>>>;
 
@@ -24,6 +27,9 @@ type Outcome = watch::Receiver<Option<Result<HostFile>>>;
 pub(crate) struct Remote {
     pub device: String,
     pub place: Place,
+    /// A picture no wider and no higher than this will do. An older host sends the file itself, and so does every
+    /// host when a copy would not be much lighter.
+    pub fit: Option<[u32; 2]>,
 }
 
 #[derive(Debug, Clone)]
@@ -42,12 +48,22 @@ pub(crate) enum Place {
 
 impl Remote {
     fn key(&self) -> Key {
-        let name = match &self.place {
+        let mut name = match &self.place {
             Place::Whole(path) => path.clone(),
             Place::Chat { chat_id, path } => format!("chat {chat_id}\n{path}"),
             Place::Project { space_id, path } => format!("project {space_id}\n{path}"),
         };
+        if let Some([width, height]) = self.fit {
+            name += &format!("\n{width}x{height}");
+        }
         (self.device.clone(), name)
+    }
+
+    fn whole(&self) -> Self {
+        Self {
+            fit: None,
+            ..self.clone()
+        }
     }
 }
 
@@ -85,10 +101,19 @@ impl Files {
     }
 }
 
+async fn kept(client: &Client, file: &Remote) -> Option<HostFile> {
+    let cache = &client.inner.attachment_cache;
+    let (device, name) = file.key();
+    let mut kept = cache.find(&device, &name).await;
+    if kept.is_none() && file.fit.is_some() {
+        kept = cache.find(&device, &file.whole().key().1).await;
+    }
+    kept
+}
+
 /// One read before shows as it was then; a change is looked for after.
 pub(crate) async fn read(client: &Client, file: &Remote) -> Result<HostFile> {
-    let (device, name) = file.key();
-    let Some(kept) = client.inner.attachment_cache.find(&device, &name).await else {
+    let Some(kept) = kept(client, file).await else {
         return download(client, file, None, None).await;
     };
     let (client, file, known) = (client.clone(), file.clone(), kept.clone());
@@ -122,9 +147,10 @@ async fn download(
         let mut files = lock(&cache.downloads.0);
         if !files.running.contains_key(&key) {
             // The last download ended since the caller looked.
-            if let Some(held) = cache.held(&key.0, &key.1)
-                && Some(&held.revision) != outdated
-            {
+            let held = cache.held(&key.0, &key.1);
+            let held = held.filter(|held| Some(&held.revision) != outdated);
+            let whole = || cache.held(&key.0, &file.whole().key().1);
+            if let Some(held) = held.or_else(|| outdated.is_none().then(whole).flatten()) {
                 return Ok(held);
             }
             let started = start(client, file, &key, &mut files);
@@ -182,8 +208,13 @@ fn start(client: &Client, file: &Remote, key: &Key, files: &mut Files) -> Runnin
             _ = stop.cancelled() => Err(ClientError::Closed),
         };
         let cache = &client.inner.attachment_cache;
-        if let Ok(file) = &result {
-            cache.keep(&key.0, &key.1, file).await;
+        if let Ok(came) = &result {
+            if came.reduced || file.fit.is_none() {
+                cache.keep(&key.0, &key.1, came).await;
+            } else {
+                cache.forget(&key.0, &key.1).await;
+                cache.keep(&key.0, &file.whole().key().1, came).await;
+            }
         }
         lock(&cache.downloads.0).ends(key, &arrived, result.is_ok());
         done.send_replace(Some(result));
@@ -213,10 +244,21 @@ pub struct FileLoad {
     shown: tokio::sync::Mutex<Shown>,
 }
 
-enum Shown {
+#[derive(Default)]
+struct Shown {
+    file: Option<HostFile>,
+    then: Then,
+}
+
+#[derive(Default)]
+enum Then {
+    #[default]
+    First,
+    /// The copy shown is there only until this one comes.
+    Sharper,
+    /// The copy shown is from before.
+    Newer,
     Nothing,
-    Kept(HostFile),
-    AsItIs,
 }
 
 impl FileLoad {
@@ -225,41 +267,94 @@ impl FileLoad {
             client: client.clone(),
             file,
             closed: viewer.then(CancellationToken::new),
-            shown: tokio::sync::Mutex::new(Shown::Nothing),
+            shown: tokio::sync::Mutex::default(),
         }
     }
 
-    /// What there is to show next: the copy from before, then what the file holds now if that is something else.
-    /// `None` once there is nothing better. After an error it can be asked again and goes on from there.
+    /// A picture's first look: a fraction of the bytes, so it is there in one answer.
+    fn glance(&self) -> Option<Remote> {
+        let [width, height] = self.file.fit?;
+        Some(Remote {
+            fit: Some([width / GLANCE, height / GLANCE]),
+            ..self.file.clone()
+        })
+    }
+
+    /// What there is to show next: the copy from before, then what the file holds now if that is something else;
+    /// or a first look at a picture, then one that fits. `None` once there is nothing better. After an error it can
+    /// be asked again and goes on from there.
     pub async fn next(&self) -> Result<Option<Arc<Vec<u8>>>> {
         let mut shown = self.shown.lock().await;
-        let closed = self.closed.as_ref();
-        let next = match &*shown {
-            Shown::Nothing => {
-                let (device, name) = self.file.key();
-                let kept = self
-                    .client
-                    .inner
-                    .attachment_cache
-                    .find(&device, &name)
-                    .await;
-                if let Some(kept) = kept {
-                    *shown = Shown::Kept(kept.clone());
-                    return Ok(Some(kept.bytes));
+        let (client, closed) = (&self.client, self.closed.as_ref());
+        let (next, then) = match (&shown.then, &shown.file) {
+            (Then::First, _) => match (kept(client, &self.file).await, self.glance()) {
+                (Some(kept), _) => (Some(kept), Then::Newer),
+                (None, Some(glance)) => {
+                    let first = download(client, &glance, None, closed).await?;
+                    let then = if first.reduced {
+                        Then::Sharper
+                    } else {
+                        Then::Nothing
+                    };
+                    (Some(first), then)
                 }
-                Some(download(&self.client, &self.file, None, closed).await?)
+                (None, None) => (
+                    Some(download(client, &self.file, None, closed).await?),
+                    Then::Nothing,
+                ),
+            },
+            (Then::Sharper, _) => (
+                Some(download(client, &self.file, None, closed).await?),
+                Then::Nothing,
+            ),
+            (Then::Newer, Some(kept)) => {
+                (newer(client, &self.file, kept, closed).await, Then::Nothing)
             }
-            Shown::Kept(kept) => newer(&self.client, &self.file, kept, closed).await,
-            Shown::AsItIs => None,
+            _ => (None, Then::Nothing),
         };
-        *shown = Shown::AsItIs;
-        Ok(next.map(|file| file.bytes))
+        shown.then = then;
+        let bytes = next.as_ref().map(|file| file.bytes.clone());
+        shown.file = next.or(shown.file.take());
+        Ok(bytes)
+    }
+
+    /// The file itself, for who looks closer than the copy shows or takes it along.
+    pub async fn original(&self) -> Result<Arc<Vec<u8>>> {
+        let mut shown = self.shown.lock().await;
+        if let Some(file) = shown.file.as_ref().filter(|file| !file.reduced) {
+            return Ok(file.bytes.clone());
+        }
+        let whole = self.file.whole();
+        let kept = kept(&self.client, &whole).await;
+        let seen = shown.file.as_ref().map(|file| &file.revision);
+        let file = match kept {
+            Some(kept)
+                if Some(&kept.revision) == seen
+                    || !self.client.may_have_changed(&whole, &kept).await =>
+            {
+                kept
+            }
+            kept => {
+                let outdated = kept.map(|kept| kept.revision);
+                let closed = self.closed.as_ref();
+                download(&self.client, &whole, outdated.as_ref(), closed).await?
+            }
+        };
+        let bytes = file.bytes.clone();
+        *shown = Shown {
+            file: Some(file),
+            then: Then::Nothing,
+        };
+        Ok(bytes)
     }
 
     /// How much of it has come, from 0 to 1, while that is known.
     pub fn progress(&self) -> Option<f64> {
         let files = lock(&self.client.inner.attachment_cache.downloads.0);
-        files.running.get(&self.file.key())?.arrived.fraction()
+        let of = |file: Remote| files.running.get(&file.key())?.arrived.fraction();
+        of(self.file.whole())
+            .or_else(|| of(self.glance()?))
+            .or_else(|| of(self.file.clone()))
     }
 
     /// The viewer is gone.

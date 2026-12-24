@@ -958,17 +958,8 @@ final class CoreSessionSource: SessionSource {
         return html
     }
 
-    func image(_ reference: String) async -> UIImage? {
-        if let hit = Self.images.object(forKey: reference as NSString) { return hit }
-        guard let data = try? await client.readAttachment(deviceId: hostDevice, path: reference),
-              let image = await UIImage(data: data)?.byPreparingForDisplay()
-        else { return nil }
-        Self.images.setObject(image, forKey: reference as NSString)
-        return image
-    }
-
     func openImage(_ reference: String) -> FileLoad? {
-        client.openAttachment(deviceId: hostDevice, path: reference, viewer: true)
+        client.openAttachment(deviceId: hostDevice, path: reference, viewer: true, fit: .screen)
     }
 
     func attachmentText(_ reference: String) async -> String? {
@@ -977,7 +968,7 @@ final class CoreSessionSource: SessionSource {
     }
 
     func chatFile(_ path: String) -> FileLoad? {
-        client.openChatFile(chatId: chatId, path: path)
+        client.openChatFile(chatId: chatId, path: path, fit: .screen)
     }
 
     func loadImage(_ reference: String, into view: UIImageView) {
@@ -986,17 +977,20 @@ final class CoreSessionSource: SessionSource {
             view.image = hit
             return
         }
-        let device = hostDevice
-        let client = self.client
-        view.accessibilityIdentifier = reference
+        let load = client.openAttachment(deviceId: hostDevice, path: reference, viewer: false, fit: .screen)
         Task.detached(priority: .userInitiated) {
-            guard let data = try? await client.readAttachment(deviceId: device, path: reference),
-                  let image = UIImage(data: data)?.preparingForDisplay()
-            else { return }
-            Self.images.setObject(image, forKey: reference as NSString)
-            await MainActor.run {
-                guard view.accessibilityIdentifier == reference else { return }
-                UIView.transition(with: view, duration: 0.2, options: .transitionCrossDissolve) { view.image = image }
+            do {
+                while let data = try await load.next() {
+                    guard let image = UIImage(data: data)?.preparingForDisplay() else { return }
+                    Self.images.setObject(image, forKey: reference as NSString)
+                    await MainActor.run {
+                        guard view.accessibilityIdentifier == reference else { return }
+                        UIView.transition(with: view, duration: 0.2, options: .transitionCrossDissolve) { view.image = image }
+                    }
+                }
+            } catch {
+                // Of a picture only its first look came: the next row asks for the rest.
+                Self.images.removeObject(forKey: reference as NSString)
             }
         }
     }

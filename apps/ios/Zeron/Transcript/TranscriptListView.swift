@@ -807,6 +807,12 @@ final class TranscriptListView: UIScrollView, RowViewDelegate, UIScrollViewDeleg
         imageLoader?(reference, imageView)
     }
 
+    func rowView(_ view: RowView, openImage reference: String, from imageView: UIImageView) {
+        let load = imageFetcher?(reference)
+        guard imageView.image != nil || load != nil, let vc = findViewController() else { return }
+        vc.present(ImageViewer(image: imageView.image, load: load, source: imageView), animated: true)
+    }
+
     func rowView(_ view: RowView, perform action: CardAction) {
         onCardAction?(action)
     }

@@ -637,6 +637,17 @@ const HOST_PAGE: &str = "/Users/dev/.zeron/uploads/html/chat-live/page.html";
 const CHART: &str = "/Users/dev/live/chart.png";
 const READ_CHUNK_BYTES: usize = 384 * 1024;
 
+/// What the host answers with to who names the size it is wanted to fit.
+fn copy_for(params: &serde_json::Value, file: Vec<u8>) -> (Vec<u8>, bool) {
+    match params["fit"].as_array() {
+        Some(fit) if file.starts_with(b"large") => {
+            let text = String::from_utf8(file).unwrap();
+            (format!("{text} in {}", fit[0]).into_bytes(), true)
+        }
+        _ => (file, false),
+    }
+}
+
 fn host_image() -> Vec<u8> {
     (0..100_000u32).map(|i| (i * 7 % 251) as u8).collect()
 }
@@ -712,6 +723,11 @@ impl zeron_rpc::RpcService for HostService {
                     _ => host_page(),
                 };
                 let old = self.old.load(std::sync::atomic::Ordering::Relaxed);
+                let revision = format!("{:x}", Sha256::digest(&bytes));
+                let (bytes, reduced) = match old {
+                    true => (bytes, false),
+                    false => copy_for(&params, bytes),
+                };
                 let limit = params["limit"].as_u64().filter(|_| !old);
                 let offset = offset.min(bytes.len());
                 let end = offset + limit.map_or(READ_CHUNK_BYTES, |limit| limit as usize);
@@ -720,7 +736,8 @@ impl zeron_rpc::RpcService for HostService {
                         "nextOffset": end, "done": end == bytes.len() });
                 if !old {
                     reply["size"] = json!(bytes.len());
-                    reply["revision"] = json!(format!("{:x}", Sha256::digest(&bytes)));
+                    reply["revision"] = json!(revision);
+                    reply["reduced"] = json!(reduced);
                 }
                 reply
             }
@@ -729,7 +746,7 @@ impl zeron_rpc::RpcService for HostService {
             }
             m::READ_WORKSPACE_IMAGE => {
                 assert_eq!(params["expectedCheckoutId"], "co-live");
-                let bytes = self.chart.lock().unwrap().clone();
+                let (bytes, reduced) = copy_for(&params, self.chart.lock().unwrap().clone());
                 let hash = format!("{:x}", Sha256::digest(&bytes));
                 let offset = params["offset"].as_u64().unwrap() as usize;
                 if offset > 0 && params["expectedContentHash"] != hash {
@@ -739,7 +756,8 @@ impl zeron_rpc::RpcService for HostService {
                 }
                 let end = (offset + params["limit"].as_u64().unwrap() as usize).min(bytes.len());
                 json!({ "checkoutId": "co-live", "contentHash": hash, "mimeType": "image/png",
-                        "data": b64(&bytes[offset..end]), "nextOffset": end, "size": bytes.len(), "done": end == bytes.len() })
+                        "data": b64(&bytes[offset..end]), "nextOffset": end, "size": bytes.len(), "done": end == bytes.len(),
+                        "reduced": reduced })
             }
             m::GET_CHAT_WALLPAPER => {
                 let offset = params["offset"].as_u64().unwrap_or(0) as usize;
@@ -1123,7 +1141,7 @@ async fn a_closed_viewer_ends_its_download_unless_a_row_waits_for_it() {
     let dir = tempfile::tempdir().unwrap();
     let client = phone(&edge, dir.path());
     let look = |path: &str| {
-        let load = Arc::new(client.open_attachment(HOST, path, true));
+        let load = Arc::new(client.open_attachment(HOST, path, true, None));
         let looking = load.clone();
         (load, tokio::spawn(async move { looking.next().await }))
     };
@@ -1170,7 +1188,7 @@ async fn a_projects_picture_shows_again_with_no_network() {
     let service = Arc::new(HostService::default());
     let relay = reachable_host(&edge, &service).await;
     let dir = tempfile::tempdir().unwrap();
-    let look = |client: &Client| client.open_project_file(HOST, SPACE, "shots/chart.png");
+    let look = |client: &Client| client.open_project_file(HOST, SPACE, "shots/chart.png", None);
     *service.chart.lock().unwrap() = host_image();
     let client = phone(&edge, dir.path());
     assert_eq!(**look(&client).next().await.unwrap().unwrap(), host_image());
@@ -1192,6 +1210,79 @@ async fn a_projects_picture_shows_again_with_no_network() {
     let load = look(&client);
     assert_eq!(**load.next().await.unwrap().unwrap(), b"second"[..]);
     assert!(load.next().await.unwrap().is_none());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_picture_shows_as_a_lighter_copy_until_somebody_looks_closer() {
+    async fn next(load: &zeron_client::attachments::FileLoad) -> Option<String> {
+        let shown = load.next().await.unwrap()?;
+        Some(String::from_utf8(shown.to_vec()).unwrap())
+    }
+    let edge = MockEdge::start().await;
+    let service = Arc::new(HostService::default());
+    let mut relay = Some(reachable_host(&edge, &service).await);
+    let screen = Some([1320, 2868]);
+    type Open = fn(&Client, Option<[u32; 2]>) -> zeron_client::attachments::FileLoad;
+    let ways: [Open; 2] = [
+        |client, fit| client.open_attachment(HOST, CHART, true, fit),
+        |client, fit| client.open_project_file(HOST, SPACE, "chart.png", fit),
+    ];
+    let dirs = [tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap()];
+    for (open, dir) in ways.iter().zip(&dirs) {
+        *service.chart.lock().unwrap() = b"large".to_vec();
+        let client = phone(&edge, dir.path());
+        let load = open(&client, screen);
+        assert_eq!(next(&load).await.unwrap(), "large in 440");
+        assert_eq!(next(&load).await.unwrap(), "large in 1320");
+        assert_eq!(next(&load).await, None);
+        drop((load, client));
+
+        *service.chart.lock().unwrap() = b"large, new".to_vec();
+        let client = phone(&edge, dir.path());
+        let load = open(&client, screen);
+        assert_eq!(next(&load).await.unwrap(), "large in 1320");
+        assert_eq!(next(&load).await.unwrap(), "large, new in 1320");
+        assert_eq!(**load.original().await.unwrap(), b"large, new"[..]);
+        assert_eq!(next(&load).await, None);
+
+        *service.chart.lock().unwrap() = b"small".to_vec();
+        let load = open(&client, screen);
+        assert_eq!(next(&load).await.unwrap(), "large, new in 1320");
+        assert_eq!(next(&load).await.unwrap(), "small");
+        let load = open(&client, screen);
+        assert_eq!(
+            next(&load).await.unwrap(),
+            "small",
+            "the copy is out of date"
+        );
+        assert_eq!(next(&load).await, None);
+        assert_eq!(**load.original().await.unwrap(), b"small"[..]);
+        *service.chart.lock().unwrap() = b"large".to_vec();
+        let load = open(&client, screen);
+        while next(&load).await.is_some() {}
+        load.original().await.unwrap();
+    }
+    relay.take();
+    for (open, dir) in ways.iter().zip(&dirs) {
+        let client = phone(&edge, dir.path());
+        let load = open(&client, screen);
+        assert_eq!(next(&load).await.unwrap(), "large in 1320");
+        assert_eq!(
+            **load.original().await.unwrap(),
+            b"large"[..],
+            "offline too"
+        );
+    }
+
+    let _relay = reachable_host(&edge, &service).await;
+    service
+        .old
+        .store(true, std::sync::atomic::Ordering::Relaxed);
+    let dir = tempfile::tempdir().unwrap();
+    let client = phone(&edge, dir.path());
+    let load = ways[0](&client, screen);
+    assert_eq!(next(&load).await.unwrap(), "large", "an older host");
+    assert_eq!(next(&load).await, None);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

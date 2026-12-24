@@ -18,6 +18,8 @@ struct Label {
     size: usize,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     revision: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    reduced: bool,
 }
 
 pub(crate) struct Kept {
@@ -79,6 +81,7 @@ impl Kept {
         Some(HostFile {
             bytes: bytes.into(),
             revision: label.revision.map_or(Revision::Final, Revision::At),
+            reduced: label.reduced,
         })
     }
 
@@ -97,6 +100,7 @@ impl Kept {
             let mut whole = serde_json::to_vec(&Label {
                 size: file.bytes.len(),
                 revision,
+                reduced: file.reduced,
             })?;
             whole.push(b'\n');
             whole.extend_from_slice(&file.bytes);
@@ -108,6 +112,10 @@ impl Kept {
         if let Err(err) = write() {
             tracing::warn!(error = %err, "a file read from another device was not kept");
         }
+    }
+
+    pub(crate) fn forget(&self, name: &str) {
+        let _ = std::fs::remove_file(self.place(name));
     }
 
     /// The longest unseen go first.
@@ -144,6 +152,7 @@ mod tests {
         HostFile {
             bytes: vec![b'\n'; len].into(),
             revision: Revision::At("r1".into()),
+            reduced: true,
         }
     }
 
@@ -151,7 +160,7 @@ mod tests {
     fn the_longest_unseen_go_first_and_signing_out_takes_all() {
         let data = tempfile::tempdir().unwrap();
         let kept = Kept {
-            budget: 700,
+            budget: 800,
             ..Kept::open(data.path(), "ann@org")
         };
         for name in ["a", "b", "c"] {

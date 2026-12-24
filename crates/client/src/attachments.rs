@@ -220,6 +220,8 @@ pub(crate) enum Revision {
 pub(crate) struct HostFile {
     pub bytes: Arc<Vec<u8>>,
     pub revision: Revision,
+    /// A lighter copy of a picture, and not the file itself.
+    pub reduced: bool,
 }
 
 impl HostFile {
@@ -227,6 +229,7 @@ impl HostFile {
         Self {
             bytes,
             revision: Revision::Final,
+            reduced: false,
         }
     }
 }
@@ -281,6 +284,21 @@ impl AttachmentCache {
         if let Some(kept) = self.kept.clone() {
             let (name, file) = (format!("{device_id}\n{path}"), file.clone());
             let _ = tokio::task::spawn_blocking(move || kept.put(&name, &file)).await;
+        }
+    }
+
+    async fn forget(&self, device_id: &str, path: &str) {
+        let key = (device_id.to_owned(), path.to_owned());
+        {
+            let mut inner = lock(&self.inner);
+            if let Some(old) = inner.map.remove(&key) {
+                inner.bytes -= old.bytes.len();
+                inner.order.retain(|k| *k != key);
+            }
+        }
+        if let Some(kept) = self.kept.clone() {
+            let name = format!("{device_id}\n{path}");
+            let _ = tokio::task::spawn_blocking(move || kept.forget(&name)).await;
         }
     }
 

@@ -51,7 +51,7 @@ final class FileOpenController: UIViewController {
     private let status = LoadStatusView(what: "file", retryId: "file-open-retry")
     private weak var picture: PictureView?
     private weak var text: FileViewerController?
-    private var data: Data?
+    private var shown = false
 
     init(name: String, path: String, load: FileLoad) {
         self.name = name
@@ -106,18 +106,19 @@ final class FileOpenController: UIViewController {
                     } else {
                         try preview(data)
                     }
-                    self.data = data
+                    shown = true
                     status.done()
                 }
             } catch {
-                if let self, self.data == nil { status.fail(error) }
+                guard let self else { return }
+                if shown { Toast.show("Couldn't load the sharp picture", in: view.window) } else { status.fail(error) }
             }
         }
     }
 
     private func show(_ image: UIImage) {
         if let picture { return picture.image = image }
-        let picture = PictureView(image: image)
+        let picture = PictureView(image: image, load: load)
         picture.accessibilityIdentifier = "file-picture"
         picture.isAccessibilityElement = true
         picture.accessibilityTraits = .image
@@ -165,8 +166,16 @@ final class FileOpenController: UIViewController {
     }
 
     private func share() {
-        guard let data else { return }
-        FileViewerController.share(data, named: (path as NSString).lastPathComponent, from: self)
+        let spinner = UIActivityIndicatorView(style: .medium)
+        spinner.startAnimating()
+        navigationItem.rightBarButtonItem = UIBarButtonItem(customView: spinner)
+        Task { @MainActor [weak self, load] in
+            let whole = try? await load.original()
+            guard let self else { return }
+            navigationItem.rightBarButtonItem = shareItem()
+            guard let whole else { return Toast.show("Couldn't load \(name) to share", in: view.window) }
+            FileViewerController.share(whole, named: (path as NSString).lastPathComponent, from: self)
+        }
     }
 }
 

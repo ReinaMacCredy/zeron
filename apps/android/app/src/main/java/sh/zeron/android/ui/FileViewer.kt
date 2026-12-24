@@ -99,7 +99,7 @@ fun TextFile(title: String, path: String, text: String, openUrl: (String) -> Uni
     ) { padding ->
         Transcript(
             state,
-            TranscriptActions(openUrl = openUrl, loadImage = { null }, showText = { _, _, _ -> }),
+            TranscriptActions(openUrl = openUrl, loadImage = { _, _ -> }, showText = { _, _, _ -> }),
             Modifier.fillMaxSize().padding(padding).testTag("file-viewer"),
         )
     }

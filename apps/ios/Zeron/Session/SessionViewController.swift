@@ -1025,13 +1025,8 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
             self.source.openChanges(from: info, title: title)
         }
         info.openSource = { [weak self, weak info] item in
-            Task { @MainActor in
-                guard let self, let info, let image = await self.source.image(item.reference) else {
-                    Toast.show("Couldn't load \(item.name). Try again.", in: self?.view.window)
-                    return
-                }
-                info.present(ImageViewer(image: image, source: info.view), animated: true)
-            }
+            guard let info, let load = self?.source.openImage(item.reference) else { return }
+            info.present(ImageViewer(load: load, source: info.view), animated: true)
         }
         let nav = UINavigationController(rootViewController: info)
         if let s = nav.sheetPresentationController { s.detents = [.medium(), .large()]; s.prefersGrabberVisible = true }

@@ -1,7 +1,6 @@
 package sh.zeron.android.ui
 
 import android.content.Intent
-import android.graphics.BitmapFactory
 import android.net.Uri
 import androidx.browser.customtabs.CustomTabsIntent
 import androidx.compose.animation.AnimatedVisibility
@@ -63,7 +62,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.foundation.background
@@ -80,8 +78,6 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
 import sh.zeron.android.core.AppModel
 import sh.zeron.android.design.Geist
 import sh.zeron.android.design.GeistMono
@@ -174,7 +170,6 @@ fun SessionScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var sheet by remember { mutableStateOf<TextSheet?>(null) }
-    var viewing by remember { mutableStateOf<ImageBitmap?>(null) }
     var opening by remember { mutableStateOf<OpenFile?>(null) }
     var claudeConfig by remember(chatId) { mutableStateOf<ConfigRequest?>(null) }
     var reviewOptions by remember(chatId) { mutableStateOf(false) }
@@ -230,15 +225,13 @@ fun SessionScreen(
         }
     }
     val actions = remember(chatId) {
-        suspend fun load(ref: String): ImageBitmap? {
-            val device = handle.composer().host.deviceId
-            return runCatching {
-                val bytes = core.readAttachment(device, ref)
-                withContext(Dispatchers.Default) { BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap() }
-            }.getOrNull()
+        val fit = screenFit(context)
+        suspend fun load(ref: String, show: (ImageBitmap) -> Unit) {
+            val load = core.openAttachment(handle.composer().host.deviceId, ref, false, fit)
+            while (true) decodePicture(load.next() ?: break)?.let(show)
         }
         val open: (String) -> Unit = { ref ->
-            opening = OpenFile(ref.substringAfterLast('/'), ref, core.openAttachment(handle.composer().host.deviceId, ref, true))
+            opening = OpenFile(ref.substringAfterLast('/'), ref, core.openAttachment(handle.composer().host.deviceId, ref, true, fit))
         }
         TranscriptActions(
             openUrl = { url ->
@@ -253,7 +246,7 @@ fun SessionScreen(
                     "zeron-blob" -> uri.getQueryParameter("ref")?.let { runCatching { transcript.engine.fetchBlob(it) } }
                     "zeron-file-card" -> {
                         val path = uri.getQueryParameter("path").orEmpty()
-                        opening = OpenFile(uri.getQueryParameter("name").orEmpty(), path, core.openChatFile(chatId, path))
+                        opening = OpenFile(uri.getQueryParameter("name").orEmpty(), path, core.openChatFile(chatId, path, fit))
                     }
                     else -> {
                         val pr = uniffi.zeron_core.pullRequestLink(url)
@@ -569,7 +562,6 @@ fun SessionScreen(
         }
     }
 
-    viewing?.let { ImageViewer(it) { viewing = null } }
     opening?.let { file -> OpenFileViewer(file, actions.openUrl) { opening = null } }
 
     claudeConfig?.let { c -> sh.zeron.android.ui.session.ClaudeConfigSheet(model, chatId, extras, c.tab, c.query, onOpenUsage = { onOpenRoute(usageRoute(handle)) }) { claudeConfig = null } }
@@ -621,7 +613,7 @@ fun SessionScreen(
             extras,
             sources = remember(transcript.frame) { transcript.frame?.sources().orEmpty() },
             onOpenChanges = { changes = it },
-            onOpenImage = { ref -> scope.launch { actions.loadImage(ref)?.let { viewing = it } ?: model.toast("Couldn't load ${ref.substringAfterLast('/')}. Try again.") } },
+            onOpenImage = actions.openImage,
         ) { info = false }
     }
     if (projectActions) sh.zeron.android.ui.session.ProjectActionsSheet(extras) { projectActions = false }

@@ -6,22 +6,12 @@ final class ImageViewer: UIViewController {
     private let status = LoadStatusView(what: "picture", retryId: "image-viewer-retry")
     private let share = Glass.circleButton(symbol: "square.and.arrow.up", size: 44, pointSize: 15)
 
-    init(image: UIImage, source: UIView) {
-        picture = PictureView(image: image)
-        load = nil
-        super.init(nibName: nil, bundle: nil)
-        open(from: source)
-    }
-
-    /// Opens at once and shows the picture as it comes. Closed, it takes the download along.
-    init(load: FileLoad, source: UIView) {
-        picture = PictureView(image: nil)
+    /// Opens at once, with the picture where one is on screen already, and shows a better one as it comes. Closed, it
+    /// takes the download along.
+    init(image: UIImage? = nil, load: FileLoad?, source: UIView) {
+        picture = PictureView(image: image, load: load)
         self.load = load
         super.init(nibName: nil, bundle: nil)
-        open(from: source)
-    }
-
-    private func open(from source: UIView) {
         preferredTransition = .zoom { [weak source] _ in source }
         modalPresentationStyle = .fullScreen
     }
@@ -59,8 +49,10 @@ final class ImageViewer: UIViewController {
 
     private func start() {
         guard let load else { return }
-        status.wait { load.progress() }
-        share.isHidden = true
+        if picture.image == nil {
+            status.wait { load.progress() }
+            share.isHidden = true
+        }
         Task { @MainActor [weak self] in
             do {
                 while let data = try await load.next() {
@@ -72,29 +64,52 @@ final class ImageViewer: UIViewController {
                     share.isHidden = false
                 }
             } catch {
-                if let self, self.picture.image == nil { status.fail(error) }
+                guard let self else { return }
+                if picture.image == nil { status.fail(error) } else { Toast.show("Couldn't load the sharp picture", in: view.window) }
             }
         }
     }
 
     private func sharePicture() {
-        guard let image = picture.image else { return }
+        guard let shown = picture.image else { return }
+        guard let load else { return present(sharing: shown) }
+        share.configuration?.showsActivityIndicator = true
+        Task { @MainActor [weak self] in
+            let image = try? await UIImage(data: load.original())
+            guard let self else { return }
+            share.configuration?.showsActivityIndicator = false
+            if let image { present(sharing: image) } else { Toast.show("Couldn't load the picture to share", in: view.window) }
+        }
+    }
+
+    private func present(sharing image: UIImage) {
         let vc = UIActivityViewController(activityItems: [image], applicationActivities: nil)
         vc.popoverPresentationController?.sourceView = view
         present(vc, animated: true)
     }
 }
 
-/// A picture that fits its view until it is zoomed.
+extension PictureFit {
+    /// The largest a picture is shown before it is zoomed.
+    @MainActor static var screen: PictureFit {
+        let pixels = UIScreen.main.nativeBounds.size
+        return PictureFit(width: UInt32(pixels.width), height: UInt32(pixels.height))
+    }
+}
+
+/// A picture that fits its view until it is zoomed, and then is fetched as it is.
 final class PictureView: UIScrollView, UIScrollViewDelegate {
     /// A better copy takes the place of the one shown, zoomed as that is.
     var image: UIImage? {
         didSet { imageView.image = image }
     }
     private let imageView = UIImageView()
+    private let load: FileLoad?
+    private var closer = false
 
-    init(image: UIImage?) {
+    init(image: UIImage?, load: FileLoad?) {
         self.image = image
+        self.load = load
         super.init(frame: .zero)
         delegate = self
         maximumZoomScale = 5
@@ -119,6 +134,16 @@ final class PictureView: UIScrollView, UIScrollViewDelegate {
     }
 
     func viewForZooming(in scrollView: UIScrollView) -> UIView? { imageView }
+
+    func scrollViewDidZoom(_ scrollView: UIScrollView) {
+        guard zoomScale > 1, !closer, let load else { return }
+        closer = true
+        Task { @MainActor [weak self] in
+            let image = try? await UIImage(data: load.original())?.byPreparingForDisplay()
+            guard let self else { return }
+            if let image { self.image = image } else { closer = false }
+        }
+    }
 
     @objc private func toggleZoom(_ tap: UITapGestureRecognizer) {
         if zoomScale > 1 {

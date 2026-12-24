@@ -60,10 +60,11 @@ fn picture_below(cwd: &str, path: &str) -> Option<String> {
     (whole && picture(below)).then(|| format!("{cwd}/{below}"))
 }
 
-fn remote(device: &str, place: Place) -> Remote {
+fn remote(device: &str, place: Place, fit: Option<[u32; 2]>) -> Remote {
     Remote {
         device: device.to_owned(),
         place,
+        fit,
     }
 }
 
@@ -82,11 +83,12 @@ impl Asked {
     }
 }
 
-fn piece_of(picture: &Value, offset: u64, known: Option<&str>) -> Value {
+fn piece_of(picture: &Value, offset: u64, known: Option<&str>, fit: Option<[u32; 2]>) -> Value {
     let mut params = picture.clone();
     params["offset"] = json!(offset);
     params["limit"] = json!(READ_PIECE_BYTES);
     params["expectedContentHash"] = json!(known);
+    params["fit"] = json!(fit);
     params
 }
 
@@ -146,13 +148,19 @@ impl Client {
     }
 
     /// A page or a picture of a chat. In a row, once asked for it goes on, whoever scrolls away.
-    pub fn open_attachment(&self, device: &str, path: &str, viewer: bool) -> FileLoad {
+    pub fn open_attachment(
+        &self,
+        device: &str,
+        path: &str,
+        viewer: bool,
+        fit: Option<[u32; 2]>,
+    ) -> FileLoad {
         let place = Place::Whole(path.to_owned());
-        FileLoad::new(self, remote(device, place), viewer)
+        FileLoad::new(self, remote(device, place, fit), viewer)
     }
 
     /// A file for a viewer that opens at once, and whose closing ends the download.
-    pub fn open_chat_file(&self, chat_id: &str, path: &str) -> FileLoad {
+    pub fn open_chat_file(&self, chat_id: &str, path: &str, fit: Option<[u32; 2]>) -> FileLoad {
         let chat = self.chat(chat_id);
         let device = chat.as_ref().map(|chat| chat.device_id.clone());
         // The way its row in the chat asks for it too.
@@ -167,15 +175,21 @@ impl Client {
             },
             Place::Whole,
         );
-        FileLoad::new(self, remote(&device.unwrap_or_default(), place), true)
+        FileLoad::new(self, remote(&device.unwrap_or_default(), place, fit), true)
     }
 
-    pub fn open_project_file(&self, device: &str, space_id: &str, path: &str) -> FileLoad {
+    pub fn open_project_file(
+        &self,
+        device: &str,
+        space_id: &str,
+        path: &str,
+        fit: Option<[u32; 2]>,
+    ) -> FileLoad {
         let place = Place::Project {
             space_id: space_id.to_owned(),
             path: path.to_owned(),
         };
-        FileLoad::new(self, remote(device, place), true)
+        FileLoad::new(self, remote(device, place, fit), true)
     }
 
     pub(crate) async fn fetch(&self, file: &Remote, have: &Arrived) -> Result<HostFile> {
@@ -185,14 +199,14 @@ impl Client {
                 Backend::Live(live) => {
                     let relay = &live.relay;
                     relay
-                        .read_attachment(&self.inner, &file.device, &path, have)
+                        .read_attachment(&self.inner, &file.device, &path, file.fit, have)
                         .await
                 }
             },
             Asked::Picture(params) => {
                 read_chunks(have, |offset| {
                     let known = have.revision().filter(|_| offset > 0);
-                    let params = piece_of(&params, offset, known.as_deref());
+                    let params = piece_of(&params, offset, known.as_deref(), file.fit);
                     async move {
                         in_foreground(&self.inner).await;
                         let method = methods::READ_WORKSPACE_IMAGE;
@@ -210,6 +224,7 @@ impl Client {
                 Ok(HostFile {
                     bytes: Arc::new(text.into_bytes()),
                     revision: read.content_hash.map_or(Revision::Unsaid, Revision::At),
+                    reduced: false,
                 })
             }
         }
@@ -229,7 +244,8 @@ impl Client {
                 now.is_ok_and(|now| now != known.revision)
             }
             Ok(Asked::Picture(params)) => {
-                let params = piece_of(&params, known.bytes.len() as u64, Some(revision));
+                let (end, fit) = (known.bytes.len() as u64, file.fit.filter(|_| known.reduced));
+                let params = piece_of(&params, end, Some(revision), fit);
                 let method = methods::READ_WORKSPACE_IMAGE;
                 let same = self.inner.host_rpc(&file.device, method, params).await;
                 matches!(same, Err(ClientError::HostError(_)))

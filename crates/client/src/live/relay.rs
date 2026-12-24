@@ -241,6 +241,7 @@ struct Pieces {
     stride: u64,
     size: Option<u64>,
     revision: Option<Revision>,
+    reduced: bool,
 }
 
 impl Arrived {
@@ -277,7 +278,11 @@ impl Arrived {
         }
         let mut pieces = lock(&self.0);
         let revision = revision(reply);
-        if pieces.revision.as_ref().is_some_and(|at| *at != revision) {
+        // (A copy made anew can differ from the one the first pieces are of.)
+        let size = reply["size"].as_u64().or(pieces.size);
+        if pieces.revision.as_ref().is_some_and(|at| *at != revision)
+            || pieces.size.is_some_and(|known| Some(known) != size)
+        {
             return refused("the file keeps changing");
         }
         if pieces.by_offset.len() >= READ_MAX_PIECES {
@@ -289,8 +294,9 @@ impl Arrived {
                 .or(Some(offset + data.len() as u64));
         } else {
             pieces.stride = data.len() as u64;
-            pieces.size = reply["size"].as_u64().or(pieces.size);
+            pieces.size = size;
         }
+        pieces.reduced = reply["reduced"].as_bool().unwrap_or_default();
         pieces.revision = Some(revision);
         pieces.by_offset.insert(offset, data);
         Ok(())
@@ -318,6 +324,7 @@ impl Arrived {
         HostFile {
             bytes: bytes.into(),
             revision: pieces.revision.unwrap_or(Revision::Unsaid),
+            reduced: pieces.reduced,
         }
     }
 
@@ -657,11 +664,12 @@ impl Relay {
         inner: &ClientInner,
         device_id: &str,
         path: &str,
+        fit: Option<[u32; 2]>,
         have: &Arrived,
     ) -> Result<HostFile> {
         let mut file = read_chunks(have, |offset| async move {
             in_foreground(inner).await;
-            self.read_piece(device_id, path, offset).await
+            self.read_piece(device_id, path, offset, fit).await
         })
         .await?;
         if named_by_content(path, &file.bytes) {
@@ -670,11 +678,17 @@ impl Relay {
         Ok(file)
     }
 
-    async fn read_piece(&self, device_id: &str, path: &str, offset: u64) -> Result<Value> {
+    async fn read_piece(
+        &self,
+        device_id: &str,
+        path: &str,
+        offset: u64,
+        fit: Option<[u32; 2]>,
+    ) -> Result<Value> {
         self.call(
             device_id,
             methods::READ_ATTACHMENT_CHUNK,
-            json!({ "path": path, "offset": offset, "limit": READ_PIECE_BYTES }),
+            json!({ "path": path, "offset": offset, "limit": READ_PIECE_BYTES, "fit": fit }),
         )
         .await
     }
@@ -685,7 +699,7 @@ impl Relay {
         device_id: &str,
         path: &str,
     ) -> Result<Revision> {
-        let reply = self.read_piece(device_id, path, u64::MAX).await?;
+        let reply = self.read_piece(device_id, path, u64::MAX, None).await?;
         Ok(revision(&reply))
     }
 
