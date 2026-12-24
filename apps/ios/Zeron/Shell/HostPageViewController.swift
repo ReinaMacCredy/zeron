@@ -1,14 +1,19 @@
 import SwiftUI
 import UIKit
 
-final class HostPageViewController: UIViewController, UICollectionViewDelegate {
+final class HostPageViewController: SettingsListViewController {
     private let app: AppModel
     private let deviceId: String
     private var pageId: String
-    private var page: HostPage?
-    private var collectionView: UICollectionView!
-    private var dataSource: UICollectionViewDiffableDataSource<Int, String>!
+    private var rows: [String: HostRow] = [:]
     private let spinner = UIActivityIndicatorView(style: .medium)
+    private let meter = UICollectionView.CellRegistration<SettingsCardCell, HostRow> { cell, _, row in
+        guard case let .meter(meter) = row.kind else { return }
+        cell.contentConfiguration = UIHostingConfiguration { MeterRow(row: row, meter: meter) }
+            .margins(.horizontal, SettingsStyle.inset)
+            .margins(.vertical, 14)
+        cell.accessibilityIdentifier = "host-\(row.id)"
+    }
     private var skeleton: SkeletonPage?
 
     init(app: AppModel, deviceId: String, page: String, title: String) {
@@ -21,41 +26,10 @@ final class HostPageViewController: UIViewController, UICollectionViewDelegate {
 
     required init?(coder: NSCoder) { fatalError() }
 
+    override var rowPrefix: String { "host" }
+
     override func viewDidLoad() {
         super.viewDidLoad()
-        view.backgroundColor = Palette.background
-        navigationItem.largeTitleDisplayMode = .never
-        var config = UICollectionLayoutListConfiguration(appearance: .insetGrouped)
-        config.backgroundColor = .clear
-        config.headerMode = .supplementary
-        config.footerMode = .supplementary
-        config.trailingSwipeActionsConfigurationProvider = { [weak self] path in self?.swipeActions(at: path) }
-        collectionView = UICollectionView(frame: view.bounds, collectionViewLayout: UICollectionViewCompositionalLayout.list(using: config))
-        collectionView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-        collectionView.backgroundColor = .clear
-        collectionView.delegate = self
-        view.addSubview(collectionView)
-
-        let cell = UICollectionView.CellRegistration<UICollectionViewListCell, String> { [weak self] cell, path, _ in
-            guard let self, let row = self.row(at: path) else { return }
-            self.configure(cell, row)
-        }
-        let header = UICollectionView.SupplementaryRegistration<UICollectionViewListCell>(elementKind: UICollectionView.elementKindSectionHeader) { [weak self] view, _, path in
-            var c = UIListContentConfiguration.groupedHeader()
-            c.text = self?.section(path.section)?.title
-            view.contentConfiguration = c
-        }
-        let footer = UICollectionView.SupplementaryRegistration<UICollectionViewListCell>(elementKind: UICollectionView.elementKindSectionFooter) { [weak self] view, _, path in
-            var c = UIListContentConfiguration.groupedFooter()
-            c.text = self?.section(path.section)?.footer
-            view.contentConfiguration = c
-        }
-        dataSource = UICollectionViewDiffableDataSource(collectionView: collectionView) { cv, path, id in
-            cv.dequeueConfiguredReusableCell(using: cell, for: path, item: id)
-        }
-        dataSource.supplementaryViewProvider = { cv, kind, path in
-            cv.dequeueConfiguredReusableSupplementary(using: kind == UICollectionView.elementKindSectionFooter ? footer : header, for: path)
-        }
         spinner.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(spinner)
         NSLayoutConstraint.activate([
@@ -71,7 +45,7 @@ final class HostPageViewController: UIViewController, UICollectionViewDelegate {
 
     private func load() {
         guard let client = app.client else { return }
-        if page == nil, skeleton == nil {
+        if sections.isEmpty, skeleton == nil {
             let skeleton = SkeletonPage()
             skeleton.frame = view.bounds
             skeleton.autoresizingMask = [.flexibleWidth, .flexibleHeight]
@@ -82,122 +56,98 @@ final class HostPageViewController: UIViewController, UICollectionViewDelegate {
             do {
                 show(try await client.hostPage(deviceId: deviceId, page: pageId))
             } catch {
-                if page == nil { show(HostPage(title: title ?? "", sections: [HostSection(title: nil, footer: nil, rows: [HostRow(id: "error", title: "Couldn't reach this Mac", subtitle: "\(error)", value: nil, kind: .info, actions: [])])])) }
+                if sections.isEmpty {
+                    show(HostPage(title: title ?? "", sections: [HostSection(title: nil, footer: nil, rows: [HostRow(id: "error", title: "Couldn't reach this Mac", subtitle: "\(error)", value: nil, kind: .info, actions: [])])]))
+                } else {
+                    redraw()
+                }
             }
         }
     }
 
     private func show(_ page: HostPage) {
-        self.page = page
         title = page.title
-        var s = NSDiffableDataSourceSnapshot<Int, String>()
-        for (ix, section) in page.sections.enumerated() {
-            s.appendSections([ix])
-            s.appendItems(section.rows.map { "\(ix)/\($0.id)" }, toSection: ix)
+        rows = Dictionary(page.sections.flatMap { $0.rows.map { ($0.id, $0) } }) { first, _ in first }
+        let next = page.sections.enumerated().map { index, section in
+            SettingsSection(id: "\(index)", header: section.title, footer: section.footer, rows: section.rows.map(Self.settingsRow))
         }
-        s.reconfigureItems(s.itemIdentifiers)
-        dataSource.apply(s, animatingDifferences: false)
+        // A switch the host refused moved under the finger, so the page is drawn again though nothing in it changed.
+        if next == sections { redraw() } else { show(next) }
         guard let skeleton else { return }
         self.skeleton = nil
         skeleton.leave()
-        collectionView.alpha = 0
-        UIView.animate(withDuration: UIAccessibility.isReduceMotionEnabled ? 0.12 : 0.2) { self.collectionView.alpha = 1 }
+        list.alpha = 0
+        UIView.animate(withDuration: UIAccessibility.isReduceMotionEnabled ? 0.12 : 0.2) { self.list.alpha = 1 }
     }
 
-    private func section(_ ix: Int) -> HostSection? {
-        guard let page, ix < page.sections.count else { return nil }
-        return page.sections[ix]
-    }
-
-    private func row(at path: IndexPath) -> HostRow? {
-        guard let section = section(path.section), path.item < section.rows.count else { return nil }
-        return section.rows[path.item]
-    }
-
-    private func configure(_ cell: UICollectionViewListCell, _ row: HostRow) {
-        var bg = UIBackgroundConfiguration.listGroupedCell()
-        bg.backgroundColor = Palette.elevated
-        cell.backgroundConfiguration = bg
-        cell.accessibilityIdentifier = "host-\(row.id)"
-        if case let .meter(meter) = row.kind {
-            cell.accessories = []
-            cell.contentConfiguration = UIHostingConfiguration { MeterRow(row: row, meter: meter) }
-            return
-        }
-        var c = UIListContentConfiguration.valueCell()
-        if row.subtitle != nil { c = .subtitleCell() }
-        if case let .text(_, placeholder) = row.kind {
-            c = .subtitleCell()
-            let text = row.value ?? ""
-            c.secondaryText = text.isEmpty ? placeholder : text
-            c.secondaryTextProperties.numberOfLines = 3
-        }
-        c.text = row.title
-        c.textProperties.font = Fonts.ui(.sansMedium, 16)
-        c.textProperties.color = Palette.text
-        if c.secondaryText == nil { c.secondaryText = row.subtitle }
-        c.secondaryTextProperties.font = Fonts.ui(.sans, 13)
-        c.secondaryTextProperties.color = Palette.secondary
-        if case let .action(destructive) = row.kind {
-            c.textProperties.color = destructive ? Palette.danger : Palette.accent
-        }
+    private static func settingsRow(_ row: HostRow) -> SettingsRow {
+        var shown = SettingsRow(id: row.id, title: row.title, subtitle: row.subtitle, value: row.value)
         if row.id.hasPrefix("accent:#"), let hex = UInt32(row.id.dropFirst(8), radix: 16) {
-            c.image = UIImage(systemName: "circle.fill")
-            c.imageProperties.tintColor = UIColor(hex: hex)
-        }
-        cell.contentConfiguration = c
-        var accessories: [UICellAccessory] = []
-        if let value = row.value, !row.isText {
-            accessories.append(.label(text: value, options: .init(tintColor: Palette.secondary, font: Fonts.ui(.sans, 15))))
+            shown.symbol = "circle.fill"
+            shown.symbolTint = UIColor(hex: hex)
         }
         switch row.kind {
-        case .link, .text: accessories.append(.disclosureIndicator())
-        case let .check(on) where on: accessories.append(.checkmark(options: .init(tintColor: Palette.accent)))
+        case .info:
+            shown.accessory = .none
+        case .link:
+            if row.value == nil {
+                shown.value = row.subtitle
+                shown.subtitle = nil
+            }
         case let .toggle(on):
-            let toggle = UISwitch()
-            toggle.isOn = on
-            toggle.onTintColor = Palette.accent
-            toggle.accessibilityIdentifier = "toggle-\(row.id)"
-            toggle.addAction(UIAction { [weak self, weak toggle] _ in
-                self?.act(row.id, value: (toggle?.isOn ?? false) ? "true" : "false")
-            }, for: .valueChanged)
-            accessories.append(.customView(configuration: .init(customView: toggle, placement: .trailing())))
-        default: break
+            shown.accessory = .toggle(on)
+        case let .check(on):
+            shown.accessory = .check(on)
+        case let .action(destructive):
+            shown.accessory = .action
+            shown.destructive = destructive
+            shown.tint = Palette.accent
+        case let .text(_, placeholder):
+            shown.subtitle = row.value?.nonEmpty ?? placeholder ?? row.subtitle
+            shown.subtitleLines = 3
+            shown.value = nil
+        case .meter:
+            shown.accessory = .none
+            shown.payload = row
         }
-        cell.accessories = accessories
+        return shown
     }
 
-    private func swipeActions(at path: IndexPath) -> UISwipeActionsConfiguration? {
-        guard let row = row(at: path) else { return nil }
-        let actions = row.actions.filter { $0.id != row.id }
+    override func ownCell(for row: SettingsRow, at path: IndexPath) -> UICollectionViewCell? {
+        guard let host = row.payload as? HostRow else { return nil }
+        return list.dequeueConfiguredReusableCell(using: meter, for: path, item: host)
+    }
+
+    override func swipeActions(for row: SettingsRow, from cell: UICollectionViewCell?) -> UISwipeActionsConfiguration? {
+        let actions = rows[row.id]?.actions.filter { $0.id != row.id } ?? []
         guard !actions.isEmpty else { return nil }
         return UISwipeActionsConfiguration(actions: actions.map { action in
             UIContextualAction(style: action.destructive ? .destructive : .normal, title: action.title) { [weak self] _, _, done in
-                self?.confirm(action, at: path)
+                self?.confirm(action, from: cell)
                 done(false)
             }
         })
     }
 
-    private func confirm(_ action: HostRowAction, at path: IndexPath) {
+    private func confirm(_ action: HostRowAction, from cell: UICollectionViewCell?) {
         guard let message = action.confirm else { return act(action.id, value: nil) }
         let sheet = UIAlertController(title: message, message: nil, preferredStyle: .actionSheet)
         sheet.addAction(UIAlertAction(title: action.title, style: action.destructive ? .destructive : .default) { [weak self] _ in
             self?.act(action.id, value: nil)
         })
         sheet.addAction(UIAlertAction(title: "Cancel", style: .cancel))
-        sheet.popoverPresentationController?.sourceView = collectionView.cellForItem(at: path)
+        sheet.popoverPresentationController?.sourceView = cell
         present(sheet, animated: true)
     }
 
     private func act(_ id: String, value: String?) {
         guard let client = app.client else { return }
         spinner.startAnimating()
-        collectionView.isUserInteractionEnabled = false
+        list.isUserInteractionEnabled = false
         Task { @MainActor in
             defer {
                 spinner.stopAnimating()
-                collectionView.isUserInteractionEnabled = true
+                list.isUserInteractionEnabled = true
             }
             do {
                 let result = try await client.hostAction(deviceId: deviceId, page: pageId, action: id, value: value)
@@ -211,16 +161,17 @@ final class HostPageViewController: UIViewController, UICollectionViewDelegate {
         }
     }
 
-    func collectionView(_ collectionView: UICollectionView, didSelectItemAt path: IndexPath) {
-        collectionView.deselectItem(at: path, animated: true)
-        guard let row = row(at: path) else { return }
+    override func toggled(_ id: String, _ on: Bool) { act(id, value: on ? "true" : "false") }
+
+    override func opened(_ row: SettingsRow, from cell: UICollectionViewCell?) {
+        guard let row = rows[row.id] else { return }
         switch row.kind {
         case let .link(page):
             navigationController?.pushViewController(HostPageViewController(app: app, deviceId: deviceId, page: page, title: row.title), animated: true)
         case let .check(on) where !on:
             act(row.id, value: nil)
         case let .action(destructive):
-            confirm(row.actions.first { $0.id == row.id } ?? HostRowAction(id: row.id, title: row.title, destructive: destructive, confirm: nil), at: path)
+            confirm(row.actions.first { $0.id == row.id } ?? HostRowAction(id: row.id, title: row.title, destructive: destructive, confirm: nil), from: cell)
         case let .text(multiline, placeholder):
             let editor = TextFieldEditor(title: row.title, text: row.value ?? "", placeholder: placeholder, multiline: multiline) { [weak self] text in
                 self?.act(row.id, value: text)
@@ -238,13 +189,6 @@ extension UIViewController {
         page.navigationItem.rightBarButtonItem = UIBarButtonItem(systemItem: .done, primaryAction: UIAction { [weak nav] _ in nav?.dismiss(animated: true) })
         if let s = nav.sheetPresentationController { s.detents = [.large()]; s.prefersGrabberVisible = true }
         present(nav, animated: true)
-    }
-}
-
-private extension HostRow {
-    var isText: Bool {
-        if case .text = kind { return true }
-        return false
     }
 }
 
@@ -279,20 +223,21 @@ private final class TextFieldEditor: UIViewController {
         let input: UIView = multiline ? area : field
         input.translatesAutoresizingMaskIntoConstraints = false
         input.backgroundColor = Palette.elevated
-        input.layer.cornerRadius = 12
+        input.layer.cornerRadius = SettingsStyle.radius
+        input.layer.cornerCurve = .continuous
         input.accessibilityIdentifier = "host-text-editor"
         view.addSubview(input)
         if multiline {
             area.text = text
-            area.font = Fonts.ui(.sans, 16)
+            area.font = SettingsStyle.rowFont
             area.textColor = Palette.text
-            area.textContainerInset = UIEdgeInsets(top: 12, left: 10, bottom: 12, right: 10)
+            area.textContainerInset = UIEdgeInsets(top: 16, left: 15, bottom: 16, right: 15)
         } else {
             field.text = text
             field.placeholder = placeholder
-            field.font = Fonts.ui(.sans, 16)
+            field.font = SettingsStyle.rowFont
             field.textColor = Palette.text
-            field.leftView = UIView(frame: CGRect(x: 0, y: 0, width: 14, height: 1))
+            field.leftView = UIView(frame: CGRect(x: 0, y: 0, width: SettingsStyle.inset, height: 1))
             field.leftViewMode = .always
             field.clearButtonMode = .whileEditing
         }
@@ -301,7 +246,16 @@ private final class TextFieldEditor: UIViewController {
             input.topAnchor.constraint(equalTo: guide.topAnchor, constant: 16),
             input.leadingAnchor.constraint(equalTo: guide.leadingAnchor, constant: 16),
             input.trailingAnchor.constraint(equalTo: guide.trailingAnchor, constant: -16),
-            multiline ? input.bottomAnchor.constraint(equalTo: view.keyboardLayoutGuide.topAnchor, constant: -16) : input.heightAnchor.constraint(equalToConstant: 48),
+            multiline ? input.bottomAnchor.constraint(equalTo: view.keyboardLayoutGuide.topAnchor, constant: -16) : input.heightAnchor.constraint(equalToConstant: SettingsStyle.rowHeight),
+        ])
+        let border = CardBorder()
+        border.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(border)
+        NSLayoutConstraint.activate([
+            border.topAnchor.constraint(equalTo: input.topAnchor),
+            border.bottomAnchor.constraint(equalTo: input.bottomAnchor),
+            border.leadingAnchor.constraint(equalTo: input.leadingAnchor),
+            border.trailingAnchor.constraint(equalTo: input.trailingAnchor),
         ])
     }
 
@@ -318,15 +272,17 @@ private struct MeterRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(alignment: .firstTextBaseline) {
-                Text(row.title).font(Font(Fonts.ui(.sansMedium, 15)))
-                if let value = row.value { Text(value).font(Font(Fonts.ui(.sans, 15))).foregroundStyle(Color(Palette.secondary)) }
+                Text(row.title).font(Font(SettingsStyle.rowFont))
+                if let value = row.value { Text(value).font(Font(SettingsStyle.rowFont)).foregroundStyle(Color(Palette.secondary)) }
                 Spacer()
-                if let resets = row.subtitle { Text(resets).font(Font(Fonts.ui(.sans, 13))).foregroundStyle(Color(Palette.secondary)) }
+                if let resets = row.subtitle { Text(resets).font(Font(SettingsStyle.noteFont)).foregroundStyle(Color(Palette.secondary)) }
             }
             GeometryReader { geo in
                 ZStack(alignment: .leading) {
                     Capsule().fill(Color(Palette.tertiary).opacity(0.25))
                     Capsule().fill(color(meter.tone)).frame(width: geo.size.width * CGFloat(min(max(meter.fill, 0), 1)))
+                }
+                .overlay(alignment: .leading) {
                     if let marker = meter.marker {
                         Rectangle().fill(color(meter.markerTone)).frame(width: 2, height: 12)
                             .offset(x: geo.size.width * CGFloat(min(max(marker, 0), 1)) - 1)
@@ -340,11 +296,10 @@ private struct MeterRow: View {
                     Spacer()
                     if let right = meter.footRight { Text(right).foregroundStyle(Color(meter.footRightAlert ? Palette.danger : Palette.secondary)) }
                 }
-                .font(Font(Fonts.ui(.sans, 12)))
+                .font(Font(SettingsStyle.noteFont))
             }
         }
         .foregroundStyle(Color(Palette.text))
-        .padding(.vertical, 4)
     }
 
     private func color(_ tone: HostTone) -> Color {

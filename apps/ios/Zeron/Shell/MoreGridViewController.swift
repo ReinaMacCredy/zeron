@@ -250,10 +250,8 @@ final class MoreTile: UIControl {
     }
 }
 
-final class DevicesViewController: UIViewController, UICollectionViewDelegate {
+final class DevicesViewController: SettingsListViewController {
     private let app: AppModel
-    private var collectionView: UICollectionView!
-    private var dataSource: UICollectionViewDiffableDataSource<Int, SettingsRow>!
     private var token: AnyObject?
 
     init(app: AppModel) {
@@ -266,34 +264,18 @@ final class DevicesViewController: UIViewController, UICollectionViewDelegate {
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        view.backgroundColor = Palette.background
-        navigationItem.largeTitleDisplayMode = .always
-        var config = UICollectionLayoutListConfiguration(appearance: .insetGrouped)
-        config.backgroundColor = .clear
-        collectionView = UICollectionView(frame: view.bounds, collectionViewLayout: UICollectionViewCompositionalLayout.list(using: config))
-        collectionView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-        collectionView.backgroundColor = .clear
-        collectionView.delegate = self
-        collectionView.accessibilityIdentifier = "devices-list"
-        view.addSubview(collectionView)
-        let cell = SettingsRow.registration { nil }
-        dataSource = UICollectionViewDiffableDataSource(collectionView: collectionView) { cv, path, row in
-            cv.dequeueConfiguredReusableCell(using: cell, for: path, item: row)
-        }
+        list.accessibilityIdentifier = "devices-list"
         token = app.observe { [weak self] in self?.reload() }
         reload()
     }
 
     private func reload() {
-        var s = NSDiffableDataSourceSnapshot<Int, SettingsRow>()
-        s.appendSections([0])
-        s.appendItems(app.hostOptions.map { SettingsRow(id: "device:\($0.id)", title: $0.name, subtitle: $0.online ? "Online" : "Offline", symbol: "desktopcomputer", accessory: .dot($0.online)) })
-        dataSource.apply(s, animatingDifferences: false)
+        show([SettingsSection(id: "devices", rows: app.hostOptions.map {
+            SettingsRow(id: "device:\($0.id)", title: $0.name, value: $0.online ? "Online" : "Offline", online: $0.online, symbol: "desktopcomputer")
+        })])
     }
 
-    func collectionView(_ collectionView: UICollectionView, didSelectItemAt path: IndexPath) {
-        collectionView.deselectItem(at: path, animated: true)
-        guard let row = dataSource.itemIdentifier(for: path) else { return }
-        navigationController?.pushViewController(HostPageViewController(app: app, deviceId: String(row.id.dropFirst(7)), page: "mac", title: row.title), animated: true)
+    override func opened(_ row: SettingsRow, from cell: UICollectionViewCell?) {
+        navigationController?.pushViewController(HostPageViewController(app: app, deviceId: String(row.id.dropFirst("device:".count)), page: "mac", title: row.title), animated: true)
     }
 }
