@@ -775,6 +775,8 @@ final class AskAnythingAccessory: UIView {
         labelMiddle = label.centerXAnchor.constraint(equalTo: centerXAnchor)
         voice.isHidden = true
         summary.lineBreakMode = .byTruncatingTail
+        // Faded out it still has its width; without this it can keep that and cut the count to "…".
+        label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         NSLayoutConstraint.activate([
             newSession.leadingAnchor.constraint(equalTo: leadingAnchor),
             newSession.topAnchor.constraint(equalTo: topAnchor),
