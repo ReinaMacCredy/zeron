@@ -271,7 +271,7 @@ pub(crate) async fn relay_callbacks<F, Fut>(
     relay: F,
 ) -> Result<()>
 where
-    F: Fn(String) -> Fut + Send + 'static,
+    F: Fn(String) -> Fut + Send + Sync + 'static,
     Fut: std::future::Future<Output = u64> + Send,
 {
     let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, port))
