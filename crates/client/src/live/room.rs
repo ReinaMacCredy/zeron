@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
@@ -12,6 +12,7 @@ use zeron_doc::SessionDoc;
 use zeron_proto::relay_gen::RELAY_ROOM_GEN;
 use zeron_sync::chat_client::{ChatTransport, EnqueueReplayResult, RowImportOutcome};
 use zeron_sync::chat_export::{CappedExport, OwnOpsOrder};
+use zeron_sync::chat_persistence::{CHAT2_DOC_EPOCH, ChatPersistence};
 use zeron_sync::chat_relay::{RelayHandle, RelayImport, RelayPolicy};
 use zeron_sync::{
     ChatClient, ChatDocSink, ChatEvent, CheckpointFetcher, DocsStore, SyncError, UrlProvider,
@@ -20,9 +21,6 @@ use zeron_sync::{
 use super::urls::PullReader;
 use super::{Bearer, JOIN_RETRY_BASE, JOIN_RETRY_CAP, urls};
 use crate::lock;
-
-pub(crate) const CHAT2_DOC_EPOCH: u32 = 2;
-const SAVE_INTERVAL: Duration = Duration::from_secs(1);
 
 pub(crate) struct LocalDoc {
     pub doc: SessionDoc,
@@ -89,7 +87,13 @@ pub(crate) fn load_local(store: &DocsStore, chat_id: &str) -> LocalDoc {
                 Err(err) => tracing::warn!(chat = %chat_id, error = %err, "couldn't replay a parked relay update"),
             }
         }
-        if !waiting {
+        // Only a save that holds the parked rows lets them go, and none exists yet.
+        if !waiting
+            && let Ok(bytes) = raw.export(loro::ExportMode::Snapshot)
+            && store
+                .save_verified_snapshot_with_cursor(chat_id, &bytes, cursor, CHAT2_DOC_EPOCH)
+                .is_ok()
+        {
             let _ = store.retire_chat_inbox(&parked_key, newest);
         }
     }
@@ -98,138 +102,6 @@ pub(crate) fn load_local(store: &DocsStore, chat_id: &str) -> LocalDoc {
         cursor,
         had_content,
         journaled,
-    }
-}
-
-pub(crate) struct Persister {
-    doc: Weak<SessionDoc>,
-    store: Arc<DocsStore>,
-    chat_id: String,
-    cursor: AtomicU64,
-    generation: AtomicU64,
-    saved: AtomicU64,
-    urgent: AtomicBool,
-    write: Mutex<()>,
-    wake: Arc<Notify>,
-    journaled: AtomicI64,
-    retired: AtomicI64,
-}
-
-impl Persister {
-    pub(crate) fn new(
-        doc: &Arc<SessionDoc>,
-        store: Arc<DocsStore>,
-        chat_id: &str,
-        cursor: u64,
-    ) -> Arc<Self> {
-        Arc::new(Self {
-            doc: Arc::downgrade(doc),
-            store,
-            chat_id: chat_id.to_owned(),
-            cursor: AtomicU64::new(cursor),
-            generation: AtomicU64::new(0),
-            saved: AtomicU64::new(0),
-            urgent: AtomicBool::new(false),
-            write: Mutex::new(()),
-            wake: Arc::new(Notify::new()),
-            journaled: AtomicI64::new(0),
-            retired: AtomicI64::new(0),
-        })
-    }
-
-    pub(crate) fn note_journaled(&self, ordinal: i64) {
-        self.journaled.fetch_max(ordinal, Ordering::AcqRel);
-    }
-
-    pub(crate) fn start(self: &Arc<Self>, cancel: CancellationToken) {
-        let weak = Arc::downgrade(self);
-        let wake = self.wake.clone();
-        crate::runtime::shared().spawn(async move {
-            loop {
-                let notified = wake.notified();
-                tokio::select! {
-                    _ = cancel.cancelled() => {
-                        if let Some(this) = weak.upgrade() {
-                            let _ = tokio::task::spawn_blocking(move || this.flush()).await;
-                        }
-                        return;
-                    }
-                    _ = notified => {}
-                }
-                let Some(this) = weak.upgrade() else { return };
-                if !this.urgent.swap(false, Ordering::AcqRel) {
-                    drop(this);
-                    tokio::time::sleep(SAVE_INTERVAL).await;
-                    let Some(again) = weak.upgrade() else { return };
-                    let _ = tokio::task::spawn_blocking(move || again.flush()).await;
-                } else {
-                    let _ = tokio::task::spawn_blocking(move || this.flush()).await;
-                }
-            }
-        });
-    }
-
-    pub(crate) fn cursor(&self) -> u64 {
-        self.cursor.load(Ordering::Acquire)
-    }
-
-    pub(crate) fn applied(&self, cursor: u64, urgent: bool) {
-        self.cursor.fetch_max(cursor, Ordering::AcqRel);
-        self.dirty(urgent);
-    }
-
-    pub(crate) fn reset_cursor(&self, cursor: u64) {
-        self.cursor.store(cursor, Ordering::Release);
-        self.dirty(true);
-    }
-
-    pub(crate) fn dirty(&self, urgent: bool) {
-        self.generation.fetch_add(1, Ordering::AcqRel);
-        if urgent {
-            self.urgent.store(true, Ordering::Release);
-        }
-        self.wake.notify_one();
-    }
-
-    pub(crate) fn flush(&self) {
-        let _serial = lock(&self.write);
-        let generation = self.generation.load(Ordering::Acquire);
-        if generation == self.saved.load(Ordering::Acquire) {
-            return;
-        }
-        let Some(doc) = self.doc.upgrade() else {
-            return;
-        };
-        let cursor = self.cursor();
-        let journaled = self.journaled.load(Ordering::Acquire);
-        let bytes = match doc.export_snapshot() {
-            Ok(bytes) => bytes,
-            Err(err) => {
-                tracing::warn!(chat = %self.chat_id, error = %err, "chat snapshot export failed");
-                return;
-            }
-        };
-        match self.store.save_verified_snapshot_with_cursor(
-            &self.chat_id,
-            &bytes,
-            cursor,
-            CHAT2_DOC_EPOCH,
-        ) {
-            Ok(()) => {
-                self.saved.store(generation, Ordering::Release);
-                if journaled > self.retired.load(Ordering::Acquire) {
-                    match self.store.retire_chat_inbox(&self.chat_id, journaled) {
-                        Ok(()) => self.retired.store(journaled, Ordering::Release),
-                        Err(err) => {
-                            tracing::warn!(chat = %self.chat_id, error = %err, "relay journal retirement failed")
-                        }
-                    }
-                }
-            }
-            Err(err) => {
-                tracing::warn!(chat = %self.chat_id, error = %err, "chat snapshot save failed")
-            }
-        }
     }
 }
 
@@ -349,7 +221,7 @@ pub(crate) struct ViewerSink {
     pub(crate) doc: Weak<SessionDoc>,
     pub(crate) store: Arc<DocsStore>,
     pub(crate) chat_id: String,
-    pub(crate) persister: Arc<Persister>,
+    pub(crate) persister: Arc<ChatPersistence>,
     pub(crate) on_applied: Arc<dyn Fn() + Send + Sync>,
     pub(crate) relay: bool,
     pub(crate) relayed: Arc<AtomicBool>,
@@ -998,7 +870,7 @@ impl ChatDocSink for ViewerSink {
                 barrier,
                 batch_id: batch_id.clone(),
             };
-            persister.flush();
+            persister.flush_sync();
             if let Err(err) = store.acknowledge_chat_update(&chat_id, &batch_id) {
                 tracing::warn!(chat = %chat_id, error = %err, "outbox retirement failed");
             }
@@ -1552,7 +1424,7 @@ pub(crate) struct Room {
     slot: Arc<Mutex<Slot>>,
     sink: Arc<ViewerSink>,
     pub(crate) status: Arc<RoomStatus>,
-    pub(crate) persister: Arc<Persister>,
+    pub(crate) persister: Arc<ChatPersistence>,
     cancel: CancellationToken,
     local_updates: Option<loro::Subscription>,
     relay: Option<RoomRelay>,
@@ -1595,9 +1467,19 @@ impl Room {
         cursor: u64,
         deps: RoomDeps,
     ) -> Arc<Self> {
-        let persister = Persister::new(doc, deps.store.clone(), chat_id, cursor);
+        let _runtime = crate::runtime::handle().enter();
+        let persister =
+            ChatPersistence::for_viewer(doc, deps.store.clone(), chat_id.to_owned(), cursor);
         let cancel = deps.cancel.child_token();
-        persister.start(cancel.clone());
+        tokio::spawn({
+            let (cancel, persister) = (cancel.clone(), Arc::downgrade(&persister));
+            async move {
+                cancel.cancelled().await;
+                if let Some(persister) = persister.upgrade() {
+                    persister.request_flush();
+                }
+            }
+        });
         if deps.journaled > 0 {
             persister.note_journaled(deps.journaled);
             persister.dirty(false);
@@ -1624,7 +1506,6 @@ impl Room {
             barrier: barrier.clone(),
         });
         let relay = deps.relay_layer.then(|| {
-            let _runtime = crate::runtime::handle().enter();
             let handle = RelayHandle::spawn(&deps.device_id, sink.clone(), RelayPolicy::default());
             handle.set_serve_host_only(true);
             let host = Arc::new(Mutex::new(deps.route.host.clone()));
@@ -1830,7 +1711,7 @@ impl Room {
     }
 
     pub(crate) fn flush(&self) {
-        self.persister.flush();
+        self.persister.flush_sync();
     }
 
     /// Asks the host for what it holds beyond this copy; `None` in a room it doesn't answer in.
@@ -1855,7 +1736,7 @@ impl Drop for Room {
         self.local_updates.take();
         self.cancel.cancel();
         self.sink.teardown_flush();
-        self.persister.flush();
+        self.persister.flush_sync();
     }
 }
 
@@ -2093,11 +1974,19 @@ mod tests {
     use super::*;
 
     fn sink(store: Arc<DocsStore>, doc: &Arc<SessionDoc>, chat: &str) -> ViewerSink {
+        // A runtime that never runs: these tests save by hand.
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let entered = runtime.enter();
+        let persister = ChatPersistence::for_viewer(doc, store.clone(), chat.into(), 0);
+        drop(entered);
+        runtime.shutdown_background();
         ViewerSink {
             doc: Arc::downgrade(doc),
             store: store.clone(),
             chat_id: chat.into(),
-            persister: Persister::new(doc, store.clone(), chat, 0),
+            persister,
             on_applied: Arc::new(|| {}),
             relay: true,
             relayed: Arc::new(AtomicBool::new(true)),
@@ -2129,7 +2018,7 @@ mod tests {
         assert_eq!(store.pending_chat_inbox("chat").unwrap().0.len(), 1, "one row, however often it comes");
         assert!(sink.relay_durable());
 
-        sink.persister.flush();
+        sink.persister.flush_sync();
         assert!(store.pending_chat_inbox("chat").unwrap().0.is_empty(), "the save holds it");
 
         let (_, second) = update("second");
@@ -2165,6 +2054,12 @@ mod tests {
         let complete = load_local(&store, "chat");
         assert_eq!(complete.doc.doc().get_text("t").to_string(), "second first");
         assert!(store.pending_chat_inbox(&parked_inbox("chat")).unwrap().0.is_empty());
+        let again = load_local(&store, "chat");
+        assert_eq!(
+            again.doc.doc().get_text("t").to_string(),
+            "second first",
+            "a save held the parked row"
+        );
     }
 
     #[test]
@@ -2215,7 +2110,7 @@ mod tests {
         sink.relay_import(&first, false);
         let (_, second) = update("second");
         let row = store.journal_chat_inbox("chat", &second).unwrap();
-        sink.persister.flush();
+        sink.persister.flush_sync();
         let kept = store.pending_chat_inbox("chat").unwrap();
         assert_eq!(kept.0.len(), 1, "the later row stays");
         assert_eq!(kept.1, row);
