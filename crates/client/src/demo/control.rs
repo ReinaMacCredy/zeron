@@ -10,7 +10,7 @@ use zeron_proto::computer::{ComputerConsentApp, ComputerConsentScope};
 use zeron_proto::control::{
     ControlPicture, ControlPlace, ControlSession, ControlState, ControlStep, StepOutcome,
 };
-use zeron_proto::{SignInAsk, ToolCall, UserInputKind, UserInputQuestion};
+use zeron_proto::{SignIn, SignInField, ToolCall, UserInputKind, UserInputQuestion};
 
 use super::transcripts::{self, Step};
 use super::{COMPUTER_CHAT, DemoHost, png};
@@ -64,13 +64,16 @@ pub(super) fn sign_in() -> Vec<Step> {
         Step::Question(vec![question(
             "signIn",
             "Sign in to shop.example",
-            "shop.example asks for a password.",
+            "Zeron fills in that page itself. The agent never sees what you type.",
             Vec::new(),
             UserInputKind::Secret {
                 placeholder: None,
-                sign_in: Some(SignInAsk {
+                sign_in: Some(SignIn {
                     origin: SHOP.into(),
-                    fields: Vec::new(),
+                    fields: vec![SignInField::Account, SignInField::Password],
+                    account: None,
+                    posts_to: None,
+                    digits: None,
                 }),
             },
         )]),

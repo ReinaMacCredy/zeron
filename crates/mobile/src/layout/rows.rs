@@ -692,7 +692,7 @@ impl RowBuilder {
                 flush_tools(self, ctx, &mut rows, &mut tools, &mut group_ix, false);
                 let gap = gap_for(&rows, false);
                 if let Some(core) = self.runs.row(ctx, &entry.id, input, &mut self.expanded) {
-                    rows.push(Placed { core: Arc::new(core), gap });
+                    rows.push(Placed { core, gap });
                 }
                 continue;
             }
@@ -895,7 +895,11 @@ impl RowBuilder {
                                         Some(site) => format!("Sign in to {site} on your Mac"),
                                         None => format!("{}: enter it on your Mac", question.header),
                                     },
-                                    status => format!("{} · {}", question.header, status.label()),
+                                    status => match (sign_in_site(question), status) {
+                                        (Some(site), zeron_proto::view::SecretStatus::Saved) => format!("Filled in on {site}"),
+                                        (Some(site), _) => format!("Nothing was filled in on {site}"),
+                                        _ => format!("{} · {}", question.header, status.label()),
+                                    },
                                 };
                                 rows.push(Placed {
                                     core: Arc::new(chip_row(

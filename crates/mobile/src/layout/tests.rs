@@ -1634,6 +1634,10 @@ fn a_run_is_one_card_that_folds_by_itself_once_it_is_done() {
     w.input = run_input(Some(browser_run(ControlState::Running, 2, 3)), true);
     let frame = w.pass();
     assert_eq!(control_texts(&frame), ["Browsershop.example2 stepsClicking “Add to cart”"], "one row for the turn's two calls");
+    let version = |frame: &LayoutFrame| (0..frame.row_count()).filter_map(|i| frame.placement(i)).find(|p| p.kind == RowKind::Control).unwrap().version;
+    let before = version(&frame);
+    w.input = run_input(Some(browser_run(ControlState::Running, 2, 3)), true);
+    assert_eq!(version(&w.pass()), before, "words streaming beside it never repaint it under a finger");
     let display::WidgetKind::ControlPicture { stage: shown } = stage(&frame).unwrap().kind else { unreachable!() };
     assert_eq!((shown.picture, shown.marks, shown.running), (Some(1), 2, true));
 

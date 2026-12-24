@@ -154,12 +154,8 @@ fn event_row(ctx: &mut Ctx, entry_id: &str, part_id: &str, icon: &'static str, t
 
 /// The site a page's sign-in is for; none for a secret the agent asked for.
 pub(crate) fn sign_in_site(question: &UserInputQuestion) -> Option<&str> {
-    match &question.kind {
-        Some(UserInputKind::Secret { sign_in: Some(ask), .. }) => {
-            Some(ask.origin.split_once("://").map_or(ask.origin.as_str(), |(_, host)| host))
-        }
-        _ => None,
-    }
+    let origin = question.sign_in()?.origin.as_str();
+    Some(origin.split_once("://").map_or(origin, |(_, host)| host))
 }
 
 pub(crate) fn notice_row(

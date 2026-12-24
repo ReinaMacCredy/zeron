@@ -1072,6 +1072,7 @@ impl Worker {
         self.builder.visual_slots = old.visual_slots;
         self.builder.html_slots = old.html_slots;
         self.builder.runs = old.runs;
+        self.builder.runs.restyle();
         self.builder.known = old.known;
         self.heights.clear();
     }

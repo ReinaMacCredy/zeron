@@ -168,7 +168,8 @@ pub(crate) struct Runs {
     /// Turns with calls whose run is not known.
     pub wanted: Vec<String>,
     turn: Option<Turn>,
-    tail: Option<(u64, Arc<RowCore>)>,
+    /// Kept while its run stands: an entry repaints with every word the agent writes.
+    made: HashMap<String, (u64, Arc<RowCore>)>,
 }
 
 impl Runs {
@@ -196,15 +197,26 @@ impl Runs {
 
     pub fn sig(&self, input: &TranscriptInput) -> u64 {
         let Some(Turn { run: Some(run), placed, .. }) = &self.turn else { return 0 };
+        self.run_sig(run, input) ^ *placed as u64
+    }
+
+    fn run_sig(&self, run: &ControlSession, input: &TranscriptInput) -> u64 {
         let live = live(run, input.working);
-        quick_hash(&format!("{}{:?}{live}{placed}{}{}", run.version, run.state, live && self.hidden, waits_on_sign_in(run, &input.entries)))
+        quick_hash(&format!("{}{:?}{live}{}{}", run.version, run.state, live && self.hidden, waits_on_sign_in(run, &input.entries)))
     }
 
     /// The turn's row, once.
-    pub fn row(&mut self, ctx: &mut Ctx, entry_id: &str, input: &TranscriptInput, expanded: &mut HashSet<u64>) -> Option<RowCore> {
+    pub fn row(&mut self, ctx: &mut Ctx, entry_id: &str, input: &TranscriptInput, expanded: &mut HashSet<u64>) -> Option<Arc<RowCore>> {
         let turn = self.turn.as_mut().filter(|turn| !turn.placed)?;
         let run = turn.run.clone()?;
         turn.placed = true;
+        let sig = self.run_sig(&run, input);
+        if let Some((seen, core)) = self.made.get(&run.turn)
+            && *seen == sig
+            && *core.entry_id == *entry_id
+        {
+            return Some(core.clone());
+        }
         let live = live(&run, input.working);
         if !live && unused(&run) {
             return None;
@@ -212,14 +224,16 @@ impl Runs {
         let key = row_key(&format!("control:{}", run.turn));
         let open = self.open(&run, key, live, expanded);
         let content = control_row(ctx, &run, live, open, waits_on_sign_in(&run, &input.entries));
-        Some(RowCore {
+        let core = Arc::new(RowCore {
             key,
             version: next_version(),
             kind: RowKind::Control,
             entry_id: Arc::from(entry_id),
             content: Content::Control(content),
             copy_text: String::new(),
-        })
+        });
+        self.made.insert(run.turn.clone(), (sig, core.clone()));
+        Some(core)
     }
 
     /// The newest turn's row when no call of its own shows one: an agent it started has the browser.
@@ -227,15 +241,7 @@ impl Runs {
         if self.turn.as_ref().is_none_or(|turn| turn.placed || turn.run.is_none()) {
             return None;
         }
-        let sig = self.sig(input);
-        if let Some((seen, core)) = &self.tail
-            && *seen == sig
-        {
-            return Some(core.clone());
-        }
-        let core = Arc::new(self.row(ctx, "", input, expanded)?);
-        self.tail = Some((sig, core.clone()));
-        Some(core)
+        self.row(ctx, "", input, expanded)
     }
 
     fn open(&mut self, run: &ControlSession, key: u64, live: bool, expanded: &mut HashSet<u64>) -> bool {
@@ -256,7 +262,12 @@ impl Runs {
     }
 
     pub fn invalidate(&mut self, key: u64) {
-        self.tail.take_if(|(_, core)| core.key == key);
+        self.made.retain(|_, (_, core)| core.key != key);
+    }
+
+    /// Other fonts or another text size.
+    pub fn restyle(&mut self) {
+        self.made.clear();
     }
 }
 

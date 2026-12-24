@@ -81,19 +81,22 @@ const MIN: i64 = 60_000;
 const HOUR: i64 = 60 * MIN;
 const DAY: i64 = 24 * HOUR;
 
-pub(crate) fn chats() -> Vec<DemoChat> {
-    use ChangeRequestState::*;
-    use HarnessId::*;
-    use ReasoningLevel::*;
-    let chat = |id, space, device, title, preview| DemoChat {
+fn chat(
+    id: &'static str,
+    space: Option<&'static str>,
+    device: &'static str,
+    title: &'static str,
+    preview: &'static str,
+) -> DemoChat {
+    DemoChat {
         id,
         space,
         device,
         title,
         preview,
-        harness: ClaudeCode,
+        harness: HarnessId::ClaudeCode,
         model: "claude-fable-5",
-        reasoning: XHigh,
+        reasoning: ReasoningLevel::XHigh,
         branch: None,
         pr: None,
         status: None,
@@ -111,7 +114,13 @@ pub(crate) fn chats() -> Vec<DemoChat> {
         waiting_on: None,
         sleep: None,
         subagent: false,
-    };
+    }
+}
+
+pub(crate) fn chats() -> Vec<DemoChat> {
+    use ChangeRequestState::*;
+    use HarnessId::*;
+    use ReasoningLevel::*;
     vec![
         DemoChat {
             previous: &[Codex],

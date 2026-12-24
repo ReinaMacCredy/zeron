@@ -56,6 +56,18 @@ final class RowView: UIView {
     private var scrollers: [UIScrollView] = []
     private var widgetViews: [UIView] = []
     private var textElement: UIAccessibilityElement?
+    private lazy var stopRun: UIControl = {
+        let b = ToolToggleControl()
+        b.accessibilityTraits = .button
+        b.accessibilityLabel = "Stop"
+        b.accessibilityIdentifier = "control-stop"
+        b.addAction(UIAction { [weak self] _ in
+            guard let self else { return }
+            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+            self.delegate?.rowViewStopRun(self)
+        }, for: .touchUpInside)
+        return b
+    }()
 
     override var accessibilityElements: [Any]? {
         get {
@@ -211,9 +223,7 @@ final class RowView: UIView {
 
     private func layoutWidgets(_ d: RowDisplay) {
         uploadRings.removeAll()
-        for v in widgetViews where v.superview === self || scrollers.contains(where: { $0 === v.superview }) {
-            v.removeFromSuperview()
-        }
+        let before = widgetViews
         widgetViews.removeAll(keepingCapacity: true)
         var reveal: (mask: CALayer, ends: CFTimeInterval)?
         for w in d.widgets {
@@ -377,16 +387,7 @@ final class RowView: UIView {
                 }, for: .touchUpInside)
                 view = b
             case .controlStop:
-                let b = ToolToggleControl()
-                b.accessibilityTraits = .button
-                b.accessibilityLabel = "Stop"
-                b.accessibilityIdentifier = "control-stop"
-                b.addAction(UIAction { [weak self] _ in
-                    guard let self else { return }
-                    UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-                    self.delegate?.rowViewStopRun(self)
-                }, for: .touchUpInside)
-                view = b
+                view = stopRun
             case let .htmlExpand(id, deviceId, path, title):
                 let b = UIButton(type: .system)
                 b.setImage(TaskGlyph.asset("tool-expand-arrows", side: 13), for: .normal)
@@ -402,6 +403,10 @@ final class RowView: UIView {
             view.frame = rect
             host.addSubview(view)
             widgetViews.append(view)
+        }
+        // A view that stays was never out of the window, so a finger on it still counts.
+        for v in before where v.superview === self || scrollers.contains(where: { $0 === v.superview }) {
+            if !widgetViews.contains(where: { $0 === v }) { v.removeFromSuperview() }
         }
         layer.mask = reveal?.mask
         if let reveal {
