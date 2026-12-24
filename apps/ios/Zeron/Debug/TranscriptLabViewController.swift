@@ -100,7 +100,7 @@ final class TranscriptLabViewController: UIViewController {
     #if DEBUG
     private func runHeavy(_ heavy: HeavyTranscript) {
         entries = heavy.entries
-        list.htmlLoader = { _, _ in HeavyTranscript.page }
+        list.htmlLoader = { _, _ in HeavyPage() }
         engine.setDebugEntries(entries: entries, working: false)
         if LiveBench.asked("-pageprobe") {
             Task { [list] in await LiveBench.probePage(list: list) }
