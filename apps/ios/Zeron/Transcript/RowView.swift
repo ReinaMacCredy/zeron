@@ -1,9 +1,11 @@
 import UIKit
 
+/// A sheet of a `RowPaper`: one band of one layer.
 final class RowCanvas: UIView {
-    var model: RowModel? { didSet { setNeedsDisplay() } }
-    var layerIndex = 0
+    var model: RowModel?
+    var place = (layer: 0, band: 0)
     var pass: RowModel.Pass = .all
+    var phase: CGFloat = 0
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -21,13 +23,14 @@ final class RowCanvas: UIView {
         let state = Signposts.transcript.beginInterval("draw-row")
         defer { Signposts.transcript.endInterval("draw-row", state) }
         TranscriptPerf.time(.draw, amount: Double(bounds.width * bounds.height)) {
-            model.draw(layer: layerIndex, in: ctx, traits: traitCollection, hairline: 1 / max(1, traitCollection.displayScale), pass: pass)
+            ctx.translateBy(x: 0, y: -frame.minY - phase)
+            model.draw(layer: place.layer, band: place.band, in: ctx, traits: traitCollection, hairline: 1 / max(1, traitCollection.displayScale), pass: pass)
         }
     }
 
     override func traitCollectionDidChange(_ previous: UITraitCollection?) {
         super.traitCollectionDidChange(previous)
-        if previous?.userInterfaceStyle != traitCollection.userInterfaceStyle { setNeedsDisplay() }
+        if model != nil, previous?.userInterfaceStyle != traitCollection.userInterfaceStyle { setNeedsDisplay() }
     }
 }
 
@@ -50,9 +53,10 @@ protocol RowViewDelegate: AnyObject {
 
 final class RowView: UIView {
     private(set) var model: RowModel?
-    private let canvas = RowCanvas()
-    private let fresh = RowCanvas()
+    private let canvas = RowPaper()
+    private let fresh = RowPaper()
     private var scrollers: [UIScrollView] = []
+    private var papers: [RowPaper] = []
     private var widgetViews: [UIView] = []
     private var textElement: UIAccessibilityElement?
 
@@ -104,6 +108,23 @@ final class RowView: UIView {
     override var isHidden: Bool {
         didSet { if isHidden != oldValue { updateVisuals() } }
     }
+    /// The part of the row near the screen, in its own points. A row out of the list has none and holds no picture.
+    var near: ClosedRange<CGFloat>? {
+        didSet { if near != oldValue { layNear() } }
+    }
+    /// While its menu lifts it off the list, it shows itself whole.
+    var lifted = false {
+        didSet { if lifted != oldValue { layNear() } }
+    }
+
+    private func layNear() {
+        let near = lifted ? 0...CGFloat(model?.display.height ?? 0) : near
+        canvas.near = near
+        fresh.near = near
+        for (scroller, paper) in zip(scrollers, papers) {
+            paper.near = near.map { ($0.lowerBound - scroller.frame.minY)...($0.upperBound - scroller.frame.minY) }
+        }
+    }
 
     private func updateVisuals() {
         for case let visual as VisualView in widgetViews where visual.superview === self {
@@ -134,11 +155,14 @@ final class RowView: UIView {
         let d = model.display
         let bounds = CGRect(x: 0, y: 0, width: CGFloat(d.width), height: CGFloat(d.height))
         canvas.frame = bounds
+        if previous?.key != d.key {
+            canvas.ends = bounds.height
+            fresh.ends = bounds.height
+        }
         if grew, !UIAccessibility.isReduceMotionEnabled {
-            canvas.pass = .settled(veilFrom: veilFrom)
+            canvas.show(model, layer: 0, pass: .settled(veilFrom: veilFrom))
             fresh.frame = bounds
-            fresh.pass = .fresh(veilFrom: veilFrom)
-            fresh.model = model
+            fresh.show(model, layer: 0, pass: .fresh(veilFrom: veilFrom))
             fresh.isHidden = false
             fresh.layer.removeAllAnimations()
             fresh.alpha = 0
@@ -146,15 +170,15 @@ final class RowView: UIView {
                 self.fresh.alpha = 1
             } completion: { [weak self] done in
                 guard done, let self, self.model === model else { return }
-                self.canvas.pass = .all
-                self.canvas.setNeedsDisplay()
+                self.canvas.show(model, layer: 0, pass: .all)
                 self.fresh.isHidden = true
+                self.fresh.clear()
             }
         } else {
-            canvas.pass = .all
+            canvas.show(model, layer: 0, pass: .all)
             fresh.isHidden = true
+            fresh.clear()
         }
-        canvas.model = model
         let element = UIAccessibilityElement(accessibilityContainer: self)
         element.accessibilityLabel = kind == .user ? "You: \(d.copyText)" : (d.copyText.isEmpty ? d.text : d.copyText)
         element.accessibilityIdentifier = switch kind {
@@ -182,14 +206,16 @@ final class RowView: UIView {
             s.contentInsetAdjustmentBehavior = .never
             s.scrollsToTop = false
             s.clipsToBounds = true
-            let c = RowCanvas()
-            s.addSubview(c)
+            let paper = RowPaper()
+            s.addSubview(paper)
             insertSubview(s, aboveSubview: scrollers.last ?? fresh)
             scrollers.append(s)
+            papers.append(paper)
         }
         for (i, s) in scrollers.enumerated() {
             guard i < d.scrollers.count else {
                 s.isHidden = true
+                papers[i].clear()
                 continue
             }
             let info = d.scrollers[i]
@@ -200,12 +226,11 @@ final class RowView: UIView {
             // The same block, or that block with more in it, stays where the person moved it.
             if was.map({ $0.y != info.y || $0.w != info.w || $0.contentWidth > info.contentWidth }) ?? true { s.contentOffset = .zero }
             s.layer.cornerRadius = 0
-            if let c = s.subviews.first(where: { $0 is RowCanvas }) as? RowCanvas {
-                c.frame = CGRect(x: 0, y: 0, width: CGFloat(info.contentWidth), height: CGFloat(info.h))
-                c.layerIndex = i + 1
-                c.model = model
-            }
+            papers[i].frame = CGRect(x: 0, y: 0, width: CGFloat(info.contentWidth), height: CGFloat(info.h))
+            if was == nil { papers[i].ends = CGFloat(info.h) }
+            papers[i].show(model, layer: i + 1, pass: .all)
         }
+        layNear()
         TranscriptPerf.time(.widgets, amount: Double(widgetsBuilt)) { layoutWidgets(d) }
     }
 

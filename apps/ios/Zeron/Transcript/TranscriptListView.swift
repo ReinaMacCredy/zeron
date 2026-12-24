@@ -493,6 +493,8 @@ final class TranscriptListView: UIScrollView, RowViewDelegate, UIScrollViewDeleg
                     UIView.animate(withDuration: 0.28, delay: 0, options: [.curveEaseOut, .allowUserInteraction]) { view.alpha = 1 }
                 }
             }
+            let near = max(0, y0 - CGFloat(p.y))
+            view.near = near...max(near, min(CGFloat(p.height), y1 - CGFloat(p.y)))
             let rect = CGRect(x: 0, y: CGFloat(p.y), width: layoutWidth, height: CGFloat(p.height))
             if view.frame != rect {
                 if animation != nil, !view.frame.isEmpty, !stale || view.key == p.key {
@@ -505,6 +507,8 @@ final class TranscriptListView: UIScrollView, RowViewDelegate, UIScrollViewDeleg
         for (key, view) in visible where !seen.contains(key) {
             visible[key] = nil
             view.isHidden = true
+            view.lifted = false
+            view.near = nil
             view.layer.removeAllAnimations()
             view.alpha = 1
             pool.append(view)
@@ -983,7 +987,13 @@ extension TranscriptListView: UIContextMenuInteractionDelegate {
         let params = UIPreviewParameters()
         params.backgroundColor = Palette.background
         params.visiblePath = UIBezierPath(roundedRect: row.bounds.insetBy(dx: 8, dy: 0), cornerRadius: 16)
+        row.lifted = true
         return UITargetedPreview(view: row, parameters: params)
+    }
+
+    func contextMenuInteraction(_ interaction: UIContextMenuInteraction, willEndFor configuration: UIContextMenuConfiguration, animator: (any UIContextMenuInteractionAnimating)?) {
+        let lower: () -> Void = { [weak self] in self?.visible.values.forEach { $0.lifted = false } }
+        if let animator { animator.addCompletion(lower) } else { lower() }
     }
 
     private func presentSelection(_ text: String, blocks: [MessageBlock]) {
