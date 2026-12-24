@@ -63,7 +63,7 @@ extension CompanionsViewController {
         let ask = UICollectionView.CellRegistration<ActivityAskCell, Item> { [weak self] cell, _, item in
             guard let self, case let .ask(face) = self.pane.faces[item], case let .ask(id) = item else { return }
             cell.configure(face)
-            cell.onAnswer = { [weak self] in self?.answer(id, $0) }
+            cell.onAnswer = { [weak self] in self?.answer(id, $0) ?? false }
         }
         let summary = UICollectionView.CellRegistration<ActivitySummaryCell, Item> { [weak self] cell, _, item in
             if case let .summary(counts, picked) = self?.pane.faces[item] { cell.configure(counts, picked: picked) }
@@ -516,7 +516,7 @@ extension CompanionsViewController {
         pane.faces = next.faces
         for id in pane.answered where next.faces[.ask(id)] == nil {
             pane.answered.remove(id)
-            if animates { Toast.show("Answered. It keeps going", in: view.window) }
+            if animates { Toast.show("Sent to \(app.row(id)?.title ?? "the thread")", in: view.window) }
         }
         if search, case let .search(count) = next.faces[.search], let path = dataSource.indexPath(for: .search) {
             (collectionView.cellForItem(at: path) as? ActivitySearchCell)?.configure(count: count, query: pane.query)
