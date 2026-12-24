@@ -1389,7 +1389,7 @@ impl ThreadTools {
             .insert(key.clone(), cancel);
         let call = async {
             let drive_own = tool == ui_driver::Tool::Drive
-                && self.peers().await.is_ok_and(|(caller, _)| {
+                && self.caller().await.is_ok_and(|caller| {
                     caller
                         .config
                         .is_some_and(|config| config.access == AccessMode::FullAccess)
@@ -1458,7 +1458,7 @@ impl ThreadTools {
     async fn in_tandem(&self) -> bool {
         self.tandem
             .get_or_try_init(|| async {
-                self.peers().await.map(|(caller, _)| caller.tandem().is_some())
+                self.caller().await.map(|caller| caller.tandem().is_some())
             })
             .await
             .is_ok_and(|on| *on)
@@ -1470,10 +1470,10 @@ impl ThreadTools {
             && *self
                 .reports
                 .get_or_init(|| async {
-                    self.peers()
+                    self.caller()
                         .await
                         .ok()
-                        .and_then(|(caller, _)| caller.config)
+                        .and_then(|caller| caller.config)
                         .is_none_or(|config| {
                             config.access == zeron_proto::AccessMode::FullAccess
                                 || config.harness != HarnessId::Muse
@@ -1771,6 +1771,18 @@ impl ThreadTools {
             .call(method, params)
             .await
             .map_err(|e| format!("{method}: {e}"))
+    }
+
+    /// The caller's own row. An engine that doesn't know `ids` answers with
+    /// every chat of the workspace.
+    async fn caller(&self) -> Result<Chat, String> {
+        let chats: Vec<Chat> = self
+            .snapshot(methods::WATCH_CHATS, json!({ "ids": [self.chat_id] }))
+            .await?;
+        chats
+            .into_iter()
+            .find(|chat| chat.id == self.chat_id)
+            .ok_or_else(|| self.unregistered())
     }
 
     /// The caller's row plus every other chat it may see: the whole sidebar
@@ -2492,7 +2504,7 @@ impl ThreadTools {
     }
 
     pub async fn list_projects(&self) -> Result<Value, String> {
-        let (caller, _) = self.workspace_threads().await?;
+        let caller = self.caller().await?;
         let here = caller.device_id;
         let projects: Vec<Value> = self
             .projects(&here)
@@ -2582,7 +2594,7 @@ impl ThreadTools {
             .as_str()
             .filter(|p| !p.trim().is_empty())
             .ok_or("prompt is required")?;
-        let (caller, _) = self.peers().await?;
+        let caller = self.caller().await?;
         if let Some(device) = self.other_device(&caller, args["device"].as_str()).await? {
             return self
                 .create_remote_thread(&caller, &device, args, prompt)
@@ -2711,7 +2723,7 @@ impl ThreadTools {
     }
 
     pub async fn orchestrator_capabilities(&self, args: &Value) -> Result<Value, String> {
-        let (caller, _) = self.peers().await?;
+        let caller = self.caller().await?;
         let only = args["harness"].as_str().filter(|id| !id.is_empty());
         let terms: Vec<String> = args["search"]
             .as_str()
@@ -2960,7 +2972,7 @@ impl ThreadTools {
             Some("all") => "settledOnly",
             Some(_) => return Err("wake must be each or all".into()),
         };
-        let (caller, _) = self.peers().await?;
+        let caller = self.caller().await?;
         let target = request_target(args);
         if let Some(device) = self.other_device(&caller, args["device"].as_str()).await? {
             if forward {
@@ -3115,7 +3127,7 @@ impl ThreadTools {
     }
 
     pub async fn list_devices(&self, args: &Value) -> Result<Value, String> {
-        let (caller, _) = self.workspace_threads().await?;
+        let caller = self.caller().await?;
         let here = caller.device_id;
         let devices: Vec<zeron_proto::Device> =
             self.snapshot(methods::WATCH_DEVICES, json!({})).await?;
@@ -3158,7 +3170,7 @@ impl ThreadTools {
     }
 
     pub async fn run_on_device(&self, args: &Value) -> Result<Value, String> {
-        let (caller, _) = self.peers().await?;
+        let caller = self.caller().await?;
         let device = self
             .other_device(&caller, args["device"].as_str())
             .await?
@@ -3472,7 +3484,7 @@ impl ThreadTools {
     /// What create_thread or create_chat would use for `args`. It only
     /// reads, through the functions those launches place a chat with.
     pub async fn preview_launch(&self, args: &Value) -> Result<Value, String> {
-        let (caller, _) = self.peers().await?;
+        let caller = self.caller().await?;
         let target = request_target(args);
         let remote = self.other_device(&caller, args["device"].as_str()).await?;
         let (harness, model, reasoning) = match &remote {
@@ -4450,7 +4462,7 @@ impl ThreadTools {
             return Ok(());
         }
         if self.delegation == Delegation::Child {
-            let (caller, _) = self.peers().await?;
+            let caller = self.caller().await?;
             if caller
                 .delegated_by()
                 .or(caller.created_by_chat_id.as_deref())
@@ -4503,7 +4515,7 @@ impl ThreadTools {
             Some("run") => true,
             Some(other) => return Err(format!("scope is once or run, not {other}")),
         };
-        let (caller, _) = self.peers().await?;
+        let caller = self.caller().await?;
         let (chat, remote) = self.open_peer_where(thread_id).await?;
         self.ensure_within_reach(&chat, args).await?;
         if remote && for_run {
@@ -5114,7 +5126,7 @@ impl ThreadTools {
     }
 
     pub async fn project_actions(&self, args: &Value) -> Result<Value, String> {
-        let (caller, _) = self.peers().await?;
+        let caller = self.caller().await?;
         let space_id = caller
             .space_id
             .ok_or("this chat has no project, so it has no Actions")?;
@@ -5210,7 +5222,7 @@ impl ThreadTools {
                     .ok_or("title is required")?;
                 let space_id = match args["projectId"].as_str() {
                     Some(id) => Some(id).filter(|id| !id.is_empty()).map(str::to_owned),
-                    None => self.peers().await?.0.space_id,
+                    None => self.caller().await?.space_id,
                 };
                 let task_id = uuid::Uuid::new_v4().to_string();
                 self.call_engine(
@@ -5337,18 +5349,14 @@ impl ThreadTools {
     pub async fn plan(&self, args: &Value) -> Result<Value, String> {
         match args["action"].as_str().unwrap_or_default() {
             "read" => {
-                let chats: Vec<Chat> = self.snapshot(methods::WATCH_CHATS, json!({})).await?;
-                let chat = chats
-                    .iter()
-                    .find(|chat| chat.id == self.chat_id)
-                    .ok_or("this chat is not in the workspace yet")?;
+                let chat = self.caller().await?;
                 let steps: Vec<TaskStep> =
                     self.snapshot(methods::WATCH_TASK_STEPS, json!({})).await?;
                 let steps = steps
                     .into_iter()
                     .filter(|step| step.owner_chat_id == self.chat_id && !step.deleted)
                     .collect();
-                Ok(plan_json(chat, &self.states_of(steps, false).await?))
+                Ok(plan_json(&chat, &self.states_of(steps, false).await?))
             }
             "write" => {
                 let steps: Vec<Value> = args["steps"]
@@ -5381,7 +5389,7 @@ impl ThreadTools {
                     .filter(|target| target.is_object())
                     .collect();
                 if !chosen.is_empty() {
-                    let (caller, _) = self.peers().await?;
+                    let caller = self.caller().await?;
                     for target in chosen {
                         self.check_model(&caller, target, "").await?;
                     }
@@ -5507,7 +5515,7 @@ impl ThreadTools {
                     .await
             }
             "upsert" => {
-                let (caller, _) = self.peers().await?;
+                let caller = self.caller().await?;
                 let existing = match profile_id {
                     Some(id) => Some(self.agent_profile(id).await?),
                     None => None,
@@ -5541,7 +5549,7 @@ impl ThreadTools {
                 let profile = self
                     .agent_profile(profile_id.ok_or("profileId is required")?)
                     .await?;
-                let (caller, _) = self.peers().await?;
+                let caller = self.caller().await?;
                 let current = caller
                     .config
                     .ok_or("this chat has no run configuration yet; send it a message first")?;
@@ -5573,7 +5581,7 @@ impl ThreadTools {
     }
 
     pub async fn context_settings(&self, args: &Value) -> Result<Value, String> {
-        let (caller, _) = self.peers().await?;
+        let caller = self.caller().await?;
         let mut config = caller
             .config
             .ok_or("this chat has no run configuration yet; send it a message first")?;
@@ -7535,9 +7543,18 @@ mod tests {
     impl RpcService for Fake {
         async fn handle(&self, method: &str, params: Value) -> Result<RpcReply, RpcError> {
             match method {
-                methods::WATCH_CHATS => Ok(RpcReply::Stream(
-                    futures::stream::iter(vec![Value::Array(self.chats.clone())]).boxed(),
-                )),
+                methods::WATCH_CHATS => {
+                    let asked = params["ids"].as_array();
+                    let chats = self
+                        .chats
+                        .iter()
+                        .filter(|chat| asked.is_none_or(|ids| ids.contains(&chat["id"])))
+                        .cloned()
+                        .collect();
+                    Ok(RpcReply::Stream(
+                        futures::stream::iter(vec![Value::Array(chats)]).boxed(),
+                    ))
+                }
                 methods::WATCH_SPACES => Ok(RpcReply::Stream(
                     futures::stream::iter(vec![Value::Array(self.spaces.clone())]).boxed(),
                 )),
