@@ -1560,6 +1560,28 @@ fn capability_denial_adds_one_card_per_tool_after_its_chip() {
 }
 
 #[test]
+fn a_search_lands_on_the_closed_fold_its_words_are_behind() {
+    use zeron_doc::schema::MessageRole::Assistant;
+    let work = rows::row_key("m#work");
+    let parts = vec![
+        text_part("t1", "The cadence comes first."),
+        computer_part("c1", "computer_click", None, false, None),
+        text_part("t2", "Done, the cadence holds."),
+    ];
+    let mut w = worker(390.0);
+    w.input = TranscriptInput { entries: vec![message("m", Assistant, parts)], ..Default::default() };
+    let at = |frame: &LayoutFrame, words: &str| frame.placement(frame.row_saying("m".into(), words.into()).unwrap()).unwrap();
+    let says = |frame: &LayoutFrame, words: &str| frame.display(at(frame, words).index).unwrap().copy_text;
+    let closed = w.pass();
+    assert_eq!(at(&closed, "cadence").key, work);
+    assert_eq!(says(&closed, "done"), "Done, the cadence holds.");
+    w.builder.expanded.insert(work);
+    w.builder.invalidate(work);
+    let open = w.pass();
+    assert_eq!(says(&open, "cadence"), "The cadence comes first.");
+}
+
+#[test]
 fn computer_tools_take_the_desktop_label_and_never_repeat_arguments_in_detail() {
     use zeron_doc::schema::MessageRole::Assistant;
     let secret = "hunter2-typed-secret";

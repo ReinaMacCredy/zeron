@@ -575,12 +575,33 @@ final class TranscriptListView: UIScrollView, RowViewDelegate, UIScrollViewDeleg
         go(to: p, display, still: UIAccessibility.isReduceMotionEnabled, flash: true)
     }
 
-    /// Lands on a message a search found; false while it is not laid out.
-    func land(on place: MessagePlace, flash: Bool) -> Bool {
+    enum Landing { case missing, opening, landed }
+    private var openedFold: UInt64?
+
+    /// Lands on a message a search found. Words folded away with the work open first, and the next frame has them.
+    func land(on place: MessagePlace, flash: Bool) -> Landing {
         guard let frame = current, let i = frame.rowSaying(entryId: place.entry, words: place.words),
-              let p = frame.placement(index: i), let display = frame.display(index: i) else { return false }
+              let p = frame.placement(index: i), let display = frame.display(index: i) else { return .missing }
+        if p.kind == .tools, display.widgets.contains(where: { $0.kind == .chevron(expanded: false) }) {
+            if openedFold != p.key {
+                openedFold = p.key
+                engine.toggle(key: p.key)
+            }
+            return .opening
+        }
+        openedFold = nil
         go(to: p, display, still: true, flash: flash)
-        return true
+        return .landed
+    }
+
+    /// The soft edge under the title follows a scroll, and a jump is none: words stood crisp behind the clock.
+    func stirEdgeEffect() {
+        contentOffset.y -= 1
+        // (Undone in the same frame, it would be no scroll either.)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in
+            guard let self, !isDragging else { return }
+            contentOffset.y += 1
+        }
     }
 
     private func go(to p: RowPlacement, _ display: RowDisplay, still: Bool, flash: Bool) {

@@ -1376,16 +1376,19 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
     func seek(_ place: MessagePlace) {
         sought = place
         landedOnSought = false
-        landOnSought()
+        landOnSought(asked: true)
     }
 
-    private func landOnSought() {
+    private func landOnSought(asked: Bool = false) {
         guard let place = sought else { return }
         // The person has scrolled off on their own.
-        guard landedOnSought || list.following else { return sought = nil }
-        guard list.land(on: place, flash: hasAppeared) else { return }
+        guard asked || landedOnSought || list.following else { return sought = nil }
+        let landing = list.land(on: place, flash: hasAppeared)
+        guard landing != .missing else { return }
         landedOnSought = true
-        if hasAppeared { sought = nil }
+        guard landing == .landed, hasAppeared else { return }
+        sought = nil
+        list.stirEdgeEffect()
     }
 
     private func applyFrame() {

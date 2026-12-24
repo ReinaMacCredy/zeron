@@ -70,6 +70,26 @@ pub struct TranscriptInput {
 
 pub const OPEN_CHAT_SCHEME: &str = "zeron-chat";
 
+pub(super) fn work_key(entry_id: &str) -> String {
+    format!("{entry_id}#work")
+}
+
+/// The first part of the closing reply; the words before it are folded with the work.
+fn reply_start(parts: &[MessagePart]) -> Option<usize> {
+    let prose = |p: &MessagePart| matches!(p, MessagePart::Text { text, .. } if !text.trim().is_empty());
+    let mut start = parts.iter().rposition(prose)?;
+    while start > 0 && prose(&parts[start - 1]) {
+        start -= 1;
+    }
+    Some(start)
+}
+
+/// Whether the first words that match are folded with the work.
+pub(super) fn said_at_work(parts: &[MessagePart], says: impl Fn(&str) -> bool) -> bool {
+    let first = parts.iter().position(|p| matches!(p, MessagePart::Text { text, .. } if says(text)));
+    first.is_some_and(|first| reply_start(parts).is_some_and(|reply| first < reply))
+}
+
 pub(crate) fn row_key(id: &str) -> u64 {
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
     for b in id.as_bytes() {
@@ -1034,13 +1054,7 @@ impl RowBuilder {
         live_parts: &mut HashSet<String>,
     ) -> Option<Vec<Placed>> {
         let parts = &entry.parts;
-        let prose = |p: &MessagePart| matches!(p, MessagePart::Text { text, .. } if !text.trim().is_empty());
-        let reply_start = parts.iter().rposition(prose).map(|mut start| {
-            while start > 0 && prose(&parts[start - 1]) {
-                start -= 1;
-            }
-            start
-        });
+        let reply_start = reply_start(parts);
         let is_work = |ix: usize, part: &MessagePart| match part {
             MessagePart::Tool { call, html_render: Some(page), .. } if call.is_html_render() && page.url.is_none() => false,
             MessagePart::Tool { call, .. } => display_tool(call).is_none(),
@@ -1066,7 +1080,7 @@ impl RowBuilder {
             (true, false, Some(MessageRole::User) | None) => Gap::Reply,
             (true, false, _) => Gap::Block,
         };
-        let key = format!("{}#work", entry.id);
+        let key = work_key(&entry.id);
         let open = self.expanded.contains(&row_key(&key));
         let worked_secs = entry.duration_ms.filter(|ms| *ms > 0).map(|ms| (ms / 1000).max(1));
         let header = self.work_header(ctx, &entry.id, &key, &work.parts, worked_secs, open);

@@ -332,13 +332,23 @@ impl LayoutFrame {
         self.rows.get(index as usize).map(|r| self.placement_of(index as usize, r))
     }
 
-    /// The row of a message that holds one of these words, or its first row.
+    /// The row of a message that holds one of these words, or its first row. Words first said in
+    /// work that is folded away are behind the closed fold: its row.
     pub fn row_saying(&self, entry_id: String, words: String) -> Option<u32> {
         let terms: Vec<String> = words.split_whitespace().map(fold).collect();
+        let says = |text: &str| {
+            let text = fold(text);
+            terms.iter().any(|term| text.contains(term.as_str()))
+        };
+        if let Some(header) = self.index_of(rows::row_key(&rows::work_key(&entry_id)))
+            && matches!(&self.rows[header as usize].core.content, rows::Content::Tools(work) if !work.expanded)
+            && self.entries.iter().any(|entry| entry.id == entry_id && rows::said_at_work(&entry.parts, says))
+        {
+            return Some(header);
+        }
         let mut first = None;
         for (i, r) in self.rows.iter().enumerate().filter(|(_, r)| *r.core.entry_id == *entry_id) {
-            let text = fold(&r.core.copy_text);
-            if terms.iter().any(|term| text.contains(term.as_str())) {
+            if says(&r.core.copy_text) {
                 return Some(i as u32);
             }
             first.get_or_insert(i as u32);
