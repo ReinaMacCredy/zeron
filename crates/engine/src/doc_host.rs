@@ -70,6 +70,7 @@ const DOC_RESIDENT_FLOOR_BYTES: usize = 512 * 1024;
 
 const SYNC_IDLE_MS: i64 = 10_000;
 const SYNC_QUANTUM_MS: i64 = 30_000;
+#[cfg(test)]
 const ACTIVE_SYNC_CAP: usize = 28;
 const SYNC_ADMISSION_BATCH: usize = 4;
 const SYNC_PASS_SPACING: std::time::Duration = std::time::Duration::from_millis(100);
@@ -3600,7 +3601,7 @@ impl DocHost {
                     }
                     plan = rotation.plan(
                         now,
-                        ACTIVE_SYNC_CAP,
+                        zeron_sync::budget::chat_slots(),
                         stopping_ids.len() + stop.len(),
                         SYNC_ADMISSION_BATCH,
                         holders,
@@ -4979,7 +4980,7 @@ impl DocHost {
         let fd_limit: Option<u64> = None;
         serde_json::json!({
             "budget": zeron_sync::budget::shared().stats(),
-            "activeClientLimit": ACTIVE_SYNC_CAP,
+            "activeClientLimit": zeron_sync::budget::chat_slots(),
             "openDocuments": handles.len(), "waitingDocuments": waiting,
             "documentLoads": self.inner.document_loads.load(Ordering::Relaxed),
             "oldestWaitingAccessAgeMs": oldest, "retainedBy": reasons,

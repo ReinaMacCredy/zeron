@@ -26,7 +26,11 @@ and a local chat2 epoch still overrides stale legacy registry metadata. A modern
 registry row overtaking an old handle defers admission until cutover replaces it,
 without retiring its wake.
 
-A single dispatcher per host admits at most 28 clients, up to four per 100 ms tick.
+A single dispatcher per host admits at most 96 clients, up to four per 100 ms tick, or
+28 where the process may open fewer than 4096 files or the limit is unknown. The number
+is set once, when the engine starts, from the limit it got after asking for 10240 as the
+desktop app does; Windows has no such limit and gets 96. A process that hosts no engine,
+a phone app included, keeps the small number. Everything below holds at either.
 The disk backlog is paged by chat ID, rather than
 materialized as thousands of documents or semaphore-waiting tasks. A served quiet
 background client releases its slot; a warm interactive client has a 10 s reuse
@@ -69,13 +73,13 @@ texts go out side by side and cost running chats seconds, not half a minute. One
 that takes longer than 30 seconds, such as a long catch-up, stops counting among
 those four and is not cut for up to five minutes.
 
-While 28 or fewer chats need a slot, no running one loses its own, except for the
-moment an errand borrows it. With more, the running ones that nobody follows take
-turns: every one keeps its slot for about 30 seconds and the one that had it longest
-goes, one at a time and at least five seconds apart when only one waits. At 37
-running chats in 28 slots each is without a socket for about 10 seconds in 40, close
-to the 24 % that is the least possible. A turn that starts does not wait for that
-rotation.
+While there is a slot for every chat that needs one, no running one loses its own,
+except for the moment an errand borrows it. With more, the running ones that nobody
+follows take turns: every one keeps its slot for about 30 seconds and the one that
+had it longest goes, one at a time and at least five seconds apart when only one
+waits. At 37 running chats in 28 slots each is without a socket for about 10 seconds
+in 40, close to the 24 % that is the least possible. A turn that starts does not wait
+for that rotation.
 
 A device that shows a chat keeps a token-rate watch open for it over the device
 link, which does not need the chat's own socket; desktop and phone apps have sent it
@@ -95,7 +99,7 @@ subagent transcripts still use static blobs and do not request a socket on focus
 With spare slots, a new document connects without displacing another. At local
 capacity, a new focus first reclaims the connection of a chat that needs none,
 then a view-only connection, then an active writer's connection. The last two
-yield only when more than 28 chats need one. Within those classes,
+yield only when more chats need a slot than there are. Within those classes,
 the least recently focused document yields first. A displaced focus cannot
 immediately win its slot back merely by reconnecting. User navigation can request
 it again explicitly.
@@ -119,7 +123,7 @@ rotation runs solely because an already-connected document has pending updates.
 
 A live subagent's independent transcript consumes one of the same slots as a
 parent chat. Thus 20 parent chats plus 28 live subagent transcripts request 48
-clients and share 28 slots in one profile. Twenty agents is a measured workload
+clients, more than a profile with 28 slots has. Twenty agents is a measured workload
 recommendation, not an agent-launch limit or a reservation of 20 sync slots.
 
 Desktop transcript, queue and subagent watches, MCP reads and remote watch
@@ -128,10 +132,10 @@ a one-shot MCP read releases its lease without waiting for another document
 event. `subscribe_scoped` owns cancellation without waiting for the first item;
 `subscribe_checked` additionally waits for server acknowledgement.
 
-Process-wide chat data budgets allow 32 socket lifetimes, four simultaneous dials
-and eight HTTP requests. At most six background HTTP requests hold slots, leaving
-two for interactive requests. Socket permits live in the pump until teardown;
-HTTP permits cover the response body. Dial starts are spaced by 50 ms. HTTP idle
+Process-wide chat data budgets allow four socket lifetimes more than one host has
+slots, 100 or 32, four simultaneous dials and eight HTTP requests. At most six
+background HTTP requests hold slots, leaving two for interactive requests. Socket
+permits live in the pump until teardown; HTTP permits cover the response body. Dial starts are spaced by 50 ms. HTTP idle
 pool retention is bounded separately. Registry/device control links are outside
 the chat budget; Git, terminal processes, DNS, Happy Eyeballs connection attempts
 and other features still consume descriptors outside it. These caps leave room

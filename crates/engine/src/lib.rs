@@ -1298,6 +1298,7 @@ impl Engine {
         lock: Option<InstanceLock>,
         tool_server_port: Option<u16>,
     ) -> anyhow::Result<EngineRuntime> {
+        zeron_sync::budget::size_for(open_files_allowed());
         let edge_enabled = match profile.scope() {
             WorkspaceScope::Local => false,
             WorkspaceScope::Synced => {
@@ -2044,6 +2045,38 @@ fn env_or(key: &str, default: &str) -> String {
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| default.to_string())
+}
+
+/// How many files this process may have open, once it has asked for as many as
+/// the desktop app does. An engine that app started has them already.
+fn open_files_allowed() -> Option<u64> {
+    #[cfg(unix)]
+    {
+        const WANTED: libc::rlim_t = 10_240;
+        let mut limit = libc::rlimit {
+            rlim_cur: 0,
+            rlim_max: 0,
+        };
+        // SAFETY: both calls only read or write `limit`.
+        unsafe {
+            if libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) != 0 {
+                return None;
+            }
+            let before = limit.rlim_cur;
+            if before < WANTED {
+                limit.rlim_cur = WANTED.min(limit.rlim_max);
+                if libc::setrlimit(libc::RLIMIT_NOFILE, &limit) != 0 {
+                    let error = std::io::Error::last_os_error();
+                    tracing::warn!(%error, before, "couldn't raise the open file limit");
+                    limit.rlim_cur = before;
+                }
+            }
+        }
+        Some(limit.rlim_cur as u64)
+    }
+    // Windows only limits handles at about 16 million a process.
+    #[cfg(not(unix))]
+    Some(u64::MAX)
 }
 
 fn load_or_create_device_id(data_dir: &Path) -> Result<String, EngineError> {
