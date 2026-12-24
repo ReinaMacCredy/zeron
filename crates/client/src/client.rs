@@ -77,6 +77,9 @@ pub(crate) struct ClientInner {
     pub(crate) attachment_cache: AttachmentCache,
     backend: OnceLock<Backend>,
     sessions: Mutex<HashMap<String, Arc<SessionCore>>>,
+    /// Chats on their way into `sessions`; whoever opens one meanwhile waits for that load.
+    loading: Mutex<HashSet<String>>,
+    load_ended: std::sync::Condvar,
     pub(crate) cancel: CancellationToken,
     connectivity_tracker: Mutex<ConnectivityTracker>,
     connectivity: RwLock<Connectivity>,
@@ -100,6 +103,18 @@ pub(crate) struct ClientInner {
 impl Drop for ClientInner {
     fn drop(&mut self) {
         self.cancel.cancel();
+    }
+}
+
+struct Loading<'a> {
+    client: &'a ClientInner,
+    chat_id: &'a str,
+}
+
+impl Drop for Loading<'_> {
+    fn drop(&mut self) {
+        lock(&self.client.loading).remove(self.chat_id);
+        self.client.load_ended.notify_all();
     }
 }
 
@@ -794,6 +809,8 @@ impl Client {
             attachment_cache: AttachmentCache::new(ATTACHMENT_CACHE_BYTES),
             backend: OnceLock::new(),
             sessions: Mutex::new(HashMap::new()),
+            loading: Mutex::new(HashSet::new()),
+            load_ended: std::sync::Condvar::new(),
             cancel: CancellationToken::new(),
             connectivity_tracker: Mutex::new(ConnectivityTracker::default()),
             connectivity: RwLock::new(Connectivity {
@@ -1950,9 +1967,27 @@ impl Client {
     /// Open (or return the already-open) session. Instant: the local
     /// snapshot renders first; sync follows in the background.
     pub fn open_session(&self, chat_id: &str) -> Result<SessionHandle> {
+        let mut loading = lock(&self.inner.loading);
+        while loading.contains(chat_id) {
+            loading = self
+                .inner
+                .load_ended
+                .wait(loading)
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+        }
         if let Some(core) = self.inner.session_core(chat_id) {
             return Ok(SessionHandle { core });
         }
+        loading.insert(chat_id.to_owned());
+        drop(loading);
+        let _load = Loading {
+            client: &self.inner,
+            chat_id,
+        };
+        self.load_session(chat_id)
+    }
+
+    fn load_session(&self, chat_id: &str) -> Result<SessionHandle> {
         if self.inner.workspace.chat(chat_id).is_none() {
             return Err(ClientError::NotFound(chat_id.to_owned()));
         }
@@ -1967,13 +2002,7 @@ impl Client {
         };
         let core = SessionCore::new(chat_id, &self.inner, doc, cursor);
         core.set_journaled(journaled);
-        let core = {
-            let mut sessions = lock(&self.inner.sessions);
-            sessions
-                .entry(chat_id.to_owned())
-                .or_insert_with(|| core.clone())
-                .clone()
-        };
+        lock(&self.inner.sessions).insert(chat_id.to_owned(), core.clone());
         if hydrated {
             core.set_hydrated();
         }
@@ -2020,7 +2049,12 @@ impl Client {
         Ok(SessionHandle { core })
     }
 
+    /// The session if it is loaded: `None` as well while another caller loads it.
     pub fn session(&self, chat_id: &str) -> Option<SessionHandle> {
+        let loading = lock(&self.inner.loading);
+        if loading.contains(chat_id) {
+            return None;
+        }
         self.inner
             .session_core(chat_id)
             .map(|core| SessionHandle { core })

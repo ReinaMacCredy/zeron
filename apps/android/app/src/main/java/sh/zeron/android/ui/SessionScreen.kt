@@ -125,7 +125,7 @@ fun SessionScreen(
 ) {
     val client by model.client.collectAsState()
     val core = client ?: return
-    var opened by remember(chatId) { mutableStateOf(core.session(chatId)?.let { runCatching { core.openSession(chatId) }.getOrNull() }) }
+    var opened by remember(chatId) { mutableStateOf(core.session(chatId)) }
     val handle: SessionHandle = opened ?: run {
         var slow by remember(chatId) { mutableStateOf(false) }
         LaunchedEffect(chatId) {
