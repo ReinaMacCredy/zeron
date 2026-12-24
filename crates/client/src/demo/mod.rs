@@ -23,6 +23,7 @@ mod terminal;
 mod tools;
 mod transcripts;
 mod pages;
+pub(crate) mod plugins;
 mod visuals;
 
 use std::collections::{HashMap, HashSet};
@@ -985,6 +986,9 @@ impl DemoHost {
                 return Ok(limit_rpc(&client, method == m::SET_LIMIT_RESUME, &params));
             }
             _ => {}
+        }
+        if let Some(reply) = plugins::answer(device_id, method, &params) {
+            return reply;
         }
         if let Some(reply) = self.review_call(&client, device_id, method, &params) {
             return reply;

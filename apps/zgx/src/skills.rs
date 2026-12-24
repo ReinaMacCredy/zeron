@@ -16,7 +16,7 @@
 
 use std::{
     cell::RefCell,
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::HashSet,
     path::{Path, PathBuf},
     rc::Rc,
 };
@@ -27,15 +27,7 @@ use zgx_script::{ScriptHost, Value};
 
 use crate::engine;
 
-#[derive(Debug, Clone, PartialEq)]
-pub(crate) struct Entry {
-    pub name: String,
-    pub path: String,
-    pub paths: Vec<String>,
-    pub description: String,
-    pub harnesses: Vec<String>,
-    pub commands: BTreeMap<String, Json>,
-}
+pub(crate) use zeron_proto::skills::{SkillGroup as Entry, into_trash, move_to_trash, native};
 
 pub fn install(host: &ScriptHost) {
     let known: Rc<RefCell<HashSet<String>>> = Rc::default();
@@ -138,63 +130,15 @@ async fn list(known: Rc<RefCell<HashSet<String>>>) -> Result<Value, String> {
     Ok(Value::record([("harnesses", Value::List(harnesses.into())), ("entries", Value::List(entries.into()))]))
 }
 
-fn native(path: &str) -> bool {
-    path.starts_with("opencode-skill:") || path.starts_with("harness-skill:")
-}
-
-/// The shipping page's `identity`: copies equal to the byte under one name are one skill.
-fn identity(name: &str, path: &str, read: &dyn Fn(&str) -> Option<Vec<u8>>) -> String {
-    use std::hash::{Hash, Hasher};
-    if native(path) {
-        return path.to_string();
-    }
-    match read(path) {
-        Some(bytes) => {
-            let mut hasher = std::collections::hash_map::DefaultHasher::new();
-            bytes.hash(&mut hasher);
-            format!("{name}\0{:016x}", hasher.finish())
-        }
-        None => path.to_string(),
-    }
-}
-
 /// The shipping page's `group`, sorted by name.
 pub(crate) fn group(per_harness: Vec<(String, Vec<Json>)>, read: &dyn Fn(&str) -> Option<Vec<u8>>) -> Vec<Entry> {
-    let mut entries: Vec<Entry> = Vec::new();
-    let mut index: HashMap<String, usize> = HashMap::new();
-    for (harness, skills) in per_harness {
-        for skill in skills {
-            let (Some(name), Some(path)) = (skill["name"].as_str(), skill["path"].as_str()) else { continue };
-            let command = skill["command"].is_object().then(|| skill["command"].clone());
-            match index.get(&identity(name, path, read)) {
-                Some(&at) => {
-                    let entry = &mut entries[at];
-                    if !entry.harnesses.contains(&harness) {
-                        entry.harnesses.push(harness.clone());
-                    }
-                    if !entry.paths.iter().any(|p| p == path) {
-                        entry.paths.push(path.to_string());
-                    }
-                    if let Some(command) = command {
-                        entry.commands.insert(harness.clone(), command);
-                    }
-                }
-                None => {
-                    index.insert(identity(name, path, read), entries.len());
-                    entries.push(Entry {
-                        name: name.to_string(),
-                        path: path.to_string(),
-                        paths: vec![path.to_string()],
-                        description: skill["description"].as_str().unwrap_or_default().to_string(),
-                        harnesses: vec![harness.clone()],
-                        commands: command.map(|c| BTreeMap::from([(harness.clone(), c)])).unwrap_or_default(),
-                    });
-                }
-            }
-        }
-    }
-    entries.sort_by_key(|e| e.name.to_lowercase());
-    entries
+    use std::hash::{Hash, Hasher};
+    zeron_proto::skills::group(per_harness, &|skill| {
+        let bytes = read(skill["path"].as_str()?)?;
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        bytes.hash(&mut hasher);
+        Some(format!("{:016x}", hasher.finish()))
+    })
 }
 
 /// `path` as the page shows it: its folder, home as `~`.
@@ -229,43 +173,6 @@ fn entry_value(e: &Entry, home: &str) -> Value {
         ("link", Value::from(link(None).as_str())),
         ("links", Value::record(links)),
     ])
-}
-
-/// The shipping page's `move_skill_to_trash`: SKILL.md's folder, under a free name.
-pub(crate) fn move_to_trash(path: &Path, trash: &Path) -> std::io::Result<()> {
-    let target = match path.parent() {
-        Some(dir) if path.file_name().is_some_and(|name| name == "SKILL.md") => dir,
-        _ => path,
-    };
-    if target.symlink_metadata().is_err() {
-        return Ok(());
-    }
-    let name = target.file_name().ok_or_else(|| std::io::Error::other("the skill path has no name"))?;
-    into_trash(target, trash, |n| format!("{} {n}", name.to_string_lossy()))
-}
-
-// The free name is reserved before the move, so a name taken in between is never overwritten.
-pub(crate) fn into_trash(target: &Path, trash: &Path, nth: impl Fn(u32) -> String) -> std::io::Result<()> {
-    let name = target.file_name().ok_or_else(|| std::io::Error::other("nothing to move to the Trash"))?;
-    let folder = target.symlink_metadata()?.is_dir();
-    std::fs::create_dir_all(trash)?;
-    let mut n = 1;
-    let dest = loop {
-        let dest = if n == 1 { trash.join(name) } else { trash.join(nth(n)) };
-        let reserved = if folder {
-            std::fs::create_dir(&dest)
-        } else {
-            std::fs::OpenOptions::new().write(true).create_new(true).open(&dest).map(drop)
-        };
-        match reserved {
-            Ok(()) => break dest,
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => n += 1,
-            Err(e) => return Err(e),
-        }
-    };
-    std::fs::rename(target, &dest).inspect_err(|_| {
-        let _ = if folder { std::fs::remove_dir(&dest) } else { std::fs::remove_file(&dest) };
-    })
 }
 
 #[cfg(test)]

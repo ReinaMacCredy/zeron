@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 mod caller;
 mod client;
 mod computer_host;
+mod device_key;
 pub mod device_room;
 pub mod ipc_auth;
 mod server;
@@ -18,6 +19,7 @@ pub use client::{
     RpcClient, RpcSubscription, connect_ipc, connect_ipc_as_agent, connect_ipc_as_client, connect_ws,
 };
 pub use computer_host::ComputerHost;
+pub use device_key::{DeviceKey, KEY_PROOF_PREFIX};
 pub use device_room::{
     CallerProof, CallerProofFn, DeviceFrameHeader, DeviceLink, HostRelay, HostRelayConfig,
     LinkCache, LinkCacheConfig, caller_proof_message,
@@ -685,6 +687,9 @@ pub mod methods {
     pub const CANCEL_MCP_AUTH: &str = "CancelMcpAuth";
     pub const DISCONNECT_MCP_AUTH: &str = "DisconnectMcpAuth";
     pub const REFRESH_MCP_SERVERS: &str = "RefreshMcpServers";
+    pub const RELAY_MCP_AUTH_CALLBACK: &str = "RelayMcpAuthCallback";
+    pub const READ_SKILL: &str = "ReadSkill";
+    pub const UNINSTALL_SKILL: &str = "UninstallSkill";
 }
 
 pub fn local_only(method: &str) -> bool {
@@ -776,6 +781,40 @@ pub fn app_forward_only(method: &str, params: &serde_json::Value) -> bool {
         methods::DECIDE_PLUGIN => params.get("allow").is_none_or(|allow| allow != &serde_json::Value::Bool(false)),
         methods::INSTALL_PLUGIN => params.get("upload").is_some_and(|upload| !upload.is_null()),
         _ => false,
+    }
+}
+
+/// What a device of this person's reaches beyond [`peer_refused`] once its
+/// dial proved which device it is, as this device's own window can: its MCP
+/// servers and skills. Never a Cloud runner, never forwarded on to another
+/// engine. Kept apart from [`local_only`] so upstream's list merges clean.
+pub fn proven_device_allowed(method: &str) -> bool {
+    matches!(
+        method,
+        methods::UPSERT_MCP_SERVER
+            | methods::SET_MCP_SERVER_ENABLED
+            | methods::DELETE_MCP_SERVER
+            | methods::START_MCP_AUTH
+            | methods::POLL_MCP_AUTH
+            | methods::CANCEL_MCP_AUTH
+            | methods::DISCONNECT_MCP_AUTH
+            | methods::RELAY_MCP_AUTH_CALLBACK
+            | methods::UNINSTALL_SKILL
+    )
+}
+
+/// The refusal of a peer whose dial wasn't stamped with a device: its key
+/// isn't registered yet, so its person has to confirm it.
+pub const DEVICE_UNPROVEN: &str = "device.unproven";
+
+/// Why the relay refuses a [`proven_device_allowed`] method to `device`, if it does.
+pub fn proven_device_refusal(method: &str, device: Option<&str>) -> Option<RpcError> {
+    match device.filter(|device| !device.is_empty()) {
+        None => Some(RpcError::Capability(DEVICE_UNPROVEN.into())),
+        Some(device) if device.starts_with(zeron_proto::CLOUD_DEVICE_PREFIX) => Some(RpcError::Failed(format!(
+            "{method}: a Cloud machine can't change this computer's MCP servers or skills"
+        ))),
+        Some(_) => None,
     }
 }
 
@@ -1098,7 +1137,29 @@ mod tests {
             assert!(local_only(method), "{method}");
             assert!(peer_refused(method, &serde_json::Value::Null), "{method}");
             assert!(!agent_allowed(method), "{method}");
+            assert!(proven_device_allowed(method), "{method}");
         }
+        for method in [methods::RELAY_MCP_AUTH_CALLBACK, methods::UNINSTALL_SKILL] {
+            assert!(proven_device_allowed(method), "{method}");
+            assert!(!agent_allowed(method) && !fork_agent_allowed(method), "{method}");
+        }
+        assert!(!proven_device_allowed(methods::READ_SKILL) && !peer_refused(methods::READ_SKILL, &serde_json::Value::Null));
+        assert!(!agent_allowed(methods::READ_SKILL) && !fork_agent_allowed(methods::READ_SKILL));
+        for method in [
+            methods::REQUEST_MCP_CHANGE,
+            methods::GET_MCP_REQUEST,
+            methods::RESOLVE_MCP_REQUEST,
+            methods::LIST_MCP_SERVERS,
+        ] {
+            assert!(!proven_device_allowed(method), "{method}");
+        }
+        assert!(matches!(
+            proven_device_refusal(methods::UPSERT_MCP_SERVER, None),
+            Some(RpcError::Capability(code)) if code == DEVICE_UNPROVEN
+        ));
+        assert!(matches!(proven_device_refusal(methods::UPSERT_MCP_SERVER, Some("")), Some(RpcError::Capability(_))));
+        assert!(matches!(proven_device_refusal(methods::UPSERT_MCP_SERVER, Some("cloud-abc")), Some(RpcError::Failed(_))));
+        assert!(proven_device_refusal(methods::UPSERT_MCP_SERVER, Some("ios-1")).is_none());
         for method in [methods::WATCH_MCP_SERVERS, methods::REFRESH_MCP_SERVERS] {
             assert!(!local_only(method), "{method}");
             assert!(!agent_allowed(method), "{method}");

@@ -71,6 +71,7 @@ mod bots;
 mod tasks;
 mod device_stats;
 mod remote_plugins;
+mod skill_files;
 mod voice_chat;
 mod voice_remote;
 
@@ -2044,13 +2045,39 @@ impl EngineRpc {
     }
 
     async fn list_skills(&self, params: serde_json::Value) -> Result<RpcReply, RpcError> {
+        let peer = matches!(zeron_rpc::caller(), zeron_rpc::Caller::Peer { .. });
         let (harness, root) = self.catalog_target(params).await?;
         let skills = self
             .registry
             .discover_skills(harness, &root)
             .await
             .map_err(|e| RpcError::Failed(e.to_string()))?;
-        RpcReply::value(&skills)
+        match skills {
+            Some(skills) if peer => {
+                let listed = tokio::task::spawn_blocking(move || skill_files::with_digests(skills))
+                    .await
+                    .map_err(|e| RpcError::Failed(e.to_string()))?;
+                RpcReply::value(&listed)
+            }
+            skills => RpcReply::value(&skills),
+        }
+    }
+
+    /// The skill `ListSkills` names for that agent now at the path given.
+    async fn listed_skill(&self, params: serde_json::Value) -> Result<zeron_proto::invocation::Skill, RpcError> {
+        #[derive(Deserialize)]
+        struct Params {
+            harness: HarnessId,
+            path: String,
+        }
+        let p: Params = parse_params(params)?;
+        let (harness, root) = self.catalog_target(serde_json::json!({ "harness": p.harness })).await?;
+        let skills = self
+            .registry
+            .discover_skills(harness, &root)
+            .await
+            .map_err(|e| RpcError::Failed(e.to_string()))?;
+        skill_files::listed(skills, &p.path)
     }
 
     async fn list_commands(&self, params: serde_json::Value) -> Result<RpcReply, RpcError> {
@@ -6170,6 +6197,21 @@ impl EngineRpc {
             }
             methods::LIST_MODELS => self.list_models(params).await,
             methods::LIST_SKILLS => self.list_skills(params).await,
+            methods::READ_SKILL => {
+                let skill = self.listed_skill(params).await?;
+                let text = tokio::task::spawn_blocking(move || skill_files::read(&skill))
+                    .await
+                    .map_err(|e| RpcError::Failed(e.to_string()))??;
+                RpcReply::value(&serde_json::json!({ "text": text }))
+            }
+            methods::UNINSTALL_SKILL => {
+                let skill = self.listed_skill(params).await?;
+                let trash = crate::repos::home_dir().join(".Trash");
+                tokio::task::spawn_blocking(move || skill_files::uninstall(&skill, &trash))
+                    .await
+                    .map_err(|e| RpcError::Failed(e.to_string()))??;
+                RpcReply::value(&serde_json::json!({}))
+            }
             methods::LIST_COMMANDS => self.list_commands(params).await,
             methods::READ_CLAUDE_CONFIG | methods::RUN_CLAUDE_LOCAL_COMMAND => {
                 #[derive(Deserialize)]

@@ -370,6 +370,11 @@ impl Relay {
                 }
             }
         }));
+        let prover = Arc::downgrade(inner);
+        config.caller_proof = Some(Arc::new(move |target: &str, conn_id: &str, ts: i64| {
+            let inner = prover.upgrade()?;
+            inner.device_keys.proof(&inner.config.device_id, target, conn_id, ts)
+        }));
         let links = {
             let _runtime = crate::runtime::handle().enter();
             LinkCache::new(config)

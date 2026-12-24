@@ -14,6 +14,8 @@
 mod claude_config;
 mod cloud;
 pub(crate) mod companions;
+mod plugins;
+pub use plugins::*;
 mod providers;
 pub use providers::UsageWindowInfo;
 mod git;

@@ -91,6 +91,7 @@ pub(crate) struct ClientInner {
     pub(crate) remote_terminals: zeron_term_link::remote::RemoteTerminals,
     pub(crate) terminals_wake: Arc<tokio::sync::Notify>,
     backgrounded_at: Mutex<Option<std::time::Instant>>,
+    pub(crate) device_keys: crate::device_key::DeviceKeys,
 }
 
 impl Drop for ClientInner {
@@ -797,6 +798,7 @@ impl Client {
             remote_terminals: Default::default(),
             terminals_wake: Arc::new(tokio::sync::Notify::new()),
             backgrounded_at: Mutex::new(None),
+            device_keys: Default::default(),
             credentials: credentials.clone(),
             config,
         });

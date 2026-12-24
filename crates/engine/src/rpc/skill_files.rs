@@ -1,0 +1,145 @@
+//! Another device's Skills page: a SKILL.md read, a skill moved to the Trash. Each takes only a
+//! skill its agent's `ListSkills` names now, never a path as given.
+
+use std::path::Path;
+
+use zeron_proto::invocation::Skill;
+use zeron_proto::skills::{Owner, native, owner};
+use zeron_rpc::RpcError;
+
+pub(super) fn listed(skills: Option<Vec<Skill>>, path: &str) -> Result<Skill, RpcError> {
+    skills
+        .into_iter()
+        .flatten()
+        .find(|skill| skill.path == path)
+        .ok_or_else(|| {
+            RpcError::Failed("That skill isn't in its agent's list any more. Look again.".into())
+        })
+}
+
+pub(super) fn read(skill: &Skill) -> Result<String, RpcError> {
+    if native(&skill.path) {
+        return Err(RpcError::Failed(format!(
+            "{} comes with its agent: it has no file to read.",
+            skill.name
+        )));
+    }
+    std::fs::read_to_string(&skill.path)
+        .map_err(|e| RpcError::Failed(format!("Couldn't read {}: {e}", skill.name)))
+}
+
+pub(super) fn uninstall(skill: &Skill, trash: &Path) -> Result<(), RpcError> {
+    match owner(&skill.path) {
+        Owner::Agent => Err(RpcError::Failed(format!(
+            "{} is part of its agent, so it can't be uninstalled.",
+            skill.name
+        ))),
+        Owner::Plugin => Err(RpcError::Failed(format!(
+            "{} comes with a plugin. Remove the plugin to remove it.",
+            skill.name
+        ))),
+        Owner::Person => {
+            zeron_proto::skills::move_to_trash(Path::new(&skill.path), trash).map_err(|e| {
+                RpcError::Failed(format!("Couldn't move {} to the Trash: {e}", skill.name))
+            })
+        }
+    }
+}
+
+/// A peer's list: each skill with a digest of its file, so a device that can't read the files
+/// still tells byte-equal copies apart as the desktop does.
+pub(super) fn with_digests(skills: Vec<Skill>) -> Vec<serde_json::Value> {
+    skills
+        .into_iter()
+        .map(|skill| {
+            let digest = (!native(&skill.path))
+                .then(|| std::fs::read(&skill.path).ok())
+                .flatten()
+                .map(|bytes| crate::plugins::signing::sha256_hex(&bytes));
+            let mut value = serde_json::to_value(&skill).unwrap_or_default();
+            if let (Some(digest), Some(object)) = (digest, value.as_object_mut()) {
+                object.insert("digest".into(), digest.into());
+            }
+            value
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn skill(name: &str, path: &Path) -> Skill {
+        Skill {
+            name: name.into(),
+            path: path.to_string_lossy().into_owned(),
+            description: String::new(),
+            enabled: true,
+            command: None,
+        }
+    }
+
+    #[test]
+    fn only_a_listed_skill_of_the_persons_own_goes_to_the_trash() {
+        let dir = tempfile::tempdir().unwrap();
+        let trash = dir.path().join("Trash");
+        let mine = dir.path().join(".claude/skills/review");
+        let plugin = dir
+            .path()
+            .join(".claude/plugins/cache/mkt/pdf/1.0.0/skills/pdf");
+        let other = dir.path().join("elsewhere");
+        for folder in [&mine, &plugin, &other] {
+            std::fs::create_dir_all(folder).unwrap();
+            std::fs::write(folder.join("SKILL.md"), "---\nname: x\n---\n").unwrap();
+        }
+        let list = || {
+            Some(vec![
+                skill("review", &mine.join("SKILL.md")),
+                skill("pdf", &plugin.join("SKILL.md")),
+            ])
+        };
+
+        for asked in [
+            other.join("SKILL.md").to_string_lossy().into_owned(),
+            mine.join("../../../elsewhere/SKILL.md")
+                .to_string_lossy()
+                .into_owned(),
+            "elsewhere/SKILL.md".into(),
+            mine.to_string_lossy().into_owned(),
+        ] {
+            assert!(listed(list(), &asked).is_err(), "{asked} isn't listed");
+        }
+        assert!(other.exists());
+
+        let pdf = listed(list(), &plugin.join("SKILL.md").to_string_lossy()).unwrap();
+        assert!(
+            uninstall(&pdf, &trash)
+                .unwrap_err()
+                .to_string()
+                .contains("plugin")
+        );
+        assert!(plugin.exists(), "a plugin's skill stays");
+        let native = Skill {
+            path: "harness-skill:pi:review".into(),
+            ..skill("review", &mine)
+        };
+        assert!(uninstall(&native, &trash).is_err());
+        assert!(read(&native).is_err());
+
+        let review = listed(list(), &mine.join("SKILL.md").to_string_lossy()).unwrap();
+        assert!(read(&review).unwrap().contains("name: x"));
+        uninstall(&review, &trash).unwrap();
+        assert!(!mine.exists());
+        assert!(trash.join("review/SKILL.md").exists());
+
+        let listed_now = with_digests(list().unwrap());
+        assert_eq!(
+            listed_now[1]["digest"],
+            crate::plugins::signing::sha256_hex(b"---\nname: x\n---\n")
+        );
+        assert!(
+            listed_now[0].get("digest").is_none(),
+            "gone, so nothing to read"
+        );
+    }
+}

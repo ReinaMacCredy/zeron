@@ -10,6 +10,8 @@ pub mod config;
 pub mod connectivity;
 mod crash;
 mod demo;
+pub mod device_key;
+pub mod plugins;
 pub mod error;
 pub mod handoff;
 pub mod events;

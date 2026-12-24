@@ -138,89 +138,37 @@ impl Client {
         if !matches!(self.inner.backend(), Backend::Live(_)) {
             return Ok(());
         }
-        let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, port))
-            .await
-            .map_err(|_| {
-                ClientError::HostError(format!(
-                    "Port {port} is in use on this phone, so the sign-in can't come back to it."
-                ))
-            })?;
         let client = self.clone();
         let requester = self.device_id().to_owned();
-        let (device_id, login, done_url) = (
-            device_id.to_owned(),
-            login_id.to_owned(),
-            done_url.to_owned(),
-        );
-        let task = crate::runtime::shared().spawn(async move {
-            let serve = async {
-                loop {
-                    let Ok((mut socket, _)) = listener.accept().await else {
-                        continue;
-                    };
-                    let Some(path) = crate::provider_login::read_request_target(&mut socket).await
-                    else {
-                        continue;
-                    };
-                    if path.starts_with("/favicon") {
-                        let _ = socket
-                            .write_all(
-                                crate::provider_login::http_response("404 Not Found", &[], "")
-                                    .as_bytes(),
-                            )
-                            .await;
-                        continue;
-                    }
-                    let Backend::Live(live) = client.inner.backend() else {
-                        return;
-                    };
-                    let relayed = live
-                        .relay
-                        .call(
-                            &device_id,
-                            zeron_rpc::methods::RELAY_AGENT_LOGIN_CALLBACK,
-                            serde_json::json!({
-                                "loginId": login,
-                                "requesterDeviceId": requester,
-                                "path": path,
-                            }),
-                        )
-                        .await;
-                    let status = relayed
-                        .ok()
-                        .and_then(|v| v.get("status").and_then(|s| s.as_u64()))
-                        .unwrap_or(0);
-                    if (200..400).contains(&status) {
-                        let _ = socket
-                            .write_all(
-                                crate::provider_login::http_response(
-                                    "302 Found",
-                                    &[("Location", &done_url)],
-                                    "",
-                                )
-                                .as_bytes(),
-                            )
-                            .await;
-                        return;
-                    }
-                    let _ = socket
-                        .write_all(
-                            crate::provider_login::http_response(
-                                "502 Bad Gateway",
-                                &[("Content-Type", "text/plain; charset=utf-8")],
-                                "The computer didn't accept the sign-in. Go back to Zeron and try again.",
-                            )
-                            .as_bytes(),
-                        )
-                        .await;
-                }
-            };
-            let _ = tokio::time::timeout(LOGIN_WAIT, serve).await;
-        });
-        if let Some(previous) = lock(&RELAYS).insert(login_id.to_owned(), task) {
-            previous.abort();
-        }
-        Ok(())
+        let (device_id, login) = (device_id.to_owned(), login_id.to_owned());
+        relay_callbacks(login_id, port, done_url, move |path| {
+            let (client, requester, device_id, login) = (
+                client.clone(),
+                requester.clone(),
+                device_id.clone(),
+                login.clone(),
+            );
+            async move {
+                let Backend::Live(live) = client.inner.backend() else {
+                    return 0;
+                };
+                live.relay
+                    .call(
+                        &device_id,
+                        zeron_rpc::methods::RELAY_AGENT_LOGIN_CALLBACK,
+                        serde_json::json!({
+                            "loginId": login,
+                            "requesterDeviceId": requester,
+                            "path": path,
+                        }),
+                    )
+                    .await
+                    .ok()
+                    .and_then(|v| v.get("status").and_then(|s| s.as_u64()))
+                    .unwrap_or(0)
+            }
+        })
+        .await
     }
 
     pub async fn set_harness_enabled(
@@ -313,7 +261,72 @@ impl Client {
     }
 }
 
-fn stop_relay(login_id: &str) {
+/// Listens on this phone's loopback at `port`, where a sign-in started on a computer comes back, and
+/// hands each request's path to `relay` for that computer to answer: the first it takes (2xx or
+/// 3xx) sends the browser on to `done_url`. Kept under `id` until stopped or done.
+pub(crate) async fn relay_callbacks<F, Fut>(
+    id: &str,
+    port: u16,
+    done_url: &str,
+    relay: F,
+) -> Result<()>
+where
+    F: Fn(String) -> Fut + Send + 'static,
+    Fut: std::future::Future<Output = u64> + Send,
+{
+    let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, port))
+        .await
+        .map_err(|_| {
+            ClientError::HostError(format!(
+                "Port {port} is in use on this phone, so the sign-in can't come back to it."
+            ))
+        })?;
+    let done_url = done_url.to_owned();
+    let task = crate::runtime::shared().spawn(async move {
+        let serve = async {
+            loop {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    continue;
+                };
+                let Some(path) = crate::provider_login::read_request_target(&mut socket).await else {
+                    continue;
+                };
+                if path.starts_with("/favicon") {
+                    let _ = socket
+                        .write_all(crate::provider_login::http_response("404 Not Found", &[], "").as_bytes())
+                        .await;
+                    continue;
+                }
+                if (200..400).contains(&relay(path).await) {
+                    let _ = socket
+                        .write_all(
+                            crate::provider_login::http_response("302 Found", &[("Location", &done_url)], "")
+                                .as_bytes(),
+                        )
+                        .await;
+                    return;
+                }
+                let _ = socket
+                    .write_all(
+                        crate::provider_login::http_response(
+                            "502 Bad Gateway",
+                            &[("Content-Type", "text/plain; charset=utf-8")],
+                            "The computer didn't accept the sign-in. Go back to Zeron and try again.",
+                        )
+                        .as_bytes(),
+                    )
+                    .await;
+            }
+        };
+        let _ = tokio::time::timeout(LOGIN_WAIT, serve).await;
+    });
+    if let Some(previous) = lock(&RELAYS).insert(id.to_owned(), task) {
+        previous.abort();
+    }
+    Ok(())
+}
+
+pub(crate) fn stop_relay(login_id: &str) {
     if let Some(task) = lock(&RELAYS).remove(login_id) {
         task.abort();
     }
