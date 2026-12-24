@@ -1,5 +1,6 @@
 # The PC's half of scripts/pc-run.sh: puts the snapshot in this checkout's folder and runs the command there.
-param([string]$Slug, [string]$Snap, [string]$Dir, [string]$Args64)
+# -Since and -Before come with a job sent again after its connection broke: when it first came, and its last try.
+param([string]$Slug, [string]$Snap, [string]$Dir, [string]$Args64, [long]$Since, [string]$Before)
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $false
 [Console]::OutputEncoding = [Text.Encoding]::UTF8
@@ -8,6 +9,13 @@ $PSNativeCommandUseErrorActionPreference = $false
 $watch = @{ Ssh = (Get-Process -Id $PID).Parent.Parent.Id; Me = $PID }
 $null = Start-ThreadJob { while (Get-Process -Id ($using:watch).Ssh -ea 0) { Start-Sleep 3 }; taskkill /f /t /pid ($using:watch).Me }
 . $PSScriptRoot/pc-queue.ps1
+Set-Content "$PSScriptRoot/pid" $PID
+# The last try may still run, when only the network broke and Windows has not noticed.
+$old = $Before ? (Get-Item "D:\zeron-pc\in\$Before\pid" -ea 0) : $null
+if ($old) {
+  $process = Get-Process -Id (Get-Content $old) -ea 0
+  if ($process.Name -eq 'pwsh' -and $process.StartTime -lt $old.LastWriteTime) { taskkill /f /t /pid $process.Id | Out-Null }
+}
 $repo = 'D:\zeron-pc\repo.git'
 $argv = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($Args64)).TrimEnd([char]0).Split([char]0)
 $lane = Get-PcLane $Dir $argv
@@ -28,7 +36,7 @@ if ($LASTEXITCODE) { exit 90 }
 git -C $repo update-ref "refs/snap/$Slug" $Snap
 git -C $repo for-each-ref --format='delete %(refname)' "refs/in/$Slug" | git -C $repo update-ref --stdin
 
-Enter-PcQueue "$Slug $($argv -join ' ')" $Slug $lane
+Enter-PcQueue "$Slug $($argv -join ' ')" $Slug $lane $Since
 if (-not (Test-Path "$tree\.git")) {
   git -C $repo worktree prune
   git -C $repo worktree add -q -f --detach $tree $Snap

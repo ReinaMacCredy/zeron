@@ -4,7 +4,8 @@
 # line is the tickets' names in order: first come first served, but the merge gate ("batch") goes first, and a
 # checkout's job goes behind its last one, if that came within the hour: a job that follows another checkout's
 # builds nearly everything again. A command stopped while it waited keeps its place when the same one comes from
-# the same checkout within 15 min: its place stays in came\.
+# the same checkout within 15 min: its place stays in came\. One sent again because its connection broke says
+# when it first came (-Since).
 function Test-PcTicket([string]$Path) {
   try {
     [IO.File]::Open($Path, 'Open', 'Read', 'None').Dispose()
@@ -38,14 +39,14 @@ function Get-PcLane([string]$Dir, [string[]]$Command) {
   @($crates -match '^zeron(-engine)?(@|$)|[*?#/\[]') ? '' : 'small'
 }
 
-function Enter-PcQueue([string]$What, [string]$Checkout, [string]$Lane) {
+function Enter-PcQueue([string]$What, [string]$Checkout, [string]$Lane, [long]$Since) {
   if ($global:ZeronPcTurn) { return }
   $global:ZeronPcLane = $Lane
   $path = $Lane ? "D:\zeron-pc\turn-$Lane.lock" : 'D:\zeron-pc\turn.lock'
   $line = New-Item ($Lane ? "D:\zeron-pc\line-$Lane" : 'D:\zeron-pc\line') -ItemType Directory -Force
-  $place = [DateTime]::UtcNow.Ticks
+  $place = $Since ? [DateTimeOffset]::FromUnixTimeSeconds($Since).UtcTicks : [DateTime]::UtcNow.Ticks
   if ($Checkout -eq 'batch') { $place -= 100000000000000000 }
-  elseif ($Checkout) {
+  elseif ($Checkout -and -not $Since) {
     $last = [IO.Directory]::GetFiles($line) | Where-Object { $_ -match "\\\d+-\d+-$([regex]::Escape($Checkout))$" -and (Test-PcTicket $_) } | Sort-Object | Select-Object -Last 1
     $after = $last ? [long][IO.Path]::GetFileName($last).Split('-')[0] : 0
     if ($after -gt $place - [TimeSpan]::TicksPerHour) { $place = $after + 1 }

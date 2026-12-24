@@ -23,7 +23,8 @@ prefix="$(git rev-parse --show-prefix)"
 slug="$(basename "$root")"
 
 address="$(ssh -T -G "$HOST" 2>/dev/null | sed -n 's/^hostname //p')"
-nc -z -G 5 "$address" 22 2>/dev/null || nc -z -G 10 "$address" 22 2>/dev/null || exit 69
+reach() { nc -z -G 5 "$address" 22 2>/dev/null || nc -z -G 10 "$address" 22 2>/dev/null; }
+reach || exit 69
 
 tmp="$(mktemp -d)"
 out="refs/zeron-pc-out/$$"
@@ -66,20 +67,39 @@ send() { # $sent names the last snapshot the PC got from each checkout: only wha
     echo "[pc] the PC is on but the files could not be copied to its D: drive, likely full: tell Reina" >&2
     return 75
   fi
-  ssh "${SSH[@]}" "$HOST" "pwsh -NoProfile -File $STORE/in/$1/pc-job.ps1 -Slug $slug -Snap $snap -Dir ./$prefix -Args64 $args" &
+  ssh "${SSH[@]}" "$HOST" "pwsh -NoProfile -File $STORE/in/$1/pc-job.ps1 -Slug $slug -Snap $snap -Dir ./$prefix -Args64 $args ${last:+-Since $came -Before $last}" &
   ssh=$!
   wait "$ssh" || code=$?
-  [ "$code" -eq 90 ] || echo "$snap" >"$sent/$slug"
+  case "$code" in 90) ;; 255) last="$1" ;; *) echo "$snap" >"$sent/$slug" ;; esac
   return "$code"
 }
 
-echo "[pc] $slug on the PC (Windows): cfg(unix) and cfg(macos) code is not compiled there; environment variables are not carried" >&2
-id="$slug-$(date +%s)-$$"
-code=0
-send "$id" new || code=$?
-if [ "$code" -eq 90 ]; then
+attempt() {
   code=0
-  send "$id-all" all || code=$?
-fi
+  send "$1" new || code=$?
+  [ "$code" -eq 90 ] || return 0
+  code=0
+  send "$1-all" all || code=$?
+}
+
+echo "[pc] $slug on the PC (Windows): cfg(unix) and cfg(macos) code is not compiled there; environment variables are not carried" >&2
+came="$(date +%s)"
+id="$slug-$came-$$"
+last=''
+attempt "$id"
+# 255 is ssh's own: the connection broke, and the PC's half ends with it. After 10 min without an answer the job
+# fails: a PC that goes off must not move everything that waits there to the Mac.
+for again in 1 2 3; do
+  [ "$code" -eq 255 ] || break
+  echo "[pc] the connection broke: sent again when the PC answers, in its old place ($again of 3)" >&2
+  limit="$((SECONDS + 600))"
+  # (Uneven, since every waiting job lost its connection at once and sshd refuses a crowd.)
+  while sleep "$((3 + RANDOM % 15))"; do
+    reach && break
+    [ "$SECONDS" -lt "$limit" ] || exit 255
+  done
+  attempt "$id-again$again"
+  [ "$code" -ne 69 ] || code=255
+done
 exit "$code"
 }
