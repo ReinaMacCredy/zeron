@@ -789,7 +789,6 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
         super.viewDidAppear(animated)
         hasAppeared = true
         landed = true
-        landOnPage()
         // A transition that ended early can leave the foot faded out.
         if !arriving { bottom.alpha = 1 }
         app.openChatIds.insert(chatId)
@@ -819,6 +818,7 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
             _ = source.send(text: args[i + 1], images: [], mode: .queue)
         }
         #endif
+        landOnPage()
         showTranscriptIfReady()
         openRoutedPanel()
         if holdingTranscript {
