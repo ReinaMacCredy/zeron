@@ -1302,6 +1302,8 @@ public protocol CoreClientProtocol: AnyObject, Sendable {
     
     func closeSession(chatId: String) 
     
+    func cloudModels(harness: String) async  -> [ModelInfo]
+    
     func connectivity()  -> Connectivity
     
     func createProject(deviceId: String, path: String, gitDetected: Bool) async throws  -> String
@@ -1379,6 +1381,10 @@ public protocol CoreClientProtocol: AnyObject, Sendable {
     func pullRequests()  -> PullRequestGroups
     
     func readAttachment(deviceId: String, path: String) async throws  -> Data
+    
+    func readChatFile(chatId: String, path: String) async throws  -> Data
+    
+    func readProjectFile(deviceId: String, spaceId: String, path: String) async throws  -> Data
     
     func registerPushTarget(token: String, environment: String, prefs: PushPrefs) async throws 
     
@@ -1536,7 +1542,7 @@ public protocol CoreClientProtocol: AnyObject, Sendable {
     
     func invocationCatalog(deviceId: String, harness: String, chatId: String?, spaceId: String?, skill: Bool) async  -> InvocationCatalog
     
-    func knownModels(deviceId: String, harness: String)  -> [ModelInfo]
+    func listInstanceModels(deviceId: String, harness: String, instanceId: String, force: Bool) async  -> InstanceModels
     
     func listProviderInstances(deviceId: String) async  -> [ProviderInstanceRow]
     
@@ -1545,11 +1551,6 @@ public protocol CoreClientProtocol: AnyObject, Sendable {
     func moveChat(sourceChatId: String, toDeviceId: String) async throws  -> String
     
     func moveTargets(chatId: String) async  -> [MoveTarget]
-    
-    /**
-     * Lists `first`, then the device's agents and accounts as asked for.
-     */
-    func openModelMenu(deviceId: String, first: [ModelProvider], agents: Bool, accounts: Bool, listener: ModelMenuListener)  -> ModelMenu
     
     func profileRows(chatId: String) async  -> [ProfileRow]
     
@@ -1564,15 +1565,6 @@ public protocol CoreClientProtocol: AnyObject, Sendable {
     func setSessionConfigNoted(chatId: String, config: ChatConfig, note: String, hint: String) async throws 
     
     func threadMentions(deviceId: String, spaceId: String?, exclude: String?, query: String)  -> [ThreadMention]
-    
-    /**
-     * A page or a picture of a chat. Its download goes on when the row scrolls away, and ends with a viewer.
-     */
-    func openAttachment(deviceId: String, path: String, viewer: Bool, fit: PictureFit?)  -> FileLoad
-    
-    func openChatFile(chatId: String, path: String, fit: PictureFit?)  -> FileLoad
-    
-    func openProjectFile(deviceId: String, spaceId: String, path: String, fit: PictureFit?)  -> FileLoad
     
     func gitCheckout(projectId: String, checkoutPath: String?) throws  -> GitCheckout
     
@@ -1822,6 +1814,23 @@ open func closeSession(chatId: String)  {try! rustCall() {
         FfiConverterString.lower(chatId),uniffiCallStatus
     )
 }
+}
+    
+open func cloudModels(harness: String)async  -> [ModelInfo]  {
+    return
+        try!  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_zeron_mobile_fn_method_coreclient_cloud_models(
+                        self.uniffiCloneHandle(),FfiConverterString.lower(harness)
+                )
+            },
+            pollFunc: ffi_zeron_mobile_rust_future_poll_rust_buffer,
+            completeFunc: ffi_zeron_mobile_rust_future_complete_rust_buffer,
+            freeFunc: ffi_zeron_mobile_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterSequenceTypeModelInfo.lift,
+            errorHandler: nil
+            
+        )
 }
     
 open func connectivity() -> Connectivity  {
@@ -2218,6 +2227,38 @@ open func readAttachment(deviceId: String, path: String)async throws  -> Data  {
             rustFutureFunc: {
                 uniffi_zeron_mobile_fn_method_coreclient_read_attachment(
                         self.uniffiCloneHandle(),FfiConverterString.lower(deviceId),FfiConverterString.lower(path)
+                )
+            },
+            pollFunc: ffi_zeron_mobile_rust_future_poll_rust_buffer,
+            completeFunc: ffi_zeron_mobile_rust_future_complete_rust_buffer,
+            freeFunc: ffi_zeron_mobile_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterData.lift,
+            errorHandler: FfiConverterTypeCoreError_lift
+        )
+}
+    
+open func readChatFile(chatId: String, path: String)async throws  -> Data  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_zeron_mobile_fn_method_coreclient_read_chat_file(
+                        self.uniffiCloneHandle(),FfiConverterString.lower(chatId),FfiConverterString.lower(path)
+                )
+            },
+            pollFunc: ffi_zeron_mobile_rust_future_poll_rust_buffer,
+            completeFunc: ffi_zeron_mobile_rust_future_complete_rust_buffer,
+            freeFunc: ffi_zeron_mobile_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterData.lift,
+            errorHandler: FfiConverterTypeCoreError_lift
+        )
+}
+    
+open func readProjectFile(deviceId: String, spaceId: String, path: String)async throws  -> Data  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_zeron_mobile_fn_method_coreclient_read_project_file(
+                        self.uniffiCloneHandle(),FfiConverterString.lower(deviceId),FfiConverterString.lower(spaceId),FfiConverterString.lower(path)
                 )
             },
             pollFunc: ffi_zeron_mobile_rust_future_poll_rust_buffer,
@@ -3184,15 +3225,21 @@ open func invocationCatalog(deviceId: String, harness: String, chatId: String?, 
         )
 }
     
-open func knownModels(deviceId: String, harness: String) -> [ModelInfo]  {
-    return try!  FfiConverterSequenceTypeModelInfo.lift(try! rustCall() {
-        uniffiCallStatus in
-    uniffi_zeron_mobile_fn_method_coreclient_known_models(
-            self.uniffiCloneHandle(),
-        FfiConverterString.lower(deviceId),
-        FfiConverterString.lower(harness),uniffiCallStatus
-    )
-})
+open func listInstanceModels(deviceId: String, harness: String, instanceId: String, force: Bool)async  -> InstanceModels  {
+    return
+        try!  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_zeron_mobile_fn_method_coreclient_list_instance_models(
+                        self.uniffiCloneHandle(),FfiConverterString.lower(deviceId),FfiConverterString.lower(harness),FfiConverterString.lower(instanceId),FfiConverterBool.lower(force)
+                )
+            },
+            pollFunc: ffi_zeron_mobile_rust_future_poll_rust_buffer,
+            completeFunc: ffi_zeron_mobile_rust_future_complete_rust_buffer,
+            freeFunc: ffi_zeron_mobile_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterTypeInstanceModels_lift,
+            errorHandler: nil
+            
+        )
 }
     
 open func listProviderInstances(deviceId: String)async  -> [ProviderInstanceRow]  {
@@ -3256,23 +3303,6 @@ open func moveTargets(chatId: String)async  -> [MoveTarget]  {
             errorHandler: nil
             
         )
-}
-    
-    /**
-     * Lists `first`, then the device's agents and accounts as asked for.
-     */
-open func openModelMenu(deviceId: String, first: [ModelProvider], agents: Bool, accounts: Bool, listener: ModelMenuListener) -> ModelMenu  {
-    return try!  FfiConverterTypeModelMenu_lift(try! rustCall() {
-        uniffiCallStatus in
-    uniffi_zeron_mobile_fn_method_coreclient_open_model_menu(
-            self.uniffiCloneHandle(),
-        FfiConverterString.lower(deviceId),
-        FfiConverterSequenceTypeModelProvider.lower(first),
-        FfiConverterBool.lower(agents),
-        FfiConverterBool.lower(accounts),
-        FfiConverterTypeModelMenuListener_lower(listener),uniffiCallStatus
-    )
-})
 }
     
 open func profileRows(chatId: String)async  -> [ProfileRow]  {
@@ -3379,47 +3409,6 @@ open func threadMentions(deviceId: String, spaceId: String?, exclude: String?, q
         FfiConverterOptionString.lower(spaceId),
         FfiConverterOptionString.lower(exclude),
         FfiConverterString.lower(query),uniffiCallStatus
-    )
-})
-}
-    
-    /**
-     * A page or a picture of a chat. Its download goes on when the row scrolls away, and ends with a viewer.
-     */
-open func openAttachment(deviceId: String, path: String, viewer: Bool, fit: PictureFit?) -> FileLoad  {
-    return try!  FfiConverterTypeFileLoad_lift(try! rustCall() {
-        uniffiCallStatus in
-    uniffi_zeron_mobile_fn_method_coreclient_open_attachment(
-            self.uniffiCloneHandle(),
-        FfiConverterString.lower(deviceId),
-        FfiConverterString.lower(path),
-        FfiConverterBool.lower(viewer),
-        FfiConverterOptionTypePictureFit.lower(fit),uniffiCallStatus
-    )
-})
-}
-    
-open func openChatFile(chatId: String, path: String, fit: PictureFit?) -> FileLoad  {
-    return try!  FfiConverterTypeFileLoad_lift(try! rustCall() {
-        uniffiCallStatus in
-    uniffi_zeron_mobile_fn_method_coreclient_open_chat_file(
-            self.uniffiCloneHandle(),
-        FfiConverterString.lower(chatId),
-        FfiConverterString.lower(path),
-        FfiConverterOptionTypePictureFit.lower(fit),uniffiCallStatus
-    )
-})
-}
-    
-open func openProjectFile(deviceId: String, spaceId: String, path: String, fit: PictureFit?) -> FileLoad  {
-    return try!  FfiConverterTypeFileLoad_lift(try! rustCall() {
-        uniffiCallStatus in
-    uniffi_zeron_mobile_fn_method_coreclient_open_project_file(
-            self.uniffiCloneHandle(),
-        FfiConverterString.lower(deviceId),
-        FfiConverterString.lower(spaceId),
-        FfiConverterString.lower(path),
-        FfiConverterOptionTypePictureFit.lower(fit),uniffiCallStatus
     )
 })
 }
@@ -4045,201 +4034,6 @@ public func FfiConverterTypeCoreClient_lower(_ value: CoreClient) -> UInt64 {
 
 
 
-/**
- * A file of another device on its way to a screen that shows it as it comes.
- */
-public protocol FileLoadProtocol: AnyObject, Sendable {
-    
-    /**
-     * The viewer closed: a download only it waited for ends, and what has arrived stays for the next time.
-     */
-    func cancel() 
-    
-    /**
-     * What there is to show next, or nothing once there is nothing better. Asked again after an error, it goes on
-     * from what has arrived.
-     */
-    func next() async throws  -> Data?
-    
-    /**
-     * The file itself, for who looks closer than a picture's copy shows or takes it along.
-     */
-    func original() async throws  -> Data
-    
-    /**
-     * How much has come, from 0 to 1; an older computer does not say.
-     */
-    func progress()  -> Double?
-    
-}
-/**
- * A file of another device on its way to a screen that shows it as it comes.
- */
-open class FileLoad: FileLoadProtocol, @unchecked Sendable {
-    fileprivate let handle: UInt64
-
-    /// Used to instantiate a [FFIObject] without an actual handle, for fakes in tests, mostly.
-#if swift(>=5.8)
-    @_documentation(visibility: private)
-#endif
-    public struct NoHandle {
-        public init() {}
-    }
-
-    // TODO: We'd like this to be `private` but for Swifty reasons,
-    // we can't implement `FfiConverter` without making this `required` and we can't
-    // make it `required` without making it `public`.
-#if swift(>=5.8)
-    @_documentation(visibility: private)
-#endif
-    required public init(unsafeFromHandle handle: UInt64) {
-        self.handle = handle
-    }
-
-    // This constructor can be used to instantiate a fake object.
-    // - Parameter noHandle: Placeholder value so we can have a constructor separate from the default empty one that may be implemented for classes extending [FFIObject].
-    //
-    // - Warning:
-    //     Any object instantiated with this constructor cannot be passed to an actual Rust-backed object. Since there isn't a backing handle the FFI lower functions will crash.
-#if swift(>=5.8)
-    @_documentation(visibility: private)
-#endif
-    public init(noHandle: NoHandle) {
-        self.handle = 0
-    }
-
-#if swift(>=5.8)
-    @_documentation(visibility: private)
-#endif
-    public func uniffiCloneHandle() -> UInt64 {
-        return try! rustCall { uniffi_zeron_mobile_fn_clone_fileload(self.handle, $0) }
-    }
-    // No primary constructor declared for this class.
-
-    deinit {
-        if handle == 0 {
-            // Mock objects have handle=0 don't try to free them
-            return
-        }
-
-        try! rustCall { uniffi_zeron_mobile_fn_free_fileload(handle, $0) }
-    }
-
-    
-
-    
-    /**
-     * The viewer closed: a download only it waited for ends, and what has arrived stays for the next time.
-     */
-open func cancel()  {try! rustCall() {
-        uniffiCallStatus in
-    uniffi_zeron_mobile_fn_method_fileload_cancel(
-            self.uniffiCloneHandle(),uniffiCallStatus
-    )
-}
-}
-    
-    /**
-     * What there is to show next, or nothing once there is nothing better. Asked again after an error, it goes on
-     * from what has arrived.
-     */
-open func next()async throws  -> Data?  {
-    return
-        try  await uniffiRustCallAsync(
-            rustFutureFunc: {
-                uniffi_zeron_mobile_fn_method_fileload_next(
-                        self.uniffiCloneHandle()
-                )
-            },
-            pollFunc: ffi_zeron_mobile_rust_future_poll_rust_buffer,
-            completeFunc: ffi_zeron_mobile_rust_future_complete_rust_buffer,
-            freeFunc: ffi_zeron_mobile_rust_future_free_rust_buffer,
-            liftFunc: FfiConverterOptionData.lift,
-            errorHandler: FfiConverterTypeCoreError_lift
-        )
-}
-    
-    /**
-     * The file itself, for who looks closer than a picture's copy shows or takes it along.
-     */
-open func original()async throws  -> Data  {
-    return
-        try  await uniffiRustCallAsync(
-            rustFutureFunc: {
-                uniffi_zeron_mobile_fn_method_fileload_original(
-                        self.uniffiCloneHandle()
-                )
-            },
-            pollFunc: ffi_zeron_mobile_rust_future_poll_rust_buffer,
-            completeFunc: ffi_zeron_mobile_rust_future_complete_rust_buffer,
-            freeFunc: ffi_zeron_mobile_rust_future_free_rust_buffer,
-            liftFunc: FfiConverterData.lift,
-            errorHandler: FfiConverterTypeCoreError_lift
-        )
-}
-    
-    /**
-     * How much has come, from 0 to 1; an older computer does not say.
-     */
-open func progress() -> Double?  {
-    return try!  FfiConverterOptionDouble.lift(try! rustCall() {
-        uniffiCallStatus in
-    uniffi_zeron_mobile_fn_method_fileload_progress(
-            self.uniffiCloneHandle(),uniffiCallStatus
-    )
-})
-}
-    
-
-    
-}
-
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-public struct FfiConverterTypeFileLoad: FfiConverter {
-    typealias FfiType = UInt64
-    typealias SwiftType = FileLoad
-
-    public static func lift(_ handle: UInt64) throws -> FileLoad {
-        return FileLoad(unsafeFromHandle: handle)
-    }
-
-    public static func lower(_ value: FileLoad) -> UInt64 {
-        return value.uniffiCloneHandle()
-    }
-
-    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> FileLoad {
-        let handle: UInt64 = try readInt(&buf)
-        return try lift(handle)
-    }
-
-    public static func write(_ value: FileLoad, into buf: inout [UInt8]) {
-        writeInt(&buf, lower(value))
-    }
-}
-
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-public func FfiConverterTypeFileLoad_lift(_ handle: UInt64) throws -> FileLoad {
-    return try FfiConverterTypeFileLoad.lift(handle)
-}
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-public func FfiConverterTypeFileLoad_lower(_ value: FileLoad) -> UInt64 {
-    return FfiConverterTypeFileLoad.lower(value)
-}
-
-
-
-
-
-
 public protocol GitCheckoutProtocol: AnyObject, Sendable {
     
     func commit(message: String, amend: Bool, all: Bool) async throws  -> GitTreeView
@@ -4601,11 +4395,6 @@ public protocol LayoutFrameProtocol: AnyObject, Sendable {
     
     func buildMicros()  -> UInt64
     
-    /**
-     * Rows that come with this frame were said before the person looked: shown at once, not played in.
-     */
-    func catchingUp()  -> Bool
-    
     func display(index: UInt32)  -> RowDisplay?
     
     func indexAt(y: Float)  -> UInt32?
@@ -4726,18 +4515,6 @@ open func buildMicros() -> UInt64  {
     return try!  FfiConverterUInt64.lift(try! rustCall() {
         uniffiCallStatus in
     uniffi_zeron_mobile_fn_method_layoutframe_build_micros(
-            self.uniffiCloneHandle(),uniffiCallStatus
-    )
-})
-}
-    
-    /**
-     * Rows that come with this frame were said before the person looked: shown at once, not played in.
-     */
-open func catchingUp() -> Bool  {
-    return try!  FfiConverterBool.lift(try! rustCall() {
-        uniffiCallStatus in
-    uniffi_zeron_mobile_fn_method_layoutframe_catching_up(
             self.uniffiCloneHandle(),uniffiCallStatus
     )
 })
@@ -5142,340 +4919,6 @@ public func FfiConverterTypeLayoutListener_lift(_ handle: UInt64) throws -> Layo
 #endif
 public func FfiConverterTypeLayoutListener_lower(_ value: LayoutListener) -> UInt64 {
     return FfiConverterTypeLayoutListener.lower(value)
-}
-
-
-
-
-
-
-public protocol ModelMenuProtocol: AnyObject, Sendable {
-    
-    func groups()  -> [ModelMenuGroup]
-    
-    func harnesses()  -> [HarnessInfo]
-    
-    func retry(provider: ModelProvider) 
-    
-}
-open class ModelMenu: ModelMenuProtocol, @unchecked Sendable {
-    fileprivate let handle: UInt64
-
-    /// Used to instantiate a [FFIObject] without an actual handle, for fakes in tests, mostly.
-#if swift(>=5.8)
-    @_documentation(visibility: private)
-#endif
-    public struct NoHandle {
-        public init() {}
-    }
-
-    // TODO: We'd like this to be `private` but for Swifty reasons,
-    // we can't implement `FfiConverter` without making this `required` and we can't
-    // make it `required` without making it `public`.
-#if swift(>=5.8)
-    @_documentation(visibility: private)
-#endif
-    required public init(unsafeFromHandle handle: UInt64) {
-        self.handle = handle
-    }
-
-    // This constructor can be used to instantiate a fake object.
-    // - Parameter noHandle: Placeholder value so we can have a constructor separate from the default empty one that may be implemented for classes extending [FFIObject].
-    //
-    // - Warning:
-    //     Any object instantiated with this constructor cannot be passed to an actual Rust-backed object. Since there isn't a backing handle the FFI lower functions will crash.
-#if swift(>=5.8)
-    @_documentation(visibility: private)
-#endif
-    public init(noHandle: NoHandle) {
-        self.handle = 0
-    }
-
-#if swift(>=5.8)
-    @_documentation(visibility: private)
-#endif
-    public func uniffiCloneHandle() -> UInt64 {
-        return try! rustCall { uniffi_zeron_mobile_fn_clone_modelmenu(self.handle, $0) }
-    }
-    // No primary constructor declared for this class.
-
-    deinit {
-        if handle == 0 {
-            // Mock objects have handle=0 don't try to free them
-            return
-        }
-
-        try! rustCall { uniffi_zeron_mobile_fn_free_modelmenu(handle, $0) }
-    }
-
-    
-
-    
-open func groups() -> [ModelMenuGroup]  {
-    return try!  FfiConverterSequenceTypeModelMenuGroup.lift(try! rustCall() {
-        uniffiCallStatus in
-    uniffi_zeron_mobile_fn_method_modelmenu_groups(
-            self.uniffiCloneHandle(),uniffiCallStatus
-    )
-})
-}
-    
-open func harnesses() -> [HarnessInfo]  {
-    return try!  FfiConverterSequenceTypeHarnessInfo.lift(try! rustCall() {
-        uniffiCallStatus in
-    uniffi_zeron_mobile_fn_method_modelmenu_harnesses(
-            self.uniffiCloneHandle(),uniffiCallStatus
-    )
-})
-}
-    
-open func retry(provider: ModelProvider)  {try! rustCall() {
-        uniffiCallStatus in
-    uniffi_zeron_mobile_fn_method_modelmenu_retry(
-            self.uniffiCloneHandle(),
-        FfiConverterTypeModelProvider_lower(provider),uniffiCallStatus
-    )
-}
-}
-    
-
-    
-}
-
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-public struct FfiConverterTypeModelMenu: FfiConverter {
-    typealias FfiType = UInt64
-    typealias SwiftType = ModelMenu
-
-    public static func lift(_ handle: UInt64) throws -> ModelMenu {
-        return ModelMenu(unsafeFromHandle: handle)
-    }
-
-    public static func lower(_ value: ModelMenu) -> UInt64 {
-        return value.uniffiCloneHandle()
-    }
-
-    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> ModelMenu {
-        let handle: UInt64 = try readInt(&buf)
-        return try lift(handle)
-    }
-
-    public static func write(_ value: ModelMenu, into buf: inout [UInt8]) {
-        writeInt(&buf, lower(value))
-    }
-}
-
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-public func FfiConverterTypeModelMenu_lift(_ handle: UInt64) throws -> ModelMenu {
-    return try FfiConverterTypeModelMenu.lift(handle)
-}
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-public func FfiConverterTypeModelMenu_lower(_ value: ModelMenu) -> UInt64 {
-    return FfiConverterTypeModelMenu.lower(value)
-}
-
-
-
-
-
-
-public protocol ModelMenuListener: AnyObject, Sendable {
-    
-    func onChange() 
-    
-}
-open class ModelMenuListenerImpl: ModelMenuListener, @unchecked Sendable {
-    fileprivate let handle: UInt64
-
-    /// Used to instantiate a [FFIObject] without an actual handle, for fakes in tests, mostly.
-#if swift(>=5.8)
-    @_documentation(visibility: private)
-#endif
-    public struct NoHandle {
-        public init() {}
-    }
-
-    // TODO: We'd like this to be `private` but for Swifty reasons,
-    // we can't implement `FfiConverter` without making this `required` and we can't
-    // make it `required` without making it `public`.
-#if swift(>=5.8)
-    @_documentation(visibility: private)
-#endif
-    required public init(unsafeFromHandle handle: UInt64) {
-        self.handle = handle
-    }
-
-    // This constructor can be used to instantiate a fake object.
-    // - Parameter noHandle: Placeholder value so we can have a constructor separate from the default empty one that may be implemented for classes extending [FFIObject].
-    //
-    // - Warning:
-    //     Any object instantiated with this constructor cannot be passed to an actual Rust-backed object. Since there isn't a backing handle the FFI lower functions will crash.
-#if swift(>=5.8)
-    @_documentation(visibility: private)
-#endif
-    public init(noHandle: NoHandle) {
-        self.handle = 0
-    }
-
-#if swift(>=5.8)
-    @_documentation(visibility: private)
-#endif
-    public func uniffiCloneHandle() -> UInt64 {
-        return try! rustCall { uniffi_zeron_mobile_fn_clone_modelmenulistener(self.handle, $0) }
-    }
-    // No primary constructor declared for this class.
-
-    deinit {
-        if handle == 0 {
-            // Mock objects have handle=0 don't try to free them
-            return
-        }
-
-        try! rustCall { uniffi_zeron_mobile_fn_free_modelmenulistener(handle, $0) }
-    }
-
-    
-
-    
-open func onChange()  {try! rustCall() {
-        uniffiCallStatus in
-    uniffi_zeron_mobile_fn_method_modelmenulistener_on_change(
-            self.uniffiCloneHandle(),uniffiCallStatus
-    )
-}
-}
-    
-
-    
-}
-
-
-
-// Put the implementation in a struct so we don't pollute the top-level namespace
-fileprivate struct UniffiCallbackInterfaceModelMenuListener {
-
-    // Create the VTable using a series of closures.
-    // Swift automatically converts these into C callback functions.
-    //
-    // Store the vtable directly.
-    static let vtable: UniffiVTableCallbackInterfaceModelMenuListener = UniffiVTableCallbackInterfaceModelMenuListener(
-        uniffiFree: { (uniffiHandle: UInt64) -> () in
-            do {
-                try FfiConverterTypeModelMenuListener.handleMap.remove(handle: uniffiHandle)
-            } catch {
-                print("Uniffi callback interface ModelMenuListener: handle missing in uniffiFree")
-            }
-        },
-        uniffiClone: { (uniffiHandle: UInt64) -> UInt64 in
-            do {
-                return try FfiConverterTypeModelMenuListener.handleMap.clone(handle: uniffiHandle)
-            } catch {
-                fatalError("Uniffi callback interface ModelMenuListener: handle missing in uniffiClone")
-            }
-        },
-        onChange: { (
-            uniffiHandle: UInt64,
-            uniffiOutReturn: UnsafeMutableRawPointer,
-            uniffiCallStatus: UnsafeMutablePointer<RustCallStatus>
-        ) in
-            let makeCall = {
-                () throws -> () in
-                guard let uniffiObj = try? FfiConverterTypeModelMenuListener.handleMap.get(handle: uniffiHandle) else {
-                    throw UniffiInternalError.unexpectedStaleHandle
-                }
-                return uniffiObj.onChange(
-                )
-            }
-
-            
-            let writeReturn = { () }
-            uniffiTraitInterfaceCall(
-                callStatus: uniffiCallStatus,
-                makeCall: makeCall,
-                writeReturn: writeReturn
-            )
-        }
-    )
-
-    // Rust stores this pointer for future callback invocations, so it must live
-    // for the process lifetime (not just for the init function call).
-    //
-    // `nonisolated(unsafe)` is needed under Swift 6 strict concurrency.
-    // This is safe because the pointee is initialized once during static init
-    // and never mutated by either side of the FFI.  Its fields are C function pointers.
-    nonisolated(unsafe) static let vtablePtr: UnsafePointer<UniffiVTableCallbackInterfaceModelMenuListener> = {
-        let ptr = UnsafeMutablePointer<UniffiVTableCallbackInterfaceModelMenuListener>.allocate(capacity: 1)
-        ptr.initialize(to: vtable)
-        return UnsafePointer(ptr)
-    }()
-}
-
-private func uniffiCallbackInitModelMenuListener() {
-    uniffi_zeron_mobile_fn_init_callback_vtable_modelmenulistener(UniffiCallbackInterfaceModelMenuListener.vtablePtr)
-}
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-public struct FfiConverterTypeModelMenuListener: FfiConverter {
-    fileprivate static let handleMap = UniffiHandleMap<ModelMenuListener>()
-
-    typealias FfiType = UInt64
-    typealias SwiftType = ModelMenuListener
-
-    public static func lift(_ handle: UInt64) throws -> ModelMenuListener {
-        if ((handle & 1) == 0) {
-            // Rust-generated handle, construct a new class that uses the handle to implement the
-            // interface
-            return ModelMenuListenerImpl(unsafeFromHandle: handle)
-        } else {
-            // Swift-generated handle, get the object from the handle map
-            return try handleMap.remove(handle: handle)
-        }
-    }
-
-    public static func lower(_ value: ModelMenuListener) -> UInt64 {
-         if let rustImpl = value as? ModelMenuListenerImpl {
-             // Rust-implemented object.  Clone the handle and return it
-            return rustImpl.uniffiCloneHandle()
-         } else {
-            // Swift object, generate a new vtable handle and return that.
-            return handleMap.insert(obj: value)
-         }
-    }
-
-    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> ModelMenuListener {
-        let handle: UInt64 = try readInt(&buf)
-        return try lift(handle)
-    }
-
-    public static func write(_ value: ModelMenuListener, into buf: inout [UInt8]) {
-        writeInt(&buf, lower(value))
-    }
-}
-
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-public func FfiConverterTypeModelMenuListener_lift(_ handle: UInt64) throws -> ModelMenuListener {
-    return try FfiConverterTypeModelMenuListener.lift(handle)
-}
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-public func FfiConverterTypeModelMenuListener_lower(_ value: ModelMenuListener) -> UInt64 {
-    return FfiConverterTypeModelMenuListener.lower(value)
 }
 
 
@@ -16624,6 +16067,60 @@ public func FfiConverterTypeInputRequest_lower(_ value: InputRequest) -> RustBuf
 }
 
 
+public struct InstanceModels: Equatable, Hashable {
+    public var models: [ModelInfo]
+    public var error: String?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(models: [ModelInfo], error: String?) {
+        self.models = models
+        self.error = error
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension InstanceModels: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeInstanceModels: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> InstanceModels {
+        return
+            try InstanceModels(
+                models: FfiConverterSequenceTypeModelInfo.read(from: &buf), 
+                error: FfiConverterOptionString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: InstanceModels, into buf: inout [UInt8]) {
+        FfiConverterSequenceTypeModelInfo.write(value.models, into: &buf)
+        FfiConverterOptionString.write(value.error, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeInstanceModels_lift(_ buf: RustBuffer) throws -> InstanceModels {
+    return try FfiConverterTypeInstanceModels.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeInstanceModels_lower(_ value: InstanceModels) -> RustBuffer {
+    return FfiConverterTypeInstanceModels.lower(value)
+}
+
+
 public struct InvocationCatalog: Equatable, Hashable {
     public var entries: [InvocationEntry]
     public var skill: Bool
@@ -17471,75 +16968,6 @@ public func FfiConverterTypeModelInfo_lower(_ value: ModelInfo) -> RustBuffer {
 
 
 /**
- * `error` and `loading` stand for a list nobody knows yet.
- */
-public struct ModelMenuGroup: Equatable, Hashable {
-    public var provider: ModelProvider
-    public var account: String?
-    public var models: [ModelInfo]
-    public var loading: Bool
-    public var error: String?
-
-    // Default memberwise initializers are never public by default, so we
-    // declare one manually.
-    public init(provider: ModelProvider, account: String?, models: [ModelInfo], loading: Bool, error: String?) {
-        self.provider = provider
-        self.account = account
-        self.models = models
-        self.loading = loading
-        self.error = error
-    }
-
-    
-
-    
-}
-
-#if compiler(>=6)
-extension ModelMenuGroup: Sendable {}
-#endif
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-public struct FfiConverterTypeModelMenuGroup: FfiConverterRustBuffer {
-    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> ModelMenuGroup {
-        return
-            try ModelMenuGroup(
-                provider: FfiConverterTypeModelProvider.read(from: &buf), 
-                account: FfiConverterOptionString.read(from: &buf), 
-                models: FfiConverterSequenceTypeModelInfo.read(from: &buf), 
-                loading: FfiConverterBool.read(from: &buf), 
-                error: FfiConverterOptionString.read(from: &buf)
-        )
-    }
-
-    public static func write(_ value: ModelMenuGroup, into buf: inout [UInt8]) {
-        FfiConverterTypeModelProvider.write(value.provider, into: &buf)
-        FfiConverterOptionString.write(value.account, into: &buf)
-        FfiConverterSequenceTypeModelInfo.write(value.models, into: &buf)
-        FfiConverterBool.write(value.loading, into: &buf)
-        FfiConverterOptionString.write(value.error, into: &buf)
-    }
-}
-
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-public func FfiConverterTypeModelMenuGroup_lift(_ buf: RustBuffer) throws -> ModelMenuGroup {
-    return try FfiConverterTypeModelMenuGroup.lift(buf)
-}
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-public func FfiConverterTypeModelMenuGroup_lower(_ value: ModelMenuGroup) -> RustBuffer {
-    return FfiConverterTypeModelMenuGroup.lower(value)
-}
-
-
-/**
  * One of an account's limits as it bears on the chosen model.
  */
 public struct ModelLimit: Equatable, Hashable {
@@ -17717,60 +17145,6 @@ public func FfiConverterTypeModelOptionChoice_lift(_ buf: RustBuffer) throws -> 
 #endif
 public func FfiConverterTypeModelOptionChoice_lower(_ value: ModelOptionChoice) -> RustBuffer {
     return FfiConverterTypeModelOptionChoice.lower(value)
-}
-
-
-public struct ModelProvider: Equatable, Hashable {
-    public var harness: String
-    public var instanceId: String?
-
-    // Default memberwise initializers are never public by default, so we
-    // declare one manually.
-    public init(harness: String, instanceId: String?) {
-        self.harness = harness
-        self.instanceId = instanceId
-    }
-
-    
-
-    
-}
-
-#if compiler(>=6)
-extension ModelProvider: Sendable {}
-#endif
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-public struct FfiConverterTypeModelProvider: FfiConverterRustBuffer {
-    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> ModelProvider {
-        return
-            try ModelProvider(
-                harness: FfiConverterString.read(from: &buf), 
-                instanceId: FfiConverterOptionString.read(from: &buf)
-        )
-    }
-
-    public static func write(_ value: ModelProvider, into buf: inout [UInt8]) {
-        FfiConverterString.write(value.harness, into: &buf)
-        FfiConverterOptionString.write(value.instanceId, into: &buf)
-    }
-}
-
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-public func FfiConverterTypeModelProvider_lift(_ buf: RustBuffer) throws -> ModelProvider {
-    return try FfiConverterTypeModelProvider.lift(buf)
-}
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-public func FfiConverterTypeModelProvider_lower(_ value: ModelProvider) -> RustBuffer {
-    return FfiConverterTypeModelProvider.lower(value)
 }
 
 
@@ -18592,63 +17966,6 @@ public func FfiConverterTypePickPage_lift(_ buf: RustBuffer) throws -> PickPage 
 #endif
 public func FfiConverterTypePickPage_lower(_ value: PickPage) -> RustBuffer {
     return FfiConverterTypePickPage.lower(value)
-}
-
-
-/**
- * The largest a picture is shown, in pixels: a copy that fits comes much sooner than the file.
- */
-public struct PictureFit: Equatable, Hashable {
-    public var width: UInt32
-    public var height: UInt32
-
-    // Default memberwise initializers are never public by default, so we
-    // declare one manually.
-    public init(width: UInt32, height: UInt32) {
-        self.width = width
-        self.height = height
-    }
-
-    
-
-    
-}
-
-#if compiler(>=6)
-extension PictureFit: Sendable {}
-#endif
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-public struct FfiConverterTypePictureFit: FfiConverterRustBuffer {
-    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> PictureFit {
-        return
-            try PictureFit(
-                width: FfiConverterUInt32.read(from: &buf), 
-                height: FfiConverterUInt32.read(from: &buf)
-        )
-    }
-
-    public static func write(_ value: PictureFit, into buf: inout [UInt8]) {
-        FfiConverterUInt32.write(value.width, into: &buf)
-        FfiConverterUInt32.write(value.height, into: &buf)
-    }
-}
-
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-public func FfiConverterTypePictureFit_lift(_ buf: RustBuffer) throws -> PictureFit {
-    return try FfiConverterTypePictureFit.lift(buf)
-}
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-public func FfiConverterTypePictureFit_lower(_ value: PictureFit) -> RustBuffer {
-    return FfiConverterTypePictureFit.lower(value)
 }
 
 
@@ -35920,30 +35237,6 @@ fileprivate struct FfiConverterOptionTypeMoveBanner: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-fileprivate struct FfiConverterOptionTypePictureFit: FfiConverterRustBuffer {
-    typealias SwiftType = PictureFit?
-
-    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
-        guard let value = value else {
-            writeInt(&buf, Int8(0))
-            return
-        }
-        writeInt(&buf, Int8(1))
-        FfiConverterTypePictureFit.write(value, into: &buf)
-    }
-
-    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
-        switch try readInt(&buf) as Int8 {
-        case 0: return nil
-        case 1: return try FfiConverterTypePictureFit.read(from: &buf)
-        default: throw UniffiInternalError.unexpectedOptionalTag
-        }
-    }
-}
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
 fileprivate struct FfiConverterOptionTypePrChip: FfiConverterRustBuffer {
     typealias SwiftType = PrChip?
 
@@ -38255,31 +37548,6 @@ fileprivate struct FfiConverterSequenceTypeLoginOptionInfo: FfiConverterRustBuff
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-fileprivate struct FfiConverterSequenceTypeModelLimit: FfiConverterRustBuffer {
-    typealias SwiftType = [ModelLimit]
-
-    public static func write(_ value: [ModelLimit], into buf: inout [UInt8]) {
-        let len = Int32(value.count)
-        writeInt(&buf, len)
-        for item in value {
-            FfiConverterTypeModelLimit.write(item, into: &buf)
-        }
-    }
-
-    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [ModelLimit] {
-        let len: Int32 = try readInt(&buf)
-        var seq = [ModelLimit]()
-        seq.reserveCapacity(Int(len))
-        for _ in 0 ..< len {
-            seq.append(try FfiConverterTypeModelLimit.read(from: &buf))
-        }
-        return seq
-    }
-}
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
 fileprivate struct FfiConverterSequenceTypeMessageBlock: FfiConverterRustBuffer {
     typealias SwiftType = [MessageBlock]
 
@@ -38330,23 +37598,23 @@ fileprivate struct FfiConverterSequenceTypeModelInfo: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-fileprivate struct FfiConverterSequenceTypeModelMenuGroup: FfiConverterRustBuffer {
-    typealias SwiftType = [ModelMenuGroup]
+fileprivate struct FfiConverterSequenceTypeModelLimit: FfiConverterRustBuffer {
+    typealias SwiftType = [ModelLimit]
 
-    public static func write(_ value: [ModelMenuGroup], into buf: inout [UInt8]) {
+    public static func write(_ value: [ModelLimit], into buf: inout [UInt8]) {
         let len = Int32(value.count)
         writeInt(&buf, len)
         for item in value {
-            FfiConverterTypeModelMenuGroup.write(item, into: &buf)
+            FfiConverterTypeModelLimit.write(item, into: &buf)
         }
     }
 
-    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [ModelMenuGroup] {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [ModelLimit] {
         let len: Int32 = try readInt(&buf)
-        var seq = [ModelMenuGroup]()
+        var seq = [ModelLimit]()
         seq.reserveCapacity(Int(len))
         for _ in 0 ..< len {
-            seq.append(try FfiConverterTypeModelMenuGroup.read(from: &buf))
+            seq.append(try FfiConverterTypeModelLimit.read(from: &buf))
         }
         return seq
     }
@@ -38397,31 +37665,6 @@ fileprivate struct FfiConverterSequenceTypeModelOptionChoice: FfiConverterRustBu
         seq.reserveCapacity(Int(len))
         for _ in 0 ..< len {
             seq.append(try FfiConverterTypeModelOptionChoice.read(from: &buf))
-        }
-        return seq
-    }
-}
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-fileprivate struct FfiConverterSequenceTypeModelProvider: FfiConverterRustBuffer {
-    typealias SwiftType = [ModelProvider]
-
-    public static func write(_ value: [ModelProvider], into buf: inout [UInt8]) {
-        let len = Int32(value.count)
-        writeInt(&buf, len)
-        for item in value {
-            FfiConverterTypeModelProvider.write(item, into: &buf)
-        }
-    }
-
-    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [ModelProvider] {
-        let len: Int32 = try readInt(&buf)
-        var seq = [ModelProvider]()
-        seq.reserveCapacity(Int(len))
-        for _ in 0 ..< len {
-            seq.append(try FfiConverterTypeModelProvider.read(from: &buf))
         }
         return seq
     }
@@ -40497,6 +39740,13 @@ public func computerUseEnablingDraft(draft: String) -> String  {
     )
 })
 }
+public func fallbackHarnesses() -> [HarnessInfo]  {
+    return try!  FfiConverterSequenceTypeHarnessInfo.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_zeron_mobile_fn_func_fallback_harnesses(uniffiCallStatus
+    )
+})
+}
 public func fallbackModels(harness: String) -> [ModelInfo]  {
     return try!  FfiConverterSequenceTypeModelInfo.lift(try! rustCall() {
         uniffiCallStatus in
@@ -41242,6 +40492,9 @@ private let initializationResult: InitializationResult = {
     if (uniffi_zeron_mobile_checksum_func_computer_use_enabling_draft() != 23369) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_zeron_mobile_checksum_func_fallback_harnesses() != 5404) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_zeron_mobile_checksum_func_fallback_models() != 64474) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -41509,6 +40762,9 @@ private let initializationResult: InitializationResult = {
     if (uniffi_zeron_mobile_checksum_method_coreclient_close_session() != 9575) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_zeron_mobile_checksum_method_coreclient_cloud_models() != 19049) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_zeron_mobile_checksum_method_coreclient_connectivity() != 51284) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -41618,6 +40874,12 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_zeron_mobile_checksum_method_coreclient_read_attachment() != 26476) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_zeron_mobile_checksum_method_coreclient_read_chat_file() != 26343) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_zeron_mobile_checksum_method_coreclient_read_project_file() != 14857) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_zeron_mobile_checksum_method_coreclient_register_push_target() != 9960) {
@@ -41830,7 +41092,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_zeron_mobile_checksum_method_coreclient_invocation_catalog() != 5961) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_zeron_mobile_checksum_method_coreclient_known_models() != 50785) {
+    if (uniffi_zeron_mobile_checksum_method_coreclient_list_instance_models() != 3408) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_zeron_mobile_checksum_method_coreclient_list_provider_instances() != 47211) {
@@ -41843,9 +41105,6 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_zeron_mobile_checksum_method_coreclient_move_targets() != 10164) {
-        return InitializationResult.apiChecksumMismatch
-    }
-    if (uniffi_zeron_mobile_checksum_method_coreclient_open_model_menu() != 12405) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_zeron_mobile_checksum_method_coreclient_profile_rows() != 62493) {
@@ -41867,15 +41126,6 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_zeron_mobile_checksum_method_coreclient_thread_mentions() != 27556) {
-        return InitializationResult.apiChecksumMismatch
-    }
-    if (uniffi_zeron_mobile_checksum_method_coreclient_open_attachment() != 23612) {
-        return InitializationResult.apiChecksumMismatch
-    }
-    if (uniffi_zeron_mobile_checksum_method_coreclient_open_chat_file() != 24038) {
-        return InitializationResult.apiChecksumMismatch
-    }
-    if (uniffi_zeron_mobile_checksum_method_coreclient_open_project_file() != 22586) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_zeron_mobile_checksum_method_coreclient_git_checkout() != 58565) {
@@ -42035,30 +41285,6 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_zeron_mobile_checksum_method_claudeconfigpanel_usage() != 29174) {
-        return InitializationResult.apiChecksumMismatch
-    }
-    if (uniffi_zeron_mobile_checksum_method_modelmenu_groups() != 59147) {
-        return InitializationResult.apiChecksumMismatch
-    }
-    if (uniffi_zeron_mobile_checksum_method_modelmenu_harnesses() != 59318) {
-        return InitializationResult.apiChecksumMismatch
-    }
-    if (uniffi_zeron_mobile_checksum_method_modelmenu_retry() != 62440) {
-        return InitializationResult.apiChecksumMismatch
-    }
-    if (uniffi_zeron_mobile_checksum_method_modelmenulistener_on_change() != 20473) {
-        return InitializationResult.apiChecksumMismatch
-    }
-    if (uniffi_zeron_mobile_checksum_method_fileload_cancel() != 16176) {
-        return InitializationResult.apiChecksumMismatch
-    }
-    if (uniffi_zeron_mobile_checksum_method_fileload_next() != 45472) {
-        return InitializationResult.apiChecksumMismatch
-    }
-    if (uniffi_zeron_mobile_checksum_method_fileload_original() != 44641) {
-        return InitializationResult.apiChecksumMismatch
-    }
-    if (uniffi_zeron_mobile_checksum_method_fileload_progress() != 15763) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_zeron_mobile_checksum_method_gitcheckout_commit() != 30144) {
@@ -42400,9 +41626,6 @@ private let initializationResult: InitializationResult = {
     if (uniffi_zeron_mobile_checksum_method_layoutframe_build_micros() != 17231) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_zeron_mobile_checksum_method_layoutframe_catching_up() != 35643) {
-        return InitializationResult.apiChecksumMismatch
-    }
     if (uniffi_zeron_mobile_checksum_method_layoutframe_display() != 61509) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -42652,7 +41875,6 @@ private let initializationResult: InitializationResult = {
 
     uniffiCallbackInitClientListener()
     uniffiCallbackInitLayoutListener()
-    uniffiCallbackInitModelMenuListener()
     uniffiCallbackInitPlatformMeasurer()
     uniffiCallbackInitTerminalListener()
     uniffiCallbackInitUploadProgress()
