@@ -54,7 +54,8 @@ pub enum RelayEvent {
 
 enum Input {
     Local { bytes: Vec<u8>, to_room: bool },
-    RoomUp(mpsc::Sender<Vec<u8>>),
+    RoomUp(mpsc::Sender<Vec<u8>>, bool),
+    AskAsJoined,
     RoomFrame(WireFrame),
     Exported { to: String, export: Option<Export> },
     Policy(RelayPolicy),
@@ -181,11 +182,20 @@ impl RelayHandle {
     }
 
     pub fn room_up(&self, tx: mpsc::Sender<Vec<u8>>) {
+        self.room_up_asking(tx, true);
+    }
+
+    /// Without `ask` the host is asked nothing until `ask_as_joined`: a checkpoint still to come may bring most of the text.
+    pub(crate) fn room_up_asking(&self, tx: mpsc::Sender<Vec<u8>>, ask: bool) {
         let done = self.counters.queue_reads_done.load(Relaxed);
         self.counters.queue_reads_asked.store(done + 1, Relaxed);
         let since_start = self.counters.started.map_or(0, |at| at.elapsed().as_millis() as u64);
         self.counters.last_room_up_ms.store(since_start.max(1), Relaxed);
-        let _ = self.tx.send(Input::RoomUp(tx));
+        let _ = self.tx.send(Input::RoomUp(tx, ask));
+    }
+
+    pub(crate) fn ask_as_joined(&self) {
+        let _ = self.tx.send(Input::AskAsJoined);
     }
 
     pub fn queue_settled(&self) -> bool {
@@ -370,7 +380,7 @@ impl Driver {
     fn handle(&mut self, input: Input, now: Instant) {
         match input {
             Input::Local { bytes, to_room } => self.local(bytes, to_room, now),
-            Input::RoomUp(tx) => {
+            Input::RoomUp(tx, ask) => {
                 tracing::debug!(round = ?self.round.as_ref().map(|r| &r.peer), want = ?self.want.as_ref().map(|w| &w.0), "chat relay: room up");
                 self.room = Some(tx);
                 self.held.clear();
@@ -379,9 +389,11 @@ impl Driver {
                 self.queue_req_owed = false;
                 self.send_queue_req();
                 self.announce(true);
-                self.want_host_answer(now);
-                self.ask_host_on_joining(now);
+                if ask {
+                    self.ask_host_on_joining(now);
+                }
             }
+            Input::AskAsJoined => self.ask_host_on_joining(now),
             Input::RoomFrame(frame) => {
                 self.counters.room_frames_received.fetch_add(1, Relaxed);
                 if frame.kind == frame_type::QUEUE_DONE {
@@ -436,9 +448,10 @@ impl Driver {
         }
     }
 
-    /// Only where the hello wakes an absent host anyway: in a stored chat (generation 2) this would wake it for nothing.
     fn ask_host_on_joining(&mut self, now: Instant) {
+        self.want_host_answer(now);
         let asked = self.host_ask > self.counters.host_answered.load(Relaxed);
+        // Only where the hello wakes an absent host anyway: in a stored chat (generation 2) this would wake it for nothing.
         if asked || self.policy.confirm_queue || !self.counters.knows_relay_gen.load(Relaxed) {
             return;
         }
