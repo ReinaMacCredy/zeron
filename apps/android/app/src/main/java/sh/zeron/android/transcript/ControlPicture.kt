@@ -25,6 +25,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -42,19 +43,22 @@ import sh.zeron.android.design.ZIcon
 import sh.zeron.android.design.ZIcons
 import uniffi.zeron_core.ColorRole
 import uniffi.zeron_core.ControlStage
+import uniffi.zeron_core.ControlStill
 
 /** The newest picture of each run in a chat, kept across row reuse until the next one is here. */
 class RunPictures {
-    internal val shown = mutableStateMapOf<String, Pair<UInt, ImageBitmap>>()
+    internal val shown = mutableStateMapOf<String, Pair<ControlStill, ImageBitmap>>()
 }
 
 @Composable
 fun ControlPicture(state: TranscriptState, stage: ControlStage, palette: TranscriptPalette, actions: TranscriptActions) {
     val wanted by rememberUpdatedState(stage.picture)
-    LaunchedEffect(stage.turn, stage.picture) {
-        val seq = wanted ?: return@LaunchedEffect
-        if (state.runPictures.shown[stage.turn]?.first == seq) return@LaunchedEffect
-        actions.runPicture(stage.turn, seq)?.let { state.runPictures.shown[stage.turn] = seq to it }
+    LaunchedEffect(stage.turn) {
+        // One at a time: on a slow link the pictures in between are skipped, not queued.
+        snapshotFlow { wanted }.collect { still ->
+            if (still == null || state.runPictures.shown[stage.turn]?.first == still) return@collect
+            actions.runPicture(stage.turn, still.seq)?.let { state.runPictures.shown[stage.turn] = still to it }
+        }
     }
     val accent = Color(palette[ColorRole.ACCENT])
     val corner = 14.dp * (stage.bar / 44f)

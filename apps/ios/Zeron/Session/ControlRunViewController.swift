@@ -7,6 +7,8 @@ final class ControlRunViewController: UIViewController, UICollectionViewDataSour
     private let picture: (UInt32) async -> UIImage?
     private let onStop: () -> Void
     private var shown: ControlRun?
+    /// The newest picture, so a step that begins shows it at once until its own is here.
+    private var last: (still: ControlStill, image: UIImage)?
     private var page = 0
     private let pages: UICollectionView
     private let name = UILabel()
@@ -108,7 +110,12 @@ final class ControlRunViewController: UIViewController, UICollectionViewDataSour
         shown = next
         name.text = next.title
         stop.isHidden = !next.live
-        if before?.steps.map(\.picture) != next.steps.map(\.picture) { pages.reloadData() }
+        if before?.steps.count != next.steps.count {
+            pages.reloadData()
+        } else if before?.steps != next.steps {
+            // Not a reload: that may hand the page another cell, without its picture.
+            pages.reconfigureItems(at: next.steps.indices.map { IndexPath(item: $0, section: 0) })
+        }
         if newest { page = max(0, next.steps.count - 1) }
         page = min(page, max(0, next.steps.count - 1))
         view.setNeedsLayout()
@@ -145,7 +152,13 @@ final class ControlRunViewController: UIViewController, UICollectionViewDataSour
 
     func collectionView(_ view: UICollectionView, cellForItemAt index: IndexPath) -> UICollectionViewCell {
         let cell = view.dequeueReusableCell(withReuseIdentifier: "step", for: index)
-        if let cell = cell as? StepCell, let step = shown?.steps[index.item] { cell.show(step, load: picture) }
+        if let cell = cell as? StepCell, let step = shown?.steps[index.item] {
+            cell.show(step, ready: last?.still == step.picture ? last?.image : nil) { [weak self] still in
+                guard let self, let image = await self.picture(still.seq) else { return nil }
+                if still.seq >= self.last?.still.seq ?? 0 { self.last = (still, image) }
+                return image
+            }
+        }
         return cell
     }
 }
@@ -155,6 +168,7 @@ private final class StepCell: UICollectionViewCell, UIScrollViewDelegate {
     private let picture = UIImageView()
     private let none = UILabel()
     private var seq: UInt32?
+    private var asked: ControlStill?
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -175,18 +189,29 @@ private final class StepCell: UICollectionViewCell, UIScrollViewDelegate {
 
     required init?(coder: NSCoder) { fatalError() }
 
-    func show(_ step: ControlRunStep, load: @escaping (UInt32) async -> UIImage?) {
-        none.isHidden = step.picture
-        guard seq != step.seq || picture.image == nil else { return }
-        seq = step.seq
-        picture.image = nil
-        zoom.zoomScale = 1
-        guard step.picture else { return }
+    func show(_ step: ControlRunStep, ready: UIImage?, load: @escaping (ControlStill) async -> UIImage?) {
+        let wanted = step.picture
+        if seq == step.seq {
+            // A scroll that goes on has no picture of its own until it ends again: its last one stays.
+            if let asked, wanted.map({ $0.seq < asked.seq }) ?? true { return }
+            guard asked != wanted || picture.image == nil else { return }
+        } else {
+            seq = step.seq
+            picture.image = nil
+            zoom.zoomScale = 1
+        }
+        asked = wanted
+        none.isHidden = wanted != nil
+        guard let wanted else { return }
+        if let ready {
+            picture.image = ready
+            return
+        }
         Task { @MainActor [weak self] in
-            let image = await load(step.seq)
-            guard let self, self.seq == step.seq else { return }
-            self.picture.image = image
-            self.none.isHidden = image != nil
+            let image = await load(wanted)
+            guard let self, self.seq == step.seq, self.asked == wanted else { return }
+            if let image { self.picture.image = image }
+            self.none.isHidden = self.picture.image != nil
         }
     }
 

@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use zeron_client::{MessagePart, SessionSnapshot};
 use zeron_doc::schema::SessionMessageEntry;
-use zeron_proto::control::{ControlPlace, ControlSession, ControlState, StepOutcome};
+use zeron_proto::control::{ControlPlace, ControlSession, ControlState, ControlStep, StepOutcome};
 use zeron_text::WhiteSpace;
 
 use super::display::{ColorRole, DisplayBuilder, WidgetKind};
@@ -30,12 +30,19 @@ const PICTURE_ASPECT: f32 = 0.62;
 /// A finished card stays this long, then folds by itself.
 const LINGER: Duration = Duration::from_millis(1800);
 
+/// One picture of a run. A scroll that goes on is one step with a new picture each time it ends.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
+pub struct ControlStill {
+    pub seq: u32,
+    pub ended_ms: Option<i64>,
+}
+
 /// The card's picture and what is drawn over it.
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct ControlStage {
     pub turn: String,
-    /// The newest step with a picture.
-    pub picture: Option<u32>,
+    /// The newest one.
+    pub picture: Option<ControlStill>,
     /// A Mac app's window rather than a page.
     pub app: bool,
     /// Steps that ended, a mark each; none once the run is over.
@@ -51,7 +58,8 @@ pub struct ControlStage {
 pub struct ControlRunStep {
     pub seq: u32,
     pub label: String,
-    pub picture: bool,
+    /// Its own, else the last before it.
+    pub picture: Option<ControlStill>,
     /// It was refused or did not work.
     pub failed: bool,
 }
@@ -95,6 +103,10 @@ fn steps(n: usize) -> String {
     if n == 1 { "1 step".to_owned() } else { format!("{n} steps") }
 }
 
+fn still(step: &ControlStep) -> Option<ControlStill> {
+    step.picture.then_some(ControlStill { seq: step.seq, ended_ms: step.ended_ms })
+}
+
 fn seconds(run: &ControlSession) -> Option<i64> {
     let ended = run.steps.iter().filter_map(|step| step.ended_ms).max()?;
     Some(((ended - run.steps.first()?.started_ms) / 1000).max(1))
@@ -131,6 +143,7 @@ fn waits_on_sign_in(run: &ControlSession, entries: &[Arc<SessionMessageEntry>]) 
 pub(crate) fn control_run(snap: &SessionSnapshot, turn: &str) -> Option<ControlRun> {
     let run = snap.controls.get(turn)?;
     let live = live(run, snap.working);
+    let mut last = None;
     Some(ControlRun {
         turn: run.turn.clone(),
         title: named(run).unwrap_or(kind(run)).to_owned(),
@@ -140,11 +153,14 @@ pub(crate) fn control_run(snap: &SessionSnapshot, turn: &str) -> Option<ControlR
         steps: run
             .steps
             .iter()
-            .map(|step| ControlRunStep {
-                seq: step.seq,
-                label: step.label.clone(),
-                picture: step.picture,
-                failed: matches!(step.outcome, StepOutcome::Refused | StepOutcome::Failed),
+            .map(|step| {
+                last = still(step).or(last);
+                ControlRunStep {
+                    seq: step.seq,
+                    label: step.label.clone(),
+                    picture: last,
+                    failed: matches!(step.outcome, StepOutcome::Refused | StepOutcome::Failed),
+                }
             })
             .collect(),
     })
@@ -163,6 +179,8 @@ pub(crate) struct Runs {
     pub hidden: bool,
     /// Live runs, and whether their card was open.
     live: HashMap<String, bool>,
+    /// The newest picture each run has had.
+    pictures: HashMap<String, ControlStill>,
     /// The finished card that folds next.
     pub fold: Option<(u64, Instant)>,
     /// Turns with calls whose run is not known.
@@ -222,8 +240,9 @@ impl Runs {
             return None;
         }
         let key = row_key(&format!("control:{}", run.turn));
-        let open = self.open(&run, key, live, expanded);
-        let content = control_row(ctx, &run, live, open, waits_on_sign_in(&run, &input.entries));
+        let picture = self.picture(&run);
+        let open = (picture.is_some() || finished(&run) > 1).then(|| self.open(&run, key, live, expanded));
+        let content = control_row(ctx, &run, live, open, picture, waits_on_sign_in(&run, &input.entries));
         let core = Arc::new(RowCore {
             key,
             version: next_version(),
@@ -244,11 +263,19 @@ impl Runs {
         self.row(ctx, "", input, expanded)
     }
 
+    /// A scroll that goes on has no picture until it ends again: its last one stays.
+    fn picture(&mut self, run: &ControlSession) -> Option<ControlStill> {
+        let kept = self.pictures.get(&run.turn).copied();
+        let newest = run.steps.iter().rev().find_map(still);
+        let picture = kept.into_iter().chain(newest).max_by_key(|still| (still.seq, still.ended_ms))?;
+        self.pictures.insert(run.turn.clone(), picture);
+        Some(picture)
+    }
+
     fn open(&mut self, run: &ControlSession, key: u64, live: bool, expanded: &mut HashSet<u64>) -> bool {
         if live {
-            let open = !self.hidden && !first_question(run);
-            self.live.insert(run.turn.clone(), open);
-            return open;
+            self.live.insert(run.turn.clone(), !self.hidden);
+            return !self.hidden;
         }
         if self.live.remove(&run.turn) == Some(true) {
             match run.state {
@@ -271,11 +298,6 @@ impl Runs {
     }
 }
 
-/// Nothing has run yet: the line says what it waits for, and there is nothing to open or stop.
-fn first_question(run: &ControlSession) -> bool {
-    run.state == ControlState::Asking && finished(run) == 0
-}
-
 pub(crate) struct ControlRow {
     icon: (&'static str, ColorRole),
     name: PText,
@@ -283,6 +305,7 @@ pub(crate) struct ControlRow {
     count: Option<PText>,
     stops: bool,
     live: bool,
+    /// None while there is nothing to look at.
     pub open: Option<bool>,
     card: Option<Card>,
 }
@@ -294,14 +317,16 @@ struct Card {
     stage: ControlStage,
 }
 
-fn control_row(ctx: &mut Ctx, run: &ControlSession, live: bool, open: bool, sign_in: bool) -> ControlRow {
+fn control_row(ctx: &mut Ctx, run: &ControlSession, live: bool, open: Option<bool>, picture: Option<ControlStill>, sign_in: bool) -> ControlRow {
+    let shows = open == Some(true);
     let (size, lh) = TYPE.small;
     let lh = ctx.typo.px(lh);
     let regular = ctx.typo.style(Family::Sans, Weight::Regular, false, size);
     let medium = ctx.typo.style(Family::Sans, Weight::Medium, false, size);
     let own = (if is_app(run) { "display" } else { "tool-global" }, ColorRole::TextSecondary);
     let done = finished(run);
-    let first = live && first_question(run);
+    // Nothing has run yet, so there is nothing to stop.
+    let first = run.state == ControlState::Asking && done == 0;
     let status = status(run, live, sign_in);
     let icon = match run.state {
         ControlState::Running if live => ("cursorarrow", ColorRole::Accent),
@@ -316,7 +341,7 @@ fn control_row(ctx: &mut Ctx, run: &ControlSession, live: bool, open: bool, sign
             None => "Used the browser".into(),
         },
     };
-    let detail = match (live, open) {
+    let detail = match (live, shows) {
         (true, true) => named(run).unwrap_or_default().to_owned(),
         (true, false) => status.clone(),
         _ => match seconds(run) {
@@ -326,7 +351,7 @@ fn control_row(ctx: &mut Ctx, run: &ControlSession, live: bool, open: bool, sign
     };
     let count = (live && done > 0).then(|| steps(done));
     let mut plain = |text: &str, style, color| prepare_plain(ctx, text, style, lh, color, WhiteSpace::Pre);
-    let card = open.then(|| Card {
+    let card = shows.then(|| Card {
         icon: match run.state {
             ControlState::Stopped => ("stop.fill", ColorRole::Text),
             _ if !live => ("checkmark", ColorRole::Success),
@@ -336,7 +361,7 @@ fn control_row(ctx: &mut Ctx, run: &ControlSession, live: bool, open: bool, sign
         ticks: if live || run.state == ControlState::Stopped { 0 } else { run.steps.len() },
         stage: ControlStage {
             turn: run.turn.clone(),
-            picture: run.steps.iter().rev().find(|step| step.picture).map(|step| step.seq),
+            picture,
             app: is_app(run),
             marks: if live { done as u32 } else { 0 },
             running: live && run.state == ControlState::Running,
@@ -350,9 +375,9 @@ fn control_row(ctx: &mut Ctx, run: &ControlSession, live: bool, open: bool, sign
         name: plain(&name, medium, ColorRole::Text),
         detail: (!detail.is_empty()).then(|| plain(&detail, regular, ColorRole::TextSecondary)),
         count: count.map(|count| plain(&count, regular, ColorRole::TextTertiary)),
-        stops: live && !open && !first,
+        stops: live && !shows && !first,
         live,
-        open: (!first).then_some(open),
+        open,
         card,
     }
 }

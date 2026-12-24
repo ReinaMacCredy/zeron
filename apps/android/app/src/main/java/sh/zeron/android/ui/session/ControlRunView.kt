@@ -51,6 +51,7 @@ import sh.zeron.android.design.ZIcons
 import sh.zeron.android.ui.DialogSystemBars
 import sh.zeron.android.ui.TonalCircleButton
 import uniffi.zeron_core.ControlRun
+import uniffi.zeron_core.ControlStill
 import uniffi.zeron_core.SessionHandle
 
 suspend fun SessionHandle.runPicture(turn: String, seq: UInt): ImageBitmap? {
@@ -69,6 +70,8 @@ fun ControlRunView(run: ControlRun, picture: suspend (UInt) -> ImageBitmap?, onS
         val pager = rememberPagerState(initialPage = (run.steps.size - 1).coerceAtLeast(0)) { run.steps.size }
         val scope = rememberCoroutineScope()
         var count by remember { mutableStateOf(run.steps.size) }
+        // The newest picture, so a step that begins shows it at once until its own is here.
+        var last by remember { mutableStateOf<Pair<ControlStill, ImageBitmap>?>(null) }
         LaunchedEffect(run.steps.size) {
             val atNewest = pager.currentPage >= count - 1
             count = run.steps.size
@@ -99,14 +102,19 @@ fun ControlRunView(run: ControlRun, picture: suspend (UInt) -> ImageBitmap?, onS
             }
             HorizontalPager(pager, Modifier.weight(1f).fillMaxWidth().padding(vertical = 12.dp), key = { run.steps[it].seq.toInt() }) { i ->
                 val step = run.steps[i]
-                val image by produceState<ImageBitmap?>(null, run.turn, step.seq, step.picture) {
-                    if (step.picture && value == null) value = picture(step.seq)
+                val image by produceState(last?.takeIf { it.first == step.picture }, run.turn, step.picture) {
+                    val wanted = step.picture ?: return@produceState
+                    // A scroll that goes on has no picture of its own until it ends again: its last one stays.
+                    if (value?.let { it.first == wanted || it.first.seq > wanted.seq } == true) return@produceState
+                    val loaded = wanted to (picture(wanted.seq) ?: return@produceState)
+                    value = loaded
+                    if ((last?.first?.seq ?: 0u) <= wanted.seq) last = loaded
                 }
                 Box(Modifier.fillMaxSize().padding(horizontal = 12.dp), contentAlignment = Alignment.Center) {
-                    val shown = image
+                    val shown = image?.second
                     if (shown != null) {
                         Image(shown, step.label, Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
-                    } else if (!step.picture) {
+                    } else if (step.picture == null) {
                         Text("No picture of this step", color = Color.White.copy(alpha = 0.5f), style = MaterialTheme.typography.bodyMedium)
                     }
                 }

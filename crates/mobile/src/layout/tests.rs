@@ -1465,7 +1465,7 @@ fn an_app_consent_names_the_app_and_warns_of_its_risk() {
     questions[0].kind = Some(zeron_proto::UserInputKind::Consent {
         scope: zeron_proto::computer::ComputerConsentScope::Task,
         app: Some(zeron_proto::computer::ComputerConsentApp { name: "Terminal".into(), bundle_id: Some("com.apple.Terminal".into()), pid: None }),
-        tool: None,
+        tool: Some("computer_click".into()),
         params: None,
     });
     let frame = frame_of(vec![message("m", Assistant, vec![part])], 390.0);
@@ -1639,7 +1639,7 @@ fn a_run_is_one_card_that_folds_by_itself_once_it_is_done() {
     w.input = run_input(Some(browser_run(ControlState::Running, 2, 3)), true);
     assert_eq!(version(&w.pass()), before, "words streaming beside it never repaint it under a finger");
     let display::WidgetKind::ControlPicture { stage: shown } = stage(&frame).unwrap().kind else { unreachable!() };
-    assert_eq!((shown.picture, shown.marks, shown.running), (Some(1), 2, true));
+    assert_eq!((shown.picture.map(|still| still.seq), shown.marks, shown.running), (Some(1), 2, true));
 
     w.input = run_input(Some(browser_run(ControlState::Done, 3, 4)), false);
     let frame = w.pass();
@@ -1660,6 +1660,23 @@ fn a_run_is_one_card_that_folds_by_itself_once_it_is_done() {
     w.pass();
     w.toggle(key);
     assert!(stage(&w.pass()).is_none(), "one tap closes it while it waits to fold");
+
+    let mut w = worker(390.0);
+    let mut picture = |run: &zeron_proto::control::ControlSession| {
+        w.input = run_input(Some(run.clone()), true);
+        let display::WidgetKind::ControlPicture { stage } = stage(&w.pass()).unwrap().kind else { unreachable!() };
+        stage.picture.map(|still| (still.seq, still.ended_ms))
+    };
+    let mut run = browser_run(ControlState::Running, 2, 3);
+    run.steps.pop();
+    assert_eq!(picture(&run), Some((1, Some(1_900))));
+    let scroll = run.steps[1].clone();
+    run.version = 4;
+    run.steps[1] = zeron_proto::control::ControlStep { outcome: zeron_proto::control::StepOutcome::Running, ended_ms: None, picture: false, ..scroll.clone() };
+    assert_eq!(picture(&run), Some((1, Some(1_900))), "a scroll that goes on keeps its last picture");
+    run.version = 5;
+    run.steps[1] = zeron_proto::control::ControlStep { ended_ms: Some(2_900), ..scroll };
+    assert_eq!(picture(&run), Some((1, Some(2_900))), "and has another when it ends again");
 }
 
 #[test]
@@ -1671,11 +1688,30 @@ fn a_hidden_run_is_one_line_with_its_step_and_a_stop() {
     let frame = w.pass();
     assert_eq!(control_texts(&frame), ["BrowserClicking “Add to cart”2 steps"]);
     assert!(stage(&frame).is_none());
-    let stops = (0..frame.row_count()).flat_map(|i| frame.display(i).unwrap().widgets).filter(|w| w.kind == display::WidgetKind::ControlStop).count();
-    assert_eq!(stops, 1);
+    let stops = |frame: &LayoutFrame| (0..frame.row_count()).flat_map(|i| frame.display(i).unwrap().widgets).filter(|w| w.kind == display::WidgetKind::ControlStop).count();
+    assert_eq!(stops(&frame), 1);
     w.input = run_input(Some(browser_run(ControlState::Done, 3, 4)), false);
     w.pass();
     assert!(w.builder.runs.fold.is_none(), "it was never open, so nothing folds");
+
+    let mut w = worker(390.0);
+    let mut show = |run: &zeron_proto::control::ControlSession| {
+        w.input = run_input(Some(run.clone()), true);
+        w.pass()
+    };
+    let frame = show(&browser_run(ControlState::Running, 0, 1));
+    assert_eq!(control_texts(&frame), ["BrowserClicking “Add to cart”"], "nothing to look at yet");
+    assert_eq!((stage(&frame).is_some(), stops(&frame)), (false, 1));
+    let mut bare = browser_run(ControlState::Running, 1, 2);
+    bare.steps[0].picture = false;
+    assert!(stage(&show(&bare)).is_none());
+    let mut bare = browser_run(ControlState::Running, 2, 3);
+    bare.steps.iter_mut().for_each(|step| step.picture = false);
+    assert!(stage(&show(&bare)).is_some(), "where no picture comes, the second step opens it");
+    let mut refused = browser_run(ControlState::Done, 1, 4);
+    refused.steps[0].outcome = zeron_proto::control::StepOutcome::Refused;
+    w.input = run_input(Some(refused), false);
+    assert!(control_texts(&w.pass()).is_empty(), "the question's own line says it was refused");
 }
 
 #[test]

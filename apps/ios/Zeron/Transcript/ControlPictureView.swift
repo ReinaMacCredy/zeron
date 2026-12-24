@@ -10,7 +10,7 @@ final class ControlPictureView: UIControl {
     private let empty = UIImageView()
     private let ring = CALayer()
     private let marks = CALayer()
-    private var asked: UInt32?
+    private var asked: ControlStill?
     private var loading = false
 
     init() {
@@ -57,7 +57,7 @@ final class ControlPictureView: UIControl {
         loading = true
         asked = wanted
         Task { @MainActor [weak self] in
-            let image = await load(wanted)
+            let image = await load(wanted.seq)
             guard let self else { return }
             self.loading = false
             if let image {

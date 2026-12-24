@@ -40,7 +40,7 @@ use display::{DisplayBuilder, MathFace, RowDisplay};
 use markdown::{Ctx, MathFailures, MathSettings, Px};
 pub(crate) use cards::sign_in_site;
 pub(crate) use control::control_run;
-pub use control::{ControlRun, ControlRunStep, ControlStage};
+pub use control::{ControlRun, ControlRunStep, ControlStage, ControlStill};
 pub use html::html_render_document;
 pub(crate) use rows::draft_chips;
 pub use rows::{PendingUser, RowKind, TranscriptInput};
