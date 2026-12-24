@@ -123,6 +123,13 @@ const MIGRATIONS: &[&str] = &[
      WHERE pending_body IS NOT NULL AND pending_rev IS NULL;",
 ];
 
+/// `saved_at` and the columns after it stand behind the blob, and SQLite walks the blob's pages to
+/// reach them. It picks the primary key over this index unless told, and walks them again.
+const SNAPSHOT_HEADS_INDEX: &str = "CREATE INDEX IF NOT EXISTS snapshots_head
+    ON snapshots(doc_id, saved_at, cursor, epoch, cursor_verified)";
+const SNAPSHOT_HEADS_AT_OPEN_BYTES: i64 = 32 * 1024 * 1024;
+const SNAPSHOT_HEADS_TRIES: usize = 5;
+
 const STORE_BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 const BUSY_RETRY_DEADLINE: Duration = Duration::from_secs(20);
 const BUSY_RETRY_INITIAL_BACKOFF: Duration = Duration::from_millis(25);
@@ -427,6 +434,7 @@ pub struct DocsStore {
     deltas_stopped: std::sync::atomic::AtomicBool,
     loaded: Mutex<std::collections::HashMap<String, LoadedBase>>,
     delta_merges: std::sync::atomic::AtomicU64,
+    heads_indexed: std::sync::atomic::AtomicBool,
     path: PathBuf,
     seal: crate::store_recovery::Seal,
     recovery: Option<crate::store_recovery::Recovery>,
@@ -459,6 +467,7 @@ impl DocsStore {
                 (connect(&path)?, Some((reason, kept_at)))
             }
         };
+        let heads_indexed = index_heads_at_open(&conn);
         let seal = seal
             .filter(|_| damaged.is_none())
             .unwrap_or_else(|| crate::store_recovery::Seal::just_checked(&path));
@@ -498,6 +507,7 @@ impl DocsStore {
             deltas_stopped: std::sync::atomic::AtomicBool::new(false),
             loaded: Mutex::new(std::collections::HashMap::new()),
             delta_merges: std::sync::atomic::AtomicU64::new(0),
+            heads_indexed: std::sync::atomic::AtomicBool::new(heads_indexed),
             path,
             seal,
             recovery,
@@ -1140,13 +1150,7 @@ impl DocsStore {
                 if self.deltas_stopped.load(std::sync::atomic::Ordering::Acquire) {
                     return Ok(false);
                 }
-                let current: Option<i64> = tx
-                    .query_row(
-                        "SELECT saved_at FROM snapshots WHERE doc_id = ?1",
-                        params![doc_id],
-                        |row| row.get(0),
-                    )
-                    .optional()?;
+                let current = self.snapshot_head::<i64>(&tx, "saved_at", doc_id)?;
                 if current != Some(saved_at) {
                     return Ok(false);
                 }
@@ -1241,13 +1245,7 @@ impl DocsStore {
                 if self.deltas_stopped.load(std::sync::atomic::Ordering::Acquire) {
                     return Ok(false);
                 }
-                let current: Option<i64> = tx
-                    .query_row(
-                        "SELECT saved_at FROM snapshots WHERE doc_id = ?1",
-                        params![doc_id],
-                        |row| row.get(0),
-                    )
-                    .optional()?;
+                let current = self.snapshot_head::<i64>(&tx, "saved_at", doc_id)?;
                 if current != Some(saved_at) {
                     return Ok(false);
                 }
@@ -1413,13 +1411,7 @@ impl DocsStore {
                     .map_or(0, |(_, cursor, _)| cursor));
             }
             Ok(self
-                .conn()
-                .query_row(
-                    "SELECT COALESCE(cursor, 0) FROM snapshots WHERE doc_id = ?1",
-                    params![doc_id],
-                    |row| row.get::<_, i64>(0),
-                )
-                .optional()?
+                .snapshot_head::<i64>(&self.conn(), "COALESCE(cursor, 0)", doc_id)?
                 .unwrap_or(0) as u64)
         })
     }
@@ -1430,13 +1422,7 @@ impl DocsStore {
 
     fn snapshot_cursor_verified_blocking(&self, doc_id: &str) -> Result<bool, StoreError> {
         Ok(self
-            .conn()
-            .query_row(
-                "SELECT cursor_verified FROM snapshots WHERE doc_id = ?1",
-                params![doc_id],
-                |row| row.get(0),
-            )
-            .optional()?
+            .snapshot_head(&self.conn(), "cursor_verified", doc_id)?
             .unwrap_or(false))
     }
 
@@ -1460,13 +1446,38 @@ impl DocsStore {
         })
     }
 
+    fn snapshot_heads(&self) -> &'static str {
+        if self.heads_indexed.load(std::sync::atomic::Ordering::Acquire) {
+            "snapshots INDEXED BY snapshots_head"
+        } else {
+            "snapshots"
+        }
+    }
+
+    fn snapshot_head<T: rusqlite::types::FromSql>(
+        &self,
+        conn: &Connection,
+        column: &str,
+        doc_id: &str,
+    ) -> rusqlite::Result<Option<T>> {
+        conn.query_row(
+            &format!("SELECT {column} FROM {} WHERE doc_id = ?1", self.snapshot_heads()),
+            params![doc_id],
+            |row| row.get(0),
+        )
+        .optional()
+    }
+
     pub fn doc_ids_below_epoch(&self, epoch: u32) -> Result<Vec<String>, StoreError> {
         store_blocking(|| {
-            // Its own connection: this can read the whole file, and a save would wait for it.
+            // Its own connection: without the index this reads the whole file, and a save would wait for it.
             let conn = Connection::open_with_flags(&self.path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
             conn.busy_timeout(STORE_BUSY_TIMEOUT)?;
             let ids = conn
-                .prepare("SELECT doc_id FROM snapshots WHERE COALESCE(epoch, 0) < ?1")?
+                .prepare(&format!(
+                    "SELECT doc_id FROM {} WHERE COALESCE(epoch, 0) < ?1",
+                    self.snapshot_heads()
+                ))?
                 .query_map(params![epoch], |row| row.get::<_, String>(0))?
                 .collect::<Result<Vec<_>, _>>()?;
             Ok(ids)
@@ -1505,13 +1516,7 @@ impl DocsStore {
     pub fn snapshot_epoch(&self, doc_id: &str) -> Result<u32, StoreError> {
         store_blocking(|| {
             Ok(self
-                .conn()
-                .query_row(
-                    "SELECT COALESCE(epoch, 0) FROM snapshots WHERE doc_id = ?1",
-                    params![doc_id],
-                    |row| row.get::<_, u32>(0),
-                )
-                .optional()?
+                .snapshot_head(&self.conn(), "COALESCE(epoch, 0)", doc_id)?
                 .unwrap_or(0))
         })
     }
@@ -1780,7 +1785,42 @@ impl DocsStore {
     }
 
     pub fn reclaim_free_space(&self) {
+        if !self.heads_indexed.load(std::sync::atomic::Ordering::Acquire) {
+            store_blocking(|| self.index_snapshot_heads());
+        }
         self.reclaim_free_space_inner(|| {});
+    }
+
+    fn index_snapshot_heads(&self) {
+        let started = Instant::now();
+        let built = (|| -> rusqlite::Result<()> {
+            let conn = Connection::open(&self.path)?;
+            conn.busy_timeout(STORE_BUSY_TIMEOUT)?;
+            conn.pragma_update(None, "synchronous", "NORMAL")?;
+            // Reads every page the build needs, while nobody waits for it.
+            conn.query_row("SELECT sum(cursor_verified) FROM snapshots", [], |_| Ok(()))?;
+            for _ in 1..SNAPSHOT_HEADS_TRIES {
+                if let Some(_guard) = MaintenanceGuard::try_enter(&self.outbox_gate, &conn)
+                    && conn.execute_batch(SNAPSHOT_HEADS_INDEX).is_ok()
+                {
+                    return Ok(());
+                }
+                std::thread::sleep(MAINTENANCE_BUSY_TIMEOUT);
+            }
+            // Nothing interrupts this one, so a machine that never rests gets the index too.
+            conn.execute_batch(SNAPSHOT_HEADS_INDEX)
+        })();
+        match built {
+            Ok(()) => {
+                self.heads_indexed.store(true, std::sync::atomic::Ordering::Release);
+                tracing::info!(
+                    elapsed_ms = started.elapsed().as_millis() as u64,
+                    "docs store: snapshot heads indexed"
+                );
+            }
+            Err(err) => tracing::warn!(%err, "docs store: snapshot heads not indexed"),
+        }
+        self.seal.follow();
     }
 
     fn reclaim_free_space_inner(&self, on_enter: impl FnOnce()) {
@@ -2040,6 +2080,25 @@ fn connect(path: &Path) -> rusqlite::Result<Connection> {
     conn.pragma_update(None, "journal_size_limit", JOURNAL_SIZE_LIMIT_BYTES)?;
     migrate(&mut conn)?;
     Ok(conn)
+}
+
+/// Building the index reads the whole file, so a large store gets it while running.
+fn index_heads_at_open(conn: &Connection) -> bool {
+    let indexed = (|| {
+        let pragma = |name: &str| conn.pragma_query_value(None, name, |row| row.get::<_, i64>(0));
+        if pragma("page_size")? * pragma("page_count")? <= SNAPSHOT_HEADS_AT_OPEN_BYTES {
+            conn.execute_batch(SNAPSHOT_HEADS_INDEX)?;
+        }
+        conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='index' AND name='snapshots_head')",
+            [],
+            |row| row.get(0),
+        )
+    })();
+    indexed.unwrap_or_else(|err: rusqlite::Error| {
+        tracing::warn!(%err, "docs store: snapshot heads not indexed");
+        false
+    })
 }
 
 fn migrate(conn: &mut Connection) -> rusqlite::Result<()> {
@@ -2935,6 +2994,42 @@ mod maintenance_tests {
             pragma(&store.conn(), "journal_size_limit"),
             JOURNAL_SIZE_LIMIT_BYTES
         );
+    }
+
+    #[test]
+    fn snapshot_heads_come_from_an_index_that_a_large_store_gets_while_running() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = DocsStore::open(dir.path()).unwrap();
+        for i in 0..40 {
+            store
+                .save_verified_snapshot_with_cursor(&format!("d{i}"), &vec![7; MIB], i, if i == 3 { 1 } else { 2 })
+                .unwrap();
+        }
+        store.conn().execute_batch("DROP INDEX snapshots_head").unwrap();
+        drop(store);
+
+        let store = DocsStore::open(dir.path()).unwrap();
+        let plan = || -> String {
+            let sql = format!(
+                "EXPLAIN QUERY PLAN SELECT saved_at FROM {} WHERE doc_id = 'd7'",
+                store.snapshot_heads()
+            );
+            store.conn().query_row(&sql, [], |row| row.get(3)).unwrap()
+        };
+        let heads = || {
+            assert_eq!(store.snapshot_cursor("d7").unwrap(), 7);
+            assert_eq!((store.snapshot_epoch("d3").unwrap(), store.snapshot_epoch("d4").unwrap()), (1, 2));
+            assert!(store.snapshot_cursor_verified("d7").unwrap());
+            assert!(!store.snapshot_cursor_verified("missing").unwrap());
+            assert_eq!(store.doc_ids_below_epoch(2).unwrap(), ["d3"]);
+        };
+        assert_eq!(plan(), "SEARCH snapshots USING INDEX sqlite_autoindex_snapshots_1 (doc_id=?)");
+        heads();
+        store.reclaim_free_space();
+        assert_eq!(plan(), "SEARCH snapshots USING COVERING INDEX snapshots_head (doc_id=?)");
+        heads();
+        let base = store.save_base_snapshot("d7", b"base", 8, 2).unwrap();
+        assert!(store.append_snapshot_delta("d7", base, b"delta", 9).unwrap());
     }
 
     #[test]
