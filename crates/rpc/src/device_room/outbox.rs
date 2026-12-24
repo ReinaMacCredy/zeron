@@ -103,7 +103,7 @@ impl State {
         if !lane.small.is_empty() {
             self.small_turn.push_back(conn.clone());
         }
-        if let Some(answers) = waiting.answers {
+        if let Some(answers) = waiting.answers.filter(|answers| answers.item) {
             self.owed.remove(&(conn, answers.id));
         }
         waiting.frames.pop_front()
@@ -117,8 +117,9 @@ impl State {
         let waiting = lane.big.front_mut()?;
         let frame = waiting.frames.pop_front();
         waiting.begun = true;
-        let sent = waiting.frames.is_empty().then_some(waiting.answers);
-        if sent.is_some() {
+        let answers = waiting.answers;
+        let sent = waiting.frames.is_empty();
+        if sent {
             lane.big.pop_front();
         } else if lane.ids {
             let turns = lane.big.len().min(BIG_TURNS);
@@ -127,7 +128,7 @@ impl State {
         if !lane.big.is_empty() {
             self.big_turn.push_back(conn.clone());
         }
-        if let Some(Some(answers)) = sent {
+        if let Some(answers) = answers.filter(|answers| sent && answers.item) {
             self.owed.remove(&(conn, answers.id));
         }
         frame

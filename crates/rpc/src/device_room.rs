@@ -1634,6 +1634,11 @@ mod tests {
             match method {
                 "Text" => {}
                 "Source" => return Ok(crate::RpcReply::Value(include_str!("lib.rs").into())),
+                crate::methods::WATCH_CHECKOUT_CHANGE_REQUEST => {
+                    let sizes: Vec<usize> = serde_json::from_value(params).unwrap();
+                    let items = sizes.into_iter().map(|bytes| serde_json::Value::from(text_of(bytes)));
+                    return Ok(crate::RpcReply::Stream(futures::stream::iter(items).boxed()));
+                }
                 _ => std::future::pending::<()>().await,
             }
             tokio::time::sleep(Duration::from_secs(params["wait"].as_u64().unwrap_or(0))).await;
@@ -1789,6 +1794,35 @@ mod tests {
         assert!(in_line > Duration::from_secs(20));
         assert!(in_turns < Duration::from_secs(3));
         assert!(list_behind(&link.client(), 5).await < in_line * 4, "the fifth of them waits for one to end");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_watchs_items_arrive_in_order_behind_a_big_answer() {
+        for says_ids in [false, true] {
+            let link = slow_link().await;
+            let client = link.client();
+            if says_ids {
+                client.call(crate::methods::LIST_HARNESSES, readiness_probe()).await.unwrap();
+            }
+            let sizes = [30_000usize, 31_000, 2_000];
+            let big = client.call("Text", serde_json::json!({ "bytes": 200_000 }));
+            let watch = async {
+                tokio::time::sleep(Duration::from_millis(500)).await;
+                let method = crate::methods::WATCH_CHECKOUT_CHANGE_REQUEST;
+                let mut items = client.subscribe_checked(method, serde_json::json!(sizes)).await.unwrap();
+                let mut came = Vec::new();
+                while let Some(item) = tokio::time::timeout(QUIET, items.recv()).await.unwrap() {
+                    came.push(item.as_str().unwrap().len());
+                    if came.len() == sizes.len() {
+                        break;
+                    }
+                }
+                came
+            };
+            let (big, came) = tokio::join!(big, watch);
+            assert_eq!(big.unwrap(), text_of(200_000));
+            assert_eq!(came, sizes, "ids: {says_ids}");
+        }
     }
 
     #[tokio::test(start_paused = true)]
