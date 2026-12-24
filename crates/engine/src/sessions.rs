@@ -6357,13 +6357,26 @@ impl SessionsEngine {
                 }
             }
         }
-        let chats: Vec<String> = lock(&self.inner.runs).keys().cloned().collect();
-        for chat_id in chats {
+        let (chats, harnesses): (Vec<String>, HashSet<HarnessId>) = lock(&self.inner.runs)
+            .iter()
+            .map(|(chat_id, run)| (chat_id.clone(), run.runtime_config.harness_id))
+            .unzip();
+        futures::future::join_all(chats.into_iter().map(|chat_id| async move {
             if let Err(err) = self.terminate(&chat_id).await {
                 tracing::warn!(chat = %chat_id, error = %err, "shutdown interrupt failed");
             }
-        }
+        }))
+        .await;
         self.inner.journal.flush_all();
+        // A run ends before its harness has taken the process down; the lease goes after it.
+        let gone = harnesses
+            .into_iter()
+            .map(|harness| self.inner.registry.update_lease(harness));
+        let _ = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            futures::future::join_all(gone),
+        )
+        .await;
     }
 
     pub fn forgo_revival(&self) {

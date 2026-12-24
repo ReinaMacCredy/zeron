@@ -2535,6 +2535,10 @@ async fn run_session(session: Session) {
                     torn_down = crate::process::descendants(pid).await;
                 }
                 stdin.line(wire::interrupt_request_line("int_1"));
+                // Between turns nothing answers the interrupt: the CLI ends when its input does.
+                if !turn_open {
+                    stdin.send(StdinMsg::Close);
+                }
                 if let Some(pid) = crate::process::signal_target(&child) {
                     let lock_dir = lock_dir.clone();
                     escalation = Some(tokio::spawn(async move {
