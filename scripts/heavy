@@ -101,7 +101,9 @@ first() {
     { IFS=$'\t' read -r since state dir _ <"$file"; } 2>/dev/null
     [ "$state" = waiting ] && [[ "$(place "$since" "$dir" "${file##*/}")" < "$mine" ]] || continue
     # The number of a job that was killed may belong to another program by now.
-    case "$(/bin/ps -o command= -p "${file##*/}")" in *bash\ * | *"$LOCK"*) return 1 ;; esac
+    case "$(/bin/ps -o command= -p "${file##*/}")" in
+      *bash\ */heavy\ * | *bash\ */cargo\ * | *bash\ */xcodebuild\ * | *bash\ */xcrun\ * | *"$LOCK"*) return 1 ;;
+    esac
     rm -f "$file"
   done
 }

@@ -11,6 +11,19 @@ function Test-PcTicket([string]$Path) {
   } catch { return (Test-Path $Path) }
 }
 
+# Free memory in GB, and what Windows can still promise, page file included. Not through Get-CimInstance: forty
+# waiting jobs asking it every two seconds made each answer take a minute, and the PC stood idle between turns.
+Add-Type -Namespace ZeronPc -Name Memory -MemberDefinition @'
+[StructLayout(LayoutKind.Sequential)] public struct Status { public uint Length, Load; public ulong Total, Free, CommitTotal, CommitFree, VirtualTotal, VirtualFree, Extended; }
+[DllImport("kernel32.dll", SetLastError = true)] public static extern bool GlobalMemoryStatusEx(ref Status status);
+'@
+function Get-PcMemory {
+  $status = [ZeronPc.Memory+Status]::new()
+  $status.Length = [Runtime.InteropServices.Marshal]::SizeOf($status)
+  if (-not [ZeronPc.Memory]::GlobalMemoryStatusEx([ref]$status)) { throw [ComponentModel.Win32Exception]::new() }
+  @{ Ram = $status.Free / 1GB; Commit = $status.CommitFree / 1GB }
+}
+
 function Enter-PcQueue([string]$What, [string]$Checkout) {
   if ($global:ZeronPcTurn) { return }
   $path = 'D:\zeron-pc\turn.lock'
@@ -39,8 +52,8 @@ function Enter-PcQueue([string]$What, [string]$Checkout) {
         $global:ZeronPcTurn.Flush()
       } catch [IO.IOException] { }
     }
-    $memory = Get-CimInstance Win32_OperatingSystem
-    $ram = [math]::Min($memory.FreePhysicalMemory, $memory.FreeVirtualMemory / 2) / 1MB
+    $memory = Get-PcMemory
+    $ram = [math]::Min($memory.Ram, $memory.Commit / 2)
     if ($global:ZeronPcTurn -and $ram -ge 4) { break }
     if ($clock.Elapsed.TotalSeconds -ge $next) {
       $why = if ($global:ZeronPcTurn) { 'memory, {0:N1} GB free' -f $ram } else {
