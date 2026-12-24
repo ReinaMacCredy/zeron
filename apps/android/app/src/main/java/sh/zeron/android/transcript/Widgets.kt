@@ -55,6 +55,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
@@ -81,6 +82,9 @@ import uniffi.zeron_core.ColorRole
 import uniffi.zeron_core.Widget
 import uniffi.zeron_core.WidgetKind
 import kotlin.math.max
+
+/** For what moves by itself: drawn in the row's own layer, each of its frames would record the whole row again. */
+private val OwnLayer = Modifier.graphicsLayer()
 
 @Composable
 fun RowWidgets(state: TranscriptState, model: RowModel, scroller: UInt?, palette: TranscriptPalette, actions: TranscriptActions) {
@@ -110,7 +114,7 @@ private fun WidgetContent(state: TranscriptState, key: ULong, w: Widget, model: 
             state.toggle(key)
         }
         is WidgetKind.ToolStatus -> when {
-            kind.running -> CircularProgressIndicator(Modifier.fillMaxSize().padding(1.dp), strokeWidth = 1.5.dp, color = Color(palette[ColorRole.TEXT_TERTIARY]))
+            kind.running -> CircularProgressIndicator(OwnLayer.fillMaxSize().padding(1.dp), strokeWidth = 1.5.dp, color = Color(palette[ColorRole.TEXT_TERTIARY]))
             else -> ZIcon(
                 if (kind.failed) ZIcons.Close else ZIcons.Check,
                 null,
@@ -119,7 +123,7 @@ private fun WidgetContent(state: TranscriptState, key: ULong, w: Widget, model: 
             )
         }
         is WidgetKind.Image -> RemoteImage(kind.reference, w, actions) { state.uploadProgress }
-        WidgetKind.Spinner -> CircularProgressIndicator(Modifier.fillMaxSize().padding(1.dp), strokeWidth = 1.5.dp, color = Color(palette[ColorRole.TEXT_TERTIARY]))
+        WidgetKind.Spinner -> CircularProgressIndicator(OwnLayer.fillMaxSize().padding(1.dp), strokeWidth = 1.5.dp, color = Color(palette[ColorRole.TEXT_TERTIARY]))
         is WidgetKind.Working -> WorkingIndicator(kind, palette)
         is WidgetKind.Detail -> Tap("${kind.title} details") { actions.showText(kind.title, w.payload ?: "", true) }
         is WidgetKind.Icon -> AssetIcon(kind.name, Color(palette[kind.color]))
@@ -397,11 +401,12 @@ private fun Shimmer(state: TranscriptState, model: RowModel, w: Widget, palette:
     val transition = rememberInfiniteTransition(label = "shimmer")
     val phase by transition.animateFloat(0f, 1f, infiniteRepeatable(tween(3400, easing = LinearEasing), RepeatMode.Restart), label = "sweep")
     val bright = MaterialTheme.colorScheme.onSurface
-    Canvas(Modifier.fillMaxSize()) {
+    Canvas(OwnLayer.fillMaxSize()) {
         drawIntoCanvas { c ->
             val canvas = c.nativeCanvas
             val width = max(w.w, 1f) * d
-            val save = canvas.saveLayer(null, null)
+            // A line's height around the label holds every glyph; without bounds the buffer is as big as the row.
+            val save = canvas.saveLayer(-size.height, -size.height, width + size.height, size.height * 2, null)
             canvas.translate(-w.x * d, -w.y * d)
             model.drawRunsIn(canvas, w.x, w.y, w.w, w.h, bright.toArgb(), d, state.fonts, palette)
             canvas.translate(w.x * d, w.y * d)
