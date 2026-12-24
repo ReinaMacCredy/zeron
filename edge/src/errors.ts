@@ -911,6 +911,27 @@ const runPostCutoverDoBackfill = async (db: D1Database, nowMs: number): Promise<
     .run();
 };
 
+const RETENTION_BATCH_ROWS = 5000;
+const RETENTION_MAX_BATCHES = 20;
+
+/** Repeats a `LIMIT RETENTION_BATCH_ROWS` delete until a batch comes back short.
+ * A failed batch ends the loop without throwing, so the rows already deleted still reach the recount. */
+const deleteExpired = async (db: D1Database, sql: string, cutoff: number): Promise<{ count: number; issueIds: Set<string> }> => {
+  const issueIds = new Set<string>();
+  let count = 0;
+  try {
+    for (let batch = 0; batch < RETENTION_MAX_BATCHES; batch++) {
+      const rows = (await db.prepare(sql).bind(cutoff).all<{ issue_id: string }>()).results ?? [];
+      count += rows.length;
+      for (const row of rows) issueIds.add(row.issue_id);
+      if (rows.length < RETENTION_BATCH_ROWS) break;
+    }
+  } catch (e) {
+    console.error("telemetry/errors: retention prune failed", String(e));
+  }
+  return { count, issueIds };
+};
+
 export const runErrorRetentionCron = async (
   env: Pick<Env, "ERRORS_DB" | "ERROR_RETENTION_DAYS">,
   nowMs: number,
@@ -922,42 +943,38 @@ export const runErrorRetentionCron = async (
     const days = Math.max(1, Number(env.ERROR_RETENTION_DAYS ?? DEFAULT_RETENTION_DAYS) || DEFAULT_RETENTION_DAYS);
     const cutoff = nowMs - days * 86_400_000;
     try {
-      const eventsRes = await env.ERRORS_DB.prepare(
+      const deletedEvents = await deleteExpired(
+        env.ERRORS_DB,
         `DELETE FROM error_events WHERE id IN (
-           SELECT id FROM error_events WHERE created_at < ? ORDER BY created_at ASC LIMIT 5000
-         ) RETURNING id, issue_id`
-      )
-        .bind(cutoff)
-        .all<{ id: string; issue_id: string }>();
-      const deletedEvents = eventsRes.results ?? [];
+           SELECT id FROM error_events WHERE created_at < ? ORDER BY created_at ASC LIMIT ${RETENTION_BATCH_ROWS}
+         ) RETURNING issue_id`,
+        cutoff
+      );
 
-      const usersRes = await env.ERRORS_DB.prepare(
+      const deletedUsers = await deleteExpired(
+        env.ERRORS_DB,
         `DELETE FROM error_issue_users WHERE rowid IN (
-           SELECT rowid FROM error_issue_users WHERE last_seen < ? ORDER BY last_seen ASC LIMIT 5000
-         ) RETURNING issue_id`
-      )
-        .bind(cutoff)
-        .all<{ issue_id: string }>();
-      const deletedUsers = usersRes.results ?? [];
+           SELECT rowid FROM error_issue_users WHERE last_seen < ? ORDER BY last_seen ASC LIMIT ${RETENTION_BATCH_ROWS}
+         ) RETURNING issue_id`,
+        cutoff
+      );
 
-      const issuesRes = await env.ERRORS_DB.prepare(
+      const deletedIssues = await deleteExpired(
+        env.ERRORS_DB,
         `DELETE FROM error_issues WHERE id IN (
            SELECT i.id FROM error_issues i
            WHERE i.last_seen < ?
              AND NOT EXISTS (SELECT 1 FROM error_events e WHERE e.issue_id = i.id)
              AND NOT EXISTS (SELECT 1 FROM error_issue_users u WHERE u.issue_id = i.id)
            ORDER BY i.last_seen ASC
-           LIMIT 5000
-         ) RETURNING id`
-      )
-        .bind(cutoff)
-        .all<{ id: string }>();
-      const deletedIssues = issuesRes.results ?? [];
-      const deletedIssueSet = new Set(deletedIssues.map((r) => r.id));
+           LIMIT ${RETENTION_BATCH_ROWS}
+         ) RETURNING id AS issue_id`,
+        cutoff
+      );
 
-      const survivingIssueIds = [
-        ...new Set([...deletedEvents.map((r) => r.issue_id), ...deletedUsers.map((r) => r.issue_id)])
-      ].filter((id) => !deletedIssueSet.has(id));
+      const survivingIssueIds = [...new Set([...deletedEvents.issueIds, ...deletedUsers.issueIds])].filter(
+        (id) => !deletedIssues.issueIds.has(id)
+      );
 
       for (let i = 0; i < survivingIssueIds.length; i += 100) {
         const chunk = survivingIssueIds.slice(i, i + 100);
@@ -976,9 +993,9 @@ export const runErrorRetentionCron = async (
       }
 
       result = {
-        deleted: deletedEvents.length,
-        deletedUsers: deletedUsers.length,
-        deletedIssues: deletedIssues.length
+        deleted: deletedEvents.count,
+        deletedUsers: deletedUsers.count,
+        deletedIssues: deletedIssues.count
       };
     } catch (e) {
       console.error("telemetry/errors: retention prune failed", String(e));
