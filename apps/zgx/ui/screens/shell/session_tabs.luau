@@ -51,13 +51,18 @@ local STACK = 3
 local FAN = { { x = 0, turn = -3 }, { x = 6, turn = 3 }, { x = 10, turn = 7 } }
 local DRAFT = "draft"
 
+local asked = ui.shared("chat.asks", {} :: { [string]: string })
+local function standing(id: string, status: string?): string?
+	return if status == "input" and asked:get()[id] == "approval" then "approval" else status
+end
+
 local rows = splits.tree.steady(function(): { [string]: any }
 	local out: { [string]: any } = {}
 	for _, c in sessions.now:get().chats do
 		out[c.id] = {
 			id = c.id,
 			title = c.title,
-			status = if sessions.goal_waits(c) then "input" else c.status,
+			status = standing(c.id, if sessions.goal_waits(c) then "input" else c.status),
 			updated = c.updated,
 			started = (c :: any).started,
 			agent = c.agent,
@@ -77,7 +82,7 @@ local rows = splits.tree.steady(function(): { [string]: any }
 	for _, list in sessions.now:get().children or {} do
 		for _, c: any in list do
 			if Roster.is_thread(c) then
-				out[c.id] = { id = c.id, title = c.title, status = c.status, agent = c.agent, mark = c.mark, harness = c.harness, agent_icon = c.agent_icon, project = c.project, device = c.device, last_message = c.last_message }
+				out[c.id] = { id = c.id, title = c.title, status = standing(c.id, c.status), agent = c.agent, mark = c.mark, harness = c.harness, agent_icon = c.agent_icon, project = c.project, device = c.device, last_message = c.last_message }
 			end
 		end
 	end
@@ -666,7 +671,7 @@ local function lead(id: string): Node
 		elseif which == "holder" then
 			return ui.div { id = `session-tab-{id}-holder`, ds.Icon { name = "zeron-logo", size = MARK } }
 		end
-		return ui.div { id = `session-tab-{id}-state`, SessionRow.state(which :: any) }
+		return ui.div { id = `session-tab-{id}-state`, SessionRow.state(which :: any, chat_of(face(id))) }
 	end, {
 		shrink = 0,
 		-- (Stacked, as wide as its fan: the title starts after it, not under it.)
@@ -744,7 +749,7 @@ local function corner(id: string, hovered: any): Node
 					close(id)
 				end)
 			end
-			return ui.div { id = `session-tab-{id}-state`, SessionRow.state(which :: any) }
+			return ui.div { id = `session-tab-{id}-state`, SessionRow.state(which :: any, chat_of(face(id))) }
 		end, { shrink = 0 }),
 	})
 end
@@ -797,7 +802,7 @@ local function pane_mark(pane: string): Node
 				return own(chat_of(pane))
 			end)
 		end
-		return SessionRow.state(which :: any)
+		return SessionRow.state(which :: any, chat_of(pane))
 	end, { shrink = 0, w = 16, h = 16, items = "center", justify = "center" })
 end
 
@@ -1203,8 +1208,7 @@ local function tile_face(id: string): Node
 				local kind = which :: status.Kind
 				local beside = which ~= key
 				local shown = if which == "" then tile_marks(id)
-					elseif status.KINDS[kind].glyph then status.StatusIcon { kind = kind, size = if beside then ui.raw(12, "a status beside a folded tile's mark") else KEY_MARK }
-					else status.StatusDot { kind = kind, size = 6 }
+					else SessionRow.glyph(kind, chat_of(face(id)))
 				if beside then
 					shown = ui.row { gap = ui.raw(2, "a folded split's marks"), items = "center", own_mark(id, MARK), shown }
 				end
@@ -1897,7 +1901,7 @@ local function managed_row(id: string, done: () -> ()): Node
 					return own(chat_of(id))
 				end)
 			end
-			return SessionRow.state(which :: any)
+			return SessionRow.state(which :: any, chat_of(id))
 		end, { shrink = 0, w = 16, h = 16, items = "center", justify = "center" }),
 		label = function(): string
 			local t = chat:get().title
@@ -2353,6 +2357,7 @@ function M.Strip(props: { window_x: (() -> number)?, start: (() -> number)?, rig
 				min_w = 0,
 				h_full = true,
 				fade_x = bands,
+				provide = { figure_room = { view = view, bands = bands, across = true } },
 				ui.row {
 					ref = content,
 					relative = true,

@@ -157,6 +157,17 @@
       "waking_cloud": "正在唤醒 Cloud 机器",
       "consulting": "正在咨询顾问",
       "rate": "· {n} tok/s",
+      "doing": {
+        "running": "运行",
+        "reading": "阅读",
+        "searching": "搜索",
+        "editing": "编辑",
+        "delegating": "分派任务",
+        "writing": "撰写",
+        "calling": "调用工具",
+        "planning": "规划",
+        "waiting": "等待"
+      },
       "words": {
         "zeroning": "归零",
         "thinking": "思考",

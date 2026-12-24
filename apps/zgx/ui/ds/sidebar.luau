@@ -1245,12 +1245,11 @@ return ui.component(function(props: Props): Node
 				function(): boolean
 					return railed() and cur().status ~= nil
 				end,
-				status.StatusIcon {
-					kind = function(): status.Kind
-						return (cur().status or "working") :: status.Kind
-					end,
-					size = 16,
-				}
+				ui.presence(function(): string
+					return cur().status or "working"
+				end, function(kind: string): Node
+					return SessionRow.glyph(kind :: status.Kind, cur())
+				end)
 			),
 			ui.show(function(): boolean
 				return not railed() or cur().status == nil
@@ -1664,6 +1663,7 @@ return ui.component(function(props: Props): Node
 			end
 			return if c.status == "input" and c.ask_icon then "goal" else c.status
 		end
+		local stood: string? = nil
 		local function slot(): Node
 			return ui.div {
 				shrink = 0,
@@ -1672,6 +1672,8 @@ return ui.component(function(props: Props): Node
 				items = "center",
 				justify = "center",
 				ui.presence(slot_kind, function(kind: string): Node
+					local ended = stood == "working" or stood == "held"
+					stood = kind
 					if kind == "agent" then
 						return ui.div { opacity = 0.8, SessionRow.mark(cur, function(): boolean
 							return true
@@ -1679,13 +1681,11 @@ return ui.component(function(props: Props): Node
 					elseif kind == "settled" then
 						return ui.div { label = locale.s("ds.sidebar.settled_word"), color = "$text.tertiary", Icon { name = "lucide-check", size = 13 } }
 					elseif kind == "held" then
-						return ui.div { label = locale.s("ds.status.waiting"), opacity = 0.5, status.StatusIcon { kind = "waiting", size = 15 } }
+						return ui.div { label = locale.s("ds.status.waiting"), SessionRow.glyph("waiting", cur()) }
 					elseif kind == "goal" then
 						return ui.div { label = state_word("input"), color = "$zeron.status.input", Icon { name = (cur().ask_icon or "status-input") :: any, size = 15 } }
-					elseif kind == "done" or status.KINDS[kind :: any].glyph == nil then
-						return ui.div { label = state_word(kind), w = 7, h = 7, rounded = "$radius.full", bg = `$zeron.status.{kind}` }
 					end
-					return ui.div { label = state_word(kind), status.StatusIcon { kind = kind :: status.Kind, size = 15 } }
+					return ui.div { label = state_word(kind), SessionRow.glyph(kind :: status.Kind, cur(), ended) }
 				end),
 			}
 		end
@@ -2275,10 +2275,10 @@ return ui.component(function(props: Props): Node
 					})
 				end
 			end
-			say(n[1], "asks", status.StatusIcon { kind = "input", size = 13 })
-			say(n[2], "failed", status.StatusIcon { kind = "failed", size = 13 })
+			say(n[1], "asks", status.Mark { mark = "ask", ink = "$zeron.status.input", size = 13 })
+			say(n[2], "failed", status.Mark { mark = "cross", ink = "$zeron.status.failed", size = 13 })
 			say(n[3], "working", status.StatusIcon { kind = "working", size = 13 })
-			say(n[4], "done", ui.div { w = 7, h = 7, rounded = "$radius.full", bg = "$zeron.status.done" })
+			say(n[4], "done", status.Mark { mark = "tick", ink = "$zeron.status.done", size = 13 })
 			return ui.row(parts)
 		end, { shrink = 0 })
 	end
@@ -5133,6 +5133,10 @@ fn layer(input:LayerInput)->vec4<f32> {
 			end
 			return if from then { from, to } else nil
 		end)
+		local list_fades = edge_fades(list_offset, function(): number
+			heights:get()
+			return math.max(0, list_total - (list_view.height or 0))
+		end)
 		local list = ui.list {
 			ref = list_view,
 			w_full = true,
@@ -5147,10 +5151,8 @@ fn layer(input:LayerInput)->vec4<f32> {
 			row = function(key: string): Node
 				return build(key)
 			end,
-			fade = edge_fades(list_offset, function(): number
-				heights:get()
-				return math.max(0, list_total - (list_view.height or 0))
-			end),
+			fade = list_fades,
+			provide = { figure_room = { view = list_view, bands = list_fades } },
 			drop_when = function(payload: any): boolean
 				return type(payload) == "table" and payload.split_pane == nil and payload.kid == nil and payload.pin == nil and (payload.session ~= nil or payload.section ~= nil)
 			end,

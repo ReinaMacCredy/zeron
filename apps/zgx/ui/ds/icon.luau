@@ -192,6 +192,7 @@ export type Props = {
 	left: number?,
 	top: number?,
 	color: any?,
+	on_visible: ((visible: boolean, el: Element) -> ())?,
 }
 
 local SAME: { [string]: string } = { magnifer = "search" }
@@ -228,5 +229,6 @@ return function(props: Props): Node
 		left = props.left,
 		top = props.top,
 		color = props.color,
+		on_visible = props.on_visible,
 	}
 end

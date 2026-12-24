@@ -120,6 +120,13 @@ text = "Tandem shows where the pair is. The row over the draft says whether the 
 [[entry.improvements]]
 text = "In a long code block or diagram, Copy and the buttons beside it stay in view at the top of the chat while you scroll through it."
 
+[[entry.improvements]]
+text = "A chat at work has a figure of its own in the sidebar and on its tab, one kind of figure for each agent. It turns into a check mark when the chat is done, a question mark when it asks you something and a cross when it fails. Under the reply being written, a small drawing and a word say what the agent is doing, such as Reading, Editing or Running."
+visual = "working-figures"
+
+[[entry.improvements]]
+text = "Many chats at work cost less. The window no longer redraws for them while no chat is open or while you read further up in one, and the clock under a reply redraws it less often."
+
 [[entry]]
 version = "0.3.34"
 date = "Dec 20"

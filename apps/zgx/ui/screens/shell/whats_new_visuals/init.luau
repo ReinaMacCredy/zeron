@@ -69,6 +69,7 @@ local VISUALS: { [string]: Visual } = {
 	["outside-app"] = require("@app/screens/shell/whats_new_visuals/outside_app"),
 	["reply-visual"] = require("@app/screens/shell/whats_new_visuals/reply_visual"),
 	["git-page"] = require("@app/screens/shell/whats_new_visuals/git_page"),
+	["working-figures"] = require("@app/screens/shell/whats_new_visuals/working_figures"),
 }
 
 function M.has(id: string?): boolean

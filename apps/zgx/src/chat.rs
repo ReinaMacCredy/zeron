@@ -10428,6 +10428,9 @@ fn tool_row(part: &Json, live: bool) -> Option<Value> {
     if part["isError"].as_bool() == Some(true) {
         fields.push(("failed", Value::Bool(true)));
     }
+    if part["resolved"].as_bool() != Some(true) {
+        fields.push(("pending", Value::Bool(true)));
+    }
     if zeron_tool(&part["call"]) == Some("plan") && part["call"]["input"]["action"].as_str() == Some("write") {
         fields.push(("plan", Value::from("write")));
     }
@@ -10527,6 +10530,9 @@ fn computer_tool(id: &str, part: &Json, computer: crate::tool_details::ComputerR
     }
     if part["isError"].as_bool() == Some(true) {
         fields.push(("failed", Value::Bool(true)));
+    }
+    if part["resolved"].as_bool() != Some(true) {
+        fields.push(("pending", Value::Bool(true)));
     }
     if !computer.actions.is_empty() {
         fields.push(("output", Value::from(computer.actions.join("\n").as_str())));
