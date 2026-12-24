@@ -9,19 +9,14 @@ local motion = require("@self/motion")
 local ProgressBar = require("@self/progress").ProgressBar
 local SessionStats = require("@self/session_stats")
 local Rows = require("@self/transcript_rows")
+local LongText = require("@self/long_text")
 
 local M = {}
 
 ui.theme.tokens {
 	zeron = {
 		peer_card = {
-			fill = "alpha({text.primary}, 0.02)",
 			ring = "alpha({accent}, 0.16)",
-			sweep = "alpha({accent}, 0.12)",
-			rule = "alpha({border}, 0.6)",
-			done = "alpha({success}, 0.15)",
-			failed = "alpha({danger}, 0.15)",
-			stopped = "alpha({text.secondary}, 0.15)",
 		},
 	},
 }
@@ -1107,7 +1102,7 @@ function M.Reports(props: { id: string, reports: { { chat: string, note: string 
 	return ui.column(rows)
 end
 
-function M.From(props: { id: string, senders: { string }, clock: string?, threads: Threads? }): Node
+function M.From(props: { id: string, senders: { string }, clock: (string | (() -> string))?, threads: Threads?, model: (() -> string)?, standing: Node? }): Node
 	local threads = props.threads
 	local names: { Node } = {}
 	for i, from in props.senders do
@@ -1168,6 +1163,12 @@ function M.From(props: { id: string, senders: { string }, clock: string?, thread
 	for _, n in names do
 		table.insert(parts, n)
 	end
+	if props.model then
+		table.insert(parts, ui.text { props.model, literal = true, shrink = 0, wrap = false, color = "$text.tertiary" })
+	end
+	if props.standing then
+		table.insert(parts, props.standing)
+	end
 	if props.clock then
 		table.insert(parts, ui.text { props.clock, literal = true, shrink = 0, wrap = false, font = "$font.mono", text_size = ui.raw(10, "transcript.rs from clock"), color = "$text.tertiary" })
 	end
@@ -1179,107 +1180,84 @@ function M.From(props: { id: string, senders: { string }, clock: string?, thread
 end
 
 local CARD_EASE = "cubicBezier(0.2, 0.8, 0.2, 1)"
-local STAGGER_MAX = 12
-local BADGE: { [string]: { ink: string, wash: string } } = {
-	done = { ink = "$success", wash = "$zeron.peer_card.done" },
-	failed = { ink = "$danger", wash = "$zeron.peer_card.failed" },
-	stopped = { ink = "$text.secondary", wash = "$zeron.peer_card.stopped" },
-}
+local PEER_FADE = 280
+local PEER_ROOM = 240
+local PEER_SHOWN, PEER_PAST = 6, 8
 
 export type CardProps = {
 	id: string,
 	from: string,
 	threads: Threads?,
 	ids: () -> { string },
-	text: (id: string) -> string,
 	clock: (id: string) -> string?,
-	open: State<boolean>,
+	unfolded: { [string]: boolean },
 	fresh: () -> boolean,
 	woken: () -> boolean,
-	found: (() -> boolean)?,
+	found: ((id: string) -> boolean)?,
 	body: (id: string) -> Node,
 	lane: (id: string, hovered: () -> boolean) -> Node,
 	hovered: () -> boolean,
 }
 
-local function flat(s: string): string
-	return (string.gsub(string.gsub(s, "%s+", " "), "^%s*(.-)%s*$", "%1"))
-end
-
-local function live_dot(): Node
+local GLINT_W = 180
+local glint: any = nil
+local function working(): Node
+	local word = locale.t("ds.status.working")
+	local function said(props: { [any]: any }): Node
+		props[1] = word
+		props.wrap = false
+		props.weight = "$font.weight.medium"
+		return ui.text(props)
+	end
+	if motion.reduced_now() then
+		return said { class = "peer-card-live", shrink = 0, color = "$accent" }
+	end
+	glint = glint or ui.bitmap(GLINT_W, 1, function(x)
+		return math.max(0, 1 - math.abs(x - 14) / 14)
+	end)
 	return ui.div {
 		class = "peer-card-live",
-		w = 6,
-		h = 6,
-		shrink = 0,
 		relative = true,
-		aria_hidden = true,
-		if motion.reduced_now()
-			then nil
-			else ui.div {
-				absolute = true,
-				left = 0,
-				top = 0,
-				w = 6,
-				h = 6,
-				rounded = "$radius.full",
-				bg = "$accent",
-				scale = ui.loop { from = 1, to = 3, duration = 1400, yoyo = false, fps = 30 },
-				opacity = ui.loop { from = 0.55, to = 0, duration = 1400, yoyo = false, fps = 30 },
-			},
-		ui.div { absolute = true, left = 0, top = 0, w = 6, h = 6, rounded = "$radius.full", bg = "$accent" },
+		shrink = 0,
+		said { color = "$accent" },
+		ui.div {
+			absolute = true,
+			left = 0,
+			top = 0,
+			aria_hidden = true,
+			selectable = false,
+			mask = { glint, w = GLINT_W, h = 24, sweep = { x = GLINT_W, duration = 1800, frame_rate = 30 } },
+			said { color = "$text.primary" },
+		},
 	}
 end
 
-local function badge(kind: string, pop: boolean): Node
-	local tone = BADGE[kind]
-	local reduced = motion.reduced_now()
+local ENDED: { [string]: { ink: string, mark: string? } } = {
+	done = { ink = "$success", mark = "tick" },
+	failed = { ink = "$danger", mark = "cross" },
+	stopped = { ink = "$text.secondary" },
+}
+
+local function standing_word(kind: string): Node
+	if kind == "working" then
+		return working()
+	end
+	local look = ENDED[kind]
 	return ui.row {
 		class = `peer-card-{kind}`,
-		h = 16,
-		px = ui.raw(6, "the mockup's peer card"),
-		gap = ui.raw(3, "the mockup's peer card"),
-		rounded = "$radius.lg",
 		shrink = 0,
+		gap = ui.raw(3, "the mockup's sender line"),
 		items = "center",
-		bg = tone.wash,
-		color = tone.ink,
-		opacity = if pop then 0 else 1,
-		on_mount = if pop
-			then function(el)
-				anime.animate(el, if reduced then { opacity = { 0, 1 }, duration = motion.FADE } else {
-					opacity = { 0, 1 },
-					scale = { { from = 0.4, to = 1.12, duration = 204, ease = "out(2)" }, { to = 1, duration = 136, ease = "inOut(2)" } },
-					duration = 204,
-				})
-			end
-			else nil,
-		if kind == "done"
-			then ui.div {
-				shrink = 0,
-				aria_hidden = true,
-				opacity = if pop then 0 else 1,
-				on_mount = if pop
-					then function(el)
-						anime.animate(el, if reduced then { opacity = { 0, 1 }, duration = motion.FADE } else { opacity = { 0, 1 }, scale = { 0.3, 1 }, delay = 180, duration = 260, ease = "out(2)" })
-					end
-					else nil,
-				Icon { name = "check", size = 9 },
-			}
-			else nil,
-		ui.text { locale.s(`ds.threads.state.{kind}`), wrap = false, text_size = ui.raw(10, "the mockup's peer card"), weight = "$font.weight.semibold" },
+		color = look.ink,
+		if look.mark then status.Mark { mark = look.mark :: any, ink = look.ink, size = 11 } else nil,
+		ui.text { locale.s(`ds.threads.state.{kind}`), wrap = false, weight = "$font.weight.medium" },
 	}
 end
 
 function M.Card(props: CardProps): Node
 	local threads = props.threads
-	local open = props.open
 	local function child(): Child?
 		return if threads then threads.child(props.from) else nil
-	end
-	local function title(): string
-		local c = child()
-		return if c and c.title and c.title ~= "" then c.title else props.from
 	end
 	local function model(): string
 		local c = child()
@@ -1303,384 +1281,124 @@ function M.Card(props: CardProps): Node
 		end
 		return if c.status == "working" then "working" else nil
 	end
-	local function newest(): string
-		local ids = props.ids()
-		return ids[#ids] or props.id
+	local ids = ui.computed(props.ids)
+	local function first(): string?
+		return ids:get()[1]
 	end
-	local c0 = child()
-	local mark = if c0 then c0.mark or c0.agent else nil
-	local mounted = false
-	local opened_at = -1e9
-	local turn = ui.use_state(if open:peek() then 1 else 0)
-	local natural = ui.use_state(0)
-	local flash = ui.use_state(0)
-	local sweep = ui.use_state(0)
-	local card_w = ui.use_state(0)
+	local held: { [string]: boolean } = {}
+	for _, id in ids:peek() do
+		held[id] = true
+	end
 	local over = ui.use_state(nil :: string?)
-	local turning: any = nil
-	local function set_open(on: boolean)
-		if open:peek() == on then
-			return
-		end
-		if on then
-			opened_at = ui.now()
-		end
-		open:set(on)
-		if turning then
-			turning:pause()
-			turning = nil
-		end
-		if motion.reduced_now() then
-			turn:set(if on then 1 else 0)
-			return
-		end
-		turning = anime.animate(turn, { value = { turn:peek(), if on then 1 else 0 }, duration = 220, ease = CARD_EASE })
+	local function fade(el: Element)
+		anime.animate(el, { opacity = { 0, 1 }, duration = if motion.reduced_now() then motion.FADE else PEER_FADE, ease = "out(2)" })
 	end
-	local function flash_border()
-		if motion.reduced_now() then
-			return
-		end
-		flash:set(1)
-		anime.animate(flash, { value = { 1, 0 }, delay = 300, duration = 500, ease = "out(2)" })
-	end
-	if props.found then
-		local found = props.found
-		ui.effect(function()
-			if found() then
-				set_open(true)
-			end
-		end)
-	end
-	local seen: string? = nil
-	ui.effect(function()
-		local id = newest()
-		local was = seen
-		seen = id
-		if was == nil or was == id or not mounted then
-			return
-		end
-		flash_border()
-		if not open:peek() and not motion.reduced_now() then
-			sweep:set(0)
-			anime.animate(sweep, { value = { 0, 1 }, duration = 750, ease = "out(2)" })
-		end
-	end)
-	local reduced = motion.reduced_now()
-	local roll_in = if reduced then { opacity = { 0, 1 }, duration = motion.FADE } else { opacity = { 0, 1 }, y = { 12, 0 }, duration = 260, ease = CARD_EASE }
-	local roll_out = if reduced then { opacity = 0, duration = motion.FADE } else { opacity = 0, y = -12, duration = 260, ease = CARD_EASE }
-	local items = ui.computed(function(): { { id: string, k: number } }
-		local out = {}
-		for k, id in props.ids() do
-			table.insert(out, { id = id, k = k })
-		end
-		return out
-	end)
 
-	local function item(it: { id: string, k: number }): Node
-		local id, k = it.id, it.k
-		local function last(): boolean
-			return newest() == id
+	local function item(id: string): Node
+		local open = ui.use_state(props.unfolded[id] == true)
+		local function set_open(on: boolean)
+			props.unfolded[id] = if on then true else nil
+			open:set(on)
 		end
-		local staggered = ui.now() - opened_at < 100 and #props.ids() <= STAGGER_MAX
-		local arriving = mounted and ui.now() - opened_at >= 100 and last()
-		local moves = staggered or arriving
+		if props.found then
+			local found = props.found
+			ui.effect(function()
+				if found(id) then
+					set_open(true)
+				end
+			end)
+		end
+		local arriving = not held[id]
+		held[id] = true
+		local room = ui.use_state(if arriving and not motion.reduced_now() then 0 else 1)
+		local natural = ui.use_state(0)
+		if room:peek() < 1 then
+			anime.animate(room, { value = { 0, 1 }, duration = PEER_ROOM, ease = CARD_EASE })
+		end
+		local words, more = LongText {
+			lines = PEER_SHOWN,
+			past = PEER_PAST,
+			open = function(): boolean
+				return open:get()
+			end,
+			set_open = set_open,
+			props.body(id),
+		}
 		return ui.column {
-			id = `{props.id}-item-{id}`,
-			class = "peer-card-item",
-			relative = true,
 			w_full = true,
-			min_w = 0,
-			pt = "$space.2",
-			pl = ui.raw(30, "the mockup's peer card"),
-			pr = "$space.3",
-			opacity = if moves then 0 else 1,
-			on_mount = if moves
-				then function(el)
-					anime.animate(el, if motion.reduced_now() then { opacity = { 0, 1 }, duration = motion.FADE } elseif staggered then { opacity = { 0, 1 }, y = { 6, 0 }, duration = 240, delay = 40 * (k - 1), ease = CARD_EASE } else { opacity = { 0, 1 }, y = { 6, 0 }, duration = 200, ease = CARD_EASE })
-				end
-				else nil,
-			on_hover = function(inside: boolean)
-				if inside then
-					over:set(id)
-				elseif over:peek() == id then
-					over:set(nil)
-				end
+			overflow = function(): string
+				return if room:get() < 1 then "hidden" else "visible"
 			end,
-			on_focus = function()
-				over:set(id)
+			max_h = function(): number
+				local r = room:get()
+				return if r < 1 then r * natural:get() else 1e6
 			end,
-			ui.div { absolute = true, left = 0, right = 0, top = 0, h = 1, bg = "$zeron.peer_card.rule", aria_hidden = true },
-			ui.div {
-				absolute = true,
-				left = 11,
-				top = 11,
-				w = 8,
-				h = 8,
-				rounded = "$radius.full",
-				border = 1.5,
-				border_color = function(): string
-					return if last() then "$accent" else "$text.tertiary"
-				end,
-				bg = function(): string
-					return if last() then "$accent" else "#00000000"
-				end,
-				aria_hidden = true,
-			},
-			ui.row {
+			ui.column {
+				id = `{props.id}-item-{id}`,
+				class = "peer-card-item",
 				w_full = true,
 				min_w = 0,
-				items = "start",
-				gap = "$space.2",
-				-- (The prose sets its own ink; an older one is dimmed toward the secondary.)
-				ui.column {
-					grow = 1,
-					min_w = 0,
-					opacity = function(): number
-						return if last() then 1 else 0.72
-					end,
-					props.body(id),
-				},
-				ui.text {
-					function(): string
-						return props.clock(id) or ""
-					end,
-					literal = true,
-					shrink = 0,
-					wrap = false,
-					pt = ui.raw(3, "the mockup's peer card"),
-					font = "$font.mono",
-					text_size = ui.raw(10, "the mockup's peer card"),
-					color = "$text.tertiary",
-				},
+				shrink = 0,
+				opacity = if arriving then 0 else 1,
+				on_mount = if arriving then fade else nil,
+				on_resize = function(size: { w: number, h: number })
+					natural:set(size.h)
+				end,
+				on_hover = function(inside: boolean)
+					if inside then
+						over:set(id)
+					elseif over:peek() == id then
+						over:set(nil)
+					end
+				end,
+				on_focus = function()
+					over:set(id)
+				end,
+				if id ~= first()
+					then ui.text {
+						function(): string
+							return props.clock(id) or ""
+						end,
+						literal = true,
+						wrap = false,
+						selectable = false,
+						pb = ui.raw(4, "the mockup's sender line"),
+						font = "$font.mono",
+						text_size = ui.raw(10, "transcript.rs from clock"),
+						color = "$text.tertiary",
+					}
+					else nil,
+				words,
+				more,
+				props.lane(id, function(): boolean
+					return props.hovered() and over:get() == id
+				end),
 			},
-			props.lane(id, function(): boolean
-				return props.hovered() and over:get() == id
-			end),
 		}
 	end
 
-	local header = ui.button {
-		id = `{props.id}-head`,
-		class = "peer-card-head",
-		label = function(): string
-			return locale.s("ds.threads.card.toggle", { title = title() })
-		end,
-		expanded = function(): boolean
-			return open:get()
-		end,
-		selectable = false,
-		w_full = true,
-		min_w = 0,
-		h = 32,
-		p = 0,
-		pl = ui.raw(11, "the mockup's peer card"),
-		pr = ui.raw(10, "the mockup's peer card"),
-		gap = ui.raw(7, "the mockup's peer card"),
-		items = "center",
-		rounded = 0,
-		bg = "#00000000",
-		hover = { bg = "$hover" },
-		active = { bg = "$hover" },
-		text_size = "$font.size.xs",
-		color = "$text.secondary",
-		cursor = "pointer",
-		on_click = function()
-			set_open(not open:peek())
-		end,
-		on_press = function() end,
-		on_release = function() end,
-		ui.div {
-			shrink = 0,
-			aria_hidden = true,
-			color = "$text.tertiary",
-			rotate = motion.tween(ui.computed(function(): number
-				return if open:get() then 90 else 0
-			end), { duration = 220, ease = CARD_EASE }),
-			Icon { name = "chevron-right", size = 10 },
-		},
-		if mark then ui.div { shrink = 0, aria_hidden = true, AgentMark.Mark { label = mark, mark = mark, size = 12, bare = true } } else nil,
-		ui.button {
-			id = `{props.id}-from-{props.from}`,
-			label = function(): string
-				local c = child()
-				return if c and c.hidden then title() else locale.s("ds.threads.from_label", { title = title() })
-			end,
-			h = "auto" :: any,
-			p = 0,
-			min_w = 0,
-			shrink = 1,
-			bg = "#00000000",
-			hover = { bg = "#00000000" },
-			active = { bg = "#00000000" },
-			color = "$text.primary",
-			cursor = "pointer",
-			on_click = function()
-				local c = child()
-				if threads and threads.open_chat and not (c and c.hidden) then
-					threads.open_chat(props.from)
-				end
-			end,
-			ui.text { title, literal = true, truncate = true, wrap = false, weight = "$font.weight.medium" },
-		},
-		ui.text { model, literal = true, shrink = 0, wrap = false, color = "$text.tertiary" },
-		ui.presence(standing, function(kind: string): Node
-			if kind == "working" then
-				return live_dot()
-			end
-			return badge(kind, mounted)
-		end, { shrink = 0 }),
-		ui.div { grow = 1, min_w = 0 },
-		ui.presence(function(): string?
-			local n = #props.ids()
-			return if n > 1 then tostring(n) else nil
-		end, function(n: string): Node
-			return ui.text { locale.s("ds.threads.card.messages", { n = tonumber(n) }), wrap = false, color = "$text.tertiary" }
-		end, { shrink = 0, enter = roll_in, exit = roll_out }),
-		ui.text {
-			function(): string
-				return props.clock(newest()) or ""
-			end,
-			literal = true,
-			shrink = 0,
-			wrap = false,
-			font = "$font.mono",
-			text_size = ui.raw(10, "the mockup's peer card"),
-			color = "$text.tertiary",
-		},
-	}
-
-	local card = ui.column {
+	return ui.column {
 		id = props.id,
 		class = "peer-card",
-		relative = true,
 		w_full = true,
 		min_w = 0,
-		rounded = "$radius.xl",
-		border = 1,
-		border_color = "$border",
-		bg = "$zeron.peer_card.fill",
-		overflow = "hidden",
-		on_resize = function(size: { w: number, h: number })
-			card_w:set(size.w)
-		end,
-		header,
-		ui.show(
-			function(): boolean
-				return not open:get()
-			end,
-			ui.column {
-				w_full = true,
-				min_w = 0,
-				pl = ui.raw(30, "the mockup's peer card"),
-				pr = "$space.3",
-				pb = ui.raw(10, "the mockup's peer card"),
-				ui.presence(newest, function(id: string): Node
-					return ui.text {
-						function(): string
-							return flat(props.text(id))
-						end,
-						class = "peer-card-preview",
-						literal = true,
-						wrap = true,
-						lines = 2,
-						truncate = true,
-						w_full = true,
-						min_w = 0,
-						text_size = "$font.size.md",
-						color = "$text.secondary",
-					}
-				end, {
-					w_full = true,
-					enter = if reduced then roll_in else { opacity = { 0, 1 }, y = { 8, 0 }, delay = 90, duration = 260, ease = CARD_EASE },
-					exit = if reduced then roll_out else { opacity = 0, y = -10, duration = 200, ease = "in(2)" },
-				}),
-			}
-		),
-		ui.show(
-			function(): boolean
-				return open:get() or turn:get() > 0
-			end,
-			ui.column {
-				w_full = true,
-				min_w = 0,
-				overflow = function(): string
-					return if turn:get() < 1 then "hidden" else "visible"
-				end,
-				max_h = function(): number
-					local t = turn:get()
-					return if t < 1 then t * natural:get() else 1e6
-				end,
-				ui.column {
-					w_full = true,
-					min_w = 0,
-					shrink = 0,
-					on_resize = function(size: { w: number, h: number })
-						natural:set(size.h)
-					end,
-					ui.each(items, item, {
-						key = function(it: { id: string, k: number }): string
-							return it.id
-						end,
-						w_full = true,
-					}),
-				},
-			}
-		),
-		ui.div {
-			absolute = true,
-			top = 0,
-			bottom = 0,
-			w = function(): number
-				return card_w:get() * 0.45
-			end,
-			left = function(): number
-				local band = card_w:get() * 0.45
-				return -band + sweep:get() * (card_w:get() + band)
-			end,
-			opacity = function(): number
-				local s = sweep:get()
-				return if s <= 0 or s >= 1 then 0 else math.sin(s * math.pi)
-			end,
-			bg = "$zeron.peer_card.sweep",
-			rounded = "$radius.full",
-			pointer_events = "none",
-			aria_hidden = true,
-		},
-	}
-
-	return ui.column {
-		relative = true,
-		w_full = true,
-		min_w = 0,
-		origin = { 0.12, 1 },
 		on_mount = function(el)
-			mounted = true
-			if not props.fresh() then
-				return
+			if props.fresh() then
+				fade(el)
 			end
-			if motion.reduced_now() then
-				anime.animate(el, { opacity = { 0, 1 }, duration = motion.FADE })
-				return
-			end
-			anime.animate(el, { opacity = { from = 0, to = 1, duration = 160 }, y = { 28, 0 }, scale = { 0.9, 1 }, duration = 240, ease = CARD_EASE })
-			ui.after(120, flash_border)
 		end,
-		card,
-		ui.div {
-			absolute = true,
-			left = 0,
-			right = 0,
-			top = 0,
-			bottom = 0,
-			rounded = "$radius.xl",
-			border = 1,
-			border_color = "$accent",
-			pointer_events = "none",
-			aria_hidden = true,
-			opacity = function(): number
-				return flash:get()
+		M.From {
+			id = props.id,
+			senders = { props.from },
+			threads = threads,
+			model = model,
+			standing = ui.presence(standing, standing_word, { shrink = 0, enter = { opacity = { 0, 1 }, duration = motion.FADE }, exit = { opacity = 0, duration = motion.FADE } }),
+			clock = function(): string
+				local id = first()
+				return if id then props.clock(id) or "" else ""
 			end,
 		},
+		ui.each(ids, item, { w_full = true }),
 	}
 end
 

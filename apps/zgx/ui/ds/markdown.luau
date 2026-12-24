@@ -2318,8 +2318,15 @@ local function block(b: MarkdownBlock, ink: string?, ctx: Ctx?, veil_id: string?
 		return ui.row {
 			class = "md-quote",
 			w_full = true,
-			gap = "$space.4",
-			ui.div { w = 2, shrink = 0, rounded = "$radius.full", bg = "$zeron.prose.quote_rail" },
+			ui.row {
+				aria_hidden = true,
+				w = 24,
+				h = select(2, size_of(ctx)),
+				shrink = 0,
+				items = "center",
+				color = "$text.tertiary",
+				Icon { name = "quote", size = 14 },
+			},
 			ui.column { grow = 1, min_w = 0, gap = "$space.3", blocks(b.b, "$text.secondary", no_cards(ctx), if veil_id then `{veil_id}.q` else nil) },
 		}
 	elseif b.t == "hr" then

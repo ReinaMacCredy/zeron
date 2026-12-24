@@ -227,22 +227,22 @@ fun FindingCard(card: DiffFindingCard, act: FindingAct?) {
         ReviewSeverity.RISK -> danger.copy(alpha = 0.6f)
         ReviewSeverity.NIT -> MaterialTheme.colorScheme.onSurfaceVariant
     }
-    Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min).background(MaterialTheme.colorScheme.surfaceContainerHighest)) {
-        Box(Modifier.width(2.dp).fillMaxHeight().background(ink))
-        Column(Modifier.weight(1f).padding(start = 14.dp, end = 12.dp, top = 10.dp, bottom = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                Box(Modifier.size(6.dp).clip(CircleShape).background(ink))
-                Text(card.severityWord, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold, color = ink)
-                Text(card.title, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
-            }
-            if (card.detail.isNotEmpty()) {
-                Text(card.detail, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-            if (act != null) {
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    FilledTonalButton(onClick = { act(card, FindingAction.Fix) }) { Text(card.fixLabel) }
-                    TextButton(onClick = { act(card, FindingAction.Dismiss) }) { Text(card.dismissLabel, color = MaterialTheme.colorScheme.onSurfaceVariant) }
-                }
+    Column(
+        Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceContainerHighest).padding(start = 16.dp, end = 12.dp, top = 10.dp, bottom = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Box(Modifier.size(6.dp).clip(CircleShape).background(ink))
+            Text(card.severityWord, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold, color = ink)
+            Text(card.title, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+        }
+        if (card.detail.isNotEmpty()) {
+            Text(card.detail, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        if (act != null) {
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                FilledTonalButton(onClick = { act(card, FindingAction.Fix) }) { Text(card.fixLabel) }
+                TextButton(onClick = { act(card, FindingAction.Dismiss) }) { Text(card.dismissLabel, color = MaterialTheme.colorScheme.onSurfaceVariant) }
             }
         }
     }
