@@ -755,6 +755,31 @@ async fn a_room_that_drops_every_link_is_not_dialed_without_end() {
 }
 
 #[tokio::test]
+async fn a_dial_nobody_waits_for_opens_no_link_once_all_were_closed() {
+    let relay = FakeRelay::start().await;
+    let _host = HostRelay::spawn(
+        relay_config(&relay.edge_url(), 100),
+        TestService::new("host"),
+        noop_nudge(),
+    );
+    relay.wait_host_connected().await;
+    let links = cache(&relay.edge_url());
+    for still_asks in [false, true] {
+        relay.state.lock().unwrap().deaf_dials = 1;
+        let asking = links.clone();
+        let asked = tokio::spawn(async move { asking.client("dev-a").await.map(|_| ()) });
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        if !still_asks {
+            asked.abort();
+        }
+        links.close_all();
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        let open = relay.state.lock().unwrap().clients.len();
+        assert_eq!(open, usize::from(still_asks));
+    }
+}
+
+#[tokio::test]
 async fn presence_reset_clears_cooldown_immediately() {
     let relay = FakeRelay::start().await;
     let mut config =

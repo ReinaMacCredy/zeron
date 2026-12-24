@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::io::{Read, Write};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
@@ -55,8 +55,8 @@ const ECHO_DEADLINE: Duration = Duration::from_secs(20);
 /// How long a link may stay silent once something says it may be dead.
 const CHECK_PATIENCE: Duration = Duration::from_secs(8);
 
-static CLIENT_PING_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-static CLIENT_ECHO_DEADLINE_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static CLIENT_PING_MS: AtomicU64 = AtomicU64::new(0);
+static CLIENT_ECHO_DEADLINE_MS: AtomicU64 = AtomicU64::new(0);
 
 pub const READINESS_PROBE_PARAM: &str = "readinessProbe";
 /// Beside it: this device unpacks. A host from before ignores it and sends plain pieces.
@@ -1052,6 +1052,8 @@ pub struct LinkCache {
     direct: std::sync::OnceLock<Arc<dyn DirectWay>>,
     revoked: AtomicBool,
     links: Mutex<HashMap<String, Arc<DeviceLink>>>,
+    /// How often [`Self::close_all`] was called.
+    closes: AtomicU64,
     linked: Arc<tokio::sync::Notify>,
     dialed: watch::Sender<u64>,
     dial_state: Mutex<HashMap<String, DialState>>,
@@ -1072,6 +1074,7 @@ impl LinkCache {
             direct: std::sync::OnceLock::new(),
             revoked: AtomicBool::new(false),
             links: Mutex::new(HashMap::new()),
+            closes: AtomicU64::new(0),
             linked: Arc::new(tokio::sync::Notify::new()),
             dialed: watch::channel(0).0,
             dial_state: Mutex::new(HashMap::new()),
@@ -1140,6 +1143,16 @@ impl LinkCache {
     }
 
     pub async fn client(self: &Arc<Self>, device_id: &str) -> Result<Arc<RpcClient>, RpcError> {
+        let asker = Arc::new(());
+        self.client_for(device_id, Arc::downgrade(&asker)).await
+    }
+
+    /// `asker` lives as long as somebody waits for it.
+    async fn client_for(
+        self: &Arc<Self>,
+        device_id: &str,
+        asker: Weak<()>,
+    ) -> Result<Arc<RpcClient>, RpcError> {
         if self.revoked.load(Ordering::Acquire) {
             return Err(RpcError::Transport("not signed in".into()));
         }
@@ -1155,12 +1168,17 @@ impl LinkCache {
         }
         // Its own task: a caller that stops waiting leaves the dial to the others who wait for it.
         let (cache, device) = (self.clone(), device_id.to_owned());
-        tokio::spawn(async move { cache.dial_up(&device).await })
+        tokio::spawn(async move { cache.dial_up(&device, asker).await })
             .await
             .map_err(|e| RpcError::Transport(format!("peer {device_id}: the dial broke off: {e}")))?
     }
 
-    async fn dial_up(self: Arc<Self>, device_id: &str) -> Result<Arc<RpcClient>, RpcError> {
+    async fn dial_up(
+        self: Arc<Self>,
+        device_id: &str,
+        asker: Weak<()>,
+    ) -> Result<Arc<RpcClient>, RpcError> {
+        let closes = self.closes.load(Ordering::Acquire);
         let dial_lock = {
             let mut locks = lock(&self.dial_locks);
             if locks.len() > 64 {
@@ -1183,6 +1201,9 @@ impl LinkCache {
         let mut links = lock(&self.links);
         if self.revoked.load(Ordering::Acquire) {
             return Err(RpcError::Transport("not signed in".into()));
+        }
+        if asker.strong_count() == 0 && self.closes.load(Ordering::Acquire) != closes {
+            return Err(RpcError::Closed);
         }
         links.insert(device_id.to_string(), link.clone());
         drop(links);
@@ -1278,11 +1299,11 @@ impl LinkCache {
 
     pub fn disconnect_all(&self) {
         self.revoked.store(true, Ordering::Release);
-        lock(&self.links).clear();
-        lock(&self.dial_state).clear();
+        self.close_all();
     }
 
     pub fn close_all(&self) {
+        self.closes.fetch_add(1, Ordering::AcqRel);
         lock(&self.links).clear();
         lock(&self.dial_state).clear();
     }
@@ -1417,7 +1438,7 @@ impl LinkCache {
             let reason = closed.borrow().clone().unwrap_or_default();
             tracing::info!(device = %device_id, %reason, redial, "peer: link dropped — evicting");
             if redial {
-                let _ = cache.client(&device_id).await;
+                let _ = cache.client_for(&device_id, Weak::new()).await;
             }
         });
     }
