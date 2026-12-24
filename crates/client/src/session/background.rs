@@ -139,9 +139,13 @@ impl SessionCore {
 
 impl SessionHandle {
     pub fn background_roster(&self) -> BackgroundRoster {
-        let snapshot = self.snapshot();
-        let transcript = snapshot.transcript();
-        let entries = transcript.iter().map(|entry| entry.message.as_ref());
+        let transcript: Vec<Arc<SessionMessageEntry>> = lock(&self.core.state)
+            .tracker
+            .briefs()
+            .iter()
+            .map(|(_, brief)| brief.spawns.clone())
+            .collect();
+        let entries = transcript.iter().map(|entry| entry.as_ref());
         let turn_start = latest_prompt(entries.clone());
         let tree = || {
             let st = lock(&self.core.state);
@@ -161,7 +165,7 @@ impl SessionHandle {
             agents.extend(delegate_runs(
                 &state.chats,
                 &self.core.chat_id,
-                turn_start.map_or(0, |ix| transcript[ix].message.created_at),
+                turn_start.map_or(0, |ix| transcript[ix].created_at),
                 pending_review.as_deref(),
             ));
             let chat = client.workspace.chat(&self.core.chat_id)?;

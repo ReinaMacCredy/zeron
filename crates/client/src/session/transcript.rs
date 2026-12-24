@@ -8,6 +8,7 @@ use loro::{
 };
 use zeron_doc::{MessagePart, MessageStatus, SessionMessageEntry};
 
+use super::Memo;
 use super::snapshot::{AppendHint, Entry};
 
 #[derive(Debug, Default)]
@@ -96,11 +97,39 @@ pub(crate) struct Tracker {
     groups: Vec<Vec<usize>>,
     joined: Vec<Arc<Entry>>,
     by_root: HashMap<ContainerID, (Vec<u64>, Arc<Entry>)>,
+    briefs: Memo<Entry, Brief>,
     next_rev: u64,
     initialized: bool,
     pub decodes: u64,
     /// Parts read out of the document by those decodes.
     pub decoded_parts: u64,
+}
+
+/// What the composer and the roster read of a message.
+pub(crate) struct Brief {
+    /// It holds a question the person has not answered.
+    pub asks: bool,
+    /// The message with nothing but its subagents' spawns.
+    pub spawns: Arc<SessionMessageEntry>,
+}
+
+impl Brief {
+    fn of(entry: &Entry) -> Self {
+        let spawns = entry.parts().iter().filter(|part| {
+            matches!(
+                part,
+                MessagePart::Tool {
+                    subagent_ref: Some(_),
+                    subagent_status: Some(_),
+                    ..
+                }
+            )
+        });
+        Self {
+            asks: entry.parts().iter().any(super::unanswered),
+            spawns: Arc::new(with_parts(&entry.message, spawns.cloned().collect())),
+        }
+    }
 }
 
 fn with_parts(entry: &SessionMessageEntry, parts: Vec<MessagePart>) -> SessionMessageEntry {
@@ -168,6 +197,7 @@ impl Tracker {
             groups: Vec::new(),
             joined: Vec::new(),
             by_root: HashMap::new(),
+            briefs: Memo::default(),
             next_rev: 0,
             initialized: false,
             decodes: 0,
@@ -177,6 +207,10 @@ impl Tracker {
 
     pub fn entries(&self) -> &[Arc<Entry>] {
         &self.joined
+    }
+
+    pub fn briefs(&mut self) -> &[(Arc<Entry>, Brief)] {
+        self.briefs.follow(&self.joined, Brief::of)
     }
 
     pub fn contains_id(&self, id: &str) -> bool {

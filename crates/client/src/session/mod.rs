@@ -12,6 +12,7 @@
 mod background;
 mod compaction;
 mod freshness;
+mod memo;
 mod prediction;
 mod review;
 mod snapshot;
@@ -37,6 +38,7 @@ use zeron_proto::{
 };
 
 pub use background::BackgroundRoster;
+pub use memo::Memo;
 pub use review::{NextReviewer, ReviewChip, ReviewSnapshot, model_levels};
 pub use snapshot::{
     AppendHint, ComposerState, Entry, HostCapabilities, HostInfo, InputRequest, LiveStatus,
@@ -677,6 +679,8 @@ impl SessionCore {
         let degraded = client.chat_delivery_degraded(&self.chat_id);
         let room = client.room_state(&self.chat_id);
         let mut st = lock(&self.state);
+        let asking: Vec<Arc<Entry>> =
+            st.tracker.briefs().iter().filter(|(_, brief)| brief.asks).map(|(entry, _)| entry.clone()).collect();
         let host_id = row
             .as_ref()
             .map(|r| r.device_id.clone())
@@ -768,7 +772,7 @@ impl SessionCore {
             delivery_degraded: degraded,
             room,
             transfer_progress: st.transfer_progress,
-            open_input: open_input(st.tracker.entries(), &st.commands, now_ms()),
+            open_input: open_input(&asking, &st.commands, now_ms()),
             transfer_stalled: st.transfer_progress.is_some()
                 && now_ms() - st.upload_moved >= TRANSFER_STALLED_MS,
             queue_error: st.queue_error.clone(),
@@ -1214,6 +1218,11 @@ fn upload_label(item: &QueuedMessage) -> String {
     format!("{doing} {what}")
 }
 
+fn unanswered(part: &MessagePart) -> bool {
+    matches!(part, MessagePart::Input { questions, resolved: false, .. }
+        if !questions.is_empty() && !questions.iter().any(UserInputQuestion::is_consent))
+}
+
 fn open_input(
     entries: &[Arc<Entry>],
     commands: &[SessionCommandEntry],
@@ -1224,11 +1233,9 @@ fn open_input(
             if let MessagePart::Input {
                 request_id,
                 questions,
-                resolved: false,
                 ..
             } = part
-                && !questions.is_empty()
-                && !questions.iter().any(UserInputQuestion::is_consent)
+                && unanswered(part)
             {
                 return Some(InputRequest {
                     entry_id: entry.id.clone(),
@@ -1668,6 +1675,14 @@ impl SessionHandle {
 
     pub fn snapshot(&self) -> Arc<SessionSnapshot> {
         self.core.snapshot()
+    }
+
+    /// Every chat as the registry holds it, and a count that moves on with their waits for a limit.
+    /// While both stay the same, so do the chats.
+    pub fn workspace_state(&self) -> Option<(Arc<zeron_doc::workspace::WorkspaceState>, u64)> {
+        let client = self.core.client().ok()?;
+        let limits_rev = client.workspace.limits_rev();
+        Some((client.workspace.state().0, limits_rev))
     }
 
     pub fn export_markdown(&self) -> (String, String) {
