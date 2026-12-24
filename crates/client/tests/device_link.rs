@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 use chrono::Utc;
 use serde_json::json;
 use support::mock_edge::MockEdge;
@@ -163,6 +164,10 @@ struct Host {
     chunks: Mutex<BTreeMap<(String, u64), usize>>,
     chunk_calls: AtomicUsize,
     probe_delay: Mutex<Duration>,
+    files: Mutex<BTreeMap<String, Vec<u8>>>,
+    pieces_asked: Mutex<Vec<u64>>,
+    /// Sends 384 KB at a time and names no size or revision, as hosts did.
+    old: AtomicBool,
     sessions: tokio::sync::watch::Sender<Vec<serde_json::Value>>,
 }
 
@@ -233,6 +238,26 @@ impl zeron_rpc::RpcService for Host {
                     .unwrap()
                     .get_or_insert(at().unwrap_or_default());
                 json!({ "path": "/Users/dev/.zeron/uploads/x.png" })
+            }
+            m::READ_ATTACHMENT_CHUNK => {
+                let at = params["offset"].as_u64().unwrap();
+                self.pieces_asked.lock().unwrap().push(at);
+                let old = self.old.load(Ordering::Relaxed);
+                let files = self.files.lock().unwrap();
+                let file = &files[params["path"].as_str().unwrap()];
+                let limit = params["limit"]
+                    .as_u64()
+                    .filter(|_| !old)
+                    .unwrap_or(384 * 1024);
+                let start = (at as usize).min(file.len());
+                let end = (start + limit as usize).min(file.len());
+                let mut reply = json!({ "name": "x", "mimeType": "image/png", "nextOffset": end, "done": end == file.len(),
+                    "data": STANDARD.encode(&file[start..end]) });
+                if !old {
+                    reply["size"] = json!(file.len());
+                    reply["revision"] = json!("1");
+                }
+                reply
             }
             other => return Err(RpcError::UnknownMethod(other.to_owned())),
         };
@@ -496,6 +521,70 @@ async fn a_picture_sent_on_coming_back_to_the_app_does_not_wait_on_the_link_from
     let first = rig.host.first_chunk.lock().unwrap().expect("no byte moved");
     assert!(first < Duration::from_secs(4), "{first:?}");
     rig.client.shutdown();
+}
+
+/// How long a file of the host takes to be read here, its link cut once `cut_after` pieces were asked for, and
+/// whether a piece was asked for again that was not on its way just then.
+async fn read_with_a_cut(
+    rig: &Rig,
+    path: &str,
+    bytes: usize,
+    cut_after: usize,
+) -> (Duration, bool) {
+    let file: Vec<u8> = (0..bytes).map(|i| (i * 31 % 251) as u8).collect();
+    let mut files = rig.host.files.lock().unwrap();
+    files.insert(path.to_owned(), file.clone());
+    drop(files);
+    let asked = || rig.host.pieces_asked.lock().unwrap().clone();
+    let (client, began, of) = (rig.client.clone(), Instant::now(), path.to_owned());
+    let read = tokio::spawn(async move { client.read_attachment(HOST, &of).await });
+    while asked().len() < cut_after {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let before = asked();
+    rig.phone_wire.cut.send(()).unwrap();
+    assert_eq!(*read.await.unwrap().unwrap(), file);
+    let landed = &before[..before.len().saturating_sub(4)];
+    let again = asked()[before.len()..].iter().any(|at| landed.contains(at));
+    (began.elapsed(), again)
+}
+
+const PAGE: &str = "/Users/dev/.zeron/uploads/html/chat-rig/page.html";
+const SLOW: Net = Net {
+    host_up: 45_000,
+    one_way: 27,
+    ..CLEAN
+};
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_page_goes_on_after_a_cut_with_the_pieces_it_lacks() {
+    let rig = rig(SLOW).await;
+    let (took, again) = read_with_a_cut(&rig, PAGE, 300_000, 5).await;
+    println!(
+        "300 KB with one cut: {took:.1?}, asked {:?}",
+        rig.host.pieces_asked.lock().unwrap()
+    );
+    assert!(!again, "what had arrived was fetched again");
+    assert!(took < Duration::from_secs(18), "{took:?}");
+    rig.client.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "measures"]
+async fn how_long_a_page_takes_from_a_host_that_sends_it_whole() {
+    let rig = rig(SLOW).await;
+    rig.host.old.store(true, Ordering::Relaxed);
+    let (client, began) = (rig.client.clone(), Instant::now());
+    rig.host
+        .files
+        .lock()
+        .unwrap()
+        .insert("/plain".into(), vec![7; 300_000]);
+    client.read_attachment(HOST, "/plain").await.unwrap();
+    println!("300 KB in one answer: {:.1?}", began.elapsed());
+    let (took, _) = read_with_a_cut(&rig, PAGE, 300_000, 2).await;
+    println!("the same with one cut: {took:.1?}");
 }
 
 fn sizes() -> Vec<(&'static str, usize)> {

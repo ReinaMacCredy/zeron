@@ -692,11 +692,14 @@ impl zeron_rpc::RpcService for HostService {
                     HOST_IMAGE => host_image(),
                     _ => host_page(),
                 };
+                let old = self.old.load(std::sync::atomic::Ordering::Relaxed);
+                let limit = params["limit"].as_u64().filter(|_| !old);
                 let offset = offset.min(bytes.len());
-                let end = (offset + READ_CHUNK_BYTES).min(bytes.len());
+                let end = offset + limit.map_or(READ_CHUNK_BYTES, |limit| limit as usize);
+                let end = end.min(bytes.len());
                 let mut reply = json!({ "name": "host.png", "mimeType": "image/png", "data": b64(&bytes[offset..end]),
                         "nextOffset": end, "done": end == bytes.len() });
-                if !self.old.load(std::sync::atomic::Ordering::Relaxed) {
+                if !old {
                     reply["size"] = json!(bytes.len());
                     reply["revision"] = json!(format!("{:x}", Sha256::digest(&bytes)));
                 }

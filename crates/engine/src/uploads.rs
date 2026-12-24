@@ -120,6 +120,8 @@ const MAX_CHUNKS: u64 = 1_000_000;
 /// Multiple of 3 so independent base64 chunks concatenate losslessly; its
 /// base64 stays under the relay's 1 MiB message cap.
 const READ_CHUNK_BYTES: u64 = 384 * 1024;
+/// A file written to while it is read is read again.
+const READ_TRIES: usize = 3;
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -397,32 +399,44 @@ impl Uploads {
         offset: u64,
         extra_roots: &[PathBuf],
     ) -> Result<AttachmentChunk, EngineError> {
+        self.read_piece(path, offset, None, extra_roots)
+    }
+
+    /// [`Self::read_chunk`] for a device that says how much it wants at a time.
+    pub fn read_piece(
+        &self,
+        path: &str,
+        offset: u64,
+        limit: Option<u64>,
+        extra_roots: &[PathBuf],
+    ) -> Result<AttachmentChunk, EngineError> {
         use std::io::{Read, Seek};
         let file = self.inspect(path, extra_roots)?;
-        let size = file.size;
-        let start = offset.min(size);
-        let next_offset = (start + READ_CHUNK_BYTES).min(size);
-        let mut buf = vec![0u8; (next_offset - start) as usize];
+        let limit = limit.unwrap_or(READ_CHUNK_BYTES).clamp(1, READ_CHUNK_BYTES);
         let mut handle = std::fs::File::open(&file.resolved)?;
-        handle.seek(std::io::SeekFrom::Start(start))?;
-        let mut read = 0usize;
-        while read < buf.len() {
-            let n = handle.read(&mut buf[read..])?;
-            if n == 0 {
-                break;
+        for _ in 0..READ_TRIES {
+            let before = handle.metadata()?;
+            let size = before.len();
+            let start = offset.min(size);
+            handle.seek(std::io::SeekFrom::Start(start))?;
+            let mut buf = Vec::new();
+            (&mut handle).take(limit).read_to_end(&mut buf)?;
+            let next_offset = start + buf.len() as u64;
+            let revision = revision(&before);
+            if self::revision(&handle.metadata()?) != revision {
+                continue;
             }
-            read += n;
+            return Ok(AttachmentChunk {
+                name: file.name,
+                mime_type: file.mime_type,
+                data: BASE64.encode(&buf),
+                next_offset,
+                done: next_offset >= size,
+                size,
+                revision,
+            });
         }
-        buf.truncate(read);
-        Ok(AttachmentChunk {
-            name: file.name,
-            mime_type: file.mime_type,
-            data: BASE64.encode(&buf),
-            next_offset,
-            done: next_offset >= size,
-            size,
-            revision: file.revision,
-        })
+        Err(EngineError::Other("Attachment is being written".into()))
     }
 
     fn staging_dir(&self, upload_id: &str) -> Result<PathBuf, EngineError> {
@@ -509,8 +523,6 @@ impl Uploads {
                 .map(|n| n.to_string_lossy().to_string())
                 .unwrap_or_else(|| "attachment".into()),
             mime_type: mime_type.to_string(),
-            size: meta.len(),
-            revision: revision(&meta),
             resolved,
         })
     }
@@ -520,8 +532,6 @@ struct InspectedFile {
     resolved: PathBuf,
     name: String,
     mime_type: String,
-    size: u64,
-    revision: String,
 }
 
 enum DecodeUploadError {
@@ -1253,6 +1263,18 @@ mod tests {
         let revision = || uploads.read_chunk(&path, 0, &[]).unwrap().revision;
         let first = revision();
         assert_eq!(revision(), first);
+        let piece = |offset, limit| uploads.read_piece(&path, offset, Some(limit), &[]).unwrap();
+        let small = piece(300, 48 * 1024);
+        assert_eq!(
+            BASE64.decode(&small.data).unwrap(),
+            page[300..300 + 48 * 1024]
+        );
+        assert_eq!(
+            (small.next_offset, small.done, small.size),
+            (300 + 48 * 1024, false, 1_000_000)
+        );
+        assert_eq!(piece(0, u64::MAX).next_offset, READ_CHUNK_BYTES);
+        assert!(piece(1_000_000, 0).done);
         std::fs::write(&path, "edited in place").unwrap();
         assert_ne!(revision(), first);
         // A non-image in a workspace root is still refused.

@@ -1,6 +1,6 @@
 //! One download per file: whoever asks while it runs waits for the same one, and it goes on when they leave.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
 
 use tokio::sync::watch;
@@ -8,13 +8,23 @@ use tokio::sync::watch;
 use super::{HostFile, Revision};
 use crate::client::{Backend, ClientInner};
 use crate::error::{ClientError, Result};
+use crate::live::relay::Arrived;
 use crate::lock;
+
+/// Files that stopped half way and wait to be asked for again.
+const MAX_WAITING: usize = 8;
 
 type Key = (String, String);
 type Outcome = watch::Receiver<Option<Result<HostFile>>>;
 
 #[derive(Default)]
-pub(super) struct Downloads(Mutex<HashMap<Key, Outcome>>);
+pub(super) struct Downloads(Mutex<Files>);
+
+#[derive(Default)]
+struct Files {
+    running: HashMap<Key, Outcome>,
+    waiting: VecDeque<(Key, Arc<Arrived>)>,
+}
 
 /// One read before shows as it was then; a change is looked for after.
 pub(crate) async fn read(inner: &Arc<ClientInner>, device: &str, path: &str) -> Result<HostFile> {
@@ -45,8 +55,8 @@ async fn download(
     let key = (device.to_owned(), path.to_owned());
     let cache = &inner.attachment_cache;
     let mut outcome = {
-        let mut running = lock(&cache.downloads.0);
-        if let Some(outcome) = running.get(&key) {
+        let mut files = lock(&cache.downloads.0);
+        if let Some(outcome) = files.running.get(&key) {
             outcome.clone()
         } else if let Some(file) = cache.held(device, path)
             && Some(&file.revision) != outdated.as_ref()
@@ -55,14 +65,25 @@ async fn download(
             return Ok(file);
         } else {
             let (done, outcome) = watch::channel(None);
-            running.insert(key.clone(), outcome.clone());
+            files.running.insert(key.clone(), outcome.clone());
+            let waited = files.waiting.iter().position(|(of, _)| *of == key);
+            let waited = waited.and_then(|at| files.waiting.remove(at));
+            let arrived = waited.map_or_else(Default::default, |(_, arrived)| arrived);
             let inner = inner.clone();
             crate::runtime::shared().spawn(async move {
                 let result = tokio::select! {
-                    result = fetch(&inner, &key.0, &key.1) => result,
+                    result = fetch(&inner, &key.0, &key.1, &arrived) => result,
                     _ = inner.cancel.cancelled() => Err(ClientError::Closed),
                 };
-                lock(&inner.attachment_cache.downloads.0).remove(&key);
+                let mut files = lock(&inner.attachment_cache.downloads.0);
+                files.running.remove(&key);
+                if result.is_err() && arrived.can_wait() {
+                    files.waiting.push_back((key, arrived));
+                    if files.waiting.len() > MAX_WAITING {
+                        files.waiting.pop_front();
+                    }
+                }
+                drop(files);
                 done.send_replace(Some(result));
             });
             outcome
@@ -73,10 +94,19 @@ async fn download(
     outcome.unwrap_or(Err(ClientError::Closed))
 }
 
-async fn fetch(inner: &ClientInner, device: &str, path: &str) -> Result<HostFile> {
+async fn fetch(
+    inner: &ClientInner,
+    device: &str,
+    path: &str,
+    arrived: &Arrived,
+) -> Result<HostFile> {
     let file = match inner.backend() {
         Backend::Demo(demo) => HostFile::lasting(demo.read_attachment(path).await?),
-        Backend::Live(live) => live.relay.read_attachment(inner, device, path).await?,
+        Backend::Live(live) => {
+            live.relay
+                .read_attachment(inner, device, path, arrived)
+                .await?
+        }
     };
     inner.attachment_cache.keep(device, path, &file).await;
     Ok(file)
