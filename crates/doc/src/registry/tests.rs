@@ -4729,6 +4729,97 @@ fn a_held_batch_holds_back_the_writes_to_its_rows_on_either_transport_until_acke
 }
 
 #[test]
+fn beats_share_one_batch_and_a_held_or_refused_row_keeps_back_no_other() {
+    let ids = ["a", "b", "c"];
+    let beat = |ids: &[&str], ms| -> Vec<Session> {
+        let at = |id: &&str| Session {
+            updated_at: ts(ms),
+            ..session(id, "dev-a", SessionStatus::Working)
+        };
+        ids.iter().map(at).collect()
+    };
+    let sent = |doc: &mut RegistryDoc| -> Vec<Vec<String>> {
+        let batches = doc.take_pushable();
+        let ids = |b: &PendingBatch| b.ops.iter().map(|op| op.id.clone()).collect();
+        batches.iter().map(ids).collect()
+    };
+    let shown = |doc: &RegistryDoc| -> Vec<i64> {
+        let rows = doc.read_sessions().unwrap();
+        rows.iter()
+            .map(|s| s.updated_at.timestamp_millis())
+            .collect()
+    };
+    let mut doc = RegistryDoc::new("dev-a");
+    let (mut server, mut seq) = (HashMap::new(), 0);
+    // The first word on a chat creates its row.
+    doc.touch_sessions(&beat(&ids, 4_000)).unwrap();
+    assert_eq!(doc.urgent_pending_len(), 3);
+    server_round(&mut server, &mut seq, &mut [&mut doc]);
+
+    // Offline, across a restart: one batch, with the last word on each.
+    for ms in 5_000..5_100 {
+        doc.touch_sessions(&beat(&ids, ms)).unwrap();
+    }
+    doc = RegistryDoc::from_bytes(&doc.to_bytes().unwrap(), "dev-a").unwrap();
+    doc.touch_sessions(&beat(&["a"], 6_000)).unwrap();
+    assert_eq!((doc.pending_len(), doc.pending_ops_len()), (1, 3));
+    assert_eq!(doc.urgent_pending_len(), 0);
+    assert_eq!(shown(&doc), [6_000, 5_099, 5_099]);
+    server_round(&mut server, &mut seq, &mut [&mut doc]);
+    assert_eq!(doc.pending_len(), 0);
+    assert_eq!(shown(&doc), [6_000, 5_099, 5_099]);
+    let row = &server[&(KIND_SESSIONS.to_string(), "a".to_string())];
+    assert_eq!(
+        row.fields["status"],
+        json!("working"),
+        "a beat changes nothing else"
+    );
+
+    // The room holds a write to b: b's beat waits for it, the others' don't.
+    doc.upsert_session(&session("b", "dev-a", SessionStatus::AwaitingInput))
+        .unwrap();
+    let write = doc.take_pushable().remove(0).batch;
+    doc.hold_batch(&write);
+    doc.touch_sessions(&beat(&ids, 7_000)).unwrap();
+    assert_eq!(sent(&mut doc), [["a", "c"]]);
+    doc.touch_sessions(&beat(&ids, 8_000)).unwrap();
+    assert_eq!(sent(&mut doc), [["a", "c"]]);
+    assert_eq!(doc.pending_ops_len(), 6, "b has its write and one beat");
+    doc.ack_batch(&write, seq);
+    assert_eq!(sent(&mut doc), [["b"]]);
+
+    // The room refuses a shared beat: its rows beat one by one from there.
+    for named in [true, false] {
+        let mut doc = RegistryDoc::from_bytes(&doc.to_bytes().unwrap(), "dev-a").unwrap();
+        doc.pending.clear();
+        doc.touch_sessions(&beat(&ids, 9_000)).unwrap();
+        let refused = doc.take_pushable().remove(0).batch;
+        if named {
+            assert!(doc.reject_batch(&refused, "bad id"));
+        } else {
+            assert!(doc.hold_batch(&refused));
+        }
+        assert_eq!(sent(&mut doc), [["a"], ["b"], ["c"]]);
+        doc.touch_sessions(&beat(&ids, 10_000)).unwrap();
+        assert_eq!(shown(&doc), [10_000; 3]);
+        for batch in doc.take_pushable() {
+            assert_eq!(batch.ops.len(), 1);
+            if batch.ops[0].id == "b" {
+                doc.hold_batch(&batch.batch);
+            } else {
+                doc.ack_batch(&batch.batch, seq);
+            }
+        }
+        doc.touch_sessions(&beat(&ids, 11_000)).unwrap();
+        assert_eq!(
+            sent(&mut doc),
+            [vec!["a", "c"], vec!["b"]],
+            "those the room took beat together again"
+        );
+    }
+}
+
+#[test]
 fn a_state_older_than_the_cursor_now_is_dropped_and_one_from_a_room_behind_it_is_not() {
     let mut doc = RegistryDoc::new("dev-a");
     let op = |op: OpKind, title: &str, ms| RowOp {

@@ -39,7 +39,7 @@ impl EngineRpc {
             }
             return Err(RpcError::Failed("Chat id already exists".into()));
         }
-        let source_doc = self.doc_host.open(&p.source_chat_id).map_err(failed)?;
+        let source_doc = self.doc_host.open_to_read(&p.source_chat_id).map_err(failed)?;
         let entries = source_doc
             .doc()
             .read_entries()

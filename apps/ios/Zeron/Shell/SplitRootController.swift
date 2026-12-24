@@ -154,21 +154,9 @@ final class SplitRootController: UISplitViewController, UISplitViewControllerDel
         guard !isCollapsed else { return tabs.openSession(chatId) }
         if currentChatId == chatId, detail.viewControllers.first is SessionViewController { return }
         followInspector(to: chatId)
-        guard let session = SessionViewController(app: app, chatId: chatId) else {
-            return showSessionOpenError()
-        }
         currentChatId = chatId
         sidebar.currentChatId = chatId
-        detail.setViewControllers([session], animated: false)
-    }
-
-    private func showSessionOpenError() {
-        if presentedViewController != nil { dismiss(animated: false) }
-        view.endEditing(true)
-        showDraft(prompt: nil, focus: false)
-        sidebar.showSessions()
-        show(.primary)
-        Toast.show("Couldn't open session. Try again.", in: view.window)
+        detail.setViewControllers([SessionViewController(app: app, chatId: chatId)], animated: false)
     }
 
     func presentNewSession(prompt: String?) {
@@ -180,13 +168,11 @@ final class SplitRootController: UISplitViewController, UISplitViewControllerDel
         currentChatId = nil
         sidebar.currentChatId = nil
         let draft = NewSessionViewController(app: app, prompt: prompt, embedded: true) { [weak self] chatId, handoff in
-            guard let self, let handoff, let window = self.view.window, !self.isCollapsed else {
+            guard let self, let handoff, let window = self.view.window, !self.isCollapsed, self.app.isLoaded(chatId) else {
                 self?.openSession(chatId)
                 return
             }
-            guard let session = SessionViewController(app: self.app, chatId: chatId) else {
-                return self.showSessionOpenError()
-            }
+            let session = SessionViewController(app: self.app, chatId: chatId)
             self.currentChatId = chatId
             self.sidebar.currentChatId = chatId
             UIView.performWithoutAnimation {
@@ -294,7 +280,8 @@ final class SplitRootController: UISplitViewController, UISplitViewControllerDel
         root.showsClose = isCollapsed
         root.open = { [weak self] vc in self?.inspector.pushViewController(vc, animated: true) }
         root.openSideChat = { [weak self] id in
-            guard let self, let vc = SessionViewController(app: self.app, chatId: id) else { return }
+            guard let self else { return }
+            let vc = SessionViewController(app: self.app, chatId: id)
             vc.isCompanion = true
             self.inspector.pushViewController(vc, animated: true)
         }
@@ -357,10 +344,7 @@ final class SplitRootController: UISplitViewController, UISplitViewControllerDel
             let shown = (self.detail.viewControllers.first as? SessionViewController)?.chatId
             if let chatId = current {
                 if shown != chatId {
-                    guard let session = SessionViewController(app: self.app, chatId: chatId) else {
-                        return self.showSessionOpenError()
-                    }
-                    self.detail.setViewControllers([session], animated: false)
+                    self.detail.setViewControllers([SessionViewController(app: self.app, chatId: chatId)], animated: false)
                 }
                 self.sidebar.currentChatId = chatId
             } else if self.detail.viewControllers.isEmpty {
@@ -484,13 +468,6 @@ final class SidebarViewController: UIViewController, UISearchResultsUpdating {
     func focusSearch() {
         nav.popToRootViewController(animated: false)
         search.searchBar.becomeFirstResponder()
-    }
-
-    func showSessions() {
-        search.isActive = false
-        search.searchBar.text = ""
-        list.query = ""
-        nav.popToRootViewController(animated: false)
     }
 }
 

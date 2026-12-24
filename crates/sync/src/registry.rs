@@ -14,6 +14,8 @@ use crate::types::{RoomStatsSnapshot, StaticUrl, SyncError, UrlProvider};
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
 const HELLO_DEADLINE: Duration = Duration::from_secs(15);
+/// For the whole list, which the socket sends uncompressed (8.8 MB on 2026-12-23).
+const FULL_STATE_DEADLINE: Duration = Duration::from_secs(120);
 const PROBE_DEADLINE: Duration = Duration::from_secs(10);
 const PRESENCE_TTL: Duration = Duration::from_secs(30);
 const BACKOFF_BASE: Duration = Duration::from_millis(250);
@@ -293,6 +295,7 @@ impl RegistryClient {
             stats: stats.clone(),
             transport,
             sync_busy: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            pull: None,
         };
         let task = tokio::spawn(actor.run(ready_tx));
 
@@ -413,6 +416,7 @@ struct Actor {
     stats: Arc<Stats>,
     transport: Option<Arc<dyn RegistryTransport>>,
     sync_busy: Arc<std::sync::atomic::AtomicBool>,
+    pull: Option<tokio::task::JoinHandle<()>>,
 }
 
 enum SessionEnd {
@@ -446,6 +450,19 @@ impl Actor {
                 tokio::select! {
                     _ = crate::wake::until_awake() => {}
                     _ = self.shutdown.changed() => return,
+                }
+                if self.has_no_list() {
+                    self.spawn_offline_sync();
+                }
+                continue;
+            }
+            if self.has_no_list()
+                && let Some(pull) = self.pull.take()
+            {
+                // A hello without a cursor would bring the whole list a second time.
+                tokio::select! {
+                    _ = tokio::time::timeout(FULL_STATE_DEADLINE, pull) => {}
+                    _ = self.shutdown.changed() => {}
                 }
                 continue;
             }
@@ -528,6 +545,10 @@ impl Actor {
         }
     }
 
+    fn has_no_list(&self) -> bool {
+        lock(&self.doc).cursor() == 0
+    }
+
     fn note_failure(&self, msg: String) {
         *lock(&self.stats.last_failure) = Some(msg);
     }
@@ -583,7 +604,12 @@ impl Actor {
         if pipe.tx.send(hello).await.is_err() {
             return SessionEnd::Reconnect;
         }
-        let state = tokio::time::timeout(HELLO_DEADLINE, async {
+        let deadline = if cursor.unwrap_or(0) == 0 {
+            FULL_STATE_DEADLINE
+        } else {
+            HELLO_DEADLINE
+        };
+        let state = tokio::time::timeout(deadline, async {
             loop {
                 match pipe.rx.recv().await {
                     Some(text) => match serde_json::from_str::<ServerFrame>(&text) {
@@ -741,7 +767,7 @@ impl Actor {
         true
     }
 
-    fn spawn_offline_sync(&self) {
+    fn spawn_offline_sync(&mut self) {
         use std::sync::atomic::Ordering::Relaxed;
         if crate::wake::is_resting() {
             return;
@@ -761,7 +787,7 @@ impl Actor {
         let shutdown = self.shutdown.clone();
         // A dropped client aborts only the actor, so a closed channel means stop too.
         let stopping = move || *shutdown.borrow() || shutdown.has_changed().is_err();
-        tokio::spawn(async move {
+        self.pull = Some(tokio::spawn(async move {
             if stopping() {
                 busy.store(false, Relaxed);
                 return;
@@ -925,7 +951,7 @@ impl Actor {
                 }
             }
             busy.store(false, Relaxed);
-        });
+        }));
     }
 
     async fn push_pending(&self, pipe: &mut TextPipe) -> bool {

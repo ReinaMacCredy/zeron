@@ -491,11 +491,7 @@ class SessionListController: UIViewController, UICollectionViewDelegate {
             router?.openSession(id)
             return
         }
-        guard let session = SessionViewController(app: app, chatId: id) else {
-            mainShell?.showSessionOpenError()
-            return
-        }
-        navigationController?.pushViewController(session, animated: true)
+        navigationController?.pushViewController(SessionViewController(app: app, chatId: id), animated: true)
     }
 
     /// Archives a group's threads but its main one, and the group with them.

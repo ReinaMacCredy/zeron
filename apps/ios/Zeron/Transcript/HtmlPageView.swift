@@ -18,12 +18,9 @@ final class HtmlPageView: UIView, WKNavigationDelegate, WKUIDelegate, UIGestureR
         didSet { web.scrollView.isScrollEnabled = scrolls }
     }
     private let web: PageWebView
-    private let source: () async throws -> String
+    private let source: FileLoad?
     private(set) var html: String?
-    private let status = UIView()
-    private let spinner = UIActivityIndicatorView(style: .medium)
-    private let message = UILabel()
-    private let retry: UIButton
+    private let status = LoadStatusView(what: "page", retryId: "html-render-retry")
     private var loadedOnce = false
     private var crashes = 0
     private var rendered: (UIUserInterfaceStyle, Float)?
@@ -33,8 +30,8 @@ final class HtmlPageView: UIView, WKNavigationDelegate, WKUIDelegate, UIGestureR
     private static let pickWorld = WKContentWorld.world(name: "zeron-picks")
     private static let pickScript = WKUserScript(source: htmlPickScript(), injectionTime: .atDocumentStart, forMainFrameOnly: true, in: pickWorld)
 
-    init(source: @escaping () async throws -> String) {
-        self.source = source
+    init(load: FileLoad?) {
+        source = load
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .nonPersistent()
         config.preferences.javaScriptCanOpenWindowsAutomatically = false
@@ -42,18 +39,6 @@ final class HtmlPageView: UIView, WKNavigationDelegate, WKUIDelegate, UIGestureR
         config.dataDetectorTypes = []
         config.userContentController.addUserScript(Self.pickScript)
         web = PageWebView(frame: .zero, configuration: config)
-        var retryStyle = UIButton.Configuration.gray()
-        retryStyle.title = "Retry"
-        retryStyle.image = UIImage(systemName: "arrow.clockwise", withConfiguration: UIImage.SymbolConfiguration(pointSize: 12, weight: .medium))
-        retryStyle.imagePadding = 6
-        retryStyle.cornerStyle = .capsule
-        retryStyle.baseForegroundColor = Palette.text
-        retryStyle.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { a in
-            var a = a
-            a.font = Fonts.ui(.sansMedium, 14)
-            return a
-        }
-        retry = UIButton(configuration: retryStyle)
         super.init(frame: .zero)
         config.userContentController.add(HeightRelay(self), name: "zeron")
         config.userContentController.add(PickRelay(self), contentWorld: Self.pickWorld, name: "zeronPicks")
@@ -80,7 +65,7 @@ final class HtmlPageView: UIView, WKNavigationDelegate, WKUIDelegate, UIGestureR
         registerForTraitChanges([UITraitUserInterfaceStyle.self, UITraitPreferredContentSizeCategory.self]) { (self: HtmlPageView, _) in
             self.render()
         }
-        load()
+        self.load()
     }
 
     private func addStatus() {
@@ -89,70 +74,27 @@ final class HtmlPageView: UIView, WKNavigationDelegate, WKUIDelegate, UIGestureR
         status.layer.cornerCurve = .continuous
         status.frame = bounds
         status.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-        spinner.color = Palette.tertiary
-        message.font = Fonts.ui(.sans, 13)
-        message.textColor = Palette.secondary
-        message.textAlignment = .center
-        message.numberOfLines = 0
-        retry.accessibilityIdentifier = "html-render-retry"
-        retry.addAction(UIAction { [weak self] _ in self?.load() }, for: .touchUpInside)
-        let stack = UIStackView(arrangedSubviews: [spinner, message, retry])
-        stack.axis = .vertical
-        stack.alignment = .center
-        stack.spacing = 10
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        status.addSubview(stack)
-        NSLayoutConstraint.activate([
-            stack.centerXAnchor.constraint(equalTo: status.centerXAnchor),
-            stack.centerYAnchor.constraint(equalTo: status.centerYAnchor),
-            stack.leadingAnchor.constraint(greaterThanOrEqualTo: status.leadingAnchor, constant: 16),
-            stack.topAnchor.constraint(greaterThanOrEqualTo: status.topAnchor, constant: 8),
-        ])
+        status.onRetry = { [weak self] in self?.load() }
         addSubview(status)
     }
 
     private func load() {
-        status.isHidden = false
-        spinner.startAnimating()
-        spinner.isHidden = false
-        message.text = "Loading page"
-        retry.isHidden = true
-        let source = self.source
+        guard let source else { return status.fail(CancellationError()) }
+        status.wait { source.progress() }
         Task { @MainActor [weak self] in
-            let loaded: Result<String, Error>
-            do { loaded = .success(try await source()) } catch { loaded = .failure(error) }
-            guard let self else { return }
-            spinner.stopAnimating()
-            spinner.isHidden = true
-            switch loaded {
-            case let .failure(error):
-                message.text = Self.failure(error)
-                retry.isHidden = false
-            case let .success(html):
-                status.isHidden = true
-                self.html = html
-                render()
-                onLoad?()
+            do {
+                while let data = try await source.next() {
+                    guard let html = String(data: data, encoding: .utf8) else { throw CoreError.HostError(message: "not UTF-8 text") }
+                    guard let self else { return }
+                    status.done()
+                    self.html = html
+                    rendered = nil
+                    render()
+                    onLoad?()
+                }
+            } catch {
+                if let self, self.html == nil { status.fail(error) }
             }
-        }
-    }
-
-    private static func failure(_ error: Error) -> String {
-        switch error as? CoreError {
-        case let .HostUnavailable(detail)? where detail.hasSuffix("timed out"):
-            "The computer this page is on is taking too long to answer. The connection may be slow."
-        case .HostUnavailable?:
-            "The computer this page is on isn't reachable. It may be asleep or offline."
-        case .Network?:
-            "This device is offline."
-        case .Unsupported?:
-            "The computer this page is on needs a newer Zeron to show it."
-        case .Auth?:
-            "Sign in again to load this page."
-        case .NotFound?, .HostError?:
-            "The computer this page is on couldn't read it."
-        default:
-            "Couldn't load this page."
         }
     }
 

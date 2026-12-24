@@ -43,24 +43,8 @@ impl SessionsEngine {
                     &terminals.borrow_and_update(),
                     now,
                 );
-                for row in &mut current {
-                    if let Some(old) = previous_by_id.get(row.chat_id.as_str())
-                        && old.terminal_activity == row.terminal_activity
-                        && row
-                            .terminal_activity
-                            .as_ref()
-                            .is_some_and(|a| a.report.state.active())
-                        && (now - old.updated_at).num_milliseconds()
-                            < zeron_proto::view::SESSION_HEARTBEAT_MS
-                    {
-                        let native_at = native
-                            .borrow()
-                            .iter()
-                            .find(|s| s.chat_id == row.chat_id)
-                            .map(|s| s.updated_at);
-                        row.updated_at = native_at.unwrap_or(old.updated_at).max(old.updated_at);
-                    }
-                }
+                let restamped = beat_together(&previous_by_id, &mut current);
+                let mut beats = Vec::new();
                 let mut unpublished = std::collections::HashSet::new();
                 let mut stored = None;
                 for row in &current {
@@ -71,12 +55,17 @@ impl SessionsEngine {
                             ..(*old).clone()
                         } != *row
                     }) {
-                        if workspace.chat(&row.chat_id).ok().flatten().is_some() {
-                            record(&workspace, row, &natives, &mut stored);
-                        } else {
+                        if workspace.chat(&row.chat_id).ok().flatten().is_none() {
                             unpublished.insert(row.chat_id.clone());
+                        } else if restamped.contains(&row.chat_id) {
+                            beats.push(row.clone());
+                        } else {
+                            record(&workspace, row, &natives, &mut stored);
                         }
                     }
+                }
+                if !beats.is_empty() {
+                    workspace.touch_sessions(&beats);
                 }
                 let current_ids: std::collections::HashSet<_> =
                     current.iter().map(|row| row.chat_id.as_str()).collect();
@@ -149,6 +138,47 @@ impl SessionsEngine {
     }
 }
 
+/// How much newer a chat's stamp must be to leave with another chat's beat.
+/// Runs look every 5 s, so chats that beat together are 20 s newer at the next
+/// beat and stay together; at 18 s, groups 8 s apart never became one.
+const JOIN_BEAT_MS: i64 = 15_000;
+
+/// The chats of `current` that only have a newer `updated_at`. Each keeps the
+/// one readers have until one of them is a heartbeat old; those old enough
+/// then show theirs with it. A chat is shown as alive as its own run last
+/// said, so one whose run died still goes stale.
+fn beat_together(
+    previous: &HashMap<&str, &Session>,
+    current: &mut [Session],
+) -> std::collections::HashSet<String> {
+    let mut restamped = Vec::new();
+    for row in current {
+        let Some(old) = previous.get(row.chat_id.as_str()) else {
+            continue;
+        };
+        let same = Session {
+            updated_at: row.updated_at,
+            compact_hold: row.compact_hold,
+            ..(*old).clone()
+        };
+        if same == *row && (zeron_proto::view::session_expires(row) || terminal_active(row)) {
+            let age = (row.updated_at - old.updated_at).num_milliseconds();
+            restamped.push((row, old.updated_at, age));
+        }
+    }
+    let due = restamped
+        .iter()
+        .any(|(_, _, age)| *age >= zeron_proto::view::SESSION_HEARTBEAT_MS);
+    let mut chats = std::collections::HashSet::new();
+    for (row, shown, age) in restamped {
+        if !due || age < JOIN_BEAT_MS {
+            row.updated_at = shown;
+        }
+        chats.insert(row.chat_id.clone());
+    }
+    chats
+}
+
 fn record(
     workspace: &crate::WorkspaceHost,
     row: &Session,
@@ -175,11 +205,13 @@ fn record(
 /// old it is stored again). Without one the projection is a function of the
 /// watches alone, and the loop sleeps until they change.
 fn leases_running(rows: &[Session]) -> bool {
-    rows.iter().any(|row| {
-        row.terminal_activity
-            .as_ref()
-            .is_some_and(|activity| activity.report.state.active())
-    })
+    rows.iter().any(terminal_active)
+}
+
+fn terminal_active(row: &Session) -> bool {
+    row.terminal_activity
+        .as_ref()
+        .is_some_and(|activity| activity.report.state.active())
 }
 
 fn project(
@@ -267,6 +299,125 @@ mod tests {
         })
         .await
         .expect("the held status is published once the chat row exists");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn working_chats_beat_in_one_batch_and_one_whose_run_died_goes_stale() {
+        use chrono::Duration;
+        let dir = tempfile::tempdir().unwrap();
+        let core = crate::EngineCore::assemble(
+            dir.path(),
+            Arc::new(crate::HarnessRegistry::new()),
+            zeron_proto::HarnessId::Mock,
+            None,
+        )
+        .unwrap();
+        let server = zeron_sync::registry::mock_server::MockRegistryServer::start().await;
+        core.workspace.connect_registry_url(&server.url());
+        let working = |chat: &str| {
+            let cwd = dir.path().display().to_string();
+            core.workspace
+                .create_chat(chat, None, Some(&core.device_id), None, Some(cwd))
+                .unwrap();
+            core.sessions.set_status(chat, SessionStatus::Working, true);
+        };
+        let shown = |chat: &str| {
+            let row = server.row("sessions", chat)?;
+            row.fields["updatedAt"].as_i64()
+        };
+        let pause = || tokio::time::sleep(std::time::Duration::from_millis(10));
+        let runs: Vec<String> = (0..20).map(|i| format!("run-{i:02}")).collect();
+        runs.iter().for_each(|run| working(run));
+        working("parent");
+        // Runs started over the last 25 s, not all at once.
+        let start = Utc::now();
+        {
+            let mut statuses = lock(&core.sessions.inner.statuses);
+            for (i, run) in runs.iter().enumerate() {
+                let row = statuses.get_mut(run).unwrap();
+                row.running_subagents = 1;
+                row.updated_at = start - Duration::milliseconds(i as i64 * 1_250);
+            }
+            let mut rows: Vec<Session> = statuses.values().cloned().collect();
+            rows.sort_by(|a, b| a.chat_id.cmp(&b.chat_id));
+            core.sessions.inner.sessions_tx.send_replace(rows);
+        }
+        tokio::time::timeout(std::time::Duration::from_secs(20), async {
+            let first = (start - Duration::milliseconds(19 * 1_250)).timestamp_millis();
+            while shown("run-19") != Some(first) || shown("parent").is_none() {
+                pause().await;
+            }
+        })
+        .await
+        .expect("every row reaches the room");
+        tokio::time::sleep(std::time::Duration::from_millis(1_500)).await;
+
+        let mut parent_due = 0;
+        // Each run looks every 5 s; the Supervisor when it was told to.
+        let mut check = |second: i64, alive: &[String]| {
+            let now = start + Duration::seconds(second);
+            for (i, run) in alive.iter().enumerate() {
+                if (second + i as i64) % 5 == 0 {
+                    core.sessions.inner.touch_sessions_at([run.as_str()], now);
+                }
+            }
+            if second * 1_000 >= parent_due {
+                let next = core.sessions.inner.touch_sessions_at(["parent"], now);
+                parent_due = second * 1_000 + next.unwrap().as_millis() as i64;
+            }
+            now
+        };
+        let oldest = |chats: &[String], now: chrono::DateTime<Utc>| {
+            let ages = chats.iter().map(String::as_str).chain(["parent"]);
+            ages.map(|chat| now.timestamp_millis() - shown(chat).unwrap())
+                .max()
+                .unwrap()
+        };
+        let (pushes, bytes) = (server.pushes(&core.device_id), server.push_bytes());
+        let saves = core.workspace.snapshot_saves_for_tests();
+        let mut longest = 0;
+        for second in 1..=300 {
+            let now = check(second, &runs);
+            pause().await;
+            longest = longest.max(oldest(&runs, now));
+        }
+        let pushes = server.pushes(&core.device_id) - pushes;
+        let bytes = server.push_bytes() - bytes;
+        let saves = core.workspace.snapshot_saves_for_tests() - saves;
+        println!(
+            "21 working chats, 5 minutes: {pushes} pushes, {bytes} bytes, {saves} saves, oldest stamp {longest} ms"
+        );
+        assert!(pushes <= 45, "{pushes} pushes");
+        assert!(
+            longest < zeron_proto::view::SESSION_STALE_MS,
+            "a live chat went stale"
+        );
+        assert!(saves <= 1, "{saves} saves of beats alone within seconds");
+
+        // One run dies, and the room refuses to create another chat's row.
+        server.refuse_create(Some("stuck"));
+        working("stuck");
+        let mut alive = runs[1..].to_vec();
+        alive.push("stuck".into());
+        let mut end = start;
+        for second in 301..=420 {
+            end = check(second, &alive);
+            pause().await;
+            let age = oldest(&runs[1..], end);
+            assert!(
+                age < zeron_proto::view::SESSION_STALE_MS,
+                "{age} ms at {second}"
+            );
+        }
+        let died = (start + Duration::seconds(300)).timestamp_millis();
+        assert!(shown("run-00").unwrap() <= died);
+        let rows = core.workspace.read_sessions().unwrap();
+        let stale: Vec<&str> = rows
+            .iter()
+            .filter(|row| zeron_proto::view::session_stale(row, end))
+            .map(|row| row.chat_id.as_str())
+            .collect();
+        assert_eq!(stale, ["run-00"]);
     }
 
     #[test]

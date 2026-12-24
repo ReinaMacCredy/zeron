@@ -30,10 +30,11 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.IconButton
@@ -50,9 +51,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -77,12 +76,12 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupPositionProvider
 import androidx.compose.ui.window.PopupProperties
-import kotlinx.coroutines.launch
 import sh.zeron.android.design.HarnessMark
 import sh.zeron.android.design.ZIcon
 import sh.zeron.android.design.ZIcons
 import uniffi.zeron_core.AccessMode
 import uniffi.zeron_core.ContextCard
+import uniffi.zeron_core.profileMenuLabels
 import uniffi.zeron_core.reasoningLabel
 import kotlin.math.roundToInt
 
@@ -340,15 +339,8 @@ private fun ModelsPage(
 ) {
     val context = LocalContext.current
     val stars = remember { ModelStars(context) }
-    val rows = remember { mutableStateMapOf<String, List<ModelPickerRow>>() }
     var query by remember { mutableStateOf("") }
     var filter by remember { mutableStateOf<String?>(null) }
-    LaunchedEffect(groups.map { it.harness }) {
-        for (tab in groups) {
-            if (tab.harness in rows) continue
-            launch { rows[tab.harness] = (within(15_000) { tab.load() } ?: emptyList()).distinctBy { it.id } }
-        }
-    }
     Column(Modifier.fillMaxWidth().padding(horizontal = 8.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = onBack) { ZIcon(ZIcons.Back, "Back", Modifier.size(22.dp)) }
@@ -372,37 +364,36 @@ private fun ModelsPage(
             ),
             modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp),
         )
-        Column(Modifier.fillMaxWidth().heightIn(max = 360.dp).verticalScroll(rememberScrollState())) {
-            note?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)) }
-            if (filter == null && query.isBlank()) profiles?.invoke()
-            val q = query.trim().lowercase()
-            var shown = 0
-            for (tab in groups) {
-                if (filter != null && filter != STARRED && filter != tab.harness) continue
-                val list = rows[tab.harness]
-                val visible = list.orEmpty()
-                    .filter { q.isEmpty() || it.label.lowercase().contains(q) || it.id.lowercase().contains(q) || it.detail.orEmpty().lowercase().contains(q) }
-                    .filter { filter != STARRED || "${tab.harness}|${it.id}" in stars.keys }
-                    .sortedByDescending { "${tab.harness}|${it.id}" in stars.keys }
-                if (list != null && visible.isEmpty()) continue
-                Row(Modifier.padding(start = 12.dp, end = 12.dp, top = 10.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                    HarnessMark(tab.harness.substringAfter("instance:"), 14.dp, tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Spacer(Modifier.width(6.dp))
-                    Text(tab.label, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        val q = query.trim().lowercase()
+        val listed = groups.filter { filter == null || filter == STARRED || filter == it.harness }.map { tab ->
+            tab to tab.rows
+                .filter { q.isEmpty() || it.label.lowercase().contains(q) || it.id.lowercase().contains(q) || it.detail.orEmpty().lowercase().contains(q) }
+                .filter { filter != STARRED || "${tab.harness}|${it.id}" in stars.keys }
+                .sortedByDescending { "${tab.harness}|${it.id}" in stars.keys }
+        }.filter { (tab, visible) -> tab.loading || tab.error != null && filter != STARRED && q.isEmpty() || visible.isNotEmpty() }
+        // Keyed rows: a list that arrives above the one being read doesn't move it.
+        LazyColumn(Modifier.fillMaxWidth().heightIn(max = 360.dp)) {
+            note?.let { item("note") { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)) } }
+            if (filter == null && query.isBlank() && profiles != null) item("profiles") { profiles() }
+            for ((tab, visible) in listed) {
+                item(tab.harness) {
+                    Column {
+                        Row(Modifier.padding(start = 12.dp, end = 12.dp, top = 10.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                            HarnessMark(tab.harness.substringAfter(INSTANCE), 14.dp, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Spacer(Modifier.width(6.dp))
+                            Text(tab.label, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        if (tab.loading) Text("Loading models\u2026", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.outline, modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp))
+                        else tab.footer?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(horizontal = 12.dp)) }
+                        tab.error?.let { ModelLine(ModelPickerRow("", profileMenuLabels().retry, it), current = false, starred = false, onStar = null, onClick = tab.retry) }
+                    }
                 }
-                if (list == null) {
-                    Text("Loading models\u2026", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.outline, modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp))
-                    shown++
-                    continue
-                }
-                tab.footer?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(horizontal = 12.dp)) }
-                for (row in visible) {
-                    shown++
+                items(visible, { "${tab.harness}|${it.id}" }) { row ->
                     val key = "${tab.harness}|${row.id}"
                     ModelLine(row, tab.harness == current.first && row.id == current.second, key in stars.keys, onStar = { stars.toggle(key) }) { onPick(tab.harness, row) }
                 }
             }
-            if (shown == 0) {
+            if (listed.isEmpty()) item("none") {
                 Text(
                     if (filter == STARRED) "No starred models" else "No models found",
                     style = MaterialTheme.typography.bodyMedium,
@@ -415,7 +406,7 @@ private fun ModelsPage(
 }
 
 @Composable
-private fun ModelLine(row: ModelPickerRow, current: Boolean, starred: Boolean, onStar: () -> Unit, onClick: () -> Unit) {
+private fun ModelLine(row: ModelPickerRow, current: Boolean, starred: Boolean, onStar: (() -> Unit)?, onClick: () -> Unit) {
     val scheme = MaterialTheme.colorScheme
     Row(
         Modifier
@@ -431,7 +422,7 @@ private fun ModelLine(row: ModelPickerRow, current: Boolean, starred: Boolean, o
             row.detail?.takeIf { it.isNotEmpty() }?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis) }
         }
         if (current) ZIcon(ZIcons.Check, "Current", Modifier.size(18.dp), tint = scheme.primary)
-        IconButton(onClick = onStar) {
+        if (onStar != null) IconButton(onClick = onStar) {
             ZIcon(if (starred) ZIcons.StarFilled else ZIcons.Star, if (starred) "Unstar ${row.label}" else "Star ${row.label}", Modifier.size(18.dp), tint = if (starred) warningColor() else scheme.onSurfaceVariant)
         }
     }

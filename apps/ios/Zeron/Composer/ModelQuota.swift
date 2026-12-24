@@ -69,19 +69,20 @@ final class ModelQuota {
     func shown(harness: String, model: String) -> Shown? {
         guard let app, let place = place() else { return nil }
         let rules = agentLoginRules(harness: harness)
+        // OpenCode and Pi keep one login for each provider their models name, and need none for the free ones.
+        let provider = model.split(separator: "/", maxSplits: 1).first.map(String.init)
+        let signsIn = rules.signsIn && rules.options.contains { $0.provider == nil || $0.provider == provider }
         let accounts: Accounts
         if place.device == nil {
             guard let agent = CloudStore.agents.first(where: { $0.harness == harness }) else { return nil }
             accounts = app.cloud.accounts[agent.login] == nil ? .loading : .ready(Self.cloudAccounts(app.cloud, agent, model))
         } else if let all = app.deviceAccounts[place.key] {
             let mine = all.filter { $0.harness == harness }
-            // OpenCode and Pi keep one login for each provider their models name.
-            let provider = model.split(separator: "/", maxSplits: 1).first.map(String.init)
             let list = mine.contains { $0.provider != nil } ? mine.filter { $0.provider == provider } : mine
-            guard !list.isEmpty || (mine.isEmpty && rules.signsIn && place.instance == nil) else { return nil }
+            guard !list.isEmpty || (mine.isEmpty && signsIn && place.instance == nil) else { return nil }
             accounts = .ready(list.map { Self.account($0, rules, model) })
         } else {
-            guard rules.signsIn else { return nil }
+            guard signsIn else { return nil }
             accounts = failed[place.key] == nil ? .loading : .failed
         }
         return Shown(place: place.name, provider: ModelCardViewController.vendor(harness), accounts: accounts, offline: offline(place), busy: busy)

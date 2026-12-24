@@ -21,8 +21,7 @@ final class CoreSessionSource: SessionSource {
     private weak var engine: TranscriptView?
     private var models: [ModelInfo] = []
     private var modelsKey = ""
-    /// The key `models` came for; `modelsKey` moves first, when they are asked for.
-    private var modelsFrom = ""
+    private var modelMenu: ModelMenu?
     private let invocationCatalogs = InvocationCatalogs()
     private weak var shownContext: ContextSheetViewController?
     private weak var shownContextCard: ContextCardViewController?
@@ -45,7 +44,7 @@ final class CoreSessionSource: SessionSource {
         _ = engine.attach(client: client, chatId: chatId)
         self.engine = engine
         connectVisuals()
-        handle.setViewAttached(attached: true)
+        app?.setAttached(handle, true)
     }
 
     private func connectVisuals() {
@@ -54,7 +53,7 @@ final class CoreSessionSource: SessionSource {
     }
 
     func detach() {
-        handle.setViewAttached(attached: false)
+        app?.setAttached(handle, false)
     }
 
     var isUnused: Bool {
@@ -63,11 +62,13 @@ final class CoreSessionSource: SessionSource {
     }
 
     func reattach() {
-        handle.setViewAttached(attached: true)
+        app?.setAttached(handle, true)
     }
 
-    private func refresh() {
-        let c = handle.composer()
+    private func refresh() { TranscriptPerf.time(.refresh) { reload() } }
+
+    private func reload() {
+        let c = TranscriptPerf.time(.composer) { handle.composer() }
         let row = app?.row(chatId)
         hostDevice = c.host.deviceId
         var next = SessionChrome()
@@ -155,8 +156,8 @@ final class CoreSessionSource: SessionSource {
             return SessionChrome.QueuedItem(id: q.id, text: ChipText.named(q.visibleText, chips: client.composerChips(text: q.visibleText)), thumbnail: nil, gate: gate, from: q.fromLabel, action: q.primaryAction, image: q.image)
         }
         next.error = pickFailure ?? c.queueError
-        next.pickPages = handle.pickPages()
-        let roster = handle.backgroundRoster(nowMs: nowMs())
+        next.pickPages = TranscriptPerf.time(.pickPages) { handle.pickPages() }
+        let roster = TranscriptPerf.time(.roster) { handle.backgroundRoster(nowMs: nowMs()) }
         next.background = .init(roster: roster, review: c.review)
         next.emptyNotice = switch c.transcriptLoad {
         case .ready: nil
@@ -180,12 +181,12 @@ final class CoreSessionSource: SessionSource {
         let key = "\(hostDevice)|\(harness)"
         guard key != modelsKey, !hostDevice.isEmpty else { return }
         modelsKey = key
+        models = client.knownModels(deviceId: hostDevice, harness: harness)
         Task { @MainActor [weak self] in
             guard let self else { return }
             let models = await self.client.listModels(deviceId: self.hostDevice, harness: harness)
             guard self.modelsKey == key else { return }
             self.models = models
-            self.modelsFrom = key
             self.refresh()
         }
     }
@@ -416,6 +417,7 @@ final class CoreSessionSource: SessionSource {
 
     func modelCardController() -> ComposerCard? {
         guard app?.row(chatId) != nil else { return nil }
+        modelMenu = client.openModelMenu(deviceId: hostDevice, first: [currentProvider], agents: false, accounts: true, listener: ModelMenuRelay { [weak self] in self?.modelsListed() })
         let card = ModelCardViewController(
             state: { [weak self] in self?.modelCardState() ?? .init() },
             setEffort: { [weak self] level in self?.setConfig { $0.reasoning = level } },
@@ -434,7 +436,7 @@ final class CoreSessionSource: SessionSource {
                 self.profilesChanged()
             }),
             quota: app.map { app in (app, { [weak self] in self?.accountsPlace() }) },
-            groups: { [weak self] show in self?.findModels(show) }
+            groups: { [weak self] in self?.modelGroups() ?? [] }
         )
         shownModel = card
         profilesFor = nil
@@ -588,104 +590,31 @@ final class CoreSessionSource: SessionSource {
         return config
     }
 
-    private struct Provider {
-        let harness: String
-        let instanceId: String?
-        let label: String
+    private var currentProvider: ModelProvider {
+        ModelProvider(harness: app?.row(chatId)?.harness ?? "claude-code", instanceId: client.sessionConfig(chatId: chatId)?.instanceId)
     }
 
-    /// Shows the chat's own models at once and adds every other provider as it answers.
-    @MainActor
-    private func findModels(_ show: @escaping @MainActor (ModelCardViewController.Found) -> Void) {
-        guard let harness = app?.row(chatId).map({ $0.harness ?? "claude-code" }) else { return show(.init(groups: [])) }
-        let device = hostDevice
-        let instance = client.sessionConfig(chatId: chatId)?.instanceId
-        let known = modelsFrom == "\(device)|\(harness)" && !models.isEmpty ? models : fallbackModels(harness: harness)
-        var listing = Listing(harness: harness, instance: instance, host: app?.deviceName(device) ?? "")
-        if !known.isEmpty { listing.answers[nil] = InstanceModels(models: known, error: nil) }
-        show(found(listing, done: false))
-
-        enum Answer {
-            case instances([ProviderInstanceRow])
-            case models(String?, InstanceModels)
+    private func modelsListed() {
+        // The chat may have opened before its host's agent updated and gained models.
+        if let fresh = modelMenu?.groups().first(where: { $0.provider.instanceId == nil && "\(hostDevice)|\($0.provider.harness)" == modelsKey })?.models, !fresh.isEmpty, fresh != models {
+            models = fresh
+            refresh()
         }
-        Task { @MainActor [weak self, client, listing] in
-            var listing = listing
-            await withTaskGroup(of: Answer.self) { group in
-                group.addTask { .instances(await client.listProviderInstances(deviceId: device)) }
-                group.addTask { .models(nil, InstanceModels(models: await client.listModels(deviceId: device, harness: harness), error: nil)) }
-                if let instance {
-                    group.addTask { .models(instance, await client.listInstanceModels(deviceId: device, harness: harness, instanceId: instance, force: false)) }
-                }
-                for await answer in group {
-                    guard let self else { return }
-                    switch answer {
-                    case let .instances(list):
-                        listing.instances = list
-                        for other in list where other.id != instance {
-                            group.addTask { .models(other.id, await client.listInstanceModels(deviceId: device, harness: other.harness, instanceId: other.id, force: false)) }
-                        }
-                    case let .models(id, catalog):
-                        if id == nil {
-                            guard !catalog.models.isEmpty || known.isEmpty else { continue }
-                            // The chat may have opened before its host's agent updated and gained models.
-                            if self.modelsKey == "\(device)|\(harness)", catalog.models != self.models {
-                                self.models = catalog.models
-                                self.modelsFrom = self.modelsKey
-                                self.refresh()
-                            }
-                        }
-                        listing.answers[id] = catalog
-                    }
-                    show(self.found(listing, done: false))
-                }
-            }
-            if let self { show(self.found(listing, done: true)) }
-        }
+        shownModel?.modelsChanged()
     }
 
-    private struct Listing {
-        let harness: String
-        let instance: String?
-        let host: String
-        var instances: [ProviderInstanceRow]?
-        /// By provider instance; nil is the provider's own login.
-        var answers: [String?: InstanceModels] = [:]
-    }
-
-    private func found(_ listing: Listing, done: Bool) -> ModelCardViewController.Found {
-        guard let row = app?.row(chatId) else { return .init(groups: []) }
-        let own = Provider(harness: listing.harness, instanceId: nil, label: ModelCardViewController.vendor(listing.harness))
-        let instances = (listing.instances ?? []).map { Provider(harness: $0.harness, instanceId: $0.id, label: $0.label) }
-        let current = listing.instance.map { id in instances.first { $0.instanceId == id } ?? Provider(harness: listing.harness, instanceId: id, label: own.label) } ?? own
-        let providers = [current] + (listing.instance == nil ? [] : [own]) + instances.filter { $0.instanceId != listing.instance }
-        let waiting = listing.instances == nil ? [] : providers.filter { listing.answers[$0.instanceId] == nil }.map(\.label)
-        return .init(
-            groups: providers.compactMap { provider in listing.answers[provider.instanceId].map { modelGroup(provider, $0, current: current, row: row) } },
-            asking: done ? nil : waiting.isEmpty ? "" : "Asking \(listing.host) for \(waiting.joined(separator: ", "))")
-    }
-
-    private func modelGroup(_ provider: Provider, _ catalog: InstanceModels, current: Provider, row: SessionRow) -> ModelCardViewController.Group {
-        let rows: [ModelCardViewController.Row]
-        if let error = catalog.error, let id = provider.instanceId {
-            rows = [
-                .init(id: "instance-\(id)", title: provider.label, detail: error, image: UIImage(systemName: "exclamationmark.triangle"), action: .none),
-                .init(id: "retry-\(id)", title: profileMenuLabels().retry, image: UIImage(systemName: "arrow.clockwise"), action: .retry { [weak self] in
-                    await self?.retryInstance(provider.label, harness: provider.harness, id: id)
-                }),
-            ]
-        } else {
-            rows = catalog.models.map { m in
-                .init(id: m.id, agent: provider.harness, title: m.label, detail: m.description, action: .pick { [weak self] in
-                    if provider.instanceId == current.instanceId {
-                        self?.pickModel(m, among: catalog.models)
-                    } else {
-                        self?.pickProvider(provider, model: m, from: current, row: row)
-                    }
-                })
+    private func modelGroups() -> [ModelCardViewController.Group] {
+        guard let modelMenu else { return [] }
+        return ModelCardViewController.groups(of: modelMenu) { [weak self] group, model in
+            guard let self else { return }
+            let current = self.currentProvider
+            if group.provider == current {
+                self.pickModel(model, among: group.models)
+            } else {
+                let account = modelMenu.groups().first { $0.provider == current }?.account
+                self.pickProvider(group, model: model, from: account ?? ModelCardViewController.vendor(current.harness))
             }
         }
-        return .init(title: provider.label, harness: provider.harness, instance: provider.instanceId, rows: rows)
     }
 
     private func applyProfile(_ id: String) {
@@ -718,18 +647,14 @@ final class CoreSessionSource: SessionSource {
         }
     }
 
-    @MainActor
-    private func retryInstance(_ label: String, harness: String, id: String) async {
-        let catalog = await client.listInstanceModels(deviceId: hostDevice, harness: harness, instanceId: id, force: true)
-        if let error = catalog.error { alert("\(label): \(error)") }
-    }
-
-    private func pickProvider(_ provider: Provider, model: ModelInfo, from current: Provider, row: SessionRow) {
+    private func pickProvider(_ group: ModelMenuGroup, model: ModelInfo, from label: String) {
+        let provider = group.provider
+        let row = app?.row(chatId)
         let prompt = client.providerSwitchPrompt(
             chatId: chatId,
-            fromProvider: current.label,
-            toProvider: provider.label,
-            fromModel: row.modelLabel ?? row.model ?? "",
+            fromProvider: label,
+            toProvider: group.account ?? ModelCardViewController.vendor(provider.harness),
+            fromModel: row?.modelLabel ?? row?.model ?? "",
             toModel: model.label)
         confirmSwitch(prompt) {
             if $0.harness != provider.harness {
@@ -999,25 +924,13 @@ final class CoreSessionSource: SessionSource {
     }
 
     private static let images = NSCache<NSString, UIImage>()
-    private static let pages = NSCache<NSString, NSString>()
 
-    func htmlPage(deviceId: String, path: String) async throws -> String {
-        let device = deviceId.isEmpty ? hostDevice : deviceId
-        let key = "\(device)\n\(path)" as NSString
-        if let hit = Self.pages.object(forKey: key) { return hit as String }
-        let data = try await client.readAttachment(deviceId: device, path: path)
-        guard let html = String(data: data, encoding: .utf8) else { throw CoreError.HostError(message: "not UTF-8 text") }
-        Self.pages.setObject(html as NSString, forKey: key)
-        return html
+    func htmlPage(deviceId: String, path: String) -> FileLoad? {
+        client.openAttachment(deviceId: deviceId.isEmpty ? hostDevice : deviceId, path: path, viewer: false, fit: nil)
     }
 
-    func image(_ reference: String) async -> UIImage? {
-        if let hit = Self.images.object(forKey: reference as NSString) { return hit }
-        guard let data = try? await client.readAttachment(deviceId: hostDevice, path: reference),
-              let image = await UIImage(data: data)?.byPreparingForDisplay()
-        else { return nil }
-        Self.images.setObject(image, forKey: reference as NSString)
-        return image
+    func openImage(_ reference: String) -> FileLoad? {
+        client.openAttachment(deviceId: hostDevice, path: reference, viewer: true, fit: .screen)
     }
 
     func attachmentText(_ reference: String) async -> String? {
@@ -1025,8 +938,8 @@ final class CoreSessionSource: SessionSource {
         return String(decoding: data, as: UTF8.self)
     }
 
-    func chatFile(_ path: String) async throws -> Data {
-        try await client.readChatFile(chatId: chatId, path: path)
+    func chatFile(_ path: String) -> FileLoad? {
+        client.openChatFile(chatId: chatId, path: path, fit: .screen)
     }
 
     func loadImage(_ reference: String, into view: UIImageView) {
@@ -1035,17 +948,20 @@ final class CoreSessionSource: SessionSource {
             view.image = hit
             return
         }
-        let device = hostDevice
-        let client = self.client
-        view.accessibilityIdentifier = reference
+        let load = client.openAttachment(deviceId: hostDevice, path: reference, viewer: false, fit: .screen)
         Task.detached(priority: .userInitiated) {
-            guard let data = try? await client.readAttachment(deviceId: device, path: reference),
-                  let image = UIImage(data: data)?.preparingForDisplay()
-            else { return }
-            Self.images.setObject(image, forKey: reference as NSString)
-            await MainActor.run {
-                guard view.accessibilityIdentifier == reference else { return }
-                UIView.transition(with: view, duration: 0.2, options: .transitionCrossDissolve) { view.image = image }
+            do {
+                while let data = try await load.next() {
+                    guard let image = UIImage(data: data)?.preparingForDisplay() else { return }
+                    Self.images.setObject(image, forKey: reference as NSString)
+                    await MainActor.run {
+                        guard view.accessibilityIdentifier == reference else { return }
+                        UIView.transition(with: view, duration: 0.2, options: .transitionCrossDissolve) { view.image = image }
+                    }
+                }
+            } catch {
+                // Of a picture only its first look came: the next row asks for the rest.
+                Self.images.removeObject(forKey: reference as NSString)
             }
         }
     }

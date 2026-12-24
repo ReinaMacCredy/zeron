@@ -38,8 +38,8 @@
 //! - Uploads (§3.7): `UploadChunk {uploadId, data, seq?}`,
 //!   `UploadCommit {uploadId, fileName, chunks?, bytes?}` → `{path}`, or
 //!   `{missing: [seq]}` when fewer than the sender's `chunks` are staged,
-//!   `ReadAttachmentChunk {path, offset}` → `{name, mimeType, data, nextOffset,
-//!   done}` (path-jailed to the uploads dir + workspace-known chat cwds),
+//!   `ReadAttachmentChunk {path, offset, limit?, fit?}` → `{name, mimeType, data, nextOffset,
+//!   done, size, revision, reduced?}` (path-jailed to the uploads dir + workspace-known chat cwds),
 //!   `ReadChatImageChunk {chatId, path, offset}` → the same reply, for an image
 //!   a reply names in Markdown (jailed to that one chat's working folder, no
 //!   link followed).
@@ -1101,6 +1101,12 @@ struct ReadAttachmentChunkParams {
     path: String,
     #[serde(default)]
     offset: u64,
+    /// The most bytes to answer with; a device that names none gets the largest piece.
+    #[serde(default)]
+    limit: Option<u64>,
+    /// The width and height in pixels a picture is wanted to fit.
+    #[serde(default)]
+    fit: Option<[u32; 2]>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -3182,7 +3188,7 @@ impl EngineRpc {
     fn featured_file_paths(&self, chat_id: &str) -> Vec<String> {
         let mut paths = Vec::new();
         let mut seen = HashSet::new();
-        if let Ok(handle) = self.doc_host.open(chat_id)
+        if let Ok(handle) = self.doc_host.open_to_read(chat_id)
             && let Ok(entries) = handle.doc().read_entries()
         {
             for entry in entries.into_iter().rev() {
@@ -3457,7 +3463,28 @@ impl EngineRpc {
                 "cannot reach device {target}: remote routing unavailable (offline)"
             )));
         };
-        let client = links.client(target).await?;
+        let deadline = forward_deadline(method);
+        let asked = tokio::time::Instant::now();
+        if matches!(
+            method,
+            methods::READ_MOVE_BUNDLE
+                | methods::READ_WORKSPACE_FILE
+                | methods::UPLOAD_CHUNK
+                | methods::UPLOAD_COMMIT
+        ) && let Some(answer) = links.call_direct(target, method, &params).await
+        {
+            return answer.map(RpcReply::Value);
+        }
+        let left = zeron_term_link::files::left_for_the_relay(deadline, asked);
+        let by = tokio::time::Instant::now() + left;
+        let client = tokio::time::timeout_at(by, links.client(target))
+            .await
+            .map_err(|_| {
+                RpcError::Transport(format!(
+                    "peer {target}: no link within {}s",
+                    deadline.as_secs()
+                ))
+            })??;
         if is_stream_method(method) {
             if matches!(
                 method,
@@ -3495,21 +3522,35 @@ impl EngineRpc {
             });
             return Ok(RpcReply::Stream(stream.boxed()));
         }
-        let deadline = forward_deadline(method);
-        match tokio::time::timeout(deadline, client.call(method, params)).await {
-            Ok(Ok(value)) => Ok(RpcReply::Value(value)),
-            Ok(Err(err)) => {
+        let answer = if answers_big(method) {
+            client
+                .call_while_arriving(method, params, left, BIG_ANSWER_MOST)
+                .await
+        } else {
+            tokio::time::timeout_at(by, client.call(method, params))
+                .await
+                .ok()
+        };
+        match answer {
+            Some(Ok(value)) => Ok(RpcReply::Value(value)),
+            Some(Err(err)) => {
                 if should_invalidate_link(&err) {
                     links.invalidate(target);
                 }
                 Err(err)
             }
-            Err(_) if method == methods::APPLY_HARNESS_UPDATE => {
+            None if method == methods::APPLY_HARNESS_UPDATE => {
                 Err(RpcError::Failed(
                     "The update is still running on that device. Its row shows how it ends.".into(),
                 ))
             }
-            Err(_) => {
+            None => {
+                tracing::info!(
+                    device = %target,
+                    method,
+                    after_s = deadline.as_secs(),
+                    "a call to another device got no answer in time"
+                );
                 links.invalidate(target);
                 Err(RpcError::Transport(format!(
                     "no reply from device {target} for {method} within {}s",
@@ -4664,6 +4705,28 @@ fn refresh_harnesses(params: &serde_json::Value) -> bool {
         .or_else(|| params.get("force"))
         .and_then(serde_json::Value::as_bool)
         .unwrap_or(false)
+}
+
+const BIG_ANSWER_MOST: Duration = Duration::from_secs(10 * 60);
+
+/// Answers that can run to megabytes. On a slow link their deadline counts from the last piece that arrived.
+fn answers_big(method: &str) -> bool {
+    matches!(
+        method,
+        methods::READ_WORKSPACE_FILE
+            | methods::READ_WORKSPACE_IMAGE
+            | methods::READ_ATTACHMENT_CHUNK
+            | methods::READ_CHAT_IMAGE_CHUNK
+            | methods::READ_TOOL_OUTPUT
+            | methods::FETCH_TOOL_BLOB
+            | methods::READ_SUBAGENT_TRANSCRIPT
+            | methods::GET_CHECKOUT_DIFF
+            | methods::GET_CHECKOUT_FILE_DIFF_TEXT
+            | methods::GET_WORKING_TREE
+            | methods::GET_WORKING_TREE_FILE_DIFF
+            | methods::GET_CHANGE_REQUEST
+            | methods::GET_CHANGE_REQUEST_DIFF
+    )
 }
 
 fn forward_deadline(method: &str) -> std::time::Duration {
@@ -6002,7 +6065,7 @@ impl EngineRpc {
                 };
                 let entries = self
                     .doc_host
-                    .open(&p.chat_id)
+                    .open_to_read(&p.chat_id)
                     .map_err(|e| RpcError::Failed(e.to_string()))?
                     .watch_messages()
                     .borrow()
@@ -6360,9 +6423,27 @@ impl EngineRpc {
             methods::WATCH_TOKEN_RATE => {
                 let p: ChatParams = parse_params(params)?;
                 let rx = self.sessions.watch_token_rate(&p.chat_id);
+                // A device keeps this open for as long as it shows the chat, so
+                // it also tells whose text has a reader there.
+                let follower = match zeron_rpc::caller() {
+                    zeron_rpc::Caller::Peer { .. } => {
+                        let docs = self.doc_host.clone();
+                        tokio::task::spawn_blocking(move || docs.follow(&p.chat_id))
+                            .await
+                            .map_err(|e| RpcError::Failed(e.to_string()))?
+                            .unwrap_or_else(|error| {
+                                tracing::warn!(%error, "a chat shown elsewhere stays without its socket");
+                                None
+                            })
+                    }
+                    _ => None,
+                };
                 Ok(RpcReply::Stream(
                     watch_stream(rx)
-                        .map(|rate| serde_json::json!({ "rate": rate }))
+                        .map(move |rate| {
+                            let _shown = &follower;
+                            serde_json::json!({ "rate": rate })
+                        })
                         .boxed(),
                 ))
             }
@@ -6661,19 +6742,9 @@ impl EngineRpc {
             methods::GET_THREAD_SUMMARY => {
                 let p: ChatParams = parse_params(params)?;
                 let host = self.doc_host.clone();
+                // A list of chats must not open and sync each one.
                 let summary = tokio::task::spawn_blocking(move || {
-                    // A list of another device's chats must not open and sync each one.
-                    if !host.is_host(&p.chat_id) {
-                        return host
-                            .peek_thread_summary(&p.chat_id)
-                            .map_err(|e| RpcError::Failed(e.to_string()));
-                    }
-                    let handle = host
-                        .open(&p.chat_id)
-                        .map_err(|e| RpcError::Failed(e.to_string()))?;
-                    handle
-                        .doc()
-                        .thread_summary()
+                    host.peek_thread_summary(&p.chat_id)
                         .map_err(|e| RpcError::Failed(e.to_string()))
                 })
                 .await
@@ -9717,24 +9788,27 @@ impl EngineRpc {
             }
             methods::READ_ATTACHMENT_CHUNK => {
                 let p: ReadAttachmentChunkParams = parse_params(params)?;
-                // Path jail: the uploads dir, the ACP registry icons, and every
-                // workspace-known chat cwd.
-                let roots: Vec<std::path::PathBuf> = self
-                    .workspace
-                    .read_chats()
-                    .unwrap_or_default()
-                    .into_iter()
-                    .filter_map(|chat| chat.cwd)
-                    .map(std::path::PathBuf::from)
-                    .chain(
-                        self.provider_instances
-                            .as_ref()
-                            .map(|store| store.data_dir().join("registry-icons")),
-                    )
-                    .collect();
+                let piece = crate::uploads::Piece {
+                    offset: p.offset,
+                    limit: p.limit,
+                    fit: p.fit,
+                };
                 let uploads = self.uploads.clone();
+                let workspace = self.workspace.clone();
+                let icons = self
+                    .provider_instances
+                    .as_ref()
+                    .map(|store| store.data_dir().join("registry-icons"));
                 let chunk = tokio::task::spawn_blocking(move || {
-                    uploads.read_chunk(&p.path, p.offset, &roots)
+                    let read = |roots: &[_]| uploads.read_piece(&p.path, piece, roots);
+                    // Path jail: the uploads dir, the ACP registry icons, and every
+                    // workspace-known chat cwd. The list of chats is long, and most
+                    // files need none of it.
+                    read(&[]).or_else(|_| {
+                        let chats = workspace.read_chats().unwrap_or_default().into_iter();
+                        let folders = chats.filter_map(|chat| chat.cwd).map(std::path::PathBuf::from);
+                        read(&folders.chain(icons).collect::<Vec<_>>())
+                    })
                 })
                 .await
                 .map_err(|e| RpcError::Failed(e.to_string()))?

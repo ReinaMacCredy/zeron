@@ -1,9 +1,11 @@
 import UIKit
 
+/// A sheet of a `RowPaper`: one band of one layer.
 final class RowCanvas: UIView {
-    var model: RowModel? { didSet { setNeedsDisplay() } }
-    var layerIndex = 0
+    var model: RowModel?
+    var place = (layer: 0, band: 0)
     var pass: RowModel.Pass = .all
+    var phase: CGFloat = 0
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -20,12 +22,15 @@ final class RowCanvas: UIView {
         guard let model, let ctx = UIGraphicsGetCurrentContext() else { return }
         let state = Signposts.transcript.beginInterval("draw-row")
         defer { Signposts.transcript.endInterval("draw-row", state) }
-        model.draw(layer: layerIndex, in: ctx, traits: traitCollection, hairline: 1 / max(1, traitCollection.displayScale), pass: pass)
+        TranscriptPerf.time(.draw, amount: Double(bounds.width * bounds.height)) {
+            ctx.translateBy(x: 0, y: -frame.minY - phase)
+            model.draw(layer: place.layer, band: place.band, in: ctx, traits: traitCollection, hairline: 1 / max(1, traitCollection.displayScale), pass: pass)
+        }
     }
 
     override func traitCollectionDidChange(_ previous: UITraitCollection?) {
         super.traitCollectionDidChange(previous)
-        if previous?.userInterfaceStyle != traitCollection.userInterfaceStyle { setNeedsDisplay() }
+        if model != nil, previous?.userInterfaceStyle != traitCollection.userInterfaceStyle { setNeedsDisplay() }
     }
 }
 
@@ -34,6 +39,7 @@ protocol RowViewDelegate: AnyObject {
     func rowView(_ view: RowView, toggleDetail detail: UInt64, open: Bool)
     func rowView(_ view: RowView, open url: URL)
     func rowView(_ view: RowView, imageFor reference: String, into imageView: UIImageView)
+    func rowView(_ view: RowView, openImage reference: String, from imageView: UIImageView)
     func rowView(_ view: RowView, perform action: CardAction)
     /// The live view for an agent visual (kept across row reuse).
     func rowView(_ view: RowView, visualFor id: String) -> UIView?
@@ -47,9 +53,10 @@ protocol RowViewDelegate: AnyObject {
 
 final class RowView: UIView {
     private(set) var model: RowModel?
-    private let canvas = RowCanvas()
-    private let fresh = RowCanvas()
+    private let canvas = RowPaper()
+    private let fresh = RowPaper()
     private var scrollers: [UIScrollView] = []
+    private var papers: [RowPaper] = []
     private var widgetViews: [UIView] = []
     private var textElement: UIAccessibilityElement?
 
@@ -101,6 +108,23 @@ final class RowView: UIView {
     override var isHidden: Bool {
         didSet { if isHidden != oldValue { updateVisuals() } }
     }
+    /// The part of the row near the screen, in its own points. A row out of the list has none and holds no picture.
+    var near: ClosedRange<CGFloat>? {
+        didSet { if near != oldValue { layNear() } }
+    }
+    /// While its menu lifts it off the list, it shows itself whole.
+    var lifted = false {
+        didSet { if lifted != oldValue { layNear() } }
+    }
+
+    private func layNear() {
+        let near = lifted ? 0...CGFloat(model?.display.height ?? 0) : near
+        canvas.near = near
+        fresh.near = near
+        for (scroller, paper) in zip(scrollers, papers) {
+            paper.near = near.map { ($0.lowerBound - scroller.frame.minY)...($0.upperBound - scroller.frame.minY) }
+        }
+    }
 
     private func updateVisuals() {
         for case let visual as VisualView in widgetViews where visual.superview === self {
@@ -131,11 +155,14 @@ final class RowView: UIView {
         let d = model.display
         let bounds = CGRect(x: 0, y: 0, width: CGFloat(d.width), height: CGFloat(d.height))
         canvas.frame = bounds
+        if previous?.key != d.key {
+            canvas.ends = bounds.height
+            fresh.ends = bounds.height
+        }
         if grew, !UIAccessibility.isReduceMotionEnabled {
-            canvas.pass = .settled(veilFrom: veilFrom)
+            canvas.show(model, layer: 0, pass: .settled(veilFrom: veilFrom))
             fresh.frame = bounds
-            fresh.pass = .fresh(veilFrom: veilFrom)
-            fresh.model = model
+            fresh.show(model, layer: 0, pass: .fresh(veilFrom: veilFrom))
             fresh.isHidden = false
             fresh.layer.removeAllAnimations()
             fresh.alpha = 0
@@ -143,15 +170,15 @@ final class RowView: UIView {
                 self.fresh.alpha = 1
             } completion: { [weak self] done in
                 guard done, let self, self.model === model else { return }
-                self.canvas.pass = .all
-                self.canvas.setNeedsDisplay()
+                self.canvas.show(model, layer: 0, pass: .all)
                 self.fresh.isHidden = true
+                self.fresh.clear()
             }
         } else {
-            canvas.pass = .all
+            canvas.show(model, layer: 0, pass: .all)
             fresh.isHidden = true
+            fresh.clear()
         }
-        canvas.model = model
         let element = UIAccessibilityElement(accessibilityContainer: self)
         element.accessibilityLabel = kind == .user ? "You: \(d.copyText)" : (d.copyText.isEmpty ? d.text : d.copyText)
         element.accessibilityIdentifier = switch kind {
@@ -179,41 +206,123 @@ final class RowView: UIView {
             s.contentInsetAdjustmentBehavior = .never
             s.scrollsToTop = false
             s.clipsToBounds = true
-            let c = RowCanvas()
-            s.addSubview(c)
-            addSubview(s)
+            let paper = RowPaper()
+            s.addSubview(paper)
+            insertSubview(s, aboveSubview: scrollers.last ?? fresh)
             scrollers.append(s)
+            papers.append(paper)
         }
         for (i, s) in scrollers.enumerated() {
             guard i < d.scrollers.count else {
                 s.isHidden = true
+                papers[i].clear()
                 continue
             }
             let info = d.scrollers[i]
             s.isHidden = false
             s.frame = CGRect(x: CGFloat(info.x), y: CGFloat(info.y), width: CGFloat(info.w), height: CGFloat(info.h))
             s.contentSize = CGSize(width: CGFloat(info.contentWidth), height: CGFloat(info.h))
-            s.contentOffset = .zero
+            let was = previous.flatMap { $0.key == d.key && i < $0.scrollers.count ? $0.scrollers[i] : nil }
+            // The same block, or that block with more in it, stays where the person moved it.
+            if was.map({ $0.y != info.y || $0.w != info.w || $0.contentWidth > info.contentWidth }) ?? true { s.contentOffset = .zero }
             s.layer.cornerRadius = 0
-            if let c = s.subviews.first(where: { $0 is RowCanvas }) as? RowCanvas {
-                c.frame = CGRect(x: 0, y: 0, width: CGFloat(info.contentWidth), height: CGFloat(info.h))
-                c.layerIndex = i + 1
-                c.model = model
-            }
+            papers[i].frame = CGRect(x: 0, y: 0, width: CGFloat(info.contentWidth), height: CGFloat(info.h))
+            if was == nil { papers[i].ends = CGFloat(info.h) }
+            papers[i].show(model, layer: i + 1, pass: .all)
         }
-        layoutWidgets(d)
+        layNear()
+        TranscriptPerf.time(.widgets, amount: Double(widgetsBuilt)) { layoutWidgets(d) }
+    }
+
+    private(set) var widgetsBuilt = 0
+    /// What `widgetViews` were laid out for.
+    private var laid: (key: UInt64, textSize: UIContentSizeCategory, height: Float, widgets: [Widget]) = (0, .unspecified, 0, [])
+
+    private func host(_ w: Widget) -> UIView {
+        w.scroller.flatMap { Int($0) < scrollers.count ? scrollers[Int($0)] : nil } ?? self
+    }
+
+    /// Whether the live `view` of `old` can stand for `new` in the same row: it shows what `new` says, and its press,
+    /// its menu and its motion go on.
+    private func carry(_ view: UIView, _ old: Widget, to new: Widget, _ d: RowDisplay) -> Bool {
+        guard view.superview === host(new), old.scroller == new.scroller else { return false }
+        switch (old.kind, new.kind) {
+        case let (.visual(was), .visual(id)):
+            return was == id && delegate?.rowView(self, visualFor: id) === view
+        case let (.htmlRender(was, _, _, _), .htmlRender(id, deviceId, path, scrolls)):
+            guard was == id, delegate?.rowView(self, pageFor: id, deviceId: deviceId, path: path) === view else { return false }
+            (view as? HtmlPageView)?.scrolls = scrolls
+            return true
+        case (.copyCode, .copyCode):
+            (view as? CopyButton)?.payload = new.payload ?? ""
+            return true
+        case (.shimmer, .shimmer):
+            guard view.isHidden == UIAccessibility.isReduceMotionEnabled else { return false }
+            (view as? ShimmerView)?.show(model!, at: Self.rect(new))
+            return true
+        case let (.working(_, _, _, was), .working(sinceMs, word, rate, divider)):
+            guard was == divider else { return false }
+            (view as? WorkingIndicatorView)?.show(since: sinceMs.map { Date(timeIntervalSince1970: Double($0) / 1000) }, word: word, rate: rate)
+            return true
+        case (.toolToggle, .toolToggle) where old.kind == new.kind:
+            view.accessibilityValue = new.payload
+            return true
+        case let (.toolRail, .toolRail(trunkX, bend, branchEnd, rowMid, tops, heights)):
+            guard old.payload == new.payload, let rail = view as? ToolRailView else { return false }
+            return old.kind == new.kind || rail.grow(trunkX: trunkX, bend: bend, branchEnd: branchEnd, rowMid: rowMid, tops: tops, heights: heights)
+        case let (.image(was), .image(reference)):
+            guard was == reference, old.w == new.w, old.h == new.h, let image = view as? UIImageView else { return false }
+            if image.image == nil { delegate?.rowView(self, imageFor: reference, into: image) }
+            uploadRings += image.subviews.compactMap { $0 as? UploadRingView }
+            return true
+        case (.icon, .icon):
+            return old.kind == new.kind && old.h == new.h
+        default:
+            return old.kind == new.kind && old.payload == new.payload
+        }
+    }
+
+    private static func rect(_ w: Widget) -> CGRect {
+        CGRect(x: CGFloat(w.x), y: CGFloat(w.y), width: CGFloat(w.w), height: CGFloat(w.h))
+    }
+
+    /// The live views that stay, by their place among the new widgets. A batch adds calls at the end of a group or changes
+    /// one of them, so the views before and after that keep their order.
+    private func carried(_ d: RowDisplay) -> [UIView?] {
+        var kept = [UIView?](repeating: nil, count: d.widgets.count)
+        guard laid.key == d.key, laid.textSize == traitCollection.preferredContentSizeCategory, laid.widgets.count == widgetViews.count else { return kept }
+        func carry(_ i: Int, _ j: Int) -> Bool {
+            guard self.carry(widgetViews[i], laid.widgets[i], to: d.widgets[j], d) else { return false }
+            kept[j] = widgetViews[i]
+            let rect = Self.rect(d.widgets[j])
+            if Self.rect(laid.widgets[i]) != rect { widgetViews[i].frame = rect }
+            return true
+        }
+        var head = 0
+        while head < min(widgetViews.count, kept.count), carry(head, head) { head += 1 }
+        var tail = 1
+        while tail <= min(widgetViews.count, kept.count) - head, carry(widgetViews.count - tail, kept.count - tail) { tail += 1 }
+        return kept
     }
 
     private func layoutWidgets(_ d: RowDisplay) {
+        widgetsBuilt = 0
         uploadRings.removeAll()
-        for v in widgetViews where v.superview === self || scrollers.contains(where: { $0 === v.superview }) {
+        let kept = carried(d)
+        let stay = Set(kept.compactMap { $0.map(ObjectIdentifier.init) })
+        for v in widgetViews where !stay.contains(ObjectIdentifier(v)) && (v.superview === self || scrollers.contains(where: { $0 === v.superview })) {
             v.removeFromSuperview()
         }
         widgetViews.removeAll(keepingCapacity: true)
-        var reveal: (mask: CALayer, ends: CFTimeInterval)?
-        for w in d.widgets {
-            let rect = CGRect(x: CGFloat(w.x), y: CGFloat(w.y), width: CGFloat(w.w), height: CGFloat(w.h))
-            let host: UIView = w.scroller.flatMap { Int($0) < scrollers.count ? scrollers[Int($0)] : nil } ?? self
+        let resized = laid.key != d.key || laid.height != d.height
+        laid = (d.key, traitCollection.preferredContentSizeCategory, d.height, d.widgets)
+        for (i, w) in d.widgets.enumerated() {
+            let rect = Self.rect(w)
+            let host = host(w)
+            if let view = kept[i] {
+                widgetViews.append(view)
+                continue
+            }
             let view: UIView
             switch w.kind {
             case .copyCode:
@@ -236,6 +345,7 @@ final class RowView: UIView {
                 iv.layer.cornerCurve = .continuous
                 iv.isUserInteractionEnabled = true
                 iv.accessibilityTraits = .image
+                iv.accessibilityIdentifier = reference
                 iv.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(openImage(_:))))
                 delegate?.rowView(self, imageFor: reference, into: iv)
                 if reference.hasPrefix("pending://") {
@@ -283,8 +393,6 @@ final class RowView: UIView {
                 let live = d.widgets.contains { if case .shimmer = $0.kind { return true } else { return false } }
                 let nested = w.payload.flatMap { UInt64($0) }
                 let rail = ToolRailView(key: nested ?? d.key, trunkX: trunkX, bend: bend, branchEnd: branchEnd, rowMid: rowMid, tops: tops, heights: heights, rowWidth: CGFloat(d.width) - rect.minX, live: live)
-                // The outer rail's mask covers the whole row; a script's own would replace it.
-                if nested == nil { reveal = rail.revealMask(origin: rect.origin, bounds: CGRect(x: 0, y: 0, width: CGFloat(d.width), height: CGFloat(d.height))) }
                 view = rail
             case let .toolToggle(detail, open):
                 let b = ToolToggleControl()
@@ -370,10 +478,20 @@ final class RowView: UIView {
                 }, for: .touchUpInside)
                 view = b
             }
+            widgetsBuilt += 1
             view.frame = rect
-            host.addSubview(view)
+            if let above = kept[i...].first(where: { $0?.superview === host }) ?? nil {
+                host.insertSubview(view, belowSubview: above)
+            } else {
+                host.addSubview(view)
+            }
             widgetViews.append(view)
         }
+        // The outer rail's mask covers the whole row; a script's own would replace it.
+        let rail = zip(d.widgets, widgetViews).lazy.compactMap { w, v in w.payload == nil ? v as? ToolRailView : nil }.first
+        guard resized || rail?.revealed != true else { return }
+        rail?.revealed = true
+        let reveal = rail.flatMap { $0.revealMask(origin: $0.frame.origin, bounds: CGRect(x: 0, y: 0, width: CGFloat(d.width), height: CGFloat(d.height))) }
         layer.mask = reveal?.mask
         if let reveal {
             DispatchQueue.main.asyncAfter(deadline: .now() + max(0, reveal.ends - CACurrentMediaTime()) + 0.05) { [weak self] in
@@ -397,8 +515,8 @@ final class RowView: UIView {
     }
 
     @objc private func openImage(_ tap: UITapGestureRecognizer) {
-        guard let iv = tap.view as? UIImageView, let image = iv.image, let vc = findViewController() else { return }
-        vc.present(ImageViewer(image: image, source: iv), animated: true)
+        guard let iv = tap.view as? UIImageView, let reference = iv.accessibilityIdentifier else { return }
+        delegate?.rowView(self, openImage: reference, from: iv)
     }
 
     func link(at point: CGPoint) -> URL? {
@@ -417,7 +535,7 @@ final class RowView: UIView {
 }
 
 final class CopyButton: UIButton {
-    private let payload: String
+    var payload: String
 
     init(payload: String) {
         self.payload = payload
@@ -580,9 +698,9 @@ final class WorkingIndicatorView: UIView {
     private let grid: StatusGlyph
     private let label = UILabel()
     private let rules = [UIView(), UIView()]
-    private let since: Date?
-    private let word: String
-    private let rate: String?
+    private var since: Date?
+    private var word: String
+    private var rate: String?
     private let divider: Bool
     private var timer: Timer?
 
@@ -609,6 +727,12 @@ final class WorkingIndicatorView: UIView {
     }
 
     required init?(coder: NSCoder) { fatalError() }
+
+    func show(since: Date?, word: String, rate: String?) {
+        guard (since, word, rate) != (self.since, self.word, self.rate) else { return }
+        (self.since, self.word, self.rate) = (since, word, rate)
+        tick()
+    }
 
     private func tick() {
         let secs = since.map { max(0, Int(Date().timeIntervalSince($0))) } ?? 0

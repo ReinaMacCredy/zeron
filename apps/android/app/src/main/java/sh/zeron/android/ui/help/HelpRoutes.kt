@@ -163,7 +163,7 @@ fun DocScreen(model: AppModel, id: String, onBack: () -> Unit, onOpenRoute: (Str
                     else -> runCatching { uri.openUri(url) }
                 }
             },
-            loadImage = { name -> withContext(Dispatchers.Default) { bundledImage(name) } },
+            loadImage = { name, show -> withContext(Dispatchers.Default) { bundledImage(name) }?.let(show) },
             showText = { _, _, _ -> },
             openImage = { name -> viewing = bundledImage(name) },
         )

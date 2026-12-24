@@ -20,6 +20,7 @@ uuid.workspace = true
 getrandom = "0.4"
 base64 = "0.22"
 ring = "0.17"
+flate2 = "1"
 
 [dev-dependencies]
 zeron-doc.workspace = true

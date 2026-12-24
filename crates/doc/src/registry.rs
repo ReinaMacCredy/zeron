@@ -321,6 +321,18 @@ fn session_signal(op: &RowOp) -> (Option<&Value>, Option<&Value>) {
     (field("status"), field("lastCompletedTurn"))
 }
 
+/// Whether `batch` only says that its chats are still working ([`RegistryDoc::touch_sessions`]).
+fn is_beat(batch: &PendingBatch) -> bool {
+    batch.ops.iter().all(|op| {
+        op.kind == KIND_SESSIONS
+            && op.op == OpKind::Update
+            && op
+                .set
+                .as_ref()
+                .is_some_and(|set| set.len() == 1 && set.contains_key("updatedAt"))
+    })
+}
+
 fn chat_gates_notifications(op: &RowOp) -> bool {
     op.op != OpKind::Update
         || op.set.as_ref().is_some_and(|s| {
@@ -400,6 +412,14 @@ struct PersistedDelta {
     pending: Vec<PendingBatch>,
 }
 
+/// One save taken from a [`RegistryDoc`] and not written yet ([`RegistryDoc::take_save`]).
+pub struct RegistrySave {
+    pub bytes: Vec<u8>,
+    pub whole: bool,
+    pub generation: u64,
+    unsaved: Option<HashSet<(String, String)>>,
+}
+
 pub struct RegistryDoc {
     device_id: String,
     authoritative: HashMap<String, HashMap<String, RegistryRow>>,
@@ -412,6 +432,9 @@ pub struct RegistryDoc {
     generation: u64,
     cache: std::sync::Mutex<row_cache::RowCache>,
     unsaved: Option<HashSet<(String, String)>>,
+    /// Sessions of a shared beat the room refused, each until the room takes
+    /// a batch of its own ([`RegistryDoc::touch_sessions`]).
+    beats_alone: HashSet<String>,
     rows_parsed: std::sync::atomic::AtomicU64,
 }
 
@@ -429,6 +452,7 @@ impl RegistryDoc {
             generation: 0,
             cache: std::sync::Mutex::new(row_cache::RowCache::default()),
             unsaved: Some(HashSet::new()),
+            beats_alone: HashSet::new(),
             rows_parsed: std::sync::atomic::AtomicU64::new(0),
         }
     }
@@ -486,6 +510,11 @@ impl RegistryDoc {
 
     pub fn pending_len(&self) -> usize {
         self.pending.len()
+    }
+
+    /// The queued writes a crash must not lose: all but the beats.
+    pub fn urgent_pending_len(&self) -> usize {
+        self.pending.iter().filter(|b| !is_beat(b)).count()
     }
 
     pub fn pending_ops_len(&self) -> usize {
@@ -575,6 +604,35 @@ impl RegistryDoc {
 
     pub fn mark_saved(&mut self) {
         self.unsaved = Some(HashSet::new());
+    }
+
+    /// The bytes of the next save: the rows changed since the last one, or every row when `whole`
+    /// or when what changed isn't known. The doc counts as saved from here on, so a caller whose
+    /// write fails hands the save back to [`Self::put_back`].
+    pub fn take_save(&mut self, whole: bool) -> Result<RegistrySave, DocError> {
+        let delta = if whole { None } else { self.delta_bytes()? };
+        let (bytes, whole) = match delta {
+            Some(delta) => (delta, false),
+            None => (self.to_bytes()?, true),
+        };
+        let unsaved = self.unsaved.take();
+        self.mark_saved();
+        Ok(RegistrySave {
+            bytes,
+            whole,
+            generation: self.generation,
+            unsaved,
+        })
+    }
+
+    pub fn put_back(&mut self, save: RegistrySave) {
+        self.unsaved = match (self.unsaved.take(), save.unsaved) {
+            (Some(since), Some(mut unsaved)) => {
+                unsaved.extend(since);
+                Some(unsaved)
+            }
+            _ => None,
+        };
     }
 
     pub fn from_saved(
@@ -765,7 +823,22 @@ impl RegistryDoc {
         }
         self.touch_ops(&refused.ops);
         self.generation += 1;
+        if is_beat(&refused) {
+            self.part_beat(refused);
+        }
         true
+    }
+
+    /// The room takes or refuses a batch whole: after a refused beat its
+    /// chats beat one by one, so that one of them stops no other.
+    fn part_beat(&mut self, refused: PendingBatch) {
+        if refused.ops.len() < 2 {
+            return;
+        }
+        for op in refused.ops {
+            self.beats_alone.insert(op.id.clone());
+            self.enqueue_ops(vec![op]);
+        }
     }
 
 
@@ -866,6 +939,11 @@ impl RegistryDoc {
             .filter(|b| b.batch == batch)
             .flat_map(|b| b.ops.iter().cloned())
             .collect();
+        if let [op] = acked.as_slice()
+            && op.kind == KIND_SESSIONS
+        {
+            self.beats_alone.remove(&op.id);
+        }
         self.pending.retain(|b| b.batch != batch);
         self.touch_ops(&acked);
         if self.pending.len() != before {
@@ -939,11 +1017,16 @@ impl RegistryDoc {
     /// retry, and hold back the later writes to its rows until it is acked
     /// ([`PendingBatch::held`]). Returns whether it was pending.
     pub fn hold_batch(&mut self, batch: &str) -> bool {
-        let Some(b) = self.pending.iter_mut().find(|b| b.batch == batch) else {
+        let Some(at) = self.pending.iter().position(|b| b.batch == batch) else {
             return false;
         };
-        if !b.held {
-            b.held = true;
+        if is_beat(&self.pending[at]) {
+            let refused = self.pending.remove(at);
+            self.touch_ops(&refused.ops);
+            self.generation += 1;
+            self.part_beat(refused);
+        } else if !self.pending[at].held {
+            self.pending[at].held = true;
             self.generation += 1;
         }
         true
@@ -2103,6 +2186,59 @@ impl RegistryDoc {
             ("goal", serde_json::to_value(&session.goal)?),
         ]);
         self.write(KIND_SESSIONS, &session.chat_id.clone(), OpKind::Upsert, set);
+        Ok(())
+    }
+
+    /// The new `updatedAt` of chats still working, as one batch. It replaces
+    /// the one that has not left yet, so none pile up offline. A chat with
+    /// another write queued gets a batch of its own: that write may be held
+    /// ([`PendingBatch::held`]), and what waits for it waits whole.
+    pub fn touch_sessions(&mut self, sessions: &[Session]) -> Result<(), DocError> {
+        let mut beats: BTreeMap<String, RowOp> = BTreeMap::new();
+        for session in sessions {
+            let id = &session.chat_id;
+            let row = self
+                .authoritative
+                .get(KIND_SESSIONS)
+                .and_then(|rows| rows.get(id));
+            // The room ignores, and acks, an update of a row it doesn't have.
+            if row.is_none_or(|row| row.deleted) {
+                self.upsert_session(session)?;
+                continue;
+            }
+            let at = json!(session.updated_at.timestamp_millis());
+            let op = RowOp {
+                kind: KIND_SESSIONS.to_string(),
+                id: id.clone(),
+                op: OpKind::Update,
+                set: Some(fields([("updatedAt", at)])),
+                hlc: self.next_hlc(),
+                clocks: None,
+            };
+            beats.insert(id.clone(), op);
+        }
+        let mut busy: HashSet<String> = HashSet::new();
+        self.pending.retain_mut(|batch| {
+            if !is_beat(batch) {
+                let sessions = batch.ops.iter().filter(|op| op.kind == KIND_SESSIONS);
+                busy.extend(sessions.map(|op| op.id.clone()));
+                return true;
+            }
+            if batch.in_flight {
+                return true;
+            }
+            for op in std::mem::take(&mut batch.ops) {
+                beats.entry(op.id.clone()).or_insert(op);
+            }
+            false
+        });
+        let (alone, shared): (Vec<RowOp>, Vec<RowOp>) = beats
+            .into_values()
+            .partition(|op| busy.contains(&op.id) || self.beats_alone.contains(&op.id));
+        self.enqueue_ops(shared);
+        for op in alone {
+            self.enqueue_ops(vec![op]);
+        }
         Ok(())
     }
 

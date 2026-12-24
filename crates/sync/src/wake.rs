@@ -9,6 +9,7 @@ const JUMP_THRESHOLD: Duration = Duration::from_secs(5);
 
 static CHANNEL: OnceLock<broadcast::Sender<()>> = OnceLock::new();
 static ONLINE: OnceLock<broadcast::Sender<()>> = OnceLock::new();
+static PATH_RESTORED: OnceLock<broadcast::Sender<()>> = OnceLock::new();
 static PATH_OFFLINE: AtomicBool = AtomicBool::new(false);
 
 static RESTING: OnceLock<watch::Sender<bool>> = OnceLock::new();
@@ -56,31 +57,46 @@ pub fn notify_wake() {
     }
 }
 
+/// A moment whose age counts the time the device slept: `Instant` stands still then on Apple and Android.
+#[derive(Debug, Clone, Copy)]
+pub struct Moment {
+    wall: SystemTime,
+    mono: Instant,
+}
+
+impl Moment {
+    pub fn now() -> Self {
+        Self {
+            wall: SystemTime::now(),
+            mono: Instant::now(),
+        }
+    }
+
+    pub fn age(&self) -> Duration {
+        self.wall
+            .elapsed()
+            .unwrap_or(Duration::ZERO)
+            .max(self.mono.elapsed())
+    }
+}
+
 fn spawn_detector(detector: broadcast::Sender<()>) {
     tokio::spawn(async move {
         let mut interval = tokio::time::interval(TICK);
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         interval.tick().await;
-        let mut wall = SystemTime::now();
-        let mut mono = Instant::now();
+        let mut last = Moment::now();
         loop {
             interval.tick().await;
             if OS_EVENTS.load(Ordering::Acquire) {
                 return;
             }
-            let wall_elapsed = SystemTime::now()
-                .duration_since(wall)
-                .unwrap_or(Duration::ZERO);
-            let mono_elapsed = mono.elapsed();
-            if wall_elapsed > mono_elapsed + JUMP_THRESHOLD {
-                tracing::info!(
-                    slept_s = wall_elapsed.as_secs(),
-                    "wake: system resumed from suspend"
-                );
+            let age = last.age();
+            if age > last.mono.elapsed() + JUMP_THRESHOLD {
+                tracing::info!(slept_s = age.as_secs(), "wake: system resumed from suspend");
                 let _ = detector.send(());
             }
-            wall = SystemTime::now();
-            mono = Instant::now();
+            last = Moment::now();
         }
     });
 }
@@ -117,11 +133,22 @@ pub fn notify_online() {
     let _ = online_channel().send(());
 }
 
+fn path_restored_channel() -> &'static broadcast::Sender<()> {
+    PATH_RESTORED.get_or_init(|| broadcast::channel(4).0)
+}
+
+/// Only a network that was really gone and came back: [`subscribe_online`] also hears of every dial that
+/// succeeds, far too often to put each open socket to a test.
+pub fn subscribe_path_restored() -> broadcast::Receiver<()> {
+    path_restored_channel().subscribe()
+}
+
 pub fn set_path_online(online: bool) {
     let was_offline = PATH_OFFLINE.swap(!online, Ordering::Relaxed);
     if online && was_offline {
         tracing::info!("wake: network path restored");
         notify_online();
+        let _ = path_restored_channel().send(());
     } else if !online && !was_offline {
         tracing::info!("wake: network path lost; parking reconnect backoffs");
     }
