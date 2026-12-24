@@ -641,6 +641,7 @@ struct HostService {
     spaces: Mutex<Vec<String>>,
     folder_gone: Mutex<bool>,
     refused_watches: Mutex<usize>,
+    today: Mutex<Vec<String>>,
 }
 
 impl HostService {
@@ -695,7 +696,29 @@ impl zeron_rpc::RpcService for HostService {
     ) -> Result<zeron_rpc::RpcReply, zeron_rpc::RpcError> {
         use serde_json::json;
         use zeron_rpc::{RpcReply, methods as m};
+        if matches!(
+            method,
+            m::GET_TODAY_RUNS | m::LIST_AGENT_ACCOUNTS | m::GET_CHANGE_REQUEST_REPOSITORY | m::LIST_CHANGE_REQUEST_PAGE
+        ) {
+            self.today.lock().unwrap().push(format!("{method} {params}"));
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
         let value = match method {
+            m::GET_TODAY_RUNS => json!({ "runs": [], "waits": [] }),
+            m::LIST_AGENT_ACCOUNTS => json!({ "accounts": [], "warnings": [] }),
+            m::GET_CHANGE_REQUEST_REPOSITORY => json!(params["cwd"].as_str().map(|cwd| cwd.trim_start_matches('/'))),
+            m::LIST_CHANGE_REQUEST_PAGE => {
+                let repository = params["repository"].as_str().unwrap();
+                if repository == "dev/gone" {
+                    return Err(zeron_rpc::RpcError::Failed("Could not resolve to a Repository".into()));
+                }
+                json!({ "items": [{
+                    "provider": "github", "repository": repository, "number": 1, "title": "One",
+                    "url": format!("https://github.com/{repository}/pull/1"), "state": "open", "isDraft": false,
+                    "viewerReviewRequested": true, "additions": 1, "deletions": 1, "mergeability": "mergeable",
+                    "createdAt": Utc::now(), "updatedAt": Utc::now(),
+                }] })
+            }
             m::LIST_HARNESSES => json!([
                 {"id": "claude-code", "name": "Claude Code", "supportsSteering": true,
                  "steeringMode": "step-boundary", "reasoningLevels": ["high"], "installed": true,
@@ -866,6 +889,61 @@ impl zeron_rpc::RpcService for HostService {
         };
         Ok(RpcReply::Value(value))
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_host_is_asked_for_today_once_however_often_the_list_wants_it() {
+    let edge = MockEdge::start().await;
+    let host = HostRegistry::start(&edge).await;
+    {
+        let (mut device, mut space, _) = host_rows(Utc::now());
+        device.capabilities.push(zeron_proto::capabilities::PULL_REQUESTS_PAGE_V1.into());
+        let mut doc = host.doc.lock().unwrap();
+        doc.upsert_device(&device).unwrap();
+        for path in ["/dev/gone", "/dev/known"] {
+            (space.id, space.path) = (path.into(), path.into());
+            doc.upsert_space(&space).unwrap();
+        }
+    }
+    host.client.nudge();
+    let service = Arc::new(HostService::default());
+    let _relay = zeron_rpc::HostRelay::spawn(
+        zeron_rpc::HostRelayConfig::new(
+            edge.edge_url(),
+            HOST,
+            Arc::new(zeron_rpc::StaticToken("t".into())),
+        ),
+        service.clone(),
+        Arc::new(|_| true),
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let client = phone(&edge, dir.path());
+    until("the host and its projects", 10, || {
+        let workspace = client.workspace();
+        edge.relay_host_connected(HOST)
+            && workspace.projects.len() == 3
+            && workspace.device(HOST).is_some_and(|d| {
+                d.online && d.capabilities.iter().any(|c| c == zeron_proto::capabilities::PULL_REQUESTS_PAGE_V1)
+            })
+    })
+    .await;
+
+    let refresh = || {
+        let client = client.clone();
+        zeron_client::runtime::run(async move {
+            client.refresh_today().await;
+            Ok(())
+        })
+    };
+    let _ = tokio::join!(refresh(), refresh(), refresh(), refresh());
+    refresh().await.unwrap();
+
+    let asked = service.today.lock().unwrap().clone();
+    let once: std::collections::BTreeSet<_> = asked.iter().collect();
+    println!("{} questions, {} of them different", asked.len(), once.len());
+    assert_eq!(asked.len(), once.len(), "{asked:#?}");
+    let needs = client.workspace().today.pull_requests.clone();
+    assert_eq!(needs.map(|prs| prs.count), Some(2), "one repository that refuses hides no other");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

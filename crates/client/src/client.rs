@@ -40,6 +40,8 @@ const TICK: Duration = Duration::from_secs(1);
 pub const WARM_SESSION_CAP: usize = 6;
 const SUSPENSION_CUTS_SOCKETS: std::time::Duration = std::time::Duration::from_secs(8);
 pub const PRELOAD_CAP: usize = 4;
+const TODAY_FRESH_MS: i64 = 30_000;
+const TODAY_PRS_FRESH_MS: i64 = 3 * 60_000;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SessionTarget {
@@ -100,6 +102,20 @@ pub(crate) struct ClientInner {
     backgrounded_at: Mutex<Option<zeron_sync::wake::Moment>>,
     foregrounded_ms: AtomicI64,
     pub(crate) device_keys: crate::device_key::DeviceKeys,
+    today_asked: Mutex<HashMap<String, Arc<tokio::sync::Mutex<TodayAsked>>>>,
+    checkouts: Mutex<HashMap<String, host_git::Checkouts>>,
+}
+
+/// When a host last gave its share of Today. The list asks each time it comes on screen.
+#[derive(Default)]
+struct TodayAsked {
+    day_start: i64,
+    runs_at: i64,
+    prs_at: i64,
+}
+
+fn fresh(at: i64, for_ms: i64) -> bool {
+    (0..for_ms).contains(&(now_ms() - at))
 }
 
 impl Drop for ClientInner {
@@ -850,6 +866,8 @@ impl Client {
             backgrounded_at: Mutex::new(None),
             foregrounded_ms: AtomicI64::new(now_ms()),
             device_keys: Default::default(),
+            today_asked: Default::default(),
+            checkouts: Default::default(),
             credentials: credentials.clone(),
             config,
         });
@@ -1417,6 +1435,21 @@ impl Client {
             })
             .collect();
         let fetches = hosts.iter().map(|(device_id, prs)| async move {
+            let asked = lock(&self.inner.today_asked)
+                .entry(device_id.clone())
+                .or_default()
+                .clone();
+            // Whoever comes while the host is being asked waits here, and finds the answer fresh.
+            let mut asked = asked.lock().await;
+            if asked.day_start != since_ms {
+                *asked = TodayAsked {
+                    day_start: since_ms,
+                    ..Default::default()
+                };
+            }
+            if fresh(asked.runs_at, TODAY_FRESH_MS) {
+                return None;
+            }
             let request = zeron_proto::TodayRunsRequest {
                 since_ms,
                 chat_ids: None,
@@ -1441,21 +1474,33 @@ impl Client {
                 .await
                 .ok()
                 .and_then(|reply| serde_json::from_value(reply).ok());
-            let prs = if *prs {
-                self.attention_candidates(device_id).await
+            let loaded = runs.is_some();
+            let prs = if *prs && !fresh(asked.prs_at, TODAY_PRS_FRESH_MS) {
+                let prs = self.attention_candidates(device_id).await;
+                if loaded {
+                    asked.prs_at = now_ms();
+                }
+                prs
             } else {
                 None
             };
-            let loaded = runs.is_some();
+            if loaded {
+                asked.runs_at = now_ms();
+            }
             self.inner
                 .workspace
                 .put_today(device_id, runs, accounts, prs);
-            loaded
+            Some(loaded)
         });
         let loaded = futures::future::join_all(fetches).await;
-        self.inner
-            .workspace
-            .set_today_refresh(loaded.into_iter().any(|ok| ok));
+        if !hosts.is_empty() && loaded.iter().all(Option::is_none) {
+            return;
+        }
+        let ok = loaded.contains(&Some(true));
+        // A host that needed no asking has not failed.
+        if ok || !loaded.contains(&None) {
+            self.inner.workspace.set_today_refresh(ok);
+        }
         self.inner.recompute_workspace();
     }
 
