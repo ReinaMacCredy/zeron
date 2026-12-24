@@ -192,19 +192,11 @@ fn start(binary_path: PathBuf, bundle_id: String) -> std::io::Result<Desktop> {
         move |armed| monitor.set_armed(armed)
     }));
     // The driver says it from its own thread.
-    let (touched, mut touches) = tokio::sync::mpsc::unbounded_channel();
+    let (touched, touches) = tokio::sync::mpsc::unbounded_channel();
     options.on_takeover = Some(Box::new(move |event| {
         let _ = touched.send(event);
     }));
-    crate::engine::get().spawn(async move {
-        while let Some(event) = touches.recv().await {
-            let (chat, report) = match event {
-                TakeoverEvent::Paused { thread_id, .. } => (thread_id, ControlReport::Took),
-                TakeoverEvent::Resumed { thread_id } => (thread_id, ControlReport::GaveBack),
-            };
-            crate::browser_control::report(&chat, report);
-        }
-    });
+    report_takeovers(touches);
     let driver = CuaDriverHost::new(options)?;
     let _ = events.host.set(driver.clone());
     let lifecycle = desktop_events::DesktopLifecycleWatch::start(
@@ -218,6 +210,26 @@ fn start(binary_path: PathBuf, bundle_id: String) -> std::io::Result<Desktop> {
         monitor,
         _lifecycle: lifecycle,
     })
+}
+
+// What is spawned ends with its window: each connection takes the listening up where that left it.
+fn report_takeovers(touches: tokio::sync::mpsc::UnboundedReceiver<TakeoverEvent>) {
+    let touches = Rc::new(tokio::sync::Mutex::new(touches));
+    crate::engine::get().on_connect(move |_| {
+        let touches = touches.clone();
+        crate::engine::get().spawn(async move {
+            let Ok(mut touches) = touches.try_lock() else {
+                return;
+            };
+            while let Some(event) = touches.recv().await {
+                let (chat, report) = match event {
+                    TakeoverEvent::Paused { thread_id, .. } => (thread_id, ControlReport::Took),
+                    TakeoverEvent::Resumed { thread_id } => (thread_id, ControlReport::GaveBack),
+                };
+                crate::browser_control::report(&chat, report);
+            }
+        });
+    });
 }
 
 fn watch(rpc: &Rpc, backoff: Duration) {

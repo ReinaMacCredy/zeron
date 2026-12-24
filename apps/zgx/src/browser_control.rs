@@ -558,6 +558,15 @@ fn watch(rpc: &Rpc, backoff: Duration) {
     PANE.with(|pane| *pane.watch.borrow_mut() = Some(watch));
 }
 
+/// The queue runs in a task of its window's: closed in the middle of a call, it must not stay busy.
+struct Busy(Rc<Pane>);
+
+impl Drop for Busy {
+    fn drop(&mut self) {
+        self.0.busy.set(false);
+    }
+}
+
 impl Pane {
     fn heard(self: &Rc<Self>, rpc: Rpc, request: ZeronBrowserHostRequest, not_after: Option<i64>) {
         match request.kind {
@@ -588,8 +597,9 @@ impl Pane {
         if self.busy.replace(true) {
             return;
         }
-        let me = self.clone();
+        let (me, busy) = (self.clone(), Busy(self.clone()));
         engine::get().spawn(async move {
+            let _busy = busy;
             loop {
                 let next = me.queue.borrow_mut().pop_front();
                 match next {
@@ -612,7 +622,6 @@ impl Pane {
                     }
                 }
             }
-            me.busy.set(false);
         });
     }
 
