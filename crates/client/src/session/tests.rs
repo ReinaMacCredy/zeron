@@ -561,13 +561,12 @@ fn terminals_and_project_actions_come_from_the_chats_host() {
     );
 }
 
-
 #[test]
 #[ignore]
 fn bench_batches_into_a_long_chat() {
     use long_chat::Clock;
     println!("p50/p90 in us per streamed batch");
-    for (messages, others) in [(20, 0), (68, 0), (272, 0), (272, 600)] {
+    for (messages, others, written) in [(20, 0, 0), (68, 0, 0), (272, 0, 0), (272, 600, 0), (20, 0, 430), (272, 0, 430)] {
         let (client, _dir) = demo(false);
         let device_id = client.chat("chat-veil").unwrap().device_id;
         for _ in 0..others {
@@ -579,13 +578,14 @@ fn bench_batches_into_a_long_chat() {
         let entries = long_chat::transcript(messages, &[]);
         entries.iter().for_each(|entry| core.doc().push_message(entry).unwrap());
         let mut state = zeron_doc::SegmentWriter::begin(core.doc(), "live", "mac", 1).unwrap().into_state();
+        let start = long_chat::step_at(written);
         core.refresh();
         session.background_roster();
         core.refresh();
         let [mut refresh, mut composer, mut open, mut roster, mut again] = [(); 5].map(|_| Clock::default());
         let decodes = super::lock(&core.state).tracker.decodes;
         let batches = 110;
-        for step in 0..batches {
+        for step in start..start + batches {
             let mut writer = zeron_doc::SegmentWriter::resume(core.doc(), state.0, state.1);
             writer.sync(&long_chat::running(step).parts).unwrap();
             state = writer.into_state();
@@ -596,7 +596,7 @@ fn bench_batches_into_a_long_chat() {
             again.time(|| session.background_roster());
         }
         let decodes = super::lock(&core.state).tracker.decodes - decodes;
-        println!("{} (+{others} chats)", long_chat::counts(&entries));
+        println!("{} (+{others} chats), {} parts being written", long_chat::counts(&entries), long_chat::running(start).parts.len());
         println!("  refresh {refresh}  of it composer {composer}, open_input {open}  roster {roster}, again {again}  decodes/batch {:.2}", decodes as f64 / batches as f64);
     }
 }

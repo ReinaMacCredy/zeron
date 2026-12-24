@@ -11,6 +11,13 @@ const TURNS: &[u8; 20] = b"uaauaauauaasuaauauaa";
 const WORDS: &str = "The worker keeps the row as it was and reads only what the batch changed, so `place_row` runs once. \
 See **the second pass** in /repo/crates/mobile/src/layout/rows.rs:310 for the order it is built in.";
 
+/// A shell line of the lengths the real chat has: 190 bytes in the middle, 530 at the ninetieth, 270 on average.
+fn command(n: usize, file: &str) -> String {
+    let more = [0, 1, 3, 0, 1, 2, 0, 1, 6, 1, 0, 3, 1, 0, 2, 1, 6, 0, 3, 14][n % 20];
+    let look = format!("; sed -n '310,420p' {file} | rg -v \"^\\s*//{n}\"");
+    format!("cd /repo && rg -n \"needle_{n}\" crates/part_{} --glob '*.rs' | sed -n '1,120p'; git log --oneline -3 -- {file}{}", n % 11, look.repeat(more))
+}
+
 #[derive(Default)]
 struct Made {
     tools: usize,
@@ -37,7 +44,7 @@ impl Made {
         let mut set = |more: Value| part.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
         match (n * 37) % 100 {
             0..58 => set(json!({
-                "call": { "kind": "exec", "command": format!("cd /repo && rg -n \"needle_{n}\" crates/part_{} --glob '*.rs' | sed -n '1,120p'; git log --oneline -3 -- {file}", n % 11) },
+                "call": { "kind": "exec", "command": command(n, &file) },
                 "output": format!("{file}:{n}: let needle = haystack.find(\"{n}\");\n").repeat(9),
                 "outputBytes": 4000 + n, "outputLines": 9, "outputTruncated": n % 5 < 2, "exitCode": 0,
             })),
@@ -188,6 +195,11 @@ pub fn running(step: usize) -> SessionMessageEntry {
         })
         .collect();
     entry("live".into(), "assistant", parts, "streaming", None)
+}
+
+/// The first batch of the running message once it has `parts` parts.
+pub fn step_at(parts: usize) -> usize {
+    parts.saturating_sub(10) / 5 * BATCHES
 }
 
 pub fn counts(entries: &[Arc<SessionMessageEntry>]) -> String {
