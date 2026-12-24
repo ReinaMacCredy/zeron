@@ -1,7 +1,61 @@
+use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Bound;
+use std::sync::Arc;
+
 use crate::store::{DocsStore, StoreError, store_blocking};
 use rusqlite::{OptionalExtension, TransactionBehavior, params};
 
+/// What the scheduler asks on every pass, read again only after a commit.
+#[derive(Default)]
+pub(crate) struct PendingWork {
+    outbox: BTreeSet<String>,
+    jobs: BTreeMap<String, BTreeMap<String, (i64, String)>>,
+}
+
+impl PendingWork {
+    fn job(&self, doc: &str, kind: &str) -> Option<&(i64, String)> {
+        self.jobs.get(kind)?.get(doc)
+    }
+}
+
 impl DocsStore {
+    fn pending_work(&self) -> Result<Arc<PendingWork>, StoreError> {
+        let at = self.data_version()?;
+        if let Some(work) = self.kept_pending_work(at) {
+            return Ok(work);
+        }
+        let work = self.read(|conn| {
+            let mut work = PendingWork::default();
+            // Steps from chat to chat through the index: a long outbox is not read row by row.
+            let mut docs = conn.prepare_cached(
+                "WITH RECURSIVE docs(id) AS (
+                    SELECT min(doc_id) FROM chat_outbox
+                    UNION ALL
+                    SELECT (SELECT min(doc_id) FROM chat_outbox WHERE doc_id > docs.id)
+                    FROM docs WHERE docs.id IS NOT NULL
+                 ) SELECT id FROM docs WHERE id IS NOT NULL",
+            )?;
+            for doc in docs.query_map([], |r| r.get(0))? {
+                work.outbox.insert(doc?);
+            }
+            let mut jobs = conn.prepare_cached("SELECT kind,doc_id,version,cursor FROM chat_sync_jobs")?;
+            let mut rows = jobs.query([])?;
+            while let Some(row) = rows.next()? {
+                work.jobs
+                    .entry(row.get(0)?)
+                    .or_default()
+                    .insert(row.get(1)?, (row.get(2)?, row.get(3)?));
+            }
+            Ok(Arc::new(work))
+        })?;
+        self.keep_pending_work(at, &work);
+        Ok(work)
+    }
+
+    pub fn has_pending_chat_updates(&self, doc_id: &str) -> Result<bool, StoreError> {
+        Ok(self.pending_work()?.outbox.contains(doc_id))
+    }
+
     pub fn sync_work_counts(&self) -> Result<(u64, u64), StoreError> {
         store_blocking(|| {
             Ok(self.conn().query_row(
@@ -30,12 +84,7 @@ impl DocsStore {
     }
 
     pub fn reconciliation_progress(&self) -> Result<Option<(i64, String)>, StoreError> {
-        store_blocking(|| {
-            Ok(self.conn().query_row(
-            "SELECT version,cursor FROM chat_sync_jobs WHERE doc_id='*' AND kind='reconcile'", [],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        ).optional()?)
-        })
+        Ok(self.pending_work()?.job("*", "reconcile").cloned())
     }
 
     pub fn reconcile_page(&self, version: i64, ids: &[String]) -> Result<(), StoreError> {
@@ -78,16 +127,7 @@ impl DocsStore {
     }
 
     pub fn sync_job_version(&self, doc: &str, kind: &str) -> Result<Option<i64>, StoreError> {
-        store_blocking(|| {
-            Ok(self
-                .conn()
-                .query_row(
-                    "SELECT version FROM chat_sync_jobs WHERE doc_id=?1 AND kind=?2",
-                    params![doc, kind],
-                    |r| r.get(0),
-                )
-                .optional()?)
-        })
+        Ok(self.pending_work()?.job(doc, kind).map(|(version, _)| *version))
     }
 
     pub fn complete_sync_job(&self, doc: &str, kind: &str, version: i64) -> Result<(), StoreError> {
@@ -141,18 +181,17 @@ impl DocsStore {
     }
 
     pub fn pending_sync_docs(&self, after: &str, limit: usize) -> Result<Vec<String>, StoreError> {
-        store_blocking(|| {
-            let conn = self.conn();
-            let mut q = conn.prepare(
-                "SELECT doc_id FROM (SELECT doc_id FROM chat_outbox
-                  UNION SELECT doc_id FROM chat_sync_jobs WHERE kind='wake')
-                 WHERE doc_id>?1 ORDER BY doc_id LIMIT ?2",
-            )?;
-            Ok(
-                q.query_map(params![after, limit.min(64) as i64], |r| r.get(0))?
-                    .collect::<Result<_, _>>()?,
-            )
-        })
+        let work = self.pending_work()?;
+        let limit = limit.min(64);
+        let after = (Bound::Excluded(after), Bound::Unbounded);
+        let wakes = work.jobs.get("wake").into_iter().flat_map(|docs| docs.range::<str, _>(after));
+        let page: BTreeSet<&String> = work
+            .outbox
+            .range::<str, _>(after)
+            .take(limit)
+            .chain(wakes.map(|(doc, _)| doc).take(limit))
+            .collect();
+        Ok(page.into_iter().take(limit).cloned().collect())
     }
 }
 
@@ -203,6 +242,46 @@ mod tests {
             store.pending_viewer_deliveries("", 1).unwrap(),
             vec!["chat-001"]
         );
+    }
+
+    #[test]
+    fn a_pass_with_nothing_new_is_answered_without_the_connection() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = DocsStore::open(dir.path()).unwrap();
+        store.schedule_sync_job("*", "reconcile").unwrap();
+        store.schedule_sync_job("b", "wake").unwrap();
+        for (doc, batch) in [("c", "1"), ("a", "2"), ("c", "3")] {
+            store.enqueue_chat_update(doc, batch, b"bytes").unwrap();
+        }
+        let pass = || {
+            (
+                store.pending_sync_docs("", 4).unwrap(),
+                store.pending_sync_docs("a", 1).unwrap(),
+                store.sync_job_version("b", "wake").unwrap(),
+                store.has_pending_chat_updates("c").unwrap(),
+                store.reconciliation_progress().unwrap().is_some(),
+            )
+        };
+        let expected = (vec!["a".into(), "b".into(), "c".into()], vec!["b".into()], Some(2), true, true);
+        assert_eq!(pass(), expected);
+        std::thread::scope(|scope| {
+            let held = store.conn();
+            let (answered, answer) = std::sync::mpsc::channel();
+            scope.spawn(move || answered.send(pass()).unwrap());
+            let answer = answer.recv_timeout(std::time::Duration::from_secs(5));
+            drop(held);
+            assert_eq!(answer.expect("the pass waited for the connection"), expected);
+        });
+
+        store.acknowledge_chat_update("c", "1").unwrap();
+        assert!(store.has_pending_chat_updates("c").unwrap());
+        store.acknowledge_chat_update("c", "3").unwrap();
+        assert!(!store.has_pending_chat_updates("c").unwrap());
+        store.delete_snapshot("b").unwrap();
+        assert_eq!(store.pending_sync_docs("", 4).unwrap(), ["a"]);
+        let other = DocsStore::open(dir.path()).unwrap();
+        other.enqueue_chat_update("d", "4", b"bytes").unwrap();
+        assert_eq!(store.pending_sync_docs("", 4).unwrap(), ["a", "d"], "another store's row went unseen");
     }
 
     #[test]

@@ -40,6 +40,9 @@ pub(crate) fn store_blocking<T>(f: impl FnOnce() -> T) -> T {
     }
 }
 
+/// The file's version, and the pending work as it was read at that version.
+type KeptPendingWork = Option<(i64, std::sync::Arc<crate::sync_jobs::PendingWork>)>;
+
 const MIGRATIONS: &[&str] = &[
     "CREATE TABLE snapshots (
         doc_id   TEXT PRIMARY KEY,
@@ -441,6 +444,8 @@ pub struct DocsStore {
     sync_jobs_changed: tokio::sync::watch::Sender<u64>,
     outbox_changed: tokio::sync::watch::Sender<u64>,
     outbox_changed_docs: Mutex<HashSet<String>>,
+    version_conn: Mutex<Connection>,
+    pending_work: Mutex<KeptPendingWork>,
 }
 
 impl DocsStore {
@@ -488,6 +493,8 @@ impl DocsStore {
         snap_conn.busy_timeout(STORE_BUSY_TIMEOUT)?;
         snap_conn.pragma_update(None, "synchronous", "NORMAL")?;
         snap_conn.pragma_update(None, "journal_size_limit", JOURNAL_SIZE_LIMIT_BYTES)?;
+        let version_conn = Connection::open(&path)?;
+        version_conn.busy_timeout(STORE_BUSY_TIMEOUT)?;
         seal.follow();
         Ok(Self {
             conn: TimedMutex::new(conn),
@@ -514,6 +521,8 @@ impl DocsStore {
             sync_jobs_changed: tokio::sync::watch::Sender::new(0),
             outbox_changed: tokio::sync::watch::Sender::new(0),
             outbox_changed_docs: Mutex::new(HashSet::new()),
+            version_conn: Mutex::new(version_conn),
+            pending_work: Mutex::new(None),
         })
     }
 
@@ -563,6 +572,34 @@ impl DocsStore {
             .1
             .wait_timeout_while(state, OUTBOX_YIELD_MAX_WAIT, |s| s.waiters > 0)
             .unwrap_or_else(PoisonError::into_inner);
+    }
+
+    /// Another number after every commit, those of another process with the file open included.
+    /// SQLite counts only what other connections commit, so this one never writes.
+    pub(crate) fn data_version(&self) -> Result<i64, StoreError> {
+        let conn = self.version_conn.lock().unwrap_or_else(PoisonError::into_inner);
+        Ok(conn.prepare_cached("PRAGMA data_version")?.query_row([], |row| row.get(0))?)
+    }
+
+    pub(crate) fn kept_pending_work(&self, at: i64) -> Option<std::sync::Arc<crate::sync_jobs::PendingWork>> {
+        let kept = self.pending_work.lock().unwrap_or_else(PoisonError::into_inner);
+        kept.as_ref().filter(|(read_at, _)| *read_at == at).map(|(_, work)| work.clone())
+    }
+
+    pub(crate) fn keep_pending_work(&self, at: i64, work: &std::sync::Arc<crate::sync_jobs::PendingWork>) {
+        *self.pending_work.lock().unwrap_or_else(PoisonError::into_inner) = Some((at, work.clone()));
+    }
+
+    /// For small reads. They run on this thread while the connection is free: in WAL mode they wait
+    /// for no writer, and handing the thread's tasks over costs more than the read.
+    pub(crate) fn read<T>(
+        &self,
+        op: impl FnOnce(&Connection) -> Result<T, StoreError>,
+    ) -> Result<T, StoreError> {
+        match self.conn.try_lock_until(Instant::now()) {
+            Some(conn) => op(&conn),
+            None => store_blocking(|| op(&self.conn())),
+        }
     }
 
     pub fn watch_sync_jobs(&self) -> tokio::sync::watch::Receiver<u64> {
@@ -748,8 +785,7 @@ impl DocsStore {
         &self,
         doc_id: &str,
     ) -> Result<Vec<(String, Vec<u8>)>, StoreError> {
-        store_blocking(|| {
-            let conn = self.conn();
+        self.read(|conn| {
             let mut stmt = conn.prepare(
                 "SELECT batch_id,bytes FROM chat_outbox WHERE doc_id=?1 AND needs_checkpoint=0 ORDER BY ordinal",
             )?;
@@ -784,16 +820,6 @@ impl DocsStore {
         store_blocking(|| {
             Ok(self.conn().query_row(
                 "SELECT EXISTS(SELECT 1 FROM chat_outbox WHERE doc_id=?1 AND needs_checkpoint=1)",
-                params![doc_id],
-                |row| row.get(0),
-            )?)
-        })
-    }
-
-    pub fn has_pending_chat_updates(&self, doc_id: &str) -> Result<bool, StoreError> {
-        store_blocking(|| {
-            Ok(self.conn().query_row(
-                "SELECT EXISTS(SELECT 1 FROM chat_outbox WHERE doc_id=?1)",
                 params![doc_id],
                 |row| row.get(0),
             )?)
@@ -1417,13 +1443,7 @@ impl DocsStore {
     }
 
     pub fn snapshot_cursor_verified(&self, doc_id: &str) -> Result<bool, StoreError> {
-        store_blocking(|| self.snapshot_cursor_verified_blocking(doc_id))
-    }
-
-    fn snapshot_cursor_verified_blocking(&self, doc_id: &str) -> Result<bool, StoreError> {
-        Ok(self
-            .snapshot_head(&self.conn(), "cursor_verified", doc_id)?
-            .unwrap_or(false))
+        self.read(|conn| Ok(self.snapshot_head(conn, "cursor_verified", doc_id)?.unwrap_or(false)))
     }
 
     pub fn load_snapshot_with_cursor(
@@ -1514,11 +1534,7 @@ impl DocsStore {
 
     /// Read admission metadata without fetching or decoding the snapshot blob.
     pub fn snapshot_epoch(&self, doc_id: &str) -> Result<u32, StoreError> {
-        store_blocking(|| {
-            Ok(self
-                .snapshot_head(&self.conn(), "COALESCE(epoch, 0)", doc_id)?
-                .unwrap_or(0))
-        })
+        self.read(|conn| Ok(self.snapshot_head(conn, "COALESCE(epoch, 0)", doc_id)?.unwrap_or(0)))
     }
 
     fn load_snapshot_with_cursor_blocking(
