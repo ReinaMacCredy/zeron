@@ -67,7 +67,7 @@ final class CompanionsViewController: UIViewController, UICollectionViewDelegate
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        view.backgroundColor = Palette.background
+        view.backgroundColor = inPane ? .clear : Palette.background
         view.accessibilityIdentifier = "activity-sheet"
         navigationItem.title = "Activity"
         navigationItem.largeTitleDisplayMode = .never

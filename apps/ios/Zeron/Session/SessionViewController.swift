@@ -549,8 +549,9 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
     }
 
     /// The pane this chat opens, kept so its tabs hold their place.
-    func openPane(_ tab: SidePaneController.Tab? = nil, following interaction: UIPercentDrivenInteractiveTransition? = nil) {
-        guard presentedViewController == nil else { return }
+    @discardableResult
+    func openPane(_ tab: SidePaneController.Tab? = nil) -> DrawerTransition? {
+        guard presentedViewController == nil else { return nil }
         let row = app.row(chatId)
         let place = SidePaneController.Place(deviceId: row?.deviceId ?? "", projectId: row?.project?.id, chatId: chatId, cwd: row?.cwd)
         let pane = self.pane.flatMap { $0.place == place ? $0 : nil } ?? SidePaneController(app: app, place: place, source: source)
@@ -558,14 +559,9 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
         paneNav = nav
         pane.openChat = { [weak self] id in self?.openSideChat(id) }
         if let tab { pane.show(tab) }
-        if interaction == nil { view.endEditing(true) }
-        pane.transition.interaction = interaction
-        present(nav, animated: true)
-    }
-
-    func settlePane(finish: Bool) {
-        if finish { view.endEditing(true) }
-        pane?.transition.settle(finish: finish)
+        view.endEditing(true)
+        pane.transition.open(nav, over: self)
+        return pane.transition
     }
 
     private var expandedSplit: SplitRootController? {
@@ -573,7 +569,10 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
     }
 
     func openTerminal() {
-        guard expandedSplit != nil else { return openPane(.terminal) }
+        guard expandedSplit != nil else {
+            openPane(.terminal)
+            return
+        }
         let tabs = app.terminals.tabs(for: chatId)
         presentCompanion(TerminalViewController(app: app, chatId: chatId, tab: tabs.first(where: \.isLive)))
     }
@@ -1023,7 +1022,10 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
     }
 
     private func openAgentTerminal() {
-        guard expandedSplit != nil else { return openPane(.terminal) }
+        guard expandedSplit != nil else {
+            openPane(.terminal)
+            return
+        }
         let nav = UINavigationController(rootViewController: AgentTerminalViewController(source: source))
         if let s = nav.sheetPresentationController { s.detents = [.medium(), .large()]; s.selectedDetentIdentifier = .large; s.prefersGrabberVisible = true }
         present(nav, animated: true)
@@ -1064,7 +1066,10 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
     }
 
     private func openProjectActions() {
-        guard expandedSplit != nil else { return openPane(.run) }
+        guard expandedSplit != nil else {
+            openPane(.run)
+            return
+        }
         let actions = ProjectActionsViewController(source: source)
         actions.openTerminal = { [weak actions] id in
             actions?.navigationController?.pushViewController(AgentTerminalViewController(source: self.source, terminalId: id), animated: true)

@@ -17,6 +17,7 @@ final class MainTabController: UITabBarController, UIGestureRecognizerDelegate, 
         super.viewDidLoad()
         view.backgroundColor = Palette.background
         setTabBarHidden(true, animated: false)
+        PageBlur.warm()
 
         let home = UITab(title: "Home", image: UIImage(systemName: "house"), identifier: "sessions") { [unowned self] _ in self.page("sessions") }
         let bots = UITab(title: "Bots", image: UIImage(systemName: "person.2"), identifier: "bots") { [unowned self] _ in self.page("bots") }
@@ -168,27 +169,14 @@ final class MainTabController: UITabBarController, UIGestureRecognizerDelegate, 
     }
 
     @objc private func dragOpensPane(_ pan: UIPanGestureRecognizer) {
-        let session = (selectedTab?.viewController as? UINavigationController)?.topViewController as? SessionViewController
-        let progress = min(max(-pan.translation(in: view).x / max(view.bounds.width * 0.6, 1), 0), 1)
-        switch pan.state {
-        case .began:
-            let interaction = UIPercentDrivenInteractiveTransition()
-            paneInteraction = interaction
-            if let session { session.openPane(following: interaction) } else { openHomePane(following: interaction) }
-        case .changed:
-            paneInteraction?.update(progress)
-        case .ended, .cancelled, .failed:
-            paneInteraction = nil
-            let finish = pan.state == .ended && (progress > 0.4 || pan.velocity(in: view).x < -500)
-            if let session { return session.settlePane(finish: finish) }
-            if finish { view.endEditing(true) }
-            homePane?.transition.settle(finish: finish)
-        default:
-            break
+        if pan.state == .began {
+            let session = (selectedTab?.viewController as? UINavigationController)?.topViewController as? SessionViewController
+            pulledPane = session.map { $0.openPane() } ?? openHomePane()
         }
+        pulledPane?.follow(pan)
     }
 
-    private weak var paneInteraction: UIPercentDrivenInteractiveTransition?
+    private weak var pulledPane: DrawerTransition?
     private var homePaneNav: UINavigationController?
     private var homePane: SidePaneController? { homePaneNav?.viewControllers.first as? SidePaneController }
 
@@ -196,14 +184,15 @@ final class MainTabController: UITabBarController, UIGestureRecognizerDelegate, 
         home?.paneProject.map { SidePaneController.Place(deviceId: $0.device, projectId: $0.id) }
     }
 
-    private func openHomePane(following interaction: UIPercentDrivenInteractiveTransition? = nil) {
-        guard presentedViewController == nil, let place = homePlace else { return }
+    @discardableResult
+    private func openHomePane() -> DrawerTransition? {
+        guard presentedViewController == nil, let place = homePlace else { return nil }
         let pane = homePane.flatMap { $0.place == place ? $0 : nil } ?? SidePaneController(app: app, place: place, source: nil)
         let nav = pane.nav
         homePaneNav = nav
-        if interaction == nil { view.endEditing(true) }
-        pane.transition.interaction = interaction
-        present(nav, animated: true)
+        view.endEditing(true)
+        pane.transition.open(nav, over: self)
+        return pane.transition
     }
 
     private lazy var homePaneItem: UIBarButtonItem = {
@@ -222,19 +211,8 @@ final class MainTabController: UITabBarController, UIGestureRecognizerDelegate, 
     }
 
     @objc private func edgeOpensDrawer(_ pan: UIPanGestureRecognizer) {
-        let moved = pan.translation(in: view).x
-        let progress = min(max(moved / max(view.bounds.width, 1), 0), 1)
-        switch pan.state {
-        case .began:
-            drawerTransition.interaction = UIPercentDrivenInteractiveTransition()
-            showDrawer()
-        case .changed:
-            drawerTransition.interaction?.update(progress)
-        case .ended, .cancelled, .failed:
-            drawerTransition.settle(finish: pan.state == .ended && DrawerTransition.passes(moved, pan.velocity(in: view).x, width: view.bounds.width))
-        default:
-            break
-        }
+        if pan.state == .began { showDrawer() }
+        drawerTransition.follow(pan)
     }
 
     private let drawerTransition = DrawerTransition()
@@ -257,7 +235,7 @@ final class MainTabController: UITabBarController, UIGestureRecognizerDelegate, 
         view.endEditing(true)
         drawerNav.popToRootViewController(animated: false)
         drawer.setSearching(searching, focus: false)
-        present(drawerNav, animated: true) { [weak self] in
+        drawerTransition.open(drawerNav, over: self) { [weak self] in
             if searching { self?.drawer.setSearching(true, focus: true) }
         }
     }
@@ -315,6 +293,7 @@ final class MainTabController: UITabBarController, UIGestureRecognizerDelegate, 
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in
             guard let self else { return }
             for tab in self.tabs { _ = self.page(tab.identifier) }
+            self.drawer.loadViewIfNeeded()
         }
     }
 

@@ -1,7 +1,7 @@
 import UIKit
 
 /// The right-hand pane of a chat, or of the project picked on Home.
-final class SidePaneController: UIViewController, UIGestureRecognizerDelegate {
+final class SidePaneController: UIViewController, DrawerContent, UIGestureRecognizerDelegate {
     enum Tab: String, CaseIterable {
         case activity, git, files, run, terminal
 
@@ -41,7 +41,11 @@ final class SidePaneController: UIViewController, UIGestureRecognizerDelegate {
     private var pages: [Tab: UIViewController] = [:]
     private lazy var strip = SidePaneTabs(tabs: tabs) { [weak self] in self?.show($0) }
     private let body = UIView()
+    private let back = Glass.circleButton(symbol: "chevron.left")
     private let closePan = UIPanGestureRecognizer()
+
+    var carried: [UIView] { [body] }
+    var fixed: [UIView] { [back, strip] }
 
     private weak var shownIn: UINavigationController?
 
@@ -69,17 +73,15 @@ final class SidePaneController: UIViewController, UIGestureRecognizerDelegate {
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        view.backgroundColor = Palette.background
+        view.backgroundColor = .clear
         view.accessibilityIdentifier = "side-pane"
-        let back = Glass.circleButton(symbol: "chevron.left", action: UIAction { [weak self] _ in self?.dismiss(animated: true) })
+        back.addAction(UIAction { [weak self] _ in self?.dismiss(animated: true) }, for: .primaryActionTriggered)
         back.accessibilityLabel = "Close"
         back.accessibilityIdentifier = "side-pane-close"
         strip.translatesAutoresizingMaskIntoConstraints = false
         body.translatesAutoresizingMaskIntoConstraints = false
         body.clipsToBounds = true
-        let wash = PaneWash(frame: view.bounds)
-        wash.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-        for v in [wash, body, back, strip] as [UIView] { view.addSubview(v) }
+        for v in [body, back, strip] as [UIView] { view.addSubview(v) }
         let guide = view.safeAreaLayoutGuide
         NSLayoutConstraint.activate([
             back.leadingAnchor.constraint(equalTo: guide.leadingAnchor, constant: 14),
@@ -199,7 +201,7 @@ final class SidePaneController: UIViewController, UIGestureRecognizerDelegate {
     func gestureRecognizerShouldBegin(_ g: UIGestureRecognizer) -> Bool {
         guard g === closePan else { return true }
         guard navigationController?.topViewController === self, navigationController?.presentedViewController == nil else { return false }
-        return PaneSwipe.mayBegin(closePan, in: view, toward: .right)
+        return transition.moving || PaneSwipe.mayBegin(closePan, in: view, toward: .right)
     }
 
     func gestureRecognizer(_ g: UIGestureRecognizer, shouldBeRequiredToFailBy other: UIGestureRecognizer) -> Bool {
@@ -207,17 +209,7 @@ final class SidePaneController: UIViewController, UIGestureRecognizerDelegate {
     }
 
     @objc private func dragClosed(_ pan: UIPanGestureRecognizer) {
-        let progress = min(max(pan.translation(in: view).x / max(view.bounds.width * 0.6, 1), 0), 1)
-        switch pan.state {
-        case .began, .changed:
-            transition.drag(closing: progress)
-        case .ended, .cancelled, .failed:
-            let finish = pan.state == .ended && (progress > 0.4 || pan.velocity(in: view).x > 500)
-            if finish { view.endEditing(true) }
-            transition.endDrag(close: finish)
-        default:
-            break
-        }
+        transition.follow(pan)
     }
 }
 
