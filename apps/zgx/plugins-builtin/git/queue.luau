@@ -6,6 +6,7 @@ local Dialog = require("@ds/dialog").Dialog
 local FadeText = require("@ds/fade_text")
 local Icon = require("@ds/icon")
 local IconButton = require("@ds/icon_button").IconButton
+local Lightbox = require("@ds/lightbox")
 local ListRow = require("@ds/list_row").ListRow
 local TextArea = require("@ds/text_area")
 local progress = require("@ds/progress")
@@ -13,6 +14,7 @@ local progress = require("@ds/progress")
 local ACTION = "plugin.git.merge_queue"
 local HEAD, ROW, BOX = 36, 36, "$radius.lg"
 local AGAIN_MS = 2000
+local PICTURE_H = 220
 
 -- The project's merge queue on the Git page: what the engine says of it,
 -- followed as it changes, and the person's own decisions about it.
@@ -323,12 +325,6 @@ return function(zeron: any)
 		return nil
 	end
 
-	-- The person is needed: for the rail's dot.
-	function M.needs_you(q: any): boolean
-		local p = type(q) == "table" and M.phase(q)
-		return p and p.glyph == "ask" or false
-	end
-
 	local function glyph(kind: string): Node
 		local inside: Node
 		if kind == "run" then
@@ -347,6 +343,54 @@ return function(zeron: any)
 			inside = ui.div { color = "$accent", Icon { name = "git-merge", size = 14 } }
 		end
 		return ui.row { w = 14, h = 14, shrink = 0, items = "center", justify = "center", inside }
+	end
+
+	-- What a branch was handed in with to show its change, at the commit it waits at: before, then after.
+	local function pictures_of(e: any): { any }
+		local out: { any } = {}
+		for _, p in e.pictures or {} do
+			if p.commit == e.commit then
+				table.insert(out, p)
+			end
+		end
+		return out
+	end
+
+	local function pictures_row(e: any, list: { any }): Node
+		local items: { any } = {}
+		for _, p in list do
+			table.insert(items, { src = p.path, path = p.path, name = zeron.s(if p.kind == "before" then "queue.before" else "queue.after"), w = p.w, h = p.h, key = p.path })
+		end
+		local cells: { Node } = {}
+		for i, p in list do
+			table.insert(cells, ui.column {
+				class = "git-queue-picture",
+				grow = 1,
+				basis = 0,
+				min_w = 0,
+				gap = "$space.1",
+				Lightbox.Thumb {
+					id = `git-queue-picture-{e.id}-{p.kind}`,
+					group = `git-queue:{e.id}`,
+					index = i,
+					items = items,
+					radius = 8,
+					w_full = true,
+					h = PICTURE_H,
+					rounded = "$radius.md",
+					border = 1,
+					border_color = "$zeron.settings.edge",
+					overflow = "hidden",
+					ui.image { src = p.path, aria_hidden = true, w_full = true, h_full = true, fit = "contain" },
+				},
+				ui.text { literal = true, items[i].name, text_size = "$font.size.sm", color = "$text.secondary" },
+			})
+		end
+		-- Alone, a picture keeps the width it has beside another.
+		if #cells == 1 then
+			table.insert(cells, ui.div { grow = 1, basis = 0 })
+		end
+		return ui.row { w_full = true, pt = "$space.2", gap = "$space.3", items = "start", table.unpack(cells) }
 	end
 
 	local function took(ms: number?): string
@@ -811,11 +855,13 @@ return function(zeron: any)
 							ui.text { literal = true, title_of(e), text_size = "$font.size.md", weight = "$font.weight.semibold", color = "$text.primary" },
 							ui.text { literal = true, zeron.s("queue.you_asked", { asked = e.asked }), w_full = true, text_size = "$font.size.md", color = "$text.secondary" },
 							if e.note then ui.text { literal = true, e.note, w_full = true, text_size = "$font.size.sm", color = "$text.tertiary" } else nil,
+							if #pictures_of(e) > 0 then pictures_row(e, pictures_of(e)) else nil,
 							ui.row {
+								w_full = true,
 								pt = "$space.2",
 								gap = "$space.2",
 								items = "center",
-								ui.text { literal = true, zeron.s("queue.pictures"), grow = 1, min_w = 0, text_size = "$font.size.sm", color = "$text.tertiary" },
+								ui.text { literal = true, if #pictures_of(e) > 0 then "" else zeron.s("queue.pictures"), grow = 1, min_w = 0, text_size = "$font.size.sm", color = "$text.tertiary" },
 								Button { zeron.s("queue.see_changes"), tone = "ghost", size = "xs", on_click = function()
 									props.on.compare(e.branch, e.commit)
 								end },
@@ -959,6 +1005,7 @@ return function(zeron: any)
 					end,
 				},
 			},
+			Lightbox.Host(),
 		}
 	end)
 

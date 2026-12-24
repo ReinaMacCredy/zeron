@@ -32,6 +32,9 @@ const KEPT_ASKS: usize = 20;
 const CHECK_TIMEOUT: Duration = Duration::from_secs(2 * 60 * 60);
 const LOG_TAIL: usize = 3000;
 const KEPT_LANDED: usize = 10;
+const PICTURE_BYTES: u64 = 32 * 1024 * 1024;
+/// The most the app decodes on a side.
+const PICTURE_SIDE: u32 = 8192;
 
 pub const ASK_ID: &str = "merge-queue:";
 pub const ALLOW: &str = "Allow";
@@ -90,6 +93,39 @@ pub struct Entry {
     /// The person undid a merge of this branch: it lands again only on a new yes.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub undone: bool,
+    /// The queue's own copies of what the change looks like, at `commit`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pictures: Vec<Picture>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PictureKind {
+    Before,
+    After,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Picture {
+    pub kind: PictureKind,
+    pub path: String,
+    pub w: u32,
+    pub h: u32,
+    pub commit: String,
+}
+
+/// Pictures handed in by path, before they are copied.
+#[derive(Debug, Clone, Default)]
+pub struct Shown {
+    pub before: Option<PathBuf>,
+    pub after: Option<PathBuf>,
+}
+
+impl Shown {
+    pub fn is_empty(&self) -> bool {
+        self.before.is_none() && self.after.is_none()
+    }
 }
 
 impl Entry {
@@ -258,6 +294,9 @@ struct Inner {
     running: Mutex<HashMap<String, CancellationToken>>,
     /// Bumped on every change the store keeps.
     changed: watch::Sender<u64>,
+    /// The projects whose queue waits for the person, once something follows it.
+    waits: watch::Sender<Vec<String>>,
+    following: std::sync::Once,
 }
 
 #[derive(Clone)]
@@ -271,6 +310,7 @@ pub struct Submission {
     pub asked: String,
     pub visible: bool,
     pub note: Option<String>,
+    pub shown: Shown,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -533,6 +573,8 @@ impl MergeQueue {
                 heavy: Semaphore::new(1),
                 running: Mutex::default(),
                 changed: watch::channel(0).0,
+                waits: watch::channel(Vec::new()).0,
+                following: std::sync::Once::new(),
             }),
         })
     }
@@ -570,6 +612,41 @@ impl MergeQueue {
     /// Ticks whenever anything a page shows may have changed.
     pub fn subscribe(&self) -> watch::Receiver<u64> {
         self.inner.changed.subscribe()
+    }
+
+    /// The projects whose queue waits for the person, kept up to date from
+    /// the first call on by one task: nothing runs while no queue changes.
+    pub fn waits(&self) -> watch::Receiver<Vec<String>> {
+        let out = self.inner.waits.subscribe();
+        self.inner.following.call_once(|| {
+            let inner = Arc::downgrade(&self.inner);
+            let mut changes = self.inner.changed.subscribe();
+            tokio::spawn(async move {
+                loop {
+                    let Some(queue) = inner.upgrade().map(|inner| MergeQueue { inner }) else {
+                        return;
+                    };
+                    let _ = changes.borrow_and_update();
+                    let projects = lock(&queue.inner.state).projects.clone();
+                    let mut now = Vec::new();
+                    for (space, project) in &projects {
+                        if waits_for_person(project).await {
+                            now.push(space.clone());
+                        }
+                    }
+                    queue.inner.waits.send_if_modified(|was| {
+                        let differs = *was != now;
+                        *was = now;
+                        differs
+                    });
+                    drop(queue);
+                    if changes.changed().await.is_err() {
+                        return;
+                    }
+                }
+            });
+        });
+        out
     }
 
     pub fn has(&self, space: &str) -> bool {
@@ -687,7 +764,8 @@ impl MergeQueue {
             ));
         }
         let (added, removed) = numstat(&project.root, &format!("{target}...{commit}")).await;
-        self.update(space, |project| {
+        let copies = self.keep_pictures(space, &commit, &new.shown)?;
+        let done = self.update(space, |project| {
             let waiting = project
                 .entries
                 .iter()
@@ -699,10 +777,18 @@ impl MergeQueue {
                     format!("m{}", project.last_id)
                 }
             };
-            let approved_at = waiting
+            let same = waiting
                 .map(|at| &project.entries[at])
-                .filter(|old| old.commit == commit)
-                .and_then(|old| old.approved_at);
+                .filter(|old| old.commit == commit);
+            let approved_at = same.and_then(|old| old.approved_at);
+            // A new commit shows something else: its old pictures are not its own.
+            let mut pictures = same.map(|old| old.pictures.clone()).unwrap_or_default();
+            let mut gone: Vec<Picture> = waiting
+                .map(|at| &project.entries[at])
+                .filter(|old| old.commit != commit)
+                .map(|old| old.pictures.clone())
+                .unwrap_or_default();
+            gone.extend(put(&mut pictures, copies.clone()));
             let entry = Entry {
                 id,
                 branch: new.branch,
@@ -717,6 +803,7 @@ impl MergeQueue {
                 approved_at,
                 added,
                 removed,
+                pictures,
             };
             match waiting {
                 Some(at) => project.entries[at] = entry.clone(),
@@ -731,10 +818,84 @@ impl MergeQueue {
             project.entries.retain(|e| {
                 let goes = drop > 0 && e.state != EntryState::Waiting;
                 drop -= usize::from(goes);
+                if goes {
+                    gone.extend(e.pictures.iter().cloned());
+                }
                 !goes
             });
-            Ok(entry)
-        })
+            Ok((entry, gone))
+        });
+        settle(done, copies)
+    }
+
+    /// Copies what an agent hands in, so the pictures outlive its worktree.
+    fn keep_pictures(
+        &self,
+        space: &str,
+        commit: &str,
+        shown: &Shown,
+    ) -> Result<Vec<Picture>, String> {
+        let mut out = Vec::new();
+        for (kind, path) in [
+            (PictureKind::Before, &shown.before),
+            (PictureKind::After, &shown.after),
+        ] {
+            let Some(path) = path else { continue };
+            let word = match kind {
+                PictureKind::Before => "before",
+                PictureKind::After => "after",
+            };
+            let kept = read_picture(path, word).and_then(|(bytes, ext, w, h)| {
+                let dir = self.inner.logs.join(space).join("pictures");
+                std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+                // A fresh name each time: the page caches a picture by its path.
+                let to = dir.join(format!(
+                    "{}-{word}-{}.{ext}",
+                    short(commit),
+                    crate::new_id()
+                ));
+                std::fs::write(&to, bytes).map_err(|e| e.to_string())?;
+                Ok(Picture {
+                    kind,
+                    path: to.to_string_lossy().into_owned(),
+                    w,
+                    h,
+                    commit: commit.to_owned(),
+                })
+            });
+            match kept {
+                Ok(picture) => out.push(picture),
+                Err(error) => {
+                    forget(out);
+                    return Err(error);
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    /// The managing chat adds or replaces a waiting branch's pictures.
+    pub fn show(&self, space: &str, id: &str, shown: &Shown) -> Result<Entry, String> {
+        if shown.is_empty() {
+            return Err("name a `before` or an `after` picture, or both".into());
+        }
+        let project = self.project(space)?;
+        let commit = project
+            .entry(id)
+            .filter(|entry| entry.state == EntryState::Waiting)
+            .map(|entry| entry.commit.clone())
+            .ok_or_else(|| format!("{id} is not a waiting entry"))?;
+        let copies = self.keep_pictures(space, &commit, shown)?;
+        let done = self.update(space, |project| {
+            let entry = project
+                .entries
+                .iter_mut()
+                .find(|entry| entry.id == id && entry.state == EntryState::Waiting && entry.commit == commit)
+                .ok_or_else(|| format!("{id} was handed in again meanwhile: look at its new commit, then send its pictures again"))?;
+            let gone = put(&mut entry.pictures, copies.clone());
+            Ok((entry.clone(), gone))
+        });
+        settle(done, copies)
     }
 
     /// Takes a waiting branch out, for its owner or the manager.
@@ -1835,6 +1996,149 @@ impl MergeQueue {
             tracing::warn!(%error, "merge queue: the person's answer was not kept");
         }
     }
+}
+
+/// Puts `new` in place of the pictures of the same kind; what it replaced goes.
+fn put(pictures: &mut Vec<Picture>, new: Vec<Picture>) -> Vec<Picture> {
+    let mut gone = Vec::new();
+    for picture in new {
+        if let Some(at) = pictures.iter().position(|p| p.kind == picture.kind) {
+            gone.push(std::mem::replace(&mut pictures[at], picture));
+        } else {
+            pictures.push(picture);
+        }
+    }
+    pictures.sort_by_key(|p| p.kind == PictureKind::After);
+    gone
+}
+
+fn forget(pictures: impl IntoIterator<Item = Picture>) {
+    for picture in pictures {
+        let _ = std::fs::remove_file(picture.path);
+    }
+}
+
+/// Removes the copies a refused change made, or the pictures a kept one let go.
+fn settle(
+    done: Result<(Entry, Vec<Picture>), String>,
+    copies: Vec<Picture>,
+) -> Result<Entry, String> {
+    match done {
+        Ok((entry, gone)) => {
+            forget(gone);
+            Ok(entry)
+        }
+        Err(error) => {
+            forget(copies);
+            Err(error)
+        }
+    }
+}
+
+/// Reads a picture an agent named, refusing what the Git page cannot show.
+fn read_picture(path: &Path, what: &str) -> Result<(Vec<u8>, &'static str, u32, u32), String> {
+    use std::io::Read;
+    let at = path.display();
+    let meta = std::fs::metadata(path).map_err(|_| {
+        format!("{what}: nothing at {at}: give the full path of a picture file on this device")
+    })?;
+    if !meta.is_file() {
+        return Err(format!(
+            "{what}: {at} is not a file: give the path of a PNG, JPEG or WebP picture"
+        ));
+    }
+    let too_big = || {
+        format!(
+            "{what}: {at} is over {} MB: send a smaller capture, a PNG screenshot or a JPEG",
+            PICTURE_BYTES / (1024 * 1024)
+        )
+    };
+    if meta.len() > PICTURE_BYTES {
+        return Err(too_big());
+    }
+    let mut bytes = Vec::new();
+    std::fs::File::open(path)
+        .and_then(|file| file.take(PICTURE_BYTES + 1).read_to_end(&mut bytes))
+        .map_err(|e| format!("{what}: {at} cannot be read: {e}"))?;
+    if bytes.len() as u64 > PICTURE_BYTES {
+        return Err(too_big());
+    }
+    let not_one = || {
+        format!(
+            "{what}: {at} is not a PNG, JPEG or WebP picture: send a screenshot in one of those"
+        )
+    };
+    let format = image::guess_format(&bytes).map_err(|_| not_one())?;
+    let ext = match format {
+        image::ImageFormat::Png => "png",
+        image::ImageFormat::Jpeg => "jpg",
+        image::ImageFormat::WebP => "webp",
+        _ => return Err(not_one()),
+    };
+    let mut reader = image::ImageReader::new(std::io::Cursor::new(&bytes));
+    reader.set_format(format);
+    let (w, h) = reader.into_dimensions().map_err(|_| not_one())?;
+    if w == 0 || h == 0 || w > PICTURE_SIDE || h > PICTURE_SIDE {
+        return Err(format!(
+            "{what}: {at} is {w}x{h} pixels, and Zeron shows at most {PICTURE_SIDE} on a side: crop or scale it down"
+        ));
+    }
+    Ok((bytes, ext, w, h))
+}
+
+/// Whether the project's queue waits for the person, as the Git page's own
+/// "Waiting for you" says: checks to allow, a merge to approve, a check to let through.
+async fn waits_for_person(project: &Project) -> bool {
+    if project.checks.is_none() {
+        return project
+            .asks
+            .iter()
+            .any(|ask| matches!(ask.kind, AskKind::Checks { .. }));
+    }
+    if project.batch.is_none() || project.run.is_some() {
+        return false;
+    }
+    let merge = project.asks.iter().any(|ask| match &ask.kind {
+        AskKind::Merge { entries } => entries.iter().any(|(id, commit)| {
+            project.entry(id).is_some_and(|entry| {
+                entry.state == EntryState::Waiting
+                    && entry.commit == *commit
+                    && entry.approved_at.is_none()
+            })
+        }),
+        _ => false,
+    });
+    if merge {
+        return true;
+    }
+    let Some((tree, name)) = project.asks.iter().rev().find_map(|ask| match &ask.kind {
+        AskKind::Waive { tree, name } => Some((tree, name)),
+        _ => None,
+    }) else {
+        return false;
+    };
+    let Some(check) = project
+        .checks
+        .iter()
+        .flatten()
+        .find(|check| check.name == *name)
+    else {
+        return false;
+    };
+    let waived = project
+        .waived
+        .iter()
+        .any(|waiver| waiver.tree == *tree && waiver.name == *name);
+    if waived
+        || !project
+            .latest(check, tree)
+            .is_some_and(|result| !result.passed)
+    {
+        return false;
+    }
+    rev(&project.batch_dir(), "HEAD^{tree}")
+        .await
+        .is_ok_and(|now| now == *tree)
 }
 
 fn report(project: &Project, run: &Run) -> String {

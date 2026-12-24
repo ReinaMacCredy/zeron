@@ -202,6 +202,10 @@ pub mod methods {
     /// The person's own decisions on the page (approve, send back, undo):
     /// the local person only, never an agent or another device.
     pub const ANSWER_MERGE_QUEUE: &str = "AnswerMergeQueue";
+    /// The ids of this device's projects whose merge queue waits for the
+    /// person (checks, a merge or a failing check to approve), as it changes:
+    /// the rail's dot on Git. Local only.
+    pub const WATCH_MERGE_QUEUE_WAITS: &str = "WatchMergeQueueWaits";
     pub const GET_TAKEOVER: &str = "GetTakeover";
     pub const WATCH_TAKEOVER: &str = "WatchTakeover";
     pub const CLOSE_TAKEOVER_TABS: &str = "CloseTakeoverTabs";
@@ -769,6 +773,7 @@ pub fn local_only(method: &str) -> bool {
             | methods::MERGE_QUEUE
             | methods::GET_MERGE_QUEUE
             | methods::ANSWER_MERGE_QUEUE
+            | methods::WATCH_MERGE_QUEUE_WAITS
             | methods::REPORT_TABS
             | methods::REPORT_PERSON_TYPING
     )

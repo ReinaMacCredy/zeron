@@ -927,15 +927,17 @@ fn thread_tool_list() -> Value {
         },
         {
             "name": "merge_queue",
-            "description": "This project's merge queue: threads hand in finished branches, and the one chat the person picked tests the waiting ones together and merges them. To hand in: commit, run the checks of what you changed, then `submit` with `asked` (what the person asked for, in their words) and `visible` (whether they can see or feel the change); `branch` defaults to this chat's. Never merge it yourself after that. You are woken when it is merged or returned; after a fix, commit and `submit` again. `return` with your own entryId takes it back. `status` lists the queue. The rest is for the managing chat: `manage` (when the person asks this chat to run it; `target` is the branch to merge into) returns the rules, `release` gives it up, and then `batch`, `check`, `stop`, `mark_visible`, `return`, `merge`, and `ask_checks`, `ask_merge`, `ask_waive`, cards only the person answers. `checks` are the project's test commands, kept in zeron.json; Zeron runs only the copy the person allowed.",
+            "description": "This project's merge queue: threads hand in finished branches, and the one chat the person picked tests the waiting ones together and merges them. To hand in: commit, run the checks of what you changed, then `submit` with `asked` (what the person asked for, in their words) and `visible` (whether they can see or feel the change); `branch` defaults to this chat's. Visible: add `after`, and `before` unless it is new, paths of screenshots you took of this commit; the person sees them beside the merge button. Never merge it yourself after that. You are woken when it is merged or returned; after a fix, commit and `submit` again. `return` with your own entryId takes it back. `status` lists the queue. The rest is for the managing chat: `manage` (when the person asks this chat to run it; `target` is the branch to merge into) returns the rules, `release` gives it up, and then `batch`, `check`, `stop`, `mark_visible`, `pictures` (adds or replaces an entry's `before`/`after`), `return`, `merge`, and `ask_checks`, `ask_merge`, `ask_waive`, cards only the person answers. `checks` are the project's test commands, kept in zeron.json; Zeron runs only the copy the person allowed.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "action": { "type": "string", "enum": ["status", "submit", "return", "manage", "release", "batch", "check", "stop", "mark_visible", "ask_checks", "ask_merge", "ask_waive", "merge"] },
+                    "action": { "type": "string", "enum": ["status", "submit", "return", "manage", "release", "batch", "check", "stop", "mark_visible", "pictures", "ask_checks", "ask_merge", "ask_waive", "merge"] },
                     "branch": { "type": "string" },
                     "asked": { "type": "string" },
                     "visible": { "type": "boolean" },
                     "note": { "type": "string", "description": "For submit: what you checked, and which platforms' code changed." },
+                    "before": { "type": "string", "description": "PNG, JPEG or WebP file." },
+                    "after": { "type": "string" },
                     "entryId": { "type": "string" },
                     "reason": { "type": "string", "description": "For return: what failed and how to see it." },
                     "target": { "type": "string" },

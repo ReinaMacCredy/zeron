@@ -1079,6 +1079,7 @@ fn relay_refused(method: &str) -> bool {
             | methods::WATCH_TAKEOVER
             | methods::GET_MERGE_QUEUE
             | methods::ANSWER_MERGE_QUEUE
+            | methods::WATCH_MERGE_QUEUE_WAITS
             | methods::CLOSE_TAKEOVER_TABS
             | methods::REPORT_TABS
             | methods::REPORT_PERSON_TYPING

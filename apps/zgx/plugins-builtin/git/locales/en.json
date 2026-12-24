@@ -513,6 +513,8 @@
     "fix": "Added to this batch by the chat that runs the queue: {fix}",
     "you_asked": "You asked: “{asked}”",
     "pictures": "The chat that runs the queue shows you the change.",
+    "before": "Before",
+    "after": "After",
     "see_changes": "See changes",
     "approve": "Approve and merge",
     "send_back_button": "Send back…",

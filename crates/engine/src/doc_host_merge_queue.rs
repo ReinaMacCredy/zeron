@@ -11,8 +11,8 @@ use super::delegation::{TITLE_CHARS, one_line};
 use super::*;
 use crate::commands::Commands;
 use crate::merge_queue::{
-    ALLOW, ASK_ID, AskKind, Check, Entry, EntryState, LET_THROUGH, MERGE, MergeQueue, Submission,
-    short,
+    ALLOW, ASK_ID, AskKind, Check, Entry, EntryState, LET_THROUGH, MERGE, MergeQueue, PictureKind,
+    Shown, Submission, short,
 };
 
 const RULES: &str = "\
@@ -21,7 +21,7 @@ You run this project's merge queue: every finished branch is handed in here, and
 1. `batch` puts the waiting branches together in the batch worktree it names. On a conflict, resolve it there, git add, git commit, then call `batch` again.
 2. `check` runs what the batch needs, with a second try for a red one and a run on the target branch to see whose fault it is. You are woken with the result.
 3. A red check that passes without the batch: read its log and the changed files to find the branch. Fix a conflict, a compile error or a test that pins the old words yourself, as a commit in the batch worktree, then `check` again. A fault in the logic goes back with `return`, with what failed and how to see it; call `batch` and go on with the rest. When you cannot tell which branch it is, batch half of them.
-4. Compare the result with what each thread was asked for (`asked`). Read a branch with `git diff <target>...<branch>`, three dots: cut from an older target it is still fine, since the batch merges it and removes nothing that landed since. A change the person can see needs their yes: build and look at it yourself, show them a picture here, then `ask_merge`. If a branch says nothing shows and something does, `mark_visible`.
+4. Compare the result with what each thread was asked for (`asked`). Read a branch with `git diff <target>...<branch>`, three dots: cut from an older target it is still fine, since the batch merges it and removes nothing that landed since. A change the person can see needs their yes: build and look at it yourself, show them a picture here, then `ask_merge`. Its card on the Git page shows the `before` and `after` pictures it was handed in with; when it has none, or the batch shows it otherwise, give it yours with `pictures`. If a branch says nothing shows and something does, `mark_visible`.
 5. `merge` lands the batch once nothing is left in its `todo`. It never pushes. The threads are told by Zeron; tell the person once for the whole batch, in their language.
 6. While a branch waits for the person, do not hold up the others: `batch` with the other entryIds, and take it in later. Its approval stays valid for that commit.
 7. A project without checks: read how it is tested (its scripts, CI, docs), then propose them with `ask_checks`.
@@ -82,6 +82,17 @@ pub enum MergeAction {
         visible: bool,
         #[serde(default)]
         note: Option<String>,
+        #[serde(default)]
+        before: Option<String>,
+        #[serde(default)]
+        after: Option<String>,
+    },
+    Pictures {
+        entry_id: String,
+        #[serde(default)]
+        before: Option<String>,
+        #[serde(default)]
+        after: Option<String>,
     },
     Return {
         entry_id: String,
@@ -252,6 +263,8 @@ impl DocHost {
                 asked,
                 visible,
                 note,
+                before,
+                after,
             } => {
                 let asked = asked.trim();
                 if asked.is_empty() {
@@ -280,6 +293,7 @@ impl DocHost {
                             asked: asked.to_owned(),
                             visible,
                             note: note.map(|n| n.trim().to_owned()).filter(|n| !n.is_empty()),
+                            shown: shown(&chat, before, after),
                         },
                     )
                     .await?;
@@ -337,6 +351,14 @@ impl DocHost {
                 if let Some(wake) = mover.filter(|(to, _)| *to != chat.id) {
                     self.wake_later(vec![wake]);
                 }
+                Ok(json!({ "entry": entry }))
+            }
+            MergeAction::Pictures {
+                entry_id,
+                before,
+                after,
+            } => {
+                let entry = queue.show(space, &entry_id, &shown(&chat, before, after))?;
                 Ok(json!({ "entry": entry }))
             }
             MergeAction::MarkVisible { entry_id } => {
@@ -501,6 +523,11 @@ impl DocHost {
             }
         }
         Ok(out)
+    }
+
+    /// The projects on this device whose merge queue waits for the person.
+    pub fn merge_queue_waits(&self) -> Result<tokio::sync::watch::Receiver<Vec<String>>, String> {
+        Ok(self.merge_queue()?.waits())
     }
 
     /// A project's queue as the person's page shows it, null when it has none.
@@ -748,7 +775,34 @@ fn handed_in(entry: &Entry, by: &Chat) -> String {
     if let Some(note) = &entry.note {
         text.push_str(&format!("\nNote: {note}"));
     }
+    if entry.visible {
+        let has = |kind| entry.pictures.iter().any(|p| p.kind == kind);
+        text.push_str(match (has(PictureKind::Before), has(PictureKind::After)) {
+            (true, true) => "\nPictures: before and after",
+            (false, true) => "\nPictures: after only",
+            (true, false) => "\nPictures: before only",
+            (false, false) => "\nPictures: none",
+        });
+    }
     text
+}
+
+/// Paths an agent gave, a relative one from its chat's folder.
+fn shown(chat: &Chat, before: Option<String>, after: Option<String>) -> Shown {
+    let path = |given: Option<String>| {
+        let given = given
+            .map(|p| p.trim().to_owned())
+            .filter(|p| !p.is_empty())?;
+        let path = PathBuf::from(given);
+        Some(match chat.work_path() {
+            Some(folder) if path.is_relative() => std::path::Path::new(folder).join(path),
+            _ => path,
+        })
+    };
+    Shown {
+        before: path(before),
+        after: path(after),
+    }
 }
 
 fn checks_question(checks: &[Check]) -> String {
