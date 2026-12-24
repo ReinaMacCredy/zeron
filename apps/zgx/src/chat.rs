@@ -155,7 +155,6 @@ struct Chats {
     remote_turn: Cell<u64>,
     remote_settled: Cell<u64>,
     let_go: RefCell<Vec<LetGo>>,
-    let_go_turn: Cell<u64>,
     compacting: RefCell<HashSet<String>>,
     // (Kept here, not by the view: a chat opened again counts on from it.)
     compacting_since: RefCell<HashMap<String, f64>>,
@@ -660,25 +659,7 @@ struct LetGo {
 
 const LET_GO_KEPT: std::time::Duration = std::time::Duration::from_secs(600);
 const LET_GO_MOST: usize = 6;
-const LET_GO_SETTLE: std::time::Duration = std::time::Duration::from_secs(5);
 const LET_GO_BYTES: usize = 20 << 20;
-#[cfg(target_os = "macos")]
-const LET_GO_FOOTPRINT: u64 = 280 << 20;
-
-#[cfg(target_os = "macos")]
-fn footprint() -> Option<u64> {
-    let mut info: libc::rusage_info_v4 = unsafe { std::mem::zeroed() };
-    let read = unsafe { libc::proc_pid_rusage(std::process::id() as i32, libc::RUSAGE_INFO_V4, (&mut info as *mut libc::rusage_info_v4).cast()) };
-    (read == 0).then_some(info.ri_phys_footprint)
-}
-
-fn room_to_keep() -> bool {
-    #[cfg(target_os = "macos")]
-    if footprint().is_some_and(|bytes| bytes > LET_GO_FOOTPRINT) {
-        return false;
-    }
-    true
-}
 
 fn keeping_chats() -> bool {
     thread_local! {
@@ -1835,7 +1816,7 @@ impl Chats {
         self.views.borrow().iter().filter_map(Weak::upgrade).collect()
     }
 
-    fn keep_let_go(self: &Rc<Self>, old: Option<Open>) {
+    fn keep_let_go(&self, old: Option<Open>) {
         let Some(old) = old else { return };
         let mut kept = self.let_go.borrow_mut();
         if old.rebuild {
@@ -1858,17 +1839,6 @@ impl Chats {
             kept.len(),
             kept.iter().map(|held| held.bytes).sum::<usize>() as f64 / 1e6
         );
-        drop(kept);
-        let turn = self.let_go_turn.get().wrapping_add(1);
-        self.let_go_turn.set(turn);
-        let me = self.clone();
-        engine::get().spawn(async move {
-            zgx::timer::sleep(LET_GO_SETTLE).await;
-            if me.let_go_turn.get() == turn && !room_to_keep() && !me.let_go.borrow().is_empty() {
-                me.let_go.borrow_mut().clear();
-                eprintln!("zeron-zgx: chat: kept chats let go of: none (the app's footprint at rest is past its mark)");
-            }
-        });
     }
 
     fn take_let_go(&self, id: &str) -> Option<Open> {
