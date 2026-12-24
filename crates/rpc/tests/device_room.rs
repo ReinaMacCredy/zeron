@@ -767,6 +767,43 @@ async fn a_dropped_link_in_use_is_dialed_again_at_once_and_a_lost_dial_costs_sec
 }
 
 #[tokio::test]
+async fn a_lost_redial_is_followed_by_one_to_a_device_that_is_there_or_waited_for() {
+    use zeron_rpc::PeerLiveness::{self, Dark, Live, Unknown};
+    let dials = async |later: PeerLiveness, waited_for: bool| {
+        let relay = FakeRelay::start().await;
+        let service = TestService::new("host-a");
+        let _host = HostRelay::spawn(relay_config(&relay.edge_url(), 100), service, noop_nudge());
+        relay.wait_host_connected().await;
+        let there = Arc::new(Mutex::new(Live));
+        let reads = there.clone();
+        let mut config = LinkCacheConfig::new(relay.edge_url(), Arc::new(StaticToken("t".into())));
+        config.liveness = Some(Arc::new(move |_: &str| *reads.lock().unwrap()));
+        let links = LinkCache::new(config);
+        let client = links.client("dev-a").await.expect("dials");
+        client.call("Echo", serde_json::json!(1)).await.expect("in use");
+
+        relay.state.lock().unwrap().deaf_dials = 1;
+        relay.cut_clients();
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        if waited_for {
+            let links = links.clone();
+            tokio::spawn(async move { links.client("dev-a").await.map(|_| ()) });
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+        *there.lock().unwrap() = later;
+        tokio::time::sleep(Duration::from_secs(4)).await;
+        relay.state.lock().unwrap().dials
+    };
+    let dials = tokio::join!(
+        dials(Live, false),
+        dials(Unknown, false),
+        dials(Unknown, true),
+        dials(Dark, true),
+    );
+    assert_eq!(dials, (3, 2, 3, 2), "the first, the one that was lost, and what followed it");
+}
+
+#[tokio::test]
 async fn a_room_that_drops_every_link_is_not_dialed_without_end() {
     let relay = FakeRelay::start().await;
     let service = TestService::new("host-a");

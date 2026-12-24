@@ -1214,8 +1214,10 @@ impl LinkCache {
         if let Some(message) = self.cooling(device_id) {
             return Err(RpcError::Transport(message));
         }
+        // The map holds the lock and so does this dial. More are callers in line behind it.
+        let waited_for = || asker.strong_count() > 0 || Arc::strong_count(&dial_lock) > 2;
         let link = self
-            .first_to_answer(device_id)
+            .first_to_answer(device_id, waited_for)
             .await
             .inspect_err(|_| self.note_failure(device_id))?;
         lock(&self.dial_state).remove(device_id);
@@ -1236,28 +1238,45 @@ impl LinkCache {
     }
 
     /// A lost dial is silent until its limit, so the next one starts beside it, and the first to prove
-    /// itself is kept.
-    async fn first_to_answer(&self, device_id: &str) -> Result<Arc<DeviceLink>, RpcError> {
+    /// itself is kept. None follows the first to a device that has gone, nor, while nobody waits for it, to one
+    /// that is not known to be there.
+    async fn first_to_answer(
+        &self,
+        device_id: &str,
+        waited_for: impl Fn() -> bool,
+    ) -> Result<Arc<DeviceLink>, RpcError> {
         let mut dials = FuturesUnordered::new();
-        let mut started = 0;
+        let (mut started, mut most) = (0, DIAL_ATTEMPTS);
+        let mut failed = None;
         let mut next = tokio::time::Instant::now();
         loop {
             tokio::select! {
-                _ = tokio::time::sleep_until(next), if started < DIAL_ATTEMPTS => {
-                    dials.push(self.dial(device_id));
-                    started += 1;
-                    next = tokio::time::Instant::now() + DIAL_PATIENCE;
+                _ = tokio::time::sleep_until(next), if started < most => {
+                    let there = self.config.liveness.as_ref().map_or(PeerLiveness::Live, |probe| probe(device_id));
+                    let gone = there == PeerLiveness::Dark || there == PeerLiveness::Unknown && !waited_for();
+                    if started > 0 && gone {
+                        tracing::info!(device = %device_id, started, ?there, "peer: no further dial");
+                        most = started;
+                    } else {
+                        dials.push(self.dial(device_id));
+                        started += 1;
+                        next = tokio::time::Instant::now() + DIAL_PATIENCE;
+                    }
                 }
                 Some(dialed) = dials.next() => match dialed {
                     Ok(link) => return Ok(link),
                     Err(err) => {
                         tracing::info!(device = %device_id, started, error = %err, "peer: dial attempt failed");
-                        if started == DIAL_ATTEMPTS && dials.is_empty() {
-                            return Err(err);
-                        }
                         next = next.min(tokio::time::Instant::now() + DIAL_RETRY_SPACING * started);
+                        failed = Some(err);
                     }
                 },
+            }
+            if started == most
+                && dials.is_empty()
+                && let Some(err) = failed.take()
+            {
+                return Err(err);
             }
         }
     }
