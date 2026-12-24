@@ -383,7 +383,7 @@ impl LiveBackend {
                     _ = wake.notified() => {}
                 }
                 tokio::select! {
-                    _ = cancel.cancelled() => return,
+                    _ = cancel.cancelled() => {}
                     _ = tokio::time::sleep(REGISTRY_SAVE_DEBOUNCE) => {}
                 }
                 let Some(inner) = weak.upgrade() else { return };
@@ -397,6 +397,9 @@ impl LiveBackend {
                     }
                 })
                 .await;
+                if cancel.is_cancelled() {
+                    return;
+                }
             }
         });
     }
