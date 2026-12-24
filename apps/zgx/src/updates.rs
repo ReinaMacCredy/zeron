@@ -2,7 +2,7 @@ use std::{
     cell::{Cell, RefCell},
     collections::BTreeMap,
     rc::Rc,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use serde_json::{Value as Json, json};
@@ -15,6 +15,8 @@ use crate::engine::{self, rpc::{Rpc, Watch}};
 const ZERON_UPDATE_PATIENCE: Duration = Duration::from_secs(180);
 const ZERON_TRIAL_PATIENCE: Duration = Duration::from_secs(30 * 60);
 const RETRY_MOST_SECS: u64 = 30;
+/// As often as the engine dials a dropped link again by itself.
+const QUICK_RETRY_SPACING: Duration = Duration::from_secs(10);
 const NOT_APPLIED: &str = "It didn't come back on the new version";
 const WENT_BACK: &str = "The new version didn't start, so it went back";
 const DIDNT_UPDATE: &str = "It couldn't update";
@@ -64,6 +66,7 @@ struct Device {
     update_id: Option<String>,
     zeron_error: Option<String>,
     retries: u64,
+    quick_retry_at: Option<Instant>,
     watches: Vec<Watch>,
 }
 
@@ -251,9 +254,11 @@ impl Updates {
             d.retries += 1;
             eprintln!("zeron-zgx: updates: {} stopped answering: {why}", d.name);
             // The first asks again while the engine is still dialing, and gets the link as soon as it is up.
-            match d.retries {
-                1 => Duration::from_millis(250),
-                n => Duration::from_secs((1u64 << (n - 1).min(5)).min(RETRY_MOST_SECS)),
+            if d.retries == 1 && d.quick_retry_at.is_none_or(|at| at.elapsed() >= QUICK_RETRY_SPACING) {
+                d.quick_retry_at = Some(Instant::now());
+                Duration::from_millis(250)
+            } else {
+                Duration::from_secs((1u64 << (d.retries - 1).clamp(1, 5)).min(RETRY_MOST_SECS))
             }
         };
         self.publish();
