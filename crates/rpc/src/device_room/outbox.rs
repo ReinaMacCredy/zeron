@@ -28,6 +28,7 @@ const WAITING_MAX: usize = 256;
 pub(super) enum Urgent {
     Echo(String),
     Nudge(String),
+    Session(String),
 }
 
 /// The request an answer is for.
@@ -212,7 +213,7 @@ impl Outbox {
             state.lanes.remove(conn);
             state
                 .urgent
-                .retain(|(urgent, _)| !matches!(urgent, Urgent::Echo(c) if c == conn));
+                .retain(|(urgent, _)| !matches!(urgent, Urgent::Echo(c) | Urgent::Session(c) if c == conn));
             state.small_turn.retain(|c| c != conn);
             state.big_turn.retain(|c| c != conn);
             state.owed.retain(|(c, _)| c != conn);

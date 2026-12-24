@@ -42,6 +42,9 @@ struct RelayState {
     deaf_dials: usize,
     /// Each client loses its socket with its first call after the dial's own check.
     cuts_with_a_call: bool,
+    /// The host's socket is dead and the room has not noticed, so the next one takes its place without a word to the
+    /// clients (edge/src/device-room.ts, webSocketClose).
+    host_lost_unnoticed: bool,
 }
 
 struct FakeRelay {
@@ -93,6 +96,12 @@ impl FakeRelay {
         for client in self.state.lock().expect("lock").clients.values() {
             let _ = client.send(Out::Close);
         }
+    }
+
+    fn lose_host_unnoticed(&self) {
+        let mut st = self.state.lock().expect("lock");
+        st.host_lost_unnoticed = true;
+        let _ = st.host.as_ref().expect("host connected").send(Out::Close);
     }
 
     fn nudge(&self, chat_id: &str) {
@@ -255,7 +264,9 @@ async fn handle_socket(stream: tokio::net::TcpStream, state: Arc<Mutex<RelayStat
 
     {
         let mut st = state.lock().expect("lock");
-        if is_host {
+        if is_host && st.host_lost_unnoticed {
+            st.host_lost_unnoticed = false;
+        } else if is_host {
             if st.host.as_ref().is_some_and(|h| h.same_channel(&tx)) {
                 st.host = None;
             }
@@ -1197,6 +1208,39 @@ async fn a_client_that_cant_reassemble_keeps_its_link_when_a_reply_is_too_big() 
 
     let echoed = raw_call(&mut old, 3, "Echo", serde_json::json!(1)).await;
     assert_eq!(echoed["ok"]["params"], 1);
+}
+
+#[tokio::test]
+async fn clients_hear_of_a_new_host_session_the_room_says_nothing_about() {
+    let relay = FakeRelay::start().await;
+    let _host = HostRelay::spawn(
+        relay_config(&relay.edge_url(), 100),
+        TestService::new("host"),
+        noop_nudge(),
+    );
+    relay.wait_host_connected().await;
+    let links = cache(&relay.edge_url());
+    let client = links.client("dev-a").await.unwrap();
+    let mut watch = client
+        .subscribe_scoped("Never", serde_json::json!({}))
+        .await
+        .unwrap();
+    let mut older = raw_client(&relay, "older-client").await;
+    raw_call(&mut older, 1, "Echo", serde_json::json!(1)).await;
+
+    relay.lose_host_unnoticed();
+    let ended = tokio::time::timeout(Duration::from_secs(5), watch.recv()).await;
+    assert!(ended.expect("the watch ends, to be asked again").is_none());
+    let again = links.client("dev-a").await.unwrap();
+    assert!(again.call("Echo", serde_json::json!(2)).await.is_ok());
+
+    // An app from before reads past the word, and its link goes on.
+    let WsMessage::Binary(word) = older.next().await.unwrap().unwrap() else {
+        panic!("a frame");
+    };
+    assert_eq!(decode_device_frame(&word).unwrap().0.k, "session");
+    let echoed = raw_call(&mut older, 2, "Echo", serde_json::json!(3)).await;
+    assert_eq!(echoed["ok"]["params"], 3);
 }
 
 #[tokio::test]

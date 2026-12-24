@@ -49,6 +49,8 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 const PING_INTERVAL: Duration = Duration::from_secs(10);
 const SILENCE_LEASE: Duration = Duration::from_secs(25);
 const ECHO_KIND: &str = "echo";
+/// From a host to those its last session served. Apps from before 2026-12-24 read past it.
+const SESSION_KIND: &str = "session";
 /// A device's own echo carries nothing.
 const ECHO_PAYLOAD_MAX: usize = 128;
 const ECHO_DEADLINE: Duration = Duration::from_secs(20);
@@ -318,6 +320,7 @@ impl HostRelay {
             let mut online = zeron_sync::wake::subscribe_online();
             let mut token_changes = config.token.subscribe();
             let mut delay = HOST_REJOIN_MIN;
+            let mut conns = Conns::new();
             loop {
                 match config.token.token().await {
                     Ok(token) => {
@@ -332,7 +335,7 @@ impl HostRelay {
                         let started = tokio::time::Instant::now();
                         let outcome = {
                             let session =
-                                host_session(&url, &service, &on_nudge, config.on_connected.as_ref());
+                                host_session(&url, &service, &on_nudge, config.on_connected.as_ref(), &mut conns);
                             tokio::pin!(session);
                             loop {
                                 tokio::select! {
@@ -345,6 +348,7 @@ impl HostRelay {
                                 }
                             }
                         };
+                        conns.values_mut().for_each(|conn| *conn = None);
                         let healthy = started.elapsed() >= HOST_HEALTHY_SESSION;
                         match outcome {
                             Ok(reason) => {
@@ -411,6 +415,9 @@ struct VirtualConn {
     in_tx: mpsc::Sender<String>,
     device: Option<String>,
 }
+
+/// Everyone the host has served and does not know to be gone, with what serves them in the open session.
+type Conns = HashMap<String, Option<VirtualConn>>;
 
 /// Shorter answers cross in one frame that gzip would hardly shrink.
 const PACK_FROM: usize = 4 << 10;
@@ -560,6 +567,7 @@ async fn host_session(
     service: &Arc<dyn RpcService>,
     on_nudge: &NudgeHandler,
     on_connected: Option<&Arc<dyn Fn() + Send + Sync>>,
+    conns: &mut Conns,
 ) -> Result<&'static str, RpcError> {
     let (ws, _) = zeron_sync::dial::connect_link(url)
         .await
@@ -568,7 +576,7 @@ async fn host_session(
     if let Some(on_connected) = on_connected {
         on_connected();
     }
-    Ok(serve_room(ws, service, on_nudge).await)
+    Ok(serve_room(ws, service, on_nudge, conns).await)
 }
 
 /// Until the socket ends. The words say how.
@@ -576,12 +584,21 @@ async fn serve_room<S>(
     ws: zeron_sync::socket::Connection<S>,
     service: &Arc<dyn RpcService>,
     on_nudge: &NudgeHandler,
+    conns: &mut Conns,
 ) -> &'static str
 where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
 {
     let outbox = Outbox::new();
     let _session = outbox::Session(outbox.clone());
+    // A room that puts this session in the place of the last tells them nothing, and what they wait for, their
+    // watches too, went with it.
+    for conn in conns.keys() {
+        let header = DeviceFrameHeader::new(SESSION_KIND, SESSION_KIND).with_to(conn);
+        if let Ok(frame) = encode_device_frame(&header, &[]) {
+            outbox.urgent(Urgent::Session(conn.clone()), frame);
+        }
+    }
     let (out_tx, out_rx) = mpsc::channel::<WsMessage>(1);
     let (in_tx, mut in_rx) = mpsc::channel::<WsMessage>(1);
     let (ask, heard) = (tokio::sync::Notify::new(), tokio::sync::Notify::new());
@@ -604,12 +621,11 @@ where
         PING_INTERVAL,
         SILENCE_LEASE,
     );
-    let mut conns: HashMap<String, VirtualConn> = HashMap::new();
     let dispatch = async {
         while let Some(frame) = in_rx.recv().await {
             heard.notify_waiters();
             if let WsMessage::Binary(bytes) = frame {
-                handle_host_frame(&bytes, &mut conns, service, &outbox, on_nudge).await;
+                handle_host_frame(&bytes, conns, service, &outbox, on_nudge).await;
             }
         }
     };
@@ -641,7 +657,7 @@ fn binary_frame(frame: WsMessage) -> Option<Vec<u8>> {
 
 async fn handle_host_frame(
     bytes: &[u8],
-    conns: &mut HashMap<String, VirtualConn>,
+    conns: &mut Conns,
     service: &Arc<dyn RpcService>,
     outbox: &Arc<Outbox>,
     on_nudge: &NudgeHandler,
@@ -712,7 +728,7 @@ async fn handle_host_frame(
     }
     let device = header.from_device;
     let chunks = header.s == RPC_CHUNKS_STREAM;
-    let conn = conns.entry(from.clone()).or_insert_with(|| {
+    let conn = conns.entry(from.clone()).or_default().get_or_insert_with(|| {
         make_virtual_conn(
             service.clone(),
             from,
@@ -877,6 +893,11 @@ impl DeviceLink {
                                         if in_tx.send(text).await.is_err() {
                                             break "client dropped".to_string();
                                         }
+                                    }
+                                    // All that was asked here is lost, and what this device said it understands:
+                                    // whoever still asks gets a new link.
+                                    Ok((header, _)) if header.k == SESSION_KIND => {
+                                        break "the host began a new session".to_string();
                                     }
                                     Ok((header, _)) if header.k == ECHO_KIND => {
                                         last_echo = tokio::time::Instant::now();
@@ -1920,7 +1941,8 @@ mod tests {
         };
         let room = socket(answers.clone()).await;
         let host = tokio::spawn(async move {
-            serve_room(room, &(Arc::new(Library) as Arc<dyn RpcService>), &(Arc::new(|_| true) as NudgeHandler)).await
+            let (service, on_nudge) = (Arc::new(Library) as Arc<dyn RpcService>, Arc::new(|_| true) as NudgeHandler);
+            serve_room(room, &service, &on_nudge, &mut Conns::new()).await
         });
         let links = LinkCache::new(LinkCacheConfig::new("http://nowhere", Arc::new(crate::StaticToken("t".into()))));
         let link = Arc::new(DeviceLink::from_socket(socket(answers.clone()).await));
