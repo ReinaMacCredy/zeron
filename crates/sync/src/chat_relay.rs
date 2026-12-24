@@ -262,24 +262,28 @@ impl RelayHandle {
 struct Export {
     bytes: Vec<u8>,
     deflated: bool,
+    ask: Option<u64>,
 }
 
 impl Export {
-    fn new(bytes: Vec<u8>, deflate: bool) -> Self {
+    fn new(bytes: Vec<u8>, deflate: bool, ask: Option<u64>) -> Self {
         let mut packed = Vec::new();
         if deflate
             && bytes.len() > DEFLATE_OVER
             && ZlibEncoder::new(&bytes[..], Compression::default()).read_to_end(&mut packed).is_ok()
         {
-            return Self { bytes: packed, deflated: true };
+            return Self { bytes: packed, deflated: true, ask };
         }
-        Self { bytes, deflated: false }
+        Self { bytes, deflated: false, ask }
     }
 
     fn header(&self, xfer: &str, offset: usize) -> Value {
         let mut header = json!({ "xfer": xfer, "offset": offset, "total": self.bytes.len() });
         if self.deflated {
             header["enc"] = json!(DEFLATE);
+        }
+        if let Some(ask) = self.ask {
+            header["ask"] = json!(ask);
         }
         header
     }
@@ -620,7 +624,10 @@ impl Driver {
             host_ask,
             opening: false,
         });
-        let mut header = if self.offer_deflate { json!({ "enc": [DEFLATE] }) } else { json!({}) };
+        let mut header = json!({ "ask": host_ask });
+        if self.offer_deflate {
+            header["enc"] = json!([DEFLATE]);
+        }
         if again {
             header["again"] = json!(true);
         }
@@ -651,8 +658,9 @@ impl Driver {
         let sink = self.sink.clone();
         let input = self.input.clone();
         let deflate = frame.header["enc"].as_array().is_some_and(|offered| offered.iter().any(|enc| enc == DEFLATE));
+        let ask = frame.header["ask"].as_u64();
         tokio::task::spawn_blocking(move || {
-            let export = sink.relay_export(&frame.payload).map(|bytes| Export::new(bytes, deflate));
+            let export = sink.relay_export(&frame.payload).map(|bytes| Export::new(bytes, deflate, ask));
             if let Some(input) = input.upgrade() {
                 let _ = input.send(Input::Exported { to: from, export });
             }
@@ -699,6 +707,7 @@ impl Driver {
         let total = frame.header["total"].as_u64().unwrap_or(0) as usize;
         let gone = frame.header["gone"].as_bool() == Some(true);
         let deflated = frame.header["enc"] == DEFLATE;
+        let ask = frame.header["ask"].as_u64();
         let in_round = self.round.as_ref().is_some_and(|r| r.peer == from);
         if gone {
             let no_doc = frame.header["noDoc"].as_bool() == Some(true);
@@ -716,7 +725,7 @@ impl Driver {
         if xfer.is_empty() {
             let taken = total == 0 || self.import_answer(frame.payload, deflated);
             if in_round {
-                self.answered(taken, now);
+                self.answered(taken, ask, now);
             }
             return;
         }
@@ -744,7 +753,7 @@ impl Driver {
         if received >= total {
             let blob = std::mem::take(&mut round.buf);
             let taken = self.import_answer(blob, deflated);
-            self.answered(taken, now);
+            self.answered(taken, ask, now);
         } else if round.requested < total && received + SYNC_WINDOW / 2 >= round.requested {
             let next = round.requested;
             round.requested += SYNC_WINDOW;
@@ -764,27 +773,30 @@ impl Driver {
         true
     }
 
-    fn answered(&mut self, taken: bool, now: Instant) {
+    fn answered(&mut self, taken: bool, ask: Option<u64>, now: Instant) {
         if taken {
-            self.round_finished(now);
+            self.round_finished(ask, now);
         } else if let Some(round) = self.round.take() {
             self.want = Some((round.peer, now + GAP_GRACE));
         }
     }
 
-    fn round_finished(&mut self, now: Instant) {
+    /// `ask` is the last question of the request this answers: a round started over may end with the answer to an earlier one. (A host from before doesn't say.)
+    fn round_finished(&mut self, ask: Option<u64>, now: Instant) {
         let Some(round) = self.round.take() else {
             return;
         };
-        if round.host_ask > 0 {
-            self.counters.host_answered.fetch_max(round.host_ask, Relaxed);
+        let settled = ask.map_or(round.host_ask, |ask| ask.min(round.host_ask));
+        if settled > 0 {
+            self.counters.host_answered.fetch_max(settled, Relaxed);
         }
         if self.want.as_ref().is_some_and(|(peer, _)| *peer == round.peer)
             && self.peers.get(&round.peer).is_some_and(|version| !self.sink.relay_lacks(version))
         {
             self.want = None;
         }
-        self.want_host_answer(now);
+        // Not at once where a later answer may be on its way: a round would take it for its own, and the text would travel twice.
+        self.want_host_answer(if settled < round.host_ask { now + GAP_GRACE } else { now });
         let version = self.sink.relay_version().unwrap_or_default();
         self.fruitless = if version == round.version { self.fruitless + 1 } else { 0 };
         if std::mem::take(&mut self.parked_queue) {
