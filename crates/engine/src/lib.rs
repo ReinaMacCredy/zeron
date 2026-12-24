@@ -520,7 +520,14 @@ impl EngineCore {
         );
         doc_host.spawn_takeover(workspace.watch_chats(), sessions.watch_sessions());
         doc_host.set_merge_queue(
-            merge_queue::MergeQueue::open(profile.store_root())?,
+            merge_queue::MergeQueue::open(
+                profile.store_root(),
+                merge_queue::Place {
+                    id: device_id.clone(),
+                    name: local_device_name(&device_id),
+                },
+                workspace.watch_devices(),
+            )?,
             commands.clone(),
         );
         let agent_profiles = AgentProfilesStore::open(profile.store_root())?;
@@ -839,6 +846,7 @@ impl EngineCore {
         rpc.resume_chat_moves();
         rpc.publish_work_switch();
         rpc.follow_sent_work();
+        rpc.connect_merge_queue();
         rpc.follow_awaited_commands();
         let mut service: Arc<dyn RpcService> = Arc::new(RelayRpc { inner: rpc });
         // Cloud runner: requests served to remote devices are the heartbeat's

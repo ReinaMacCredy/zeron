@@ -306,6 +306,7 @@ impl Commands {
         cwd: &str,
         command: &str,
         chat: Option<&str>,
+        env: &[(&str, &std::path::Path)],
     ) -> Result<CommandStatus, String> {
         if command.trim().is_empty() {
             return Err("The command is empty".into());
@@ -318,7 +319,7 @@ impl Commands {
             ));
         }
         let script = self.inner.kind.script(command, false);
-        let mut child = spawn(&self.inner.shell, self.inner.kind, cwd, &script, None, &[])?;
+        let mut child = spawn(&self.inner.shell, self.inner.kind, cwd, &script, None, env)?;
         let id = format!("cmd-{}", &uuid::Uuid::new_v4().simple().to_string()[..12]);
         let background = Arc::new(Background {
             id: id.clone(),
@@ -946,7 +947,7 @@ mod tests {
             marker.display()
         );
         let id = commands
-            .start(dir.path().to_str().unwrap(), &command, Some("chat-a"))
+            .start(dir.path().to_str().unwrap(), &command, Some("chat-a"), &[])
             .unwrap()
             .id;
         assert_eq!(commands.running(), 1);
@@ -975,7 +976,7 @@ mod tests {
         let mut watched = commands.watch("chat-w".into());
         assert_eq!(watched.next().await.unwrap(), serde_json::json!([]));
         let id = commands
-            .start("/tmp", "echo done; exit 4", Some("chat-w"))
+            .start("/tmp", "echo done; exit 4", Some("chat-w"), &[])
             .unwrap()
             .id;
         let mut ended = false;
@@ -1006,7 +1007,7 @@ mod tests {
         let commands = sh();
         let (chats, watched) = watch::channel(Vec::new());
         commands.follow_chats(watched);
-        let start = |chat: &str| commands.start("/tmp", "sleep 30", Some(chat)).unwrap().id;
+        let start = |chat: &str| commands.start("/tmp", "sleep 30", Some(chat), &[]).unwrap().id;
         let (kept, archived, deleted, unsynced) = (
             start("kept"),
             start("archived"),
@@ -1051,7 +1052,7 @@ mod tests {
         commands.follow_chats(watched);
         tokio::time::sleep(Duration::from_millis(50)).await;
         let archived = commands
-            .start("/tmp", "sleep 30", Some("archived"))
+            .start("/tmp", "sleep 30", Some("archived"), &[])
             .unwrap()
             .id;
         until("stopped", || {
@@ -1061,7 +1062,7 @@ mod tests {
         })
         .await;
         let short = commands
-            .start("/tmp", "sleep 30", Some("short-lived"))
+            .start("/tmp", "sleep 30", Some("short-lived"), &[])
             .unwrap()
             .id;
         tokio::time::sleep(Duration::from_millis(100)).await;
@@ -1083,7 +1084,7 @@ mod tests {
     #[tokio::test]
     async fn commands_are_each_engines_own() {
         let (one, two) = (sh(), sh());
-        let id = one.start("/tmp", "sleep 30", None).unwrap().id;
+        let id = one.start("/tmp", "sleep 30", None, &[]).unwrap().id;
         assert!(two.read(&id).is_err());
         two.shutdown().await;
         assert_eq!(one.read(&id).unwrap().status, "running");
@@ -1239,7 +1240,7 @@ mod windows_tests {
         assert!(started.elapsed() < GRACE + Duration::from_secs(5));
 
         let id = commands
-            .start(&here(), "ping -n 60 127.0.0.1", None)
+            .start(&here(), "ping -n 60 127.0.0.1", None, &[])
             .unwrap()
             .id;
         let stopped = commands.stop(&id).await.unwrap();
