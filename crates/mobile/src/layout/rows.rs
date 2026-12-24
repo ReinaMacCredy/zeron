@@ -238,7 +238,16 @@ struct EntryState {
     drawn_at: u64,
     /// Its parts in `parts` and `thoughts`.
     keys: HashSet<String>,
+    kept: HashMap<String, Kept>,
     stale: bool,
+}
+
+/// A row of the message being written, and what it was made of.
+struct Kept {
+    parts: Vec<MessagePart>,
+    live: bool,
+    core: Arc<RowCore>,
+    drawn: Drawn,
 }
 
 /// What rows read outside their messages. `rev` moves on with any of it.
@@ -292,6 +301,9 @@ pub(crate) struct RowBuilder {
     pub(crate) chat_id: Option<String>,
     pub(crate) facts: FactsMemo,
     outside: Outside,
+    /// The rows of the message being laid out, and those it had before.
+    kept: HashMap<String, Kept>,
+    kept_before: HashMap<String, Kept>,
     chip_room: f32,
     pub(crate) known: super::files::Known,
     file_scope: Option<Arc<super::files::FileScope>>,
@@ -368,15 +380,16 @@ impl RowBuilder {
             let sig = self.entry_sig(entry, facts, blobs_sig, first, prev_role, input);
             let rev = self.outside.rev;
             let stands = self.entries.get_mut(&entry.id).filter(|s| {
-                !s.stale && Arc::ptr_eq(&s.entry, entry) && s.sig == sig && (s.drawn_at == rev || s.drawn.current(input.workspace.as_deref(), Some(&*input.mentions)))
+                !s.stale && s.sig == sig && (s.drawn_at == rev || s.drawn.current(input.workspace.as_deref(), Some(&*input.mentions)))
             });
             let from = out.len();
             match stands {
-                Some(state) => {
+                Some(state) if Arc::ptr_eq(&state.entry, entry) => {
                     state.drawn_at = rev;
                     out.extend_from_slice(&state.rows);
                 }
-                None => {
+                stands => {
+                    self.kept_before = stands.map(|s| std::mem::take(&mut s.kept)).unwrap_or_default();
                     ctx.mentions = mentions.clone().filter(|_| entry.role == MessageRole::Assistant);
                     ctx.named = entry.status != Some(MessageStatus::Streaming);
                     ctx.shells = facts.said.shells.clone();
@@ -398,6 +411,7 @@ impl RowBuilder {
                             drawn: std::mem::take(&mut ctx.drawn),
                             drawn_at: rev,
                             keys,
+                            kept: std::mem::take(&mut self.kept),
                             stale: false,
                         },
                     );
@@ -507,6 +521,32 @@ impl RowBuilder {
             state.stale |= state.rows.iter().any(|p| p.core.key == key);
         }
         self.pending.retain(|_, (_, row, _)| row.key != key);
+    }
+
+    /// A row of a message still being written stays as it is, and keeps its version, while its own parts do.
+    fn keep(
+        &mut self,
+        ctx: &mut Ctx,
+        streaming: bool,
+        id: &str,
+        parts: &[&MessagePart],
+        live: bool,
+        build: impl FnOnce(&mut Self, &mut Ctx) -> RowCore,
+    ) -> Arc<RowCore> {
+        if !streaming {
+            return Arc::new(build(self, ctx));
+        }
+        let before = self.kept_before.remove(id).filter(|k| k.live == live && k.parts.iter().eq(parts.iter().copied()));
+        let kept = before.unwrap_or_else(|| {
+            let outer = std::mem::take(&mut ctx.drawn);
+            let core = Arc::new(build(self, ctx));
+            let drawn = std::mem::replace(&mut ctx.drawn, outer);
+            Kept { parts: parts.iter().map(|part| (*part).clone()).collect(), live, core, drawn }
+        });
+        ctx.drawn.add(&kept.drawn);
+        let core = kept.core.clone();
+        self.kept.insert(id.to_owned(), kept);
+        core
     }
 
     /// Nothing read or laid out before counts, except the parts of the message still being written.
@@ -714,8 +754,11 @@ impl RowBuilder {
             *group_ix += 1;
             let gap = gap_for(rows, false);
             let agents = tools.iter().any(|p| matches!(p, MessagePart::Tool { call, .. } if is_agent_call(call)));
-            let row = this.tool_row(ctx, &entry.id, &id, tools, streaming && tail, agents, chats, own.and_then(|id| chats.get(id)), input.workspace.as_deref());
-            rows.push(Placed { core: Arc::new(row), gap });
+            let live = streaming && tail;
+            let core = this.keep(ctx, streaming, &id, tools, live, |this, ctx| {
+                this.tool_row(ctx, &entry.id, &id, tools, live, agents, chats, own.and_then(|id| chats.get(id)), input.workspace.as_deref())
+            });
+            rows.push(Placed { core, gap });
             tools.clear();
         };
         let nparts = entry.parts.len();
@@ -745,8 +788,9 @@ impl RowBuilder {
                         .filter(|t| !t.is_empty())
                         .unwrap_or_else(|| "thread".into());
                     let gap = gap_for(&rows, false);
-                    let core = seams::started_thread(ctx, format!("{}#{id}-thread", entry.id), &entry.id, thread, &title);
-                    rows.push(Placed { core: Arc::new(core), gap });
+                    let key = format!("{}#{id}-thread", entry.id);
+                    let core = self.keep(ctx, streaming, &key, &[part], false, |_, ctx| seams::started_thread(ctx, key.clone(), &entry.id, thread, &title));
+                    rows.push(Placed { core, gap });
                 }
                 MessagePart::Tool { call, subagent_ref: None, delegate_route: Some(_), .. } if call.is_delegate_task() => {
                     flush_tools(self, ctx, &mut rows, &mut tools, &mut group_ix, false);
@@ -759,8 +803,11 @@ impl RowBuilder {
                     flush_tools(self, ctx, &mut rows, &mut tools, &mut group_ix, false);
                     for (mi, message) in sent.iter().enumerate() {
                         let gap = gap_for(&rows, false);
-                        let row = self.outgoing_row(ctx, &entry.id, &format!("{id}.m{mi}"), message, !*resolved, *is_error, input.workspace.as_deref());
-                        rows.push(Placed { core: Arc::new(row), gap });
+                        let id = format!("{id}.m{mi}");
+                        let core = self.keep(ctx, streaming, &id, &[part], false, |this, ctx| {
+                            this.outgoing_row(ctx, &entry.id, &id, message, !*resolved, *is_error, input.workspace.as_deref())
+                        });
+                        rows.push(Placed { core, gap });
                     }
                 }
                 MessagePart::Tool { id, call, is_error, resolved, chats, .. }
@@ -772,17 +819,11 @@ impl RowBuilder {
                         let chat = chats.get(mi).filter(|chat| !chat.is_empty());
                         let failed = *is_error || (!chats.is_empty() && chat.is_none());
                         let lead = delegated_lead(kind, failed);
-                        let core = delegated_row_core(
-                            ctx,
-                            &entry.id,
-                            &format!("{id}.d{mi}"),
-                            lead,
-                            chat.or(one.chat.as_ref()),
-                            one,
-                            !*resolved,
-                            input.workspace.as_deref(),
-                        );
-                        rows.push(Placed { core: Arc::new(core), gap });
+                        let id = format!("{id}.d{mi}");
+                        let core = self.keep(ctx, streaming, &id, &[part], false, |_, ctx| {
+                            delegated_row_core(ctx, &entry.id, &id, lead, chat.or(one.chat.as_ref()), one, !*resolved, input.workspace.as_deref())
+                        });
+                        rows.push(Placed { core, gap });
                     }
                 }
                 // While the reply streams, a visual being made is its line, then the visual: no tool row between.
@@ -831,8 +872,8 @@ impl RowBuilder {
                         // Outside the work fold, like the desktop: the page stays above the reply.
                         flush_tools(self, ctx, &mut rows, &mut tools, &mut group_ix, false);
                         let gap = gap_for(&rows, false);
-                        let core = self.html_row(ctx, entry, id, page);
-                        rows.push(Placed { core: Arc::new(core), gap });
+                        let core = self.keep(ctx, streaming, id, &[part], false, |this, ctx| this.html_row(ctx, entry, id, page));
+                        rows.push(Placed { core, gap });
                     }
                     if denied.contains(&id.as_str()) {
                         flush_tools(self, ctx, &mut rows, &mut tools, &mut group_ix, false);
@@ -865,12 +906,19 @@ impl RowBuilder {
                                 let gap = gap_for(&rows, heading && bi > 0);
                                 let writing = part_streaming && bi + 1 == blocks.len();
                                 let drawn = (entry.role == MessageRole::Assistant).then(|| self.fence_visual(&pkey, bi, top, core, text, writing)).flatten();
-                                rows.push(Placed { core: drawn.unwrap_or_else(|| core.clone()), gap });
+                                let core = match drawn {
+                                    Some(row) => {
+                                        let fence = MessagePart::Text { id: id.clone(), text: text[top.range.clone()].to_owned() };
+                                        self.keep(ctx, streaming, &format!("{pkey}:{bi}"), &[&fence], writing, |_, _| row)
+                                    }
+                                    None => core.clone(),
+                                };
+                                rows.push(Placed { core, gap });
                             }
                         }
                         MessagePart::Image { id, path, .. } => {
                             let gap = gap_for(&rows, false);
-                            let core = Arc::new(RowCore {
+                            let core = self.keep(ctx, streaming, id, &[part], false, |_, _| RowCore {
                                 key: row_key(&format!("{}#{}", entry.id, id)),
                                 version: next_version(),
                                 kind: RowKind::Image,
@@ -887,7 +935,7 @@ impl RowBuilder {
                                 .entry(id.clone())
                                 .or_insert_with(|| crate::visual::VisualSlot::new(id, path, title, caption.as_deref()))
                                 .clone();
-                            let core = Arc::new(RowCore {
+                            let core = self.keep(ctx, streaming, id, &[part], false, |_, _| RowCore {
                                 key: row_key(&format!("{}#{}", entry.id, id)),
                                 version: next_version(),
                                 kind: RowKind::Visual,
@@ -1030,7 +1078,7 @@ impl RowBuilder {
 
     /// The visual an agent's own `visual` fence draws as. `None` leaves it code: another
     /// language, a script that does not load, or a fence the reply ended without closing.
-    fn fence_visual(&mut self, pkey: &str, bi: usize, top: &TopBlock, code_row: &RowCore, text: &str, writing: bool) -> Option<Arc<RowCore>> {
+    fn fence_visual(&mut self, pkey: &str, bi: usize, top: &TopBlock, code_row: &RowCore, text: &str, writing: bool) -> Option<RowCore> {
         let Block::CodeBlock { language: Some(language), code } = &top.block else {
             return None;
         };
@@ -1043,15 +1091,13 @@ impl RowBuilder {
         }
         let id = format!("b:{pkey}:{bi}");
         let slot = self.visual_slots.entry(id.clone()).or_insert_with(|| crate::visual::VisualSlot::fence(&id)).clone();
-        slot.write(code, closed).then(|| {
-            Arc::new(RowCore {
-                key: code_row.key,
-                version: next_version(),
-                kind: RowKind::Visual,
-                entry_id: code_row.entry_id.clone(),
-                content: Content::Visual(slot),
-                copy_text: code_row.copy_text.clone(),
-            })
+        slot.write(code, closed).then(|| RowCore {
+            key: code_row.key,
+            version: next_version(),
+            kind: RowKind::Visual,
+            entry_id: code_row.entry_id.clone(),
+            content: Content::Visual(slot),
+            copy_text: code_row.copy_text.clone(),
         })
     }
 

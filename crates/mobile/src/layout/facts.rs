@@ -127,8 +127,12 @@ impl Said {
                     if entry.role == MessageRole::User {
                         continue;
                     }
-                    if !said.shells.plain(part) && delegating(call).is_some() {
+                    if !said.shells.plain(part)
+                        && let Some((_, started)) = delegating(call)
+                    {
                         said.delegated.extend_from_slice(chats);
+                        said.delegated
+                            .extend(started.into_iter().filter_map(|one| one.chat));
                     }
                     said.messaged.extend(
                         outgoing_messages(call)

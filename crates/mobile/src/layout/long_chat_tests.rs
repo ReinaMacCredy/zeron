@@ -277,6 +277,19 @@ fn a_kept_view_shows_what_one_starting_over_shows() {
         }
     }
     assert!(lead.len() > 4);
+    for (id, tool, input, more) in [
+        ("h1", "create_chat", serde_json::json!({ "title": "Lane 3", "prompt": "Go" }), serde_json::json!({ "chats": [&kids[3]] })),
+        ("h2", "send_message", serde_json::json!({ "chat": &kids[3], "text": "Go" }), serde_json::json!({})),
+        ("h3", "create_thread", serde_json::json!({ "title": "Lane 3", "prompt": "Go" }), serde_json::json!({ "subagentRef": &kids[3] })),
+        ("h4", "send_message", serde_json::json!({ "chat": &kids[3], "prompt": "Go" }), serde_json::json!({})),
+    ] {
+        let mut part = serde_json::json!({ "kind": "tool", "id": id, "isError": false, "resolved": true, "call": { "kind": "mcp", "server": "zeron", "tool": tool, "input": input } });
+        part.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        lead.push(serde_json::from_value(part).unwrap());
+    }
+    lead.push(MessagePart::Image { id: "i1".into(), path: "up/i1.png".into(), name: "i1.png".into(), mime_type: "image/png".into() });
+    lead.push(MessagePart::Visual { id: "v1".into(), path: "up/v1-visual.luau".into(), title: "Chart".into(), caption: None });
+    lead.push(MessagePart::Text { id: "f1".into(), text: "```visual\nreturn ui.text \"Hello\"\n```\n\nThat is the plan.".into() });
     let named = format!("Lane 1 of the sync work is done and Lane 2 of the sync work is next.\n\n[Lane 3 of the sync work](zeron-chat:{})", kids[3]);
     messages.push(message("names", "assistant", "complete", said(&named)));
     messages.push(message("page", "assistant", "complete", page(false)));
@@ -287,8 +300,13 @@ fn a_kept_view_shows_what_one_starting_over_shows() {
     pair.step("the first look");
 
     for step in 1..30 {
+        let before = versions(&pair.kept.shared.frame.lock().unwrap());
         pair.replace("live", running(step, &lead));
         assert_eq!(pair.step(&format!("batch {step}")), only("live"));
+        if step == 14 {
+            let after = versions(&pair.kept.shared.frame.lock().unwrap());
+            assert_eq!(after.iter().filter(|(key, version)| before.get(key) != Some(version)).count(), 1, "the text grows and no other row is new");
+        }
     }
     assert!(pair.step("nothing new").is_empty());
     assert!(pair.step_with("the token rate", &[], |snap| snap.token_rate = Some(40)).is_empty());
