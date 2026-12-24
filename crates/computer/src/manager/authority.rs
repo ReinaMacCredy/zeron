@@ -6,7 +6,8 @@ use serde_json::{Map, Value};
 use tokio_util::sync::CancellationToken;
 use zeron_proto::AccessMode;
 use zeron_proto::computer::{
-    COMPUTER_MESSAGE_MAX_LENGTH, ComputerAllowedApp, ComputerPendingRequest, CuaComputerTask,
+    COMPUTER_MESSAGE_MAX_LENGTH, ComputerAllowedApp, ComputerInputPause, ComputerPendingRequest,
+    CuaComputerTask,
 };
 
 use super::{
@@ -16,7 +17,7 @@ use super::{
     display_app_name, lock, with_teardown_timeout,
 };
 use crate::approval_gate::{AppGrant, ApprovalPublish, ApprovalRequest};
-use crate::backend::{ComputerBackendError, ComputerError, js_slice};
+use crate::backend::{ComputerBackendError, ComputerBackendMethod, ComputerError, js_slice};
 use crate::call_context::{
     create_computer_call_context, current_computer_call, with_computer_call_context,
 };
@@ -25,6 +26,7 @@ use crate::desktop_operation_queue::{
     with_desktop_operation_signal, without_desktop_cancellation,
 };
 
+const COMPUTER_PERSON_USED_APP: &str = "The user has used this app, so nothing was sent. Call computer_get_state on its window, which returns once their input goes quiet, then go on from what it shows.";
 const REVOKED_ADMISSION: &str =
     "Computer control was revoked for this conversation; no input was dispatched.";
 
@@ -148,6 +150,7 @@ impl ComputerManager {
             pause.user_takeover && !held.is_some_and(|held| held.user_takeover)
         };
         if episode {
+            self.seams.person_touched_app(owner, true);
             let app = pause
                 .window_id
                 .as_deref()
@@ -161,6 +164,37 @@ impl ComputerManager {
             );
         }
         self.publish_cached(owner);
+    }
+
+    /// The person took the app. What they changed in it is unknown, so the agent has to read a window
+    /// again before it acts, also once they hand it back.
+    pub fn pause_input(&self, thread_id: &str) {
+        if !self
+            .backend
+            .supports(ComputerBackendMethod::CheckInputReady)
+        {
+            return;
+        }
+        {
+            let mut state = self.state();
+            if state.disposed
+                || state.suspended_threads.contains(thread_id)
+                || state.revoked_threads.contains(thread_id)
+            {
+                return;
+            }
+            let pause = &mut state.thread_runtime(thread_id).input_pause;
+            if pause.as_ref().is_some_and(|pause| pause.user_takeover) {
+                return;
+            }
+            *pause = Some(ComputerInputPause {
+                window_id: None,
+                pid: None,
+                message: COMPUTER_PERSON_USED_APP.into(),
+                user_takeover: true,
+            });
+        }
+        self.publish_cached(thread_id);
     }
 
     pub fn can_activate_control(&self, thread_id: &str, generation: u64) -> bool {

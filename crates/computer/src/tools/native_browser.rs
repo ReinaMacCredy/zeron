@@ -2,7 +2,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 
-use super::{ComputerToolContext, ComputerTools, ToolArgs};
+use super::{ComputerToolContext, ComputerTools, StepCall, StepPicture, ToolArgs};
 use crate::approval_gate::ApprovalDecision;
 use crate::audit_log::{ComputerAuditEntry, computer_audit_gateway_request_id};
 use crate::backend::{ComputerBrowserCallResult, ComputerError};
@@ -10,10 +10,11 @@ use async_trait::async_trait;
 use serde_json::{Map, Value, json};
 use tokio_util::sync::CancellationToken;
 use zeron_proto::computer::{
-    ComputerAuditEffect, CuaContent, McpToolDefinition, McpToolResult, ZeronBrowserFile,
-    ZeronBrowserGrant, ZeronBrowserUpload, loopback_origin, presentation::zeron_browser_safe_url,
-    web_origin,
+    ComputerAuditEffect, CuaContent, McpToolDefinition, McpToolResult, ZERON_BROWSER_TAKEN,
+    ZeronBrowserFile, ZeronBrowserGrant, ZeronBrowserUpload, loopback_origin,
+    presentation::zeron_browser_safe_url, web_origin,
 };
+use zeron_proto::control::{ControlPlace, StepOutcome};
 
 pub use zeron_proto::tools::BROWSER_TOOL as NAME;
 pub const GUIDANCE: &str = "## Zeron browser
@@ -24,6 +25,15 @@ const MAX_UPLOAD_BYTES: u64 = 25 * 1024 * 1024;
 const MAX_ASKS: usize = 4;
 const MAX_DOWNLOAD_BYTES: u64 = 200 * 1024 * 1024;
 
+const HANDED_BACK: &str = "The user had this tab and handed it back, so the page may have changed. Use this control_token from now on.";
+
+#[derive(Debug)]
+pub struct PaneReply {
+    pub result: ComputerBrowserCallResult,
+    /// The page once the call was done, as `RespondZeronBrowserParams::picture`.
+    pub picture: Option<String>,
+}
+
 #[async_trait]
 pub trait PaneTransport: Send + Sync {
     async fn call(
@@ -33,7 +43,7 @@ pub trait PaneTransport: Send + Sync {
         args: ToolArgs,
         grant: ZeronBrowserGrant,
         signal: CancellationToken,
-    ) -> Result<ComputerBrowserCallResult, ComputerError>;
+    ) -> Result<PaneReply, ComputerError>;
 }
 
 #[derive(Default)]
@@ -154,23 +164,22 @@ impl PaneGrants {
     }
 }
 
+/// What the actions of one call share.
 #[derive(Default)]
-struct SignedIn(Mutex<Vec<String>>);
+struct Shared {
+    signed_in: Vec<String>,
+    /// Tabs the person had meanwhile: their new control tokens.
+    tokens: HashMap<String, String>,
+}
 
-impl SignedIn {
-    fn add(&self, origin: &str) {
-        self.0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push(origin.to_owned());
-    }
-
-    fn origins(&self) -> Vec<String> {
-        self.0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
-    }
+/// How far one action got, for its step.
+#[derive(Default)]
+struct Trace {
+    /// It may have done something to the page.
+    sent: bool,
+    picture: Option<String>,
+    /// The tab's new control token, when the person had it meanwhile.
+    token: Option<String>,
 }
 
 /// What saving a download into the chat's folder takes, as any other file change there.
@@ -292,11 +301,11 @@ pub async fn call(
         context
             .mutation_dispatched
             .store(true, std::sync::atomic::Ordering::SeqCst);
-        let signed = SignedIn::default();
+        let mut shared = Shared::default();
         if action_of(&args) == "steps" {
-            steps(tools, pane, env, &signed, &args, context).await
+            steps(tools, pane, env, &mut shared, &args, context).await
         } else {
-            one(tools, pane, env, &signed, args, context).await
+            one(tools, pane, env, &mut shared, args, context).await
         }
     }
     .await;
@@ -392,7 +401,7 @@ async fn steps(
     tools: &ComputerTools,
     pane: &dyn PaneTransport,
     env: &PaneEnv<'_>,
-    signed: &SignedIn,
+    shared: &mut Shared,
     args: &ToolArgs,
     context: &ComputerToolContext,
 ) -> Result<ComputerBrowserCallResult, ComputerError> {
@@ -429,7 +438,7 @@ async fn steps(
     let mut failed = None;
     for (index, step) in checked.into_iter().enumerate() {
         tools.assert_turn_active(context)?;
-        let outcome = one(tools, pane, env, signed, step, context).await;
+        let outcome = one(tools, pane, env, shared, step, context).await;
         let (value, error) = match outcome {
             Ok(mut result) => {
                 images.extend(
@@ -474,9 +483,140 @@ async fn one(
     tools: &ComputerTools,
     pane: &dyn PaneTransport,
     env: &PaneEnv<'_>,
-    signed: &SignedIn,
-    args: ToolArgs,
+    shared: &mut Shared,
+    mut args: ToolArgs,
     context: &ComputerToolContext,
+) -> Result<ComputerBrowserCallResult, ComputerError> {
+    let step = context
+        .seams
+        .begin_step(StepCall {
+            tool: NAME,
+            args: &args,
+            window_id: None,
+            waits: true,
+        })
+        .await?;
+    let tab = args
+        .get("tab_id")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    let mut trace = Trace::default();
+    if step.as_ref().is_some_and(|step| step.waited()) {
+        trace.token = renew_token(pane, env, shared, tab.as_deref(), context).await;
+    }
+    if let Some(token) = tab.as_ref().and_then(|tab| shared.tokens.get(tab)) {
+        args.insert("control_token".into(), json!(token));
+    }
+    let mut result = act(tools, pane, env, shared, args, context, &mut trace).await;
+    if let (Ok(result), Some(token)) = (&mut result, trace.token) {
+        restate(result, |structured| {
+            structured.insert("control_token".into(), json!(token));
+            structured.insert("handed_back".into(), json!(HANDED_BACK));
+        });
+    }
+    let Some(step) = step else {
+        return result;
+    };
+    if let Ok(result) = &result
+        && let Some(place) = place_of(tab, result)
+    {
+        step.set_place(place);
+    }
+    let outcome = match &result {
+        Ok(result) if result.is_error != Some(true) => StepOutcome::Ok,
+        Ok(result) if !taken(result) => StepOutcome::Failed,
+        Err(_) if trace.sent => StepOutcome::Failed,
+        _ => StepOutcome::Refused,
+    };
+    let shot = result.as_ref().ok().and_then(shot_of);
+    step.finish(
+        outcome,
+        trace
+            .picture
+            .or(shot)
+            .map_or(StepPicture::None, StepPicture::Image),
+    );
+    result
+}
+
+/// Taking a tab over ends its control token, so the agent's next call on it needs the new one.
+async fn renew_token(
+    pane: &dyn PaneTransport,
+    env: &PaneEnv<'_>,
+    shared: &mut Shared,
+    tab: Option<&str>,
+    context: &ComputerToolContext,
+) -> Option<String> {
+    let tab = tab?;
+    let mut grant = env.grants.grant(&context.chat_id, env.developer);
+    grant.hosts = env.hosts.clone();
+    let reply = pane
+        .call(
+            &context.chat_id,
+            context.turn_id.as_deref(),
+            Map::from_iter([("action".to_owned(), json!("list"))]),
+            grant,
+            context.signal.clone(),
+        )
+        .await
+        .ok()?;
+    let listed = reply.result.structured_content?;
+    let token = listed
+        .get("tabs")?
+        .as_array()?
+        .iter()
+        .find(|listed| listed["tab_id"] == tab)?["control_token"]
+        .as_str()?
+        .to_owned();
+    shared.tokens.insert(tab.to_owned(), token.clone());
+    Some(token)
+}
+
+/// Refused before anything was done. The app says the same with the page's facts when the person took
+/// the tab in the middle of an action, and that one may have happened.
+fn taken(result: &ComputerBrowserCallResult) -> bool {
+    result.is_error == Some(true)
+        && result.structured_content.is_none()
+        && result
+            .content
+            .iter()
+            .flatten()
+            .any(|part| part.text.as_deref() == Some(ZERON_BROWSER_TAKEN))
+}
+
+fn page_url(structured: &Map<String, Value>) -> Option<&str> {
+    structured
+        .get("page")
+        .and_then(|page| page["url"].as_str())
+        .or_else(|| structured.get("url").and_then(Value::as_str))
+}
+
+fn place_of(tab: Option<String>, result: &ComputerBrowserCallResult) -> Option<ControlPlace> {
+    let structured = result.structured_content.as_ref()?;
+    let opened = structured.get("tab_id").and_then(Value::as_str);
+    Some(ControlPlace::Browser {
+        origin: Some(web_origin(page_url(structured)?)?),
+        tab: opened.map(str::to_owned).or(tab)?,
+    })
+}
+
+fn shot_of(result: &ComputerBrowserCallResult) -> Option<String> {
+    result
+        .content
+        .iter()
+        .flatten()
+        .find(|part| part.kind == "image")
+        .and_then(|part| part.data.clone())
+}
+
+async fn act(
+    tools: &ComputerTools,
+    pane: &dyn PaneTransport,
+    env: &PaneEnv<'_>,
+    shared: &mut Shared,
+    mut args: ToolArgs,
+    context: &ComputerToolContext,
+    trace: &mut Trace,
 ) -> Result<ComputerBrowserCallResult, ComputerError> {
     let chat = context.chat_id.as_str();
     let action = action_of(&args).to_owned();
@@ -513,11 +653,12 @@ async fn one(
         None
     };
     let mut grant = env.grants.grant(chat, env.developer);
-    grant.sign_in = signed.origins();
+    grant.sign_in = shared.signed_in.clone();
     grant.hosts = env.hosts.clone();
     for _ in 0..MAX_ASKS {
         tools.assert_turn_active(context)?;
-        let result = pane
+        trace.sent = true;
+        let PaneReply { result, picture } = pane
             .call(
                 chat,
                 context.turn_id.as_deref(),
@@ -526,13 +667,25 @@ async fn one(
                 context.signal.clone(),
             )
             .await?;
+        if taken(&result) {
+            trace.sent = false;
+        }
+        if taken(&result) && context.seams.person_has_tab().await? {
+            let tab = args.get("tab_id").and_then(Value::as_str);
+            trace.token = renew_token(pane, env, shared, tab, context).await;
+            if let Some(token) = &trace.token {
+                args.insert("control_token".into(), json!(token));
+            }
+            continue;
+        }
         let needs = result
             .structured_content
             .as_ref()
             .and_then(|s| s.get("needs"))
             .cloned();
         let Some(needs) = needs else {
-            let mut result = settle_origin(tools, pane, env, &args, context, result).await?;
+            trace.picture = picture;
+            let mut result = settle_origin(tools, pane, env, &args, context, result, trace).await?;
             mark_untrusted(&mut result);
             record(env.grants, chat, &result);
             if action == "screenshot" {
@@ -543,11 +696,14 @@ async fn one(
                     .get("folder")
                     .and_then(Value::as_str)
                     .unwrap_or("downloads");
+                trace.sent = false;
                 may_save(tools, env, context, &result).await?;
+                trace.sent = true;
                 return save_download(env, folder, result).await;
             }
             return Ok(result);
         };
+        trace.sent = false;
         let origin = needs["origin"].as_str().unwrap_or_default().to_owned();
         if web_origin(&origin).is_none() {
             return Err(ComputerError::Other(
@@ -574,8 +730,8 @@ async fn one(
                         )));
                     }
                 }
-                signed.add(&origin);
-                grant.sign_in = signed.origins();
+                shared.signed_in.push(origin.clone());
+                grant.sign_in = shared.signed_in.clone();
             }
             Some("upload") => {
                 let files = files.clone().ok_or_else(|| {
@@ -653,6 +809,7 @@ async fn settle_origin(
     args: &ToolArgs,
     context: &ComputerToolContext,
     mut result: ComputerBrowserCallResult,
+    trace: &mut Trace,
 ) -> Result<ComputerBrowserCallResult, ComputerError> {
     let Some(origin) = result
         .structured_content
@@ -663,6 +820,8 @@ async fn settle_origin(
     else {
         return Ok(result);
     };
+    // Nothing of a page the person has not allowed is kept.
+    trace.picture = None;
     let note = match origin_allowed(tools, env, context, &origin).await? {
         Some(true) => None,
         Some(false) => Some(format!(
@@ -696,7 +855,8 @@ async fn settle_origin(
             context.signal.clone(),
         )
         .await?;
-    let fresh = fresh.structured_content.unwrap_or_default();
+    trace.picture = fresh.picture;
+    let fresh = fresh.result.structured_content.unwrap_or_default();
     restate(&mut result, |structured| {
         structured.remove("pending_origin");
         for key in [
@@ -829,14 +989,7 @@ fn record(grants: &PaneGrants, chat: &str, result: &ComputerBrowserCallResult) {
     let Some(structured) = result.structured_content.as_ref() else {
         return;
     };
-    let mut urls: Vec<&str> = Vec::new();
-    if let Some(url) = structured
-        .get("page")
-        .and_then(|page| page["url"].as_str())
-        .or_else(|| structured.get("url").and_then(Value::as_str))
-    {
-        urls.push(url);
-    }
+    let visited = page_url(structured).and_then(web_origin);
     let mut blocked: Vec<String> = structured
         .get("blocked_origin")
         .and_then(Value::as_str)
@@ -852,11 +1005,7 @@ fn record(grants: &PaneGrants, chat: &str, result: &ComputerBrowserCallResult) {
             .filter_map(|url| url.as_str().and_then(web_origin)),
     );
     grants.with_existing(chat, |g| {
-        for url in urls {
-            if let Some(origin) = web_origin(url) {
-                g.visited.insert(origin);
-            }
-        }
+        g.visited.extend(visited);
         g.blocked.extend(blocked);
     });
 }

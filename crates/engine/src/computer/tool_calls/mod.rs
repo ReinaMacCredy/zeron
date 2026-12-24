@@ -25,16 +25,20 @@ use super::setup_signal::ComputerSetupSignal;
 use super::space_designation::computer_space_designation_for_messages;
 use super::tools::native_browser::{self, Saving};
 use super::tools::results::{mcp_json_error, tool_result_payload};
-use super::tools::{ComputerToolContext, ComputerToolSeams, ToolArgs};
+use super::tools::{ComputerStep, ComputerToolContext, ComputerToolSeams, StepCall, ToolArgs};
 use super::visible_use::{
     COMPUTER_FOREGROUND_NOT_AUTHORIZED, COMPUTER_FOREGROUND_NOT_REQUESTED_CODE,
     ComputerForegroundAuthorization, ComputerForegroundContext,
     computer_foreground_authorization_for_messages,
 };
+use crate::control::ControlSessions;
 use crate::sessions::{ComputerRun, ComputerStoppedApp, SessionsEngine};
 
+mod steps;
 #[cfg(test)]
 mod tests;
+
+use steps::Steps;
 
 pub const COMPUTER_CALLER_REFUSED: &str =
     "Computer access refused: this call does not come from the chat's live run.";
@@ -45,6 +49,7 @@ type CallKey = (String, McpRequestId);
 struct InFlight {
     turn_id: Option<String>,
     token: CancellationToken,
+    browser: bool,
 }
 
 #[derive(Default)]
@@ -52,7 +57,7 @@ pub struct ComputerCalls {
     in_flight: Mutex<HashMap<CallKey, InFlight>>,
     setup_prompts: Mutex<VecDeque<String>>,
     foreground_asks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
-    foreground_wait: Mutex<Option<Duration>>,
+    person_wait: Mutex<Option<Duration>>,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -60,13 +65,22 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl ComputerCalls {
-    fn register(&self, key: CallKey, turn_id: Option<String>, token: CancellationToken) -> bool {
+    fn register(&self, key: CallKey, call: InFlight) -> bool {
         let mut in_flight = lock(&self.in_flight);
         if in_flight.contains_key(&key) {
             return false;
         }
-        in_flight.insert(key, InFlight { turn_id, token });
+        in_flight.insert(key, call);
         true
+    }
+
+    /// Stops the chat's browser calls, also those the app has not been sent yet.
+    pub fn cancel_browser(&self, chat_id: &str) {
+        for ((chat, _), call) in lock(&self.in_flight).iter() {
+            if chat == chat_id && call.browser {
+                call.token.cancel();
+            }
+        }
     }
 
     fn finish(&self, key: &CallKey) {
@@ -109,13 +123,14 @@ impl ComputerCalls {
         super::js_tool::forget(chat_id);
     }
 
-    fn foreground_wait(&self) -> Duration {
-        lock(&self.foreground_wait).unwrap_or(COMPUTER_APPROVAL_TIMEOUT)
+    /// How long a call waits for the person: to answer, or to hand the tab or the app back.
+    fn person_wait(&self) -> Duration {
+        lock(&self.person_wait).unwrap_or(COMPUTER_APPROVAL_TIMEOUT)
     }
 
     #[cfg(test)]
-    fn set_foreground_wait(&self, wait: Duration) {
-        *lock(&self.foreground_wait) = Some(wait);
+    fn set_person_wait(&self, wait: Duration) {
+        *lock(&self.person_wait) = Some(wait);
     }
 
     pub fn in_flight(&self) -> usize {
@@ -149,6 +164,7 @@ struct RunToolSeams {
     chat_id: String,
     turn_id: Option<String>,
     call_grant: Arc<AtomicBool>,
+    steps: Arc<Steps>,
 }
 
 impl RunToolSeams {
@@ -202,6 +218,23 @@ impl ComputerToolSeams for RunToolSeams {
             )),
             Err(message) => Err(ComputerError::Other(message)),
         }
+    }
+
+    async fn begin_step(
+        &self,
+        call: StepCall<'_>,
+    ) -> Result<Option<Box<dyn ComputerStep>>, ComputerError> {
+        match self.steps.open(call).await {
+            Ok(step) => Ok(step.map(|step| Box::new(step) as Box<dyn ComputerStep>)),
+            Err(refusal) => Err(ComputerError::Other(refusal.message)),
+        }
+    }
+
+    async fn person_has_tab(&self) -> Result<bool, ComputerError> {
+        self.steps
+            .wait_for_tab()
+            .await
+            .map_err(|refusal| ComputerError::Other(refusal.message))
     }
 
     async fn foreground_authorization(
@@ -410,6 +443,9 @@ pub async fn computer_action(
         return Ok(denied("computer_unavailable", &message));
     };
     let tools = service.tools.clone();
+    if run.turn_desktop_revoked && (pane || run.turn_computer_control) {
+        return Ok(denied("user_revoked", steps::stopped_text(&params.tool)));
+    }
     #[cfg(target_os = "macos")]
     if params.tool == super::js_tool::COMPUTER_JS_TOOL {
         if !run.turn_computer_control {
@@ -431,9 +467,6 @@ pub async fn computer_action(
                 "Computer control is off for this turn; no input was sent.",
             ));
         }
-        if run.turn_desktop_revoked {
-            return Ok(denied("user_revoked", COMPUTER_USER_REVOKED));
-        }
         if stopped_target(&service.manager, &run.turn_stopped_apps, &args).await {
             return Ok(denied(COMPUTER_APP_STOPPED_CODE, COMPUTER_APP_STOPPED));
         }
@@ -441,9 +474,23 @@ pub async fn computer_action(
     let key: CallKey = (params.chat_id.clone(), params.request_id.clone());
     let token = CancellationToken::new();
     let calls = runtime.calls().clone();
-    if !calls.register(key.clone(), run.turn_id.clone(), token.clone()) {
+    let in_flight = InFlight {
+        turn_id: run.turn_id.clone(),
+        token: token.clone(),
+        browser: pane,
+    };
+    if !calls.register(key.clone(), in_flight) {
         return Err("This request id is already in flight.".into());
     }
+    let control = runtime.control().clone();
+    let steps = Arc::new(Steps {
+        control: control.clone(),
+        manager: Arc::downgrade(&service.manager),
+        chat: params.chat_id.clone(),
+        turn: run.turn_id.clone(),
+        signal: token.clone(),
+        wait: calls.person_wait(),
+    });
     let dispatched = Arc::new(AtomicBool::new(false));
     let call_grant = Arc::new(AtomicBool::new(false));
     let context = ComputerToolContext {
@@ -460,6 +507,7 @@ pub async fn computer_action(
             chat_id: params.chat_id.clone(),
             turn_id: run.turn_id.clone(),
             call_grant: call_grant.clone(),
+            steps: steps.clone(),
         }),
         mutation_dispatched: dispatched.clone(),
     };
@@ -485,6 +533,11 @@ pub async fn computer_action(
     let developer = runtime.settings().browser_developer_access;
     let workspace = Some(std::path::PathBuf::from(&run.cwd)).filter(|cwd| cwd.is_absolute());
     tokio::spawn(async move {
+        let revoked = |chat_id: &str| {
+            sessions
+                .computer_run(chat_id, &run_secret)
+                .is_some_and(|run| run.turn_desktop_revoked)
+        };
         if pane {
             let env = native_browser::PaneEnv {
                 grants: &pane_grants,
@@ -494,22 +547,44 @@ pub async fn computer_action(
                 evidence: Some(evidence),
                 hosts,
             };
-            let result =
+            let mut result =
                 native_browser::call(&tools, pane_host.as_ref(), &env, args, &context).await;
+            if result.is_error && revoked(&context.chat_id) {
+                result = denied("user_revoked", steps::BROWSER_USER_STOPPED);
+            }
             calls.finish(&key);
             let _ = reply.send(result);
             return;
         }
+        let call = StepCall {
+            tool: &tool,
+            args: &args,
+            window_id: None,
+            waits: true,
+        };
+        let step = match steps.open(call).await {
+            Ok(step) => step,
+            Err(refusal) => {
+                calls.finish(&key);
+                let _ = reply.send(denied(refusal.code, &refusal.message));
+                return;
+            }
+        };
         let mut result = tools.call(&tool, args.clone(), &context).await;
         if let Some(target) = foreground_refusal(&tool, &args, &result) {
-            let (outcome, app) =
-                ask_foreground(&sessions, &manager, &calls, &context, &target, &run_secret).await;
-            let revoked = sessions
-                .computer_run(&context.chat_id, &run_secret)
-                .is_some_and(|run| run.turn_desktop_revoked);
+            let (outcome, app) = ask_foreground(
+                &sessions,
+                &manager,
+                &calls,
+                &control,
+                &context,
+                &target,
+                &run_secret,
+            )
+            .await;
             let app = app.as_ref();
             result = match outcome {
-                _ if revoked => denied("user_revoked", COMPUTER_USER_REVOKED),
+                _ if revoked(&context.chat_id) => denied("user_revoked", COMPUTER_USER_REVOKED),
                 ForegroundOutcome::Granted => {
                     call_grant.store(true, Ordering::SeqCst);
                     tools.call(&tool, args, &context).await
@@ -534,6 +609,9 @@ pub async fn computer_action(
                 ),
                 ForegroundOutcome::Unanswered => result,
             };
+        }
+        if let Some(step) = step {
+            step.settle(&result);
         }
         calls.finish(&key);
         let _ = reply.send(result);
@@ -667,6 +745,7 @@ async fn ask_foreground(
     sessions: &SessionsEngine,
     manager: &ComputerManager,
     calls: &ComputerCalls,
+    control: &ControlSessions,
     context: &ComputerToolContext,
     target: &ComputerConsentTarget,
     run_secret: &str,
@@ -705,11 +784,15 @@ async fn ask_foreground(
         turn_id,
         foreground_pending(&input_id, app.as_ref()),
     );
+    if let Some(turn_id) = turn_id {
+        control.set_asking(chat_id, turn_id, Some(&input_id));
+    }
     let answer = tokio::select! {
         answers = answers => answers.ok().as_deref().and_then(foreground_allowed),
-        () = tokio::time::sleep(calls.foreground_wait()) => {
+        () = tokio::time::sleep(calls.person_wait()) => {
             sessions.settle_input(chat_id, &input_id);
             manager.clear_pending_request(chat_id, &input_id);
+            control.answered(chat_id, &input_id);
             return (ForegroundOutcome::Expired, app);
         }
         () = context.signal.cancelled() => {
@@ -718,6 +801,7 @@ async fn ask_foreground(
         }
     };
     manager.clear_pending_request(chat_id, &input_id);
+    control.answered(chat_id, &input_id);
     let Some(granted) = answer else {
         return (ForegroundOutcome::Unanswered, app);
     };
@@ -824,7 +908,12 @@ async fn computer_js(
     let key: CallKey = (chat_id.clone(), request_id.clone());
     let token = CancellationToken::new();
     let calls = runtime.calls().clone();
-    if !calls.register(key.clone(), turn_id, token.clone()) {
+    let in_flight = InFlight {
+        turn_id,
+        token: token.clone(),
+        browser: false,
+    };
+    if !calls.register(key.clone(), in_flight) {
         return McpToolResult::error("This request id is already in flight.");
     }
     let cancelled = Arc::new(AtomicBool::new(false));
