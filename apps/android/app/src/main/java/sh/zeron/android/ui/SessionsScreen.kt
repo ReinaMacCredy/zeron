@@ -330,7 +330,7 @@ fun SessionsScreen(
                 refreshing = true
                 scope.launch {
                     model.refresh()
-                    home.refreshToday()
+                    home.refreshToday(now = true)
                     refreshing = false
                 }
             },

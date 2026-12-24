@@ -153,8 +153,8 @@ impl Client {
         let projects = self.git_projects(device_id);
         let checkouts = crate::lock(&self.inner.checkouts);
         let known = checkouts.get(device_id)?;
-        (known.projects == projects && super::fresh(known.at, CHECKOUTS_FRESH_MS))
-            .then(|| known.found.clone())
+        let since = crate::now_ms() - CHECKOUTS_FRESH_MS;
+        (known.projects == projects && super::fresh(known.at, since)).then(|| known.found.clone())
     }
 
     pub(crate) async fn attention_candidates(

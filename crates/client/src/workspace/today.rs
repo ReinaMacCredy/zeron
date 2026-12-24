@@ -1,12 +1,10 @@
-use std::collections::HashMap;
-use std::sync::Arc;
-
 use chrono::Local;
 use zeron_doc::WorkspaceState;
 use zeron_proto::today::{self, Part};
 use zeron_proto::{ChatIndicator, TodayRun, mission};
 
-use super::{DeriveContext, DeviceView, HostRef, SessionRow};
+use super::view::Rows;
+use super::{DeriveContext, DeviceView, HostRef};
 use crate::session::InputRequest;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -76,7 +74,7 @@ pub struct TodayUsage {
 
 pub(crate) fn derive(
     state: &WorkspaceState,
-    rows: &HashMap<String, Arc<SessionRow>>,
+    rows: &Rows,
     devices: &[DeviceView],
     cx: &DeriveContext<'_>,
 ) -> TodayPage {
@@ -106,7 +104,7 @@ pub(crate) fn derive(
         let meta = if done {
             None
         } else if let Some(chat) = linked {
-            let title = rows.get(&chat.id).map(|row| row.title.clone());
+            let title = rows.get(chat.id.as_str()).map(|row| row.title.clone());
             Some(format!("In {}", title.unwrap_or_else(|| "a chat".to_owned())))
         } else if overdue {
             Some("Overdue".to_owned())

@@ -160,4 +160,13 @@ impl CoreClient {
         })
         .await;
     }
+
+    pub async fn refresh_today_now(&self) {
+        let client = self.client.clone();
+        let _ = on_runtime(async move {
+            client.refresh_today_now().await;
+            Ok(())
+        })
+        .await;
+    }
 }
