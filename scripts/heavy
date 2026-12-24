@@ -84,15 +84,16 @@ drop() {
 
 # When the same command, stopped in the last 15 min, came from this folder; now when there was none.
 came() { # what
-  local file since dir what found first
+  local file since state dir what found first again
   first="$(date +%s)"
   for file in "$STATE"/jobs/*; do [ ! -e "$file" ] || alive "$file" || drop "$file"; done
   find "$STATE/left" -type f -mmin +15 -delete
   for file in "$STATE"/left/*; do
-    { IFS=$'\t' read -r since _ dir what <"$file"; } 2>/dev/null || continue
-    [ "$dir" = "$PWD" ] && [ "$what" = "$1" ] && [ "$since" -lt "$first" ] && { first="$since"; found="$file"; }
+    { IFS=$'\t' read -r since state dir what <"$file"; } 2>/dev/null || continue
+    [ "$dir" = "$PWD" ] && [ "$what" = "$1" ] && [ "$since" -lt "$first" ] && { first="$since"; found="$file"; again="$state"; }
   done
   [ -z "$found" ] || rm -f "$found"
+  [ "$again" != failed ] || { mkdir -p "$STATE/again"; touch "$STATE/again/$$"; }
   echo "$first"
 }
 
@@ -144,7 +145,7 @@ first() {
 }
 
 run() {
-  local job="$STATE/jobs/$1" start since code
+  local job="$STATE/jobs/$1" again="$STATE/again/$1" left="$STATE/left/$1" start since code
   shift
   start="$(date +%s)"
   since="$(cut -f1 "$job" 2>/dev/null)"
@@ -154,7 +155,13 @@ run() {
   nice -n 10 "$@"
   code=$?
   record mac $((start - ${since:-start})) $(($(date +%s) - start)) "$code" "$*"
-  rm -f "$job"
+  # A job that fails in its first 4 min keeps its place once, so a slip costs no second wait. Not after a full
+  # disk, which fails the same way again.
+  if [ "$code" -ne 0 ] && [ $(($(date +%s) - start)) -lt 240 ] && [ ! -e "$again" ]; then
+    printf '%s\tfailed\t%s\t%s\n' "${since:-$start}" "$PWD" "${ZERON_MAC:+($ZERON_MAC) }${*##*/}" >"$left"
+    say "failed in its first 4 min: the same command from this folder within 15 min takes its old place, once"
+  fi
+  rm -f "$job" "$again"
   exit "$code"
 }
 
