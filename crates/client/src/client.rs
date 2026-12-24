@@ -37,6 +37,8 @@ use crate::{lock, now_ms, read, write};
 
 const ATTACHMENT_CACHE_BYTES: usize = 48 * 1024 * 1024;
 const TICK: Duration = Duration::from_secs(1);
+/// What other devices write comes in bursts: it is taken in this long after the first of it, all at once.
+const HEARD_WINDOW: Duration = Duration::from_millis(100);
 pub const WARM_SESSION_CAP: usize = 6;
 const SUSPENSION_CUTS_SOCKETS: std::time::Duration = std::time::Duration::from_secs(8);
 pub const PRELOAD_CAP: usize = 4;
@@ -89,6 +91,9 @@ pub(crate) struct ClientInner {
     started_at: tokio::time::Instant,
     foreground: AtomicBool,
     synced: AtomicBool,
+    /// Something is heard and waits out [`HEARD_WINDOW`]; the second, that rows are among it.
+    heard: AtomicBool,
+    heard_rows: AtomicBool,
     pub(crate) harness_catalogs: Mutex<HashMap<String, Vec<HarnessInfo>>>,
     pub(crate) cloud_repos: Mutex<HashMap<String, crate::cloud::CloudRepoRef>>,
     tree_stats: Mutex<HashMap<String, zeron_proto::SessionStats>>,
@@ -191,8 +196,30 @@ impl ClientInner {
 
     pub(crate) fn registry_changed(self: &Arc<Self>) {
         let Some(live) = self.live() else { return };
-        let posture = live.registry_posture();
-        if posture.synced {
+        live.mark_registry_dirty();
+        self.recompute_connectivity();
+        self.heard_rows.store(true, Ordering::Release);
+        self.presence_changed();
+    }
+
+    pub(crate) fn presence_changed(self: &Arc<Self>) {
+        if self.heard.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let inner = Arc::downgrade(self);
+        crate::runtime::shared().spawn(async move {
+            tokio::time::sleep(HEARD_WINDOW).await;
+            if let Some(inner) = inner.upgrade() {
+                inner.take_in_heard();
+            }
+        });
+    }
+
+    fn take_in_heard(self: &Arc<Self>) {
+        self.heard.store(false, Ordering::Release);
+        let rows = self.heard_rows.swap(false, Ordering::AcqRel);
+        let Some(live) = self.live() else { return };
+        if rows && live.registry_posture().synced {
             self.synced.store(true, Ordering::Release);
             match self
                 .workspace
@@ -203,17 +230,17 @@ impl ClientInner {
                 Err(err) => tracing::warn!(error = %err, "sidebar pin reconcile failed"),
             }
         }
-        live.mark_registry_dirty();
         if let Some(presence) = live.presence() {
             self.adopt_presence(live, presence);
         }
-        self.recompute_connectivity();
         self.recompute_workspace();
         self.reconcile_watches();
-        // New rows may flip a chat's roomGen / host: attach rooms.
-        for core in self.cores() {
-            core.ensure_room(self);
-            core.refresh_relay(self);
+        if rows {
+            // New rows may flip a chat's roomGen / host: attach rooms.
+            for core in self.cores() {
+                core.ensure_room(self);
+                core.refresh_relay(self);
+            }
         }
     }
 
@@ -226,15 +253,6 @@ impl ClientInner {
             .presence()
             .get(device)
             .is_some_and(|at| now_ms() - at < crate::connectivity::PRESENCE_FRESH_MS)
-    }
-
-    pub(crate) fn presence_changed(self: &Arc<Self>) {
-        let Some(live) = self.live() else { return };
-        if let Some(presence) = live.presence() {
-            self.adopt_presence(live, presence);
-        }
-        self.recompute_workspace();
-        self.reconcile_watches();
     }
 
     fn adopt_presence(&self, live: &LiveBackend, presence: HashMap<String, i64>) {
@@ -841,6 +859,8 @@ impl Client {
             started_at: tokio::time::Instant::now(),
             foreground: AtomicBool::new(true),
             synced: AtomicBool::new(false),
+            heard: AtomicBool::new(false),
+            heard_rows: AtomicBool::new(false),
             harness_catalogs: Mutex::new(HashMap::new()),
             cloud_repos: Mutex::new(HashMap::new()),
             tree_stats: Mutex::new(HashMap::new()),
@@ -1539,6 +1559,8 @@ impl Client {
             Ok(chat) => {
                 if self.inner.workspace.chat(&chat.id).is_none() {
                     self.inner.registry_write(|doc| doc.upsert_chat(&chat))?;
+                } else {
+                    self.inner.recompute_workspace();
                 }
                 Ok(chat.id)
             }
@@ -1958,6 +1980,7 @@ impl Client {
                         }
                         tokio::time::sleep(Duration::from_millis(100)).await;
                     }
+                    self.inner.recompute_workspace();
                     return Ok(id);
                 }
                 Err(err) => {
@@ -2014,6 +2037,7 @@ impl Client {
             }
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
+        self.inner.recompute_workspace();
         Ok(chat.id)
     }
 
