@@ -1496,10 +1496,10 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
     private func openNeedsYou() {
         let editing = composer.textView.isFirstResponder
         composer.resignFirstResponder()
-        NeedsYou.present(app: app, from: self, excluding: chatId) { [weak self] _ in
+        NeedsYou.present(app: app, from: self, excluding: chatId, source: needsYou, onClose: { [weak self] in
             guard let self, editing, self.view.window != nil, self.dock.shown != .question else { return }
             self.composer.becomeFirstResponder()
-        }
+        })
     }
 
     private func compactAction() -> UIAction {
