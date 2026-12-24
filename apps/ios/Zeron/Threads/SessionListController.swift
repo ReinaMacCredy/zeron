@@ -1276,7 +1276,7 @@ class SessionsViewController: SessionListController {
     func openActivitySettings() {
         let settings = ActivitySettingsViewController(app: app)
         if let shell = (parent as? DrawerViewController)?.shell {
-            shell.dismiss(animated: true) { shell.presentSettings().pushViewController(settings, animated: false) }
+            shell.presentSettings().pushViewController(settings, animated: false)
         } else {
             let sheet = UINavigationController(rootViewController: settings)
             settings.navigationItem.rightBarButtonItem = UIBarButtonItem(systemItem: .done, primaryAction: UIAction { [weak sheet] _ in sheet?.dismiss(animated: true) })

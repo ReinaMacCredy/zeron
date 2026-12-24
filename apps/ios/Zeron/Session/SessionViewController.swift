@@ -519,7 +519,7 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
         if !isCompanion, let split = splitViewController as? SplitRootController, !split.isCollapsed {
             split.showCompanion(vc, for: chatId)
         } else {
-            navigationController?.pushViewController(vc, animated: true)
+            navigationController?.pushViewController(vc, animated: presentedViewController == nil)
         }
     }
 

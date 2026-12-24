@@ -237,8 +237,7 @@ final class VoiceStageViewController: UIViewController {
 
     private func openTranscript() {
         guard let chatId = voice.state?.chatId else { return }
-        let router = self.router
-        dismiss(animated: true) { router?.openSession(chatId) }
+        router?.openSession(chatId)
     }
 
     private func retryCall() {

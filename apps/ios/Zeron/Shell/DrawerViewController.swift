@@ -267,8 +267,7 @@ final class DrawerViewController: UIViewController, DrawerContent, UIGestureReco
             return a
         }
         let newButton = UIButton(configuration: new, primaryAction: UIAction { [weak self] _ in
-            let router = self?.router
-            self?.dismiss(animated: true) { router?.presentNewSession(prompt: nil) }
+            self?.router?.presentNewSession(prompt: nil)
         })
         newButton.accessibilityIdentifier = "new-session"
         newButton.accessibilityLabel = "New session"
@@ -277,8 +276,7 @@ final class DrawerViewController: UIViewController, DrawerContent, UIGestureReco
             self?.setSearching(true, focus: true)
         }
         let settingsButton = roundButton(symbol: "gearshape", label: "Settings", identifier: "drawer-settings") { [weak self] in
-            let router = self?.router
-            self?.dismiss(animated: true) { router?.showSettings() }
+            self?.router?.showSettings()
         }
         let duo = glass([searchButton, settingsButton], inset: 6)
 

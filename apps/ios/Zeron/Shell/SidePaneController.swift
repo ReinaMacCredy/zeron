@@ -163,8 +163,9 @@ final class SidePaneController: UIViewController, DrawerContent, UIGestureRecogn
                 self?.openTerminal(terminal.current)
             }
             hub.openSideChat = { [weak self] id in
-                let open = self?.openChat
-                self?.dismiss(animated: true) { open?(id) }
+                // Under the pane, so closing it shows the thread and never this chat on the way.
+                self?.openChat?(id)
+                self?.dismiss(animated: true)
             }
             return hub
         case let (.run, _, source?):

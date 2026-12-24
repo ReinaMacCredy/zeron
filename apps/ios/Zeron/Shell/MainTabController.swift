@@ -482,11 +482,17 @@ final class MainTabController: UITabBarController, UIGestureRecognizerDelegate, 
     }
 
     func presentNewSession(prompt: String? = nil) {
-        if presentedViewController != nil { dismiss(animated: true) }
         guard let nav = sessionsStack, let home else { return }
         selectedTab = tabs.first { $0.identifier == "sessions" }
-        home.compose(prompt: prompt)
+        guard presentedViewController != nil else {
+            home.compose(prompt: prompt)
+            nav.popToRootViewController(animated: false)
+            return
+        }
+        // Home is there before what covers it goes, so the chat it stood over never shows on the way.
         nav.popToRootViewController(animated: false)
+        syncAccessory()
+        dismiss(animated: true) { home.compose(prompt: prompt) }
     }
 
     func showSettings() {
@@ -495,7 +501,9 @@ final class MainTabController: UITabBarController, UIGestureRecognizerDelegate, 
 
     @discardableResult
     func presentSettings(animated: Bool = true, completion: ((UINavigationController) -> Void)? = nil) -> UINavigationController {
-        if let nav = presentedViewController as? UINavigationController, nav.viewControllers.first is MoreViewController {
+        // From the sidebar it stands on the sidebar, and closes back to it.
+        let host = presentedViewController === drawerNav && !drawerNav.isBeingDismissed ? drawerNav : self
+        if let nav = host.presentedViewController as? UINavigationController, nav.viewControllers.first is MoreViewController {
             nav.popToRootViewController(animated: false)
             completion?(nav)
             return nav
@@ -514,7 +522,7 @@ final class MainTabController: UITabBarController, UIGestureRecognizerDelegate, 
         close.accessibilityIdentifier = "settings-close"
         settings.navigationItem.leftBarButtonItem = close
         nav.sheetPresentationController?.detents = [.large()]
-        present(nav, animated: animated) { completion?(nav) }
+        host.present(nav, animated: animated) { completion?(nav) }
         return nav
     }
 
