@@ -102,6 +102,11 @@ async fn stress() {
         },
     );
     let baseline = host.sync_resources();
+    // Beside the ones in use, up to 12 idle documents stay open; they hold no socket and no file.
+    let open_documents_fit = |stats: &serde_json::Value| {
+        stats["openDocuments"].as_u64().unwrap()
+            <= stats["activeClientLimit"].as_u64().unwrap() + 12 + 4
+    };
     let mut peak = 0;
     for turn in 0..30 {
         if turn == 15 {
@@ -111,11 +116,7 @@ async fn stress() {
         let stats = host.sync_resources();
         assert!(stats["budget"]["sockets"].as_u64().unwrap() <= 32);
         assert!(stats["budget"]["http"].as_u64().unwrap() <= 8);
-        assert!(
-            stats["openDocuments"].as_u64().unwrap()
-                <= stats["activeClientLimit"].as_u64().unwrap() + 4,
-            "{stats}"
-        );
+        assert!(open_documents_fit(&stats), "{stats}");
         if let Some(fds) = stats["openFileDescriptors"].as_u64() {
             peak = peak.max(fds);
             assert!(fds < 224, "no reserved headroom: {stats}");
@@ -135,15 +136,13 @@ async fn stress() {
         while store.sync_work_counts().unwrap() != (0, 0) {
             tokio::time::sleep(Duration::from_millis(100)).await;
             let stats = host.sync_resources();
-            assert!(
-                stats["openDocuments"].as_u64().unwrap()
-                    <= stats["activeClientLimit"].as_u64().unwrap() + 4,
-                "{stats}"
-            );
+            assert!(open_documents_fit(&stats), "{stats}");
         }
     })
     .await
     .expect("durable backlog must eventually drain");
+    let loads = host.sync_resources()["documentLoads"].as_u64().unwrap();
+    assert!(loads < 1100, "each chat is read from disk once, not {loads} times for 1000");
     host.shutdown_workers().await;
     server.abort();
     let _ = server.await;
