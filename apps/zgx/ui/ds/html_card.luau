@@ -819,6 +819,8 @@ local function Page(props: any): Node
 		e.mounted = (e.mounted or 1) - 1
 	end)
 	local status = ui.use_state(if e.loaded then "ready" elseif e.gone then "failed" else "loading")
+	-- (A card built again while its page is read is the one to hear of it.)
+	e.status = status
 	local content = ui.use_state(e.height or -1)
 	local sheet = ui.use_state(false)
 	if not e.loaded and not e.reading and not e.gone then
@@ -831,9 +833,9 @@ local function Page(props: any): Node
 				e.boot, e.base = got.boot, got.base
 				e.web = web_of(e, `html:{e.id}`)
 				api.load(e.web, got.html, e.base)
-				status:set("ready")
+				e.status:set("ready")
 			else
-				status:set("failed")
+				e.status:set("failed")
 			end
 		end)
 	end

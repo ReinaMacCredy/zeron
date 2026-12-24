@@ -1,10 +1,11 @@
-//! One download per file: whoever asks while it runs waits for the same one, and it goes on when they leave.
-//! A viewer is the exception: closed, it takes the download along unless somebody else wants the file.
+//! One download per file: whoever asks while it runs waits for the same one, and one a row asked for goes on without
+//! it. Otherwise it ends with the last who waits: a viewer that closed, or a chat that was left before its pages were
+//! needed.
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
 
-use tokio::sync::watch;
+use tokio::sync::{Notify, watch};
 use tokio_util::sync::CancellationToken;
 
 use super::{HostFile, Revision};
@@ -68,17 +69,28 @@ impl Remote {
 }
 
 /// Who a download is for.
-#[derive(Clone, Copy)]
-enum For<'a> {
-    /// Nobody yet: it leaves the way free for what the chat says.
+#[derive(Clone, Copy, PartialEq)]
+enum For {
+    /// Nobody yet.
     Later,
     Row,
-    /// Until it closes.
-    Viewer(&'a CancellationToken),
+    Viewer,
 }
 
 #[derive(Default)]
-pub(super) struct Downloads(Mutex<Files>);
+pub(super) struct Downloads {
+    files: Mutex<Files>,
+    /// Somebody came or left, or a download ended.
+    changed: Notify,
+    /// Held by the one file that is loaded before anybody asks.
+    ahead: tokio::sync::Mutex<()>,
+}
+
+impl Downloads {
+    fn a_person_waits(&self) -> bool {
+        lock(&self.files).running.values().any(Running::asked_for)
+    }
+}
 
 #[derive(Default)]
 struct Files {
@@ -90,9 +102,16 @@ struct Running {
     outcome: Outcome,
     arrived: Arc<Arrived>,
     stop: CancellationToken,
+    later: usize,
     viewers: usize,
-    /// Asked for by more than viewers.
+    /// A row asked for it.
     goes_on: bool,
+}
+
+impl Running {
+    fn asked_for(&self) -> bool {
+        self.goes_on || self.viewers > 0
+    }
 }
 
 impl Files {
@@ -108,6 +127,36 @@ impl Files {
                 self.waiting.pop_front();
             }
         }
+    }
+}
+
+/// One who waits for a download, until it is dropped.
+struct Waiting<'a> {
+    downloads: &'a Downloads,
+    key: Key,
+    arrived: Arc<Arrived>,
+    who: For,
+}
+
+impl Drop for Waiting<'_> {
+    fn drop(&mut self) {
+        let mut files = lock(&self.downloads.files);
+        let this = |running: &&mut Running| Arc::ptr_eq(&running.arrived, &self.arrived);
+        let Some(running) = files.running.get_mut(&self.key).filter(this) else {
+            return;
+        };
+        match self.who {
+            For::Later => running.later -= 1,
+            For::Viewer => running.viewers -= 1,
+            For::Row => {}
+        }
+        running.arrived.set_ahead(!running.asked_for());
+        if !running.asked_for() && running.later == 0 {
+            running.stop.cancel();
+            files.ends(self.key.clone(), &self.arrived, false);
+        }
+        drop(files);
+        self.downloads.changed.notify_waiters();
     }
 }
 
@@ -131,14 +180,17 @@ pub(crate) async fn read(client: &Client, file: &Remote) -> Result<HostFile> {
     Ok(kept)
 }
 
+/// One file after the other, until it is dropped, and only from a host that sends as little at a time as it is asked
+/// for: what a person taps would wait long behind an older one's pieces.
 pub(super) async fn read_ahead(client: &Client, file: &Remote) {
-    if kept(client, file).await.is_none() {
+    let _turn = client.inner.attachment_cache.downloads.ahead.lock().await;
+    if kept(client, file).await.is_none() && client.sends_small_pieces(file).await {
         let _ = download(client, file, None, For::Later).await;
     }
 }
 
 /// What the file holds now, if that is something else.
-async fn newer(client: &Client, file: &Remote, known: &HostFile, who: For<'_>) -> Option<HostFile> {
+async fn newer(client: &Client, file: &Remote, known: &HostFile, who: For) -> Option<HostFile> {
     if !matches!(known.revision, Revision::At(_)) || !client.may_have_changed(file, known).await {
         return None;
     }
@@ -150,12 +202,13 @@ async fn download(
     client: &Client,
     file: &Remote,
     outdated: Option<&Revision>,
-    who: For<'_>,
+    who: For,
 ) -> Result<HostFile> {
     let key = file.key();
     let cache = &client.inner.attachment_cache;
-    let (mut outcome, arrived) = {
-        let mut files = lock(&cache.downloads.0);
+    let downloads = &cache.downloads;
+    let (mut outcome, _waiting) = {
+        let mut files = lock(&downloads.files);
         if !files.running.contains_key(&key) {
             // The last download ended since the caller looked.
             let held = cache.held(&key.0, &key.1);
@@ -164,55 +217,43 @@ async fn download(
             if let Some(held) = held.or_else(|| outdated.is_none().then(whole).flatten()) {
                 return Ok(held);
             }
-            let started = start(client, file, &key, &mut files);
-            started.arrived.set_ahead(true);
+            let started = start(client, file, &key, &mut files, who == For::Later);
             files.running.insert(key.clone(), started);
         }
         let running = files.running.get_mut(&key).expect("just started");
         match who {
-            For::Viewer(_) => running.viewers += 1,
-            For::Row | For::Later => running.goes_on = true,
+            For::Later => running.later += 1,
+            For::Row => running.goes_on = true,
+            For::Viewer => running.viewers += 1,
         }
-        if !matches!(who, For::Later) {
-            running.arrived.set_ahead(false);
-        }
-        (running.outcome.clone(), running.arrived.clone())
+        let arrived = running.arrived.clone();
+        arrived.set_ahead(!running.asked_for());
+        let waiting = Waiting {
+            downloads,
+            key,
+            arrived,
+            who,
+        };
+        (running.outcome.clone(), waiting)
     };
-    let left = async {
-        match who {
-            For::Viewer(closed) => closed.cancelled().await,
-            For::Row | For::Later => std::future::pending().await,
-        }
-    };
-    tokio::select! {
-        outcome = outcome.wait_for(Option::is_some) => {
-            let outcome = outcome.ok().and_then(|outcome| outcome.clone());
-            outcome.unwrap_or(Err(ClientError::Closed))
-        }
-        _ = left => {
-            let mut files = lock(&cache.downloads.0);
-            if let Some(running) = files.running.get_mut(&key) && Arc::ptr_eq(&running.arrived, &arrived) {
-                running.viewers -= 1;
-                if running.viewers == 0 && !running.goes_on {
-                    running.stop.cancel();
-                    files.ends(key, &arrived, false);
-                }
-            }
-            Err(ClientError::Closed)
-        }
-    }
+    downloads.changed.notify_waiters();
+    let outcome = outcome.wait_for(Option::is_some).await;
+    let outcome = outcome.ok().and_then(|outcome| outcome.clone());
+    outcome.unwrap_or(Err(ClientError::Closed))
 }
 
-fn start(client: &Client, file: &Remote, key: &Key, files: &mut Files) -> Running {
+fn start(client: &Client, file: &Remote, key: &Key, files: &mut Files, ahead: bool) -> Running {
     let waited = files.waiting.iter().position(|(of, _)| of == key);
     let waited = waited.and_then(|at| files.waiting.remove(at));
     let arrived = waited.map_or_else(Default::default, |(_, arrived)| arrived);
+    arrived.set_ahead(ahead);
     let stop = client.inner.cancel.child_token();
     let (done, outcome) = watch::channel(None);
     let running = Running {
         outcome,
         arrived: arrived.clone(),
         stop: stop.clone(),
+        later: 0,
         viewers: 0,
         goes_on: false,
     };
@@ -231,7 +272,8 @@ fn start(client: &Client, file: &Remote, key: &Key, files: &mut Files) -> Runnin
                 cache.keep(&key.0, &file.whole().key().1, came).await;
             }
         }
-        lock(&cache.downloads.0).ends(key, &arrived, result.is_ok());
+        lock(&cache.downloads.files).ends(key, &arrived, result.is_ok());
+        cache.downloads.changed.notify_waiters();
         done.send_replace(Some(result));
     });
     running
@@ -248,6 +290,22 @@ pub(crate) async fn in_foreground(inner: &ClientInner) {
         }
         back.await;
     }
+}
+
+/// Resolves when a download may ask for more: not in the background, and while nobody waits for it, not before what a
+/// person asked for is there.
+pub(crate) async fn may_ask(inner: &ClientInner, have: &Arrived) {
+    let downloads = &inner.attachment_cache.downloads;
+    loop {
+        let changed = downloads.changed.notified();
+        tokio::pin!(changed);
+        changed.as_mut().enable();
+        if !have.is_ahead() || !downloads.a_person_waits() {
+            break;
+        }
+        changed.await;
+    }
+    in_foreground(inner).await;
 }
 
 /// A file on its way to a screen that shows it as it comes.
@@ -286,8 +344,16 @@ impl FileLoad {
         }
     }
 
-    fn who(&self) -> For<'_> {
-        self.closed.as_ref().map_or(For::Row, For::Viewer)
+    fn who(&self) -> For {
+        self.closed.as_ref().map_or(For::Row, |_| For::Viewer)
+    }
+
+    async fn until_closed<T>(&self, work: impl Future<Output = Result<T>>) -> Result<T> {
+        let Some(closed) = &self.closed else {
+            return work.await;
+        };
+        let done = closed.run_until_cancelled(work).await;
+        done.unwrap_or(Err(ClientError::Closed))
     }
 
     /// A picture's first look: a fraction of the bytes, so it is there in one answer.
@@ -303,6 +369,10 @@ impl FileLoad {
     /// or a first look at a picture, then one that fits. `None` once there is nothing better. After an error it can
     /// be asked again and goes on from there.
     pub async fn next(&self) -> Result<Option<Arc<Vec<u8>>>> {
+        self.until_closed(self.step()).await
+    }
+
+    async fn step(&self) -> Result<Option<Arc<Vec<u8>>>> {
         let mut shown = self.shown.lock().await;
         let (client, who) = (&self.client, self.who());
         let (next, then) = match (&shown.then, &shown.file) {
@@ -339,6 +409,10 @@ impl FileLoad {
 
     /// The file itself, for who looks closer than the copy shows or takes it along.
     pub async fn original(&self) -> Result<Arc<Vec<u8>>> {
+        self.until_closed(self.whole()).await
+    }
+
+    async fn whole(&self) -> Result<Arc<Vec<u8>>> {
         let mut shown = self.shown.lock().await;
         if let Some(file) = shown.file.as_ref().filter(|file| !file.reduced) {
             return Ok(file.bytes.clone());
@@ -368,7 +442,7 @@ impl FileLoad {
 
     /// How much of it has come, from 0 to 1, while that is known.
     pub fn progress(&self) -> Option<f64> {
-        let files = lock(&self.client.inner.attachment_cache.downloads.0);
+        let files = lock(&self.client.inner.attachment_cache.downloads.files);
         let of = |file: Remote| files.running.get(&file.key())?.arrived.fraction();
         of(self.file.whole())
             .or_else(|| of(self.glance()?))

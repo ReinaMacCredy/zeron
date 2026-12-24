@@ -1355,7 +1355,8 @@ async fn an_open_chats_newest_pages_are_on_their_way_before_their_rows() {
         edge.inject(CHAT, HOST, update);
     };
     let asked = |name: &str| service.pieces_of(&path(name)).len();
-    let whole = host_page().len().div_ceil(48 * 1024);
+    // (One more is what tells a host that sends as little at a time as it is asked for.)
+    let whole = 1 + host_page().len().div_ceil(24 * 1024);
     let until = async |what: &str, done: &dyn Fn() -> bool| {
         let start = Instant::now();
         while !done() {
@@ -1382,14 +1383,46 @@ async fn an_open_chats_newest_pages_are_on_their_way_before_their_rows() {
     assert_eq!(**row.next().await.unwrap().unwrap(), host_page());
     assert_eq!(asked("fourth"), whole, "its row finds it here");
 
-    session.set_view_attached(false);
+    let answer = |pieces| *service.left.lock().unwrap() = pieces;
+    answer(Some(3));
     publish("fifth");
+    until("it began", &|| asked("fifth") == 4).await;
+    let tapped = client.clone();
+    let tapped = tokio::spawn(async move { tapped.read_attachment(HOST, HOST_IMAGE).await });
+    until("a picture is tapped", &|| {
+        !service.pieces_of(HOST_IMAGE).is_empty()
+    })
+    .await;
+    answer(Some(6));
+    assert_eq!(**tapped.await.unwrap().unwrap(), host_image());
+    let order = service.asked.lock().unwrap().clone();
+    let mut picture = order.split(|(asked, _)| asked != HOST_IMAGE);
+    let at_once = picture.find(|pieces| !pieces.is_empty()).unwrap();
+    assert_eq!(at_once.len(), 3, "the page waits: {order:?}");
+    until("the page goes on", &|| asked("fifth") == 7).await;
+
+    session.set_view_attached(false);
+    answer(None);
+    publish("sixth");
     until("the chat goes on", &|| {
-        session.snapshot().entry("fifth").is_some()
+        session.snapshot().entry("sixth").is_some()
     })
     .await;
     tokio::time::sleep(Duration::from_millis(200)).await;
-    assert_eq!(asked("fifth"), 0, "nobody is in the chat");
+    assert_eq!(asked("sixth"), 0, "nobody is in the chat");
+    assert_eq!(asked("fifth"), 7, "nor waits for what had begun");
+
+    session.set_view_attached(true);
+    until("both", &|| asked("sixth") == whole).await;
+    // (Told again, and the piece that was on its way.)
+    until("the rest of it", &|| asked("fifth") == whole + 2).await;
+    service
+        .old
+        .store(true, std::sync::atomic::Ordering::Relaxed);
+    publish("seventh");
+    until("an older host", &|| asked("seventh") == 1).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(asked("seventh"), 1, "its pieces are large");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

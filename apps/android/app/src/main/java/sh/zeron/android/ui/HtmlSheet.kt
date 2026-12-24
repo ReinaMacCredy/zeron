@@ -47,7 +47,7 @@ import uniffi.zeron_core.htmlRenderSource
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun HtmlSheet(title: String, source: FileLoad?, openUrl: (String) -> Unit, onDismiss: () -> Unit) {
+fun HtmlSheet(title: String, source: () -> FileLoad?, openUrl: (String) -> Unit, onDismiss: () -> Unit) {
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
         DialogSystemBars()
         val page = rememberHtmlPage(source)

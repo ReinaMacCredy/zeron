@@ -61,7 +61,9 @@ import uniffi.zeron_core.WidgetKind
 import uniffi.zeron_core.htmlRenderDocument
 import java.util.WeakHashMap
 
-class HtmlPageState(internal val source: FileLoad?) {
+class HtmlPageState(private val open: () -> FileLoad?) {
+    internal var source = open()
+        private set
     var html by mutableStateOf<String?>(null)
         private set
     var failed by mutableStateOf(false)
@@ -78,6 +80,8 @@ class HtmlPageState(internal val source: FileLoad?) {
         try {
             while (true) html = (source?.next() ?: break).toString(Charsets.UTF_8)
         } catch (e: CancellationException) {
+            // The row left, and what the core still brings to this load goes to nobody.
+            source = open()
             throw e
         } catch (_: Exception) {
         }
@@ -109,7 +113,7 @@ private val pools = WeakHashMap<TranscriptState, LinkedHashMap<String, HtmlPageS
 private fun pooledPage(state: TranscriptState, id: String, source: () -> FileLoad?): HtmlPageState {
     val pool = pools.getOrPut(state) { LinkedHashMap(16, 0.75f, true) }
     pool[id]?.let { return it }
-    val page = HtmlPageState(source())
+    val page = HtmlPageState(source)
     pool[id] = page
     if (pool.size > MAX_PAGES) {
         // A page scrolled away keeps Compose's old holder as its parent; only the window tells it is gone.
@@ -218,12 +222,12 @@ fun HtmlExpandButton(kind: WidgetKind.HtmlExpand, actions: TranscriptActions, pa
         ZIcon(R.drawable.zi_tool_expand_arrows, null, Modifier.size(13.dp), tint = Color(palette[ColorRole.TEXT_TERTIARY]))
     }
     if (open) {
-        HtmlSheet(kind.title, remember { actions.loadHtml(kind.deviceId, kind.path) }, actions.openUrl) { open = false }
+        HtmlSheet(kind.title, { actions.loadHtml(kind.deviceId, kind.path) }, actions.openUrl) { open = false }
     }
 }
 
 @Composable
-fun rememberHtmlPage(source: FileLoad?): HtmlPageState {
+fun rememberHtmlPage(source: () -> FileLoad?): HtmlPageState {
     val page = remember { HtmlPageState(source) }
     DisposableEffect(page) { onDispose { page.destroy() } }
     return page
