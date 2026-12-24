@@ -1,12 +1,17 @@
 //! What a message says about things outside it, read once for as long as the message stands.
 
+use std::collections::HashSet;
 use std::hash::{DefaultHasher, Hash, Hasher};
+use std::sync::Arc;
 
 use zeron_client::workspace::WorkspaceSnapshot;
 use zeron_doc::parts::{MessagePart, SubagentStatus};
 use zeron_doc::schema::{MessageRole, SessionMessageEntry};
+use zeron_proto::ToolCall;
 use zeron_proto::agent_messages::{AgentSender, agent_message_sender, outgoing_messages};
-use zeron_proto::delegation::delegating;
+use zeron_proto::delegation::{
+    ZeronCliCommand, ZeronCliInvocation, delegating, parse_zeron_cli_command,
+};
 
 use super::rows::{delegated_state, quick_hash, recipient_chat, sender_chat};
 use super::{mentions, seams, tools};
@@ -34,12 +39,54 @@ pub(crate) struct Said {
     titled: Vec<String>,
     pub asks: Vec<String>,
     pub command_note: bool,
+    pub shells: Arc<ZeronShells>,
+}
+
+/// The shell commands of a message that call one of Zeron's tools, by part.
+#[derive(Default)]
+pub(crate) struct ZeronShells(HashSet<String>);
+
+impl ZeronShells {
+    /// The message's commands, each read once: `before` is what the message was with what was read of it.
+    fn of(entry: &SessionMessageEntry, before: Option<(&SessionMessageEntry, &Self)>) -> Self {
+        let calls = entry.parts.iter().enumerate().filter(|(at, part)| {
+            let MessagePart::Tool { id, call, .. } = part else {
+                return false;
+            };
+            let ToolCall::Exec { command } = call else {
+                return false;
+            };
+            match before.and_then(|(old, shells)| Some((old.parts.get(*at)?, shells))) {
+                Some((
+                    MessagePart::Tool {
+                        id: was, call: old, ..
+                    },
+                    shells,
+                )) if was == id && old == call => shells.0.contains(id),
+                _ => matches!(
+                    parse_zeron_cli_command(command),
+                    Some(ZeronCliCommand::Direct(ZeronCliInvocation::ToolCall { .. }))
+                ),
+            }
+        });
+        Self(calls.map(|(_, part)| part.id().to_owned()).collect())
+    }
+
+    /// A command that calls none of them. Asked before whether a call hands work over or is the advisor's: that
+    /// answer costs a parse of the whole command.
+    pub fn plain(&self, part: &MessagePart) -> bool {
+        matches!(part, MessagePart::Tool { id, call: ToolCall::Exec { .. }, .. } if !self.0.contains(id))
+    }
 }
 
 impl Said {
-    fn of(entry: &SessionMessageEntry) -> Self {
+    fn of(entry: &SessionMessageEntry, before: Option<(&SessionMessageEntry, &Said)>) -> Self {
         let mut said = Self {
             refs: seams::entry_refs(entry),
+            shells: Arc::new(ZeronShells::of(
+                entry,
+                before.map(|(old, said)| (old, &*said.shells)),
+            )),
             ..Default::default()
         };
         if entry.role == MessageRole::User {
@@ -80,7 +127,7 @@ impl Said {
                     if entry.role == MessageRole::User {
                         continue;
                     }
-                    if delegating(call).is_some() {
+                    if !said.shells.plain(part) && delegating(call).is_some() {
                         said.delegated.extend_from_slice(chats);
                     }
                     said.messaged.extend(
@@ -148,9 +195,12 @@ pub(crate) struct Facts {
 }
 
 impl Facts {
-    pub fn of(entry: &SessionMessageEntry) -> Self {
+    pub fn of(
+        entry: &SessionMessageEntry,
+        before: Option<&(Arc<SessionMessageEntry>, Facts)>,
+    ) -> Self {
         Self {
-            said: Said::of(entry),
+            said: Said::of(entry, before.map(|(old, facts)| (&**old, &facts.said))),
             chats: At::default(),
             blobs: At::default(),
             named: At::default(),

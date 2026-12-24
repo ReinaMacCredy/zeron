@@ -14,11 +14,12 @@ impl<K, V> Default for Memo<K, V> {
 }
 
 impl<K, V> Memo<K, V> {
-    /// The list as it is now, in its order.
+    /// The list as it is now, in its order. `read` also gets what stood in
+    /// a new item's place before.
     pub fn follow<'a>(
         &mut self,
         list: impl IntoIterator<Item = &'a Arc<K>>,
-        mut read: impl FnMut(&K) -> V,
+        mut read: impl FnMut(&K, Option<&(Arc<K>, V)>) -> V,
     ) -> &mut [(Arc<K>, V)]
     where
         K: 'a,
@@ -35,15 +36,21 @@ impl<K, V> Memo<K, V> {
         {
             same += 1;
         }
-        let mut moved: HashMap<*const K, (Arc<K>, V)> = self
-            .items
-            .drain(same..)
-            .map(|kept| (Arc::as_ptr(&kept.0), kept))
+        let mut old: Vec<Option<(Arc<K>, V)>> = self.items.drain(same..).map(Some).collect();
+        let places: HashMap<*const K, usize> = old
+            .iter()
+            .flatten()
+            .enumerate()
+            .map(|(at, kept)| (Arc::as_ptr(&kept.0), at))
             .collect();
-        for item in list {
-            let kept = moved.remove(&Arc::as_ptr(item));
-            self.items
-                .push(kept.unwrap_or_else(|| (item.clone(), read(item))));
+        for (at, item) in list.enumerate() {
+            let kept = places
+                .get(&Arc::as_ptr(item))
+                .and_then(|&was| old[was].take());
+            self.items.push(kept.unwrap_or_else(|| {
+                let before = old.get(at).and_then(Option::as_ref);
+                (item.clone(), read(item, before))
+            }));
         }
         &mut self.items
     }

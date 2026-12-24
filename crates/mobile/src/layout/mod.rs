@@ -1009,6 +1009,7 @@ impl Worker {
                 math_area: 0.0,
                 mentions: None,
                 named: false,
+                shells: Default::default(),
                 workspace: self.input.workspace.clone(),
                 chip_room,
                 drawn: Default::default(),

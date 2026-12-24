@@ -513,6 +513,21 @@ fn command_lines(ctx: &mut Ctx, st: &Styles, whole: &mcp::Whole) -> Option<Detai
     capped_lines(ctx, st, &shown, None, FULL_OUTPUT_MAX_LINES + 1)
 }
 
+/// The calls a group's summary counts. A plain command's words are left out: only their number shows.
+fn counted<'a>(ctx: &Ctx, parts: impl Iterator<Item = &'a MessagePart>) -> Vec<(ToolCall, bool)> {
+    parts
+        .filter_map(|p| match p {
+            MessagePart::Tool { is_error, .. } if ctx.shells.plain(p) => Some((ToolCall::Exec { command: String::new() }, *is_error)),
+            MessagePart::Tool { call, is_error, .. } => Some((call.clone(), *is_error)),
+            _ => None,
+        })
+        .collect()
+}
+
+fn ran(command: &str) -> (Cow<'static, str>, String) {
+    ("Ran".into(), single_line(&tool_words::short_command(command)))
+}
+
 /// What a call did, in the desktop transcript's words, and to what.
 fn said(call: &ToolCall, output: Option<&str>, workspace: Option<&WorkspaceSnapshot>) -> (Cow<'static, str>, String) {
     if let Some(tool) = zeron_tool(call).filter(|tool| tool_words::SAID_TOOLS.contains(tool)) {
@@ -525,7 +540,7 @@ fn said(call: &ToolCall, output: Option<&str>, workspace: Option<&WorkspaceSnaps
     let (_, chip) = zeron_proto::view::tool_chip_content(call);
     let (verb, detail) = match call {
         call if call.is_advisor() => ("Advisor", chip),
-        ToolCall::Exec { command } => ("Ran", single_line(&tool_words::short_command(command))),
+        ToolCall::Exec { command } => return ran(command),
         ToolCall::ReadFile { .. } => ("Read", chip),
         ToolCall::WriteFile { .. } => ("Wrote", chip),
         ToolCall::EditFile { .. } => ("Edited", chip),
@@ -1069,13 +1084,7 @@ impl RowBuilder {
     }
 
     pub(crate) fn work_header(&mut self, ctx: &mut Ctx, entry_id: &str, key: &str, parts: &[MessagePart], worked_secs: Option<i64>, open: bool) -> RowCore {
-        let calls: Vec<(ToolCall, bool)> = parts
-            .iter()
-            .filter_map(|p| match p {
-                MessagePart::Tool { call, is_error, .. } => Some((call.clone(), *is_error)),
-                _ => None,
-            })
-            .collect();
+        let calls = counted(ctx, parts.iter());
         let thoughts = parts.iter().filter(|p| matches!(p, MessagePart::Reasoning { .. })).count();
         let text = match worked_secs {
             Some(secs) => format!("Worked for {}", zeron_proto::transcript::format_elapsed(secs)),
@@ -1126,13 +1135,7 @@ impl RowBuilder {
         }
         let computer_apps = computer_apps(parts.iter().copied());
         let computer_apps: Vec<&str> = computer_apps.iter().map(String::as_str).collect();
-        let calls: Vec<(ToolCall, bool)> = parts
-            .iter()
-            .filter_map(|p| match p {
-                MessagePart::Tool { call, is_error, .. } => Some((call.clone(), *is_error)),
-                _ => None,
-            })
-            .collect();
+        let calls = counted(ctx, parts.iter().copied());
         let thoughts = parts.iter().filter(|p| matches!(p, MessagePart::Reasoning { .. })).count();
         let expanded = agents
             || if self.expanded.contains(&key) {
@@ -1154,7 +1157,7 @@ impl RowBuilder {
         let medium = ctx.typo.style(Family::Sans, Weight::Medium, false, size);
         let small = ctx.typo.style(Family::Sans, Weight::Regular, false, 11.0 * T);
         let small_lh = ctx.typo.px(AGENT_SUB * T);
-        let advisor_out = parts.iter().any(|p| matches!(p, MessagePart::Tool { call, resolved: false, .. } if call.is_advisor()));
+        let advisor_out = parts.iter().any(|p| matches!(p, MessagePart::Tool { call, resolved: false, .. } if !ctx.shells.plain(p) && call.is_advisor()));
         let summary = prepare_plain(ctx, &group_summary(thoughts, &calls, &computer_apps, advisor_out), st.label, st.lh, ColorRole::TextSecondary, WhiteSpace::Pre);
         let faces = Faces { st, medium, small, small_lh };
         let group = Group { entry_id, id, agents, chats, own, workspace };
@@ -1262,6 +1265,7 @@ impl RowBuilder {
                         zeron_proto::device_tools::device_call_label(device, *resolved, *is_error).into(),
                         zeron_proto::device_tools::device_call_detail(device, output.as_deref().unwrap_or("")).unwrap_or_default(),
                     ),
+                    (None, None) if !agents && ctx.shells.plain(part) && let ToolCall::Exec { command } = call => ran(command),
                     (None, None) if !agents => said(call, output.as_deref(), workspace),
                     (None, None) => {
                         let (label, detail) = zeron_proto::view::tool_chip_content(call);

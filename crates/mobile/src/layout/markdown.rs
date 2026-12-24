@@ -14,6 +14,7 @@ pub(crate) struct Ctx<'a> {
     pub math_area: f32,
     pub mentions: Option<Arc<super::mentions::Mentions>>,
     pub named: bool,
+    pub shells: Arc<super::facts::ZeronShells>,
     pub workspace: Option<Arc<zeron_client::WorkspaceSnapshot>>,
     /// The widest a chip may be: past it its title ends in an ellipsis.
     pub chip_room: f32,

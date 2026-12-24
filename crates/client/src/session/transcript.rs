@@ -210,7 +210,8 @@ impl Tracker {
     }
 
     pub fn briefs(&mut self) -> &[(Arc<Entry>, Brief)] {
-        self.briefs.follow(&self.joined, Brief::of)
+        self.briefs
+            .follow(&self.joined, |entry, _| Brief::of(entry))
     }
 
     pub fn contains_id(&self, id: &str) -> bool {

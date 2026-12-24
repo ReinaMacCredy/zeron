@@ -379,6 +379,7 @@ impl RowBuilder {
                 None => {
                     ctx.mentions = mentions.clone().filter(|_| entry.role == MessageRole::Assistant);
                     ctx.named = entry.status != Some(MessageStatus::Streaming);
+                    ctx.shells = facts.said.shells.clone();
                     ctx.drawn = Drawn::default();
                     let folded = ctx.mentions.clone().and_then(|m| m.folded(entry, &mut ctx.drawn));
                     let mut keys = HashSet::new();
@@ -763,7 +764,7 @@ impl RowBuilder {
                     }
                 }
                 MessagePart::Tool { id, call, is_error, resolved, chats, .. }
-                    if let Some((kind, started)) = zeron_proto::delegation::delegating(call) =>
+                    if !ctx.shells.plain(part) && let Some((kind, started)) = zeron_proto::delegation::delegating(call) =>
                 {
                     flush_tools(self, ctx, &mut rows, &mut tools, &mut group_ix, false);
                     for (mi, one) in started.iter().enumerate() {

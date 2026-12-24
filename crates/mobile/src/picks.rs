@@ -269,7 +269,7 @@ impl Pages {
         entries: impl IntoIterator<Item = &'a Arc<SessionMessageEntry>>,
         queued: impl IntoIterator<Item = &'a str>,
     ) -> Vec<PickPage> {
-        let steps = self.0.follow(entries, PageStep::of);
+        let steps = self.0.follow(entries, |entry, _| PageStep::of(entry));
         pages_after(steps.iter().map(|(_, step)| step), queued)
     }
 }
