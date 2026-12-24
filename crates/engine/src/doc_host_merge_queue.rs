@@ -763,13 +763,7 @@ impl DocHost {
         for wait in [0, 2, 10] {
             tokio::time::sleep(Duration::from_secs(wait)).await;
             match self
-                .post(
-                    chat_id,
-                    Post {
-                        text: text.clone(),
-                        ..Post::default()
-                    },
-                )
+                .post(chat_id, Post { text: text.clone(), ..Post::default() })
                 .await
             {
                 Ok(()) => return,

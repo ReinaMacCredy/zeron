@@ -238,6 +238,7 @@ fn unknown_command(error: &RpcError) -> bool {
 /// The first sentence of an error: the rest tells an agent what to do instead.
 fn said(error: impl std::fmt::Display) -> String {
     let text = error.to_string();
+    let text = text.strip_prefix("transport: ").unwrap_or(&text);
     let first = text.split(". ").next().unwrap_or_default();
     first.trim_end_matches('.').to_owned()
 }
@@ -325,11 +326,13 @@ impl MergeQueue {
     ) -> Result<Value, RpcError> {
         let call = lock(&self.inner.call).clone();
         let Some(call) = call else {
-            return Err(RpcError::Transport("not connected yet".into()));
+            return Err(RpcError::Transport(
+                "this device is not connected to your others yet".into(),
+            ));
         };
         tokio::time::timeout(limit, call(method, params))
             .await
-            .unwrap_or_else(|_| Err(RpcError::Transport("no answer in time".into())))
+            .unwrap_or_else(|_| Err(RpcError::Transport("it did not answer in time".into())))
     }
 
     /// A device's free memory and what covers its screen; `None` is what it cannot say.
