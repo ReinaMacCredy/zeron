@@ -70,7 +70,7 @@ export class VaultApi extends WorkerEntrypoint<Env> implements VaultRpc {
     return this.vault().disconnect(caller, provider);
   }
 
-  enrollDevice(caller: VaultCaller, request: EnrollDeviceRequest): Promise<VaultResult<VaultStatusView>> {
+  enrollDevice(caller: VaultCaller, request: EnrollDeviceRequest): Promise<VaultResult<VaultStatusView | null>> {
     return this.vault().enrollDevice(caller, request);
   }
 

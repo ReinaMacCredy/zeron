@@ -129,8 +129,8 @@ export class Vault implements VaultRpc {
     });
   }
 
-  enrollDevice(caller: VaultCaller, request: EnrollDeviceRequest): Promise<VaultResult<VaultStatusView>> {
-    return this.run(caller, {}, async (userId) => {
+  enrollDevice(caller: VaultCaller, request: EnrollDeviceRequest): Promise<VaultResult<VaultStatusView | null>> {
+    return this.run<VaultStatusView | null>(caller, {}, async (userId) => {
       const body = request as Partial<EnrollDeviceRequest> | null;
       if (!body || !isId(body.deviceId) || (body.kind !== "laptop" && body.kind !== "cloud") || typeof body.publicKey !== "string") {
         return fail("bad_request", "expected {deviceId, kind: laptop|cloud, publicKey, parentId?}");
@@ -142,7 +142,7 @@ export class Vault implements VaultRpc {
         publicKey: body.publicKey,
         ...(body.parentId !== undefined ? { parentId: body.parentId } : {})
       });
-      if (!result.ok) return result;
+      if (!result.ok || body.kind === "cloud") return result;
       return this.view(userId);
     });
   }
