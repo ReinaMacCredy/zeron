@@ -4,6 +4,9 @@ import UIKit
 @Observable
 final class LiveActivityPreviewModel {
     var prefs = LiveActivityPrefs.current
+    /// Kept here because the list drops the view when it scrolls away.
+    var look = LiveActivityPreview.Look.working
+    var expanded = false
 }
 
 /// The card and the island as iOS draws them, over a stand-in Lock Screen.
@@ -12,9 +15,7 @@ struct LiveActivityPreview: View {
         case working = "Working", asking = "Needs you", done = "Done", quiet = "No news"
     }
 
-    let model: LiveActivityPreviewModel
-    @State private var look = Look.working
-    @State private var expanded = false
+    @Bindable var model: LiveActivityPreviewModel
     @Environment(\.colorScheme) private var scheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -32,14 +33,14 @@ struct LiveActivityPreview: View {
             .frame(height: Self.height * 0.876)
             .background(wall)
             .clipped()
-            Picker("State", selection: $look) {
+            Picker("State", selection: $model.look) {
                 ForEach(Look.allCases, id: \.self) { Text($0.rawValue) }
             }
             .pickerStyle(.segmented)
             .padding(12)
             .accessibilityIdentifier("live-activity-look")
         }
-        .animation(reduceMotion ? .easeOut(duration: 0.12) : SessionMotion.height, value: look)
+        .animation(reduceMotion ? .easeOut(duration: 0.12) : SessionMotion.height, value: model.look)
         .animation(reduceMotion ? .easeOut(duration: 0.12) : SessionMotion.height, value: model.prefs)
     }
 
@@ -49,9 +50,9 @@ struct LiveActivityPreview: View {
                 island(state)
                     .padding(.top, 12)
                     .zIndex(1)
-                if !expanded {
-                    SessionCard(state: state, hides: model.prefs.lockHide, stale: look == .quiet)
-                        .background(state.isAsking(look == .quiet) ? SessionTone.askCard : SessionTone.card)
+                if !model.expanded {
+                    SessionCard(state: state, hides: model.prefs.lockHide, stale: model.look == .quiet)
+                        .background(state.isAsking(model.look == .quiet) ? SessionTone.askCard : SessionTone.card)
                         .clipShape(RoundedRectangle(cornerRadius: 28, style: .continuous))
                         .frame(width: Self.width)
                         .allowsHitTesting(false)
@@ -73,9 +74,9 @@ struct LiveActivityPreview: View {
     }
 
     private func island(_ state: SessionActivityAttributes.ContentState) -> some View {
-        let stale = look == .quiet
+        let stale = model.look == .quiet
         return Group {
-            if expanded {
+            if model.expanded {
                 VStack(spacing: 6) {
                     HStack {
                         SessionExpandedLeading(state: state, stale: stale)
@@ -99,12 +100,12 @@ struct LiveActivityPreview: View {
         }
         .allowsHitTesting(false)
         .transition(.opacity)
-        .background(.black, in: RoundedRectangle(cornerRadius: expanded ? 42 : 18.5, style: .continuous))
-        .clipShape(RoundedRectangle(cornerRadius: expanded ? 42 : 18.5, style: .continuous))
+        .background(.black, in: RoundedRectangle(cornerRadius: model.expanded ? 42 : 18.5, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: model.expanded ? 42 : 18.5, style: .continuous))
         .environment(\.colorScheme, .dark)
         .contentShape(Rectangle())
         .onTapGesture {
-            withAnimation(reduceMotion ? .easeOut(duration: 0.12) : .timingCurve(0.3, 1.2, 0.4, 1, duration: 0.42)) { expanded.toggle() }
+            withAnimation(reduceMotion ? .easeOut(duration: 0.12) : .timingCurve(0.3, 1.2, 0.4, 1, duration: 0.42)) { model.expanded.toggle() }
         }
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(.isButton)
@@ -114,19 +115,21 @@ struct LiveActivityPreview: View {
     private var wall: some View {
         let dark = scheme == .dark
         func c(_ hex: UInt32) -> Color { Color(UIColor(hex: hex)) }
+        // Fading to .clear leaves a gray line round the edge.
+        func fade(_ hex: UInt32) -> [Color] { [c(hex), c(hex).opacity(0)] }
         return LinearGradient(colors: dark ? [c(0x1C1836), c(0x0D1420)] : [c(0xEFEAFD), c(0xDFE6F3)], startPoint: .top, endPoint: .bottom)
-            .overlay(EllipticalGradient(colors: [c(dark ? 0x1D5F7A : 0xBFE3EE), .clear], center: UnitPoint(x: 1, y: 0.8), endRadiusFraction: 0.65))
-            .overlay(EllipticalGradient(colors: [c(dark ? 0x4A3D8C : 0xC9BFF5), .clear], center: UnitPoint(x: 0.1, y: 0), endRadiusFraction: 0.8))
+            .overlay(EllipticalGradient(colors: fade(dark ? 0x1D5F7A : 0xBFE3EE), center: UnitPoint(x: 1, y: 0.8), endRadiusFraction: 0.65))
+            .overlay(EllipticalGradient(colors: fade(dark ? 0x4A3D8C : 0xC9BFF5), center: UnitPoint(x: 0.1, y: 0), endRadiusFraction: 0.8))
     }
 
     private var why: String {
         if !model.prefs.enabled { return "Live Activity is off" }
-        return look == .done && model.prefs.endAfter == .now ? "Goes away when the last session ends" : "Appears when a session needs you"
+        return model.look == .done && model.prefs.endAfter == .now ? "Goes away when the last session ends" : "Appears when a session needs you"
     }
 
     private var shown: SessionActivityAttributes.ContentState? {
-        guard model.prefs.enabled, look != .done || model.prefs.endAfter != .now else { return nil }
-        let rows = Self.sample(look).prefix(model.prefs.which == .pinned ? 2 : 5).filter { model.prefs.which != .asking || $0.state == .asking }
+        guard model.prefs.enabled, model.look != .done || model.prefs.endAfter != .now else { return nil }
+        let rows = Self.sample(model.look).prefix(model.prefs.which == .pinned ? 2 : 5).filter { model.prefs.which != .asking || $0.state == .asking }
         guard !rows.isEmpty else { return nil }
         func count(_ state: SessionActivityState) -> Int { rows.filter { $0.state == state }.count }
         return .init(rows: Array(rows), running: count(.working), asking: count(.asking), failed: 0, done: count(.done), asOf: Self.now - 180)
