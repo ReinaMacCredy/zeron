@@ -4,6 +4,7 @@ struct DelegatedAsk: Equatable {
     let requestId: String
     let questionId: String
     let isApproval: Bool
+    let destructive: Bool
     let code: String?
     let words: String?
     let options: [String]
@@ -17,6 +18,7 @@ struct DelegatedAsk: Equatable {
         requestId = input.requestId
         questionId = q.id
         isApproval = input.isApproval
+        destructive = input.destructive
         let text = q.question.isEmpty ? q.header : q.question
         if input.isApproval {
             code = Self.backticked(text)

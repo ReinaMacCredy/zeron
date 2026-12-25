@@ -944,6 +944,18 @@ async fn a_host_is_asked_for_today_once_however_often_the_list_wants_it() {
     assert_eq!(asked.len(), once.len(), "{asked:#?}");
     let needs = client.workspace().today.pull_requests.clone();
     assert_eq!(needs.map(|prs| prs.count), Some(2), "one repository that refuses hides no other");
+
+    let pull = || {
+        let client = client.clone();
+        zeron_client::runtime::run(async move {
+            client.refresh_today_now().await;
+            Ok(())
+        })
+    };
+    let _ = tokio::join!(pull(), pull());
+    let probes = asked.iter().filter(|a| a.starts_with(zeron_rpc::methods::GET_CHANGE_REQUEST_REPOSITORY)).count();
+    let again = service.today.lock().unwrap().len() - asked.len();
+    assert_eq!(again, asked.len() - probes, "a pull asks for new figures, and once at a time");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

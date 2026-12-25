@@ -13,7 +13,6 @@ pub enum ColorRole {
     CodeText,
     CodeBackground,
     CodeBorder,
-    QuoteBar,
     Rule,
     TableBorder,
     TableHeaderBackground,

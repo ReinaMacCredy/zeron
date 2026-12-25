@@ -1,6 +1,9 @@
 //! Workspace view models — plain data, rebuilt from the registry replica and
 //! cheap to diff (every row carries a content-hash `revision`, and unchanged
-//! rows keep their `Arc` across snapshots).
+//! rows keep their `Arc` across snapshots). A rebuild costs what moved: a row
+//! stands until something it reads was written or its time has come, and the
+//! lists until a chat, a project, a group or one row's place in them changed
+//! ([`Kept::rebuild`]).
 //!
 //! Ordering mirrors the desktop sidebar (`Shell::sidebar_visible_order`,
 //! "In one list" + "Last updated"): pinned sessions in their shared manual
@@ -10,18 +13,24 @@
 //! agent-opened chats nest under their lead, and a chat pointing at a deleted
 //! project is hidden (projectless chats are first-class).
 
-use std::collections::{HashMap, HashSet};
+use std::borrow::Cow;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
 use chrono::{DateTime, Local, Utc};
-use zeron_doc::WorkspaceState;
+use zeron_doc::{
+    KIND_CHATS, KIND_DEVICES, KIND_REPOSITORY_LOOKS, KIND_SESSIONS, KIND_SPACES, KIND_TASKS,
+    Touched, WorkspaceState,
+};
 use zeron_proto::fold::fold;
 use zeron_proto::threads::WorksFor;
 use zeron_proto::sidebar_view::{
     SidebarOrganization, SidebarSort, compare_sidebar_rows, promote_group,
 };
-use zeron_proto::view::{attention_rank, display_status, project_key, representative_space};
+use zeron_proto::view::{
+    SESSION_STALE_MS, attention_rank, display_status, project_key, representative_space,
+};
 use zeron_proto::{
     ChangeRequestState, ChangeRequestSummary, Chat, ChatIndicator, CheckoutChangeRequestStatus,
     Device, SETTLE_AFTER_DAYS_DEFAULT, Session, SidebarPreferences, SleepState, Space, WaitingKind,
@@ -56,7 +65,7 @@ pub struct ProjectRef {
     pub color_index: u32,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SessionRow {
     pub id: String,
     pub revision: u64,
@@ -195,6 +204,18 @@ pub struct ProjectView {
     pub sessions: Vec<Arc<SessionRow>>,
 }
 
+impl ProjectView {
+    fn count(&mut self) {
+        self.indicator = self
+            .sessions
+            .iter()
+            .map(|r| r.indicator)
+            .min_by_key(|i| attention_rank(*i))
+            .unwrap_or(ChatIndicator::Idle);
+        self.unseen_count = self.sessions.iter().filter(|r| r.unseen).count() as u32;
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct PullRequestGroups {
     pub open: Vec<Arc<SessionRow>>,
@@ -247,10 +268,11 @@ pub struct WorkspaceSnapshot {
     pub tasks: super::TasksPage,
     pub today: super::TodayPage,
     /// Every chat row (archived and children included), by id.
-    pub sessions: HashMap<String, Arc<SessionRow>>,
+    pub sessions: Rows,
     children: HashMap<String, Vec<Arc<SessionRow>>>,
-    content_hash: u64,
 }
+
+pub type Rows = HashMap<Arc<str>, Arc<SessionRow>>;
 
 impl WorkspaceSnapshot {
     pub fn session(&self, chat_id: &str) -> Option<&Arc<SessionRow>> {
@@ -280,8 +302,80 @@ impl WorkspaceSnapshot {
         self.children.get(parent_id).map_or(&[], Vec::as_slice)
     }
 
-    pub(crate) fn content_hash(&self) -> u64 {
-        self.content_hash
+    /// Whether a screen shows the same: all but when it was worked out and when a device was last heard.
+    fn shows_as(&self, other: &Self) -> bool {
+        let Self {
+            revision: _,
+            computed_at_ms: _,
+            pins_ready,
+            synced,
+            front,
+            projects,
+            projectless,
+            pull_requests,
+            archived,
+            devices,
+            cloud_machines,
+            tasks,
+            today,
+            sessions,
+            children,
+        } = self;
+        let same = |ours: &[DeviceView], theirs: &[DeviceView]| {
+            ours.len() == theirs.len()
+                && ours.iter().zip(theirs).all(|(a, b)| {
+                    *b == DeviceView { last_seen_ms: b.last_seen_ms, ..a.clone() }
+                })
+        };
+        *pins_ready == other.pins_ready
+            && *synced == other.synced
+            && *front == other.front
+            && *projects == other.projects
+            && *projectless == other.projectless
+            && *pull_requests == other.pull_requests
+            && *archived == other.archived
+            && same(devices, &other.devices)
+            && same(cloud_machines, &other.cloud_machines)
+            && *tasks == other.tasks
+            && *today == other.today
+            && *sessions == other.sessions
+            && *children == other.children
+    }
+
+    /// Puts each new row where the one it replaces stood.
+    fn replace(&mut self, mut rows: Vec<(Arc<SessionRow>, Arc<SessionRow>)>) {
+        rows.sort_unstable_by_key(|(old, _)| Arc::as_ptr(old));
+        let swap = |list: &mut Vec<Arc<SessionRow>>| {
+            let mut found = false;
+            for row in list {
+                if let Ok(at) = rows.binary_search_by_key(&Arc::as_ptr(row), |(old, _)| Arc::as_ptr(old)) {
+                    *row = rows[at].1.clone();
+                    found = true;
+                }
+            }
+            found
+        };
+        let FrontPage { pinned, sections, recent, groups, settled, nested } = &mut self.front;
+        let PullRequestGroups { open, merged, closed } = &mut self.pull_requests;
+        for list in [pinned, recent, settled, open, merged, closed, &mut self.projectless, &mut self.archived]
+            .into_iter()
+            .chain(sections.iter_mut().map(|section| &mut section.sessions))
+            .chain(groups.iter_mut().map(|group| &mut group.sessions))
+            .chain(nested.values_mut())
+            .chain(self.children.values_mut())
+        {
+            swap(list);
+        }
+        for project in &mut self.projects {
+            if swap(&mut project.sessions) {
+                project.count();
+            }
+        }
+        for (_, row) in rows {
+            if let Some(stood) = self.sessions.get_mut(row.id.as_str()) {
+                *stood = row;
+            }
+        }
     }
 
     pub fn search(&self, query: &str, limit: usize) -> Vec<SearchHit> {
@@ -352,9 +446,9 @@ pub(crate) struct DeriveContext<'a> {
     pub self_device_id: &'a str,
     pub now: DateTime<Utc>,
     pub presence: &'a HashMap<String, i64>,
-    pub change_requests: &'a [CheckoutChangeRequestStatus],
+    pub change_requests: &'a ChangeRequests,
     /// Each host's own sessions, carrying the background work the registry lacks.
-    pub host_sessions: &'a std::collections::BTreeMap<String, Vec<Session>>,
+    pub host_sessions: &'a HostSessions,
     pub asks: &'a HashMap<String, super::Ask>,
     /// Oldest-unadopted-send state per chat (open sessions only).
     pub send_states: &'a HashMap<String, SendState>,
@@ -366,17 +460,25 @@ pub(crate) struct DeriveContext<'a> {
     pub today_runs: &'a HashMap<String, zeron_proto::TodayRuns>,
     pub accounts: &'a HashMap<String, zeron_proto::AgentAccountsSnapshot>,
     pub today_prs: &'a HashMap<String, Vec<zeron_proto::ChangeRequestListItem>>,
+    /// What the last rebuild left, once there was one.
     pub previous: Option<&'a WorkspaceSnapshot>,
 }
 
+/// By checkout.
+pub(crate) type ChangeRequests = HashMap<String, Vec<CheckoutChangeRequestStatus>>;
+/// By host, then by chat.
+pub(crate) type HostSessions = BTreeMap<String, HashMap<String, Session>>;
+
 impl DeriveContext<'_> {
-    fn settled_at(&self, chat: &Chat, status: ChatIndicator) -> Option<DateTime<Utc>> {
-        let days = self
-            .settle_days
+    fn settle_days(&self, chat: &Chat) -> u32 {
+        self.settle_days
             .get(&chat.device_id)
             .copied()
-            .unwrap_or(SETTLE_AFTER_DAYS_DEFAULT);
-        chat.inbox_settled_at(status, days, self.now)
+            .unwrap_or(SETTLE_AFTER_DAYS_DEFAULT)
+    }
+
+    fn settled_at(&self, chat: &Chat, status: ChatIndicator) -> Option<DateTime<Utc>> {
+        chat.inbox_settled_at(status, self.settle_days(chat), self.now)
     }
 }
 
@@ -407,6 +509,13 @@ pub(crate) fn device_online(
         || presence
             .get(device_id)
             .is_some_and(|at| now_ms - at < PRESENCE_FRESH_MS)
+}
+
+fn last_seen_ms(device: &Device, cx: &DeriveContext<'_>) -> Option<i64> {
+    cx.presence
+        .get(&device.id)
+        .copied()
+        .or_else(|| device.last_seen_at.map(|t| t.timestamp_millis()))
 }
 
 fn sort_key(chat: &Chat) -> DateTime<Utc> {
@@ -450,7 +559,7 @@ fn nest_parents<'a>(
 /// own (device, repo root, branch, checkout).
 pub(crate) fn change_request_for_chat<'a>(
     chat: &Chat,
-    statuses: &'a [CheckoutChangeRequestStatus],
+    statuses: &'a ChangeRequests,
 ) -> Option<&'a ChangeRequestSummary> {
     let source = chat.source_context.as_ref()?;
     let branch = source.branch.trim();
@@ -458,13 +567,13 @@ pub(crate) fn change_request_for_chat<'a>(
         return None;
     }
     statuses
+        .get(&source.checkout_id)
+        .filter(|_| !source.checkout_id.is_empty())?
         .iter()
         .find(|status| {
             status.device_id == chat.device_id
                 && status.cwd == source.repo_root
                 && status.branch == branch
-                && !status.checkout_id.is_empty()
-                && status.checkout_id == source.checkout_id
         })
         .and_then(|status| status.change_request.as_ref())
 }
@@ -530,21 +639,30 @@ fn hash_row(row: &SessionRow) -> u64 {
     h.finish()
 }
 
-struct RowContext<'a> {
-    all_spaces: &'a [Space],
-    spaces: HashMap<&'a str, &'a Space>,
-    devices: HashMap<&'a str, &'a Device>,
-    sessions: HashMap<&'a str, &'a Session>,
-    host_sessions: HashMap<&'a str, &'a Session>,
-    pinned: HashSet<&'a str>,
-    section_of: HashMap<&'a str, &'a str>,
-    pinned_sections: HashSet<&'a str>,
+/// What rows read beside their own chat, session and host.
+#[derive(Default)]
+struct Shared {
+    /// Of devices that have one worth showing.
+    device_names: HashMap<String, String>,
+    online: HashSet<String>,
+    projects: HashMap<String, ProjectRef>,
+    /// Whether a chat is pinned, and its group.
+    placed: HashMap<String, (bool, Option<String>)>,
     /// Chats a delegated child of which asks the person something.
-    asking_under: HashSet<&'a str>,
-    chat_ids: HashSet<&'a str>,
+    asking_under: HashSet<String>,
 }
 
-fn waiting_line(on: &zeron_proto::WaitingOn, chat: &Chat, rc: &RowContext<'_>) -> String {
+pub(crate) fn chat_of<'a>(state: &'a WorkspaceState, chat_id: &str) -> Option<&'a Chat> {
+    let at = state.chats.binary_search_by(|chat| chat.id.as_str().cmp(chat_id)).ok()?;
+    Some(&state.chats[at])
+}
+
+fn session_of<'a>(state: &'a WorkspaceState, chat_id: &str) -> Option<&'a Session> {
+    let at = state.sessions.binary_search_by(|session| session.chat_id.as_str().cmp(chat_id)).ok()?;
+    Some(&state.sessions[at])
+}
+
+fn waiting_line(on: &zeron_proto::WaitingOn, chat: &Chat, shared: &Shared) -> String {
     let mut parts: Vec<String> = Vec::new();
     if on.kind == WaitingKind::SubagentChat {
         parts.extend(on.harness.map(|h| catalog::harness_label(h.as_str())));
@@ -552,20 +670,24 @@ fn waiting_line(on: &zeron_proto::WaitingOn, chat: &Chat, rc: &RowContext<'_>) -
             on.device_id
                 .as_deref()
                 .filter(|device| *device != chat.device_id)
-                .and_then(|device| rc.devices.get(device))
-                .and_then(|device| device_display_name(device)),
+                .and_then(|device| shared.device_names.get(device).cloned()),
         );
     }
     parts.push(zeron_proto::view::single_line(&on.label));
     parts.join(" · ")
 }
 
-fn build_row(chat: &Chat, rc: &RowContext<'_>, cx: &DeriveContext<'_>) -> Arc<SessionRow> {
+fn build_row(
+    chat: &Chat,
+    session: Option<&Session>,
+    state: &WorkspaceState,
+    shared: &Shared,
+    cx: &DeriveContext<'_>,
+) -> SessionRow {
     let now_ms = cx.now.timestamp_millis();
-    let session = rc.sessions.get(chat.id.as_str()).copied();
     let send_state = cx.send_states.get(&chat.id).copied();
     let host_indicator = zeron_proto::view::native_display_status(chat, session, cx.now);
-    let child_asks = rc.asking_under.contains(chat.id.as_str());
+    let child_asks = shared.asking_under.contains(&chat.id);
     let own = display_status(chat, session, cx.now);
     let indicator = match own {
         ChatIndicator::Waiting | ChatIndicator::Completed | ChatIndicator::Idle if child_asks => {
@@ -573,9 +695,11 @@ fn build_row(chat: &Chat, rc: &RowContext<'_>, cx: &DeriveContext<'_>) -> Arc<Se
         }
         own => own,
     };
-    let ring = rc
+    let ring = cx
         .host_sessions
-        .get(chat.id.as_str())
+        .values()
+        .rev()
+        .find_map(|own| own.get(&chat.id))
         .filter(|_| send_state.is_none())
         .and_then(|s| zeron_proto::background::sidebar_ring(indicator, Some(s)).map(|n| (s, n)));
     let background_label = ring
@@ -592,7 +716,7 @@ fn build_row(chat: &Chat, rc: &RowContext<'_>, cx: &DeriveContext<'_>) -> Arc<Se
     let waiting = session.filter(|_| own == ChatIndicator::Waiting);
     let waiting_on = waiting
         .and_then(|s| zeron_proto::view::waiting(Some(s), cx.now))
-        .map(|w| w.on.iter().map(|on| waiting_line(on, chat, rc)).collect())
+        .map(|w| w.on.iter().map(|on| waiting_line(on, chat, shared)).collect())
         .unwrap_or_default();
     let waiting_since_ms = waiting
         .and_then(|s| s.waiting.as_ref().map(|w| w.since).or(s.started_at))
@@ -603,16 +727,8 @@ fn build_row(chat: &Chat, rc: &RowContext<'_>, cx: &DeriveContext<'_>) -> Arc<Se
             .map(|t| t.timestamp_millis()),
         _ => None,
     };
-    let project = chat
-        .space_id
-        .as_deref()
-        .and_then(|id| rc.spaces.get(id))
-        .map(|space| ProjectRef {
-            id: space.id.clone(),
-            name: space.display_name().to_owned(),
-            color_index: project_color_index(&representative_space(rc.all_spaces, space).path),
-        });
-    let device = rc.devices.get(chat.device_id.as_str());
+    let project = chat.space_id.as_ref().and_then(|id| shared.projects.get(id).cloned());
+    let (pinned, section_id) = shared.placed.get(&chat.id).cloned().unwrap_or_default();
     let config = chat.config.as_ref();
     let harness = config.and_then(|c| {
         serde_json::to_value(c.harness)
@@ -642,7 +758,7 @@ fn build_row(chat: &Chat, rc: &RowContext<'_>, cx: &DeriveContext<'_>) -> Arc<Se
         device_name: if is_cloud_device(&chat.device_id) {
             Some(CLOUD_NAME.to_owned())
         } else {
-            device.and_then(|d| device_display_name(d))
+            shared.device_names.get(&chat.device_id).cloned()
         },
         device_online: is_cloud_device(&chat.device_id)
             || device_online(&chat.device_id, cx.presence, cx.self_device_id, now_ms),
@@ -682,12 +798,8 @@ fn build_row(chat: &Chat, rc: &RowContext<'_>, cx: &DeriveContext<'_>) -> Arc<Se
         created_at_ms: chat.created_at.timestamp_millis(),
         unseen: zeron_proto::view::has_unseen_activity(chat, session),
         archived: chat.archived,
-        pinned: rc.pinned.contains(chat.id.as_str())
-            || rc
-                .section_of
-                .get(chat.id.as_str())
-                .is_some_and(|s| rc.pinned_sections.contains(s)),
-        section_id: rc.section_of.get(chat.id.as_str()).map(|s| (*s).to_owned()),
+        pinned,
+        section_id,
         pull_request: change_request_for_chat(chat, cx.change_requests).cloned(),
         send_state,
         parent_chat_id: opened_in(chat).map(str::to_owned),
@@ -705,17 +817,40 @@ fn build_row(chat: &Chat, rc: &RowContext<'_>, cx: &DeriveContext<'_>) -> Arc<Se
             .moved
             .as_ref()
             .map(|moved| moved.chat_id.clone())
-            .filter(|id| rc.chat_ids.contains(id.as_str())),
+            .filter(|id| chat_of(state, id).is_some()),
         move_composer_note: zeron_proto::handoff::move_composer_note(chat),
     };
     row.revision = hash_row(&row);
-    if let Some(previous) = cx.previous.and_then(|p| p.sessions.get(&chat.id))
-        && previous.revision == row.revision
-        && **previous == row
-    {
-        return previous.clone();
-    }
-    Arc::new(row)
+    row
+}
+
+const DAY_MS: i64 = 86_400_000;
+
+/// When a row says something else though nothing it reads was written. A moment inside a millisecond
+/// counts on both sides of it.
+fn stands_until(chat: &Chat, session: Option<&Session>, cx: &DeriveContext<'_>) -> i64 {
+    let now_ms = cx.now.timestamp_millis();
+    let active_ms = sort_key(chat).timestamp_millis();
+    let age_ms = (now_ms - active_ms).max(0);
+    let label_ms = match age_ms {
+        ..3_600_000 => 60_000,
+        3_600_000..DAY_MS => 3_600_000,
+        _ => DAY_MS,
+    };
+    [
+        Some(active_ms + (age_ms / label_ms + 1) * label_ms),
+        // (An aside grows old.)
+        Some(active_ms + DAY_MS),
+        chat.last_message_at.map(|at| at.timestamp_millis() + i64::from(cx.settle_days(chat)) * DAY_MS),
+        chat.sleep.as_ref().map(|sleep| sleep.until.timestamp_millis()),
+        session.map(|session| session.updated_at.timestamp_millis() + SESSION_STALE_MS + 1),
+    ]
+    .into_iter()
+    .flatten()
+    .map(|at| if at > now_ms { at } else { at + 1 })
+    .filter(|at| *at > now_ms)
+    .min()
+    .unwrap_or(i64::MAX)
 }
 
 /// The chat whose screen it was opened from; a plain fork stands beside its source.
@@ -735,65 +870,327 @@ fn unstarted_aside(chat: &Chat, cx: &DeriveContext<'_>) -> bool {
     aside_of(chat).is_some() && chat.last_message_at.is_none() && !cx.send_states.contains_key(&chat.id)
 }
 
-/// Build the whole snapshot. Pure given its inputs.
-pub(crate) fn derive(
+/// A chat's row, and until when it stands if nothing it reads is written.
+#[derive(Default)]
+struct Held {
+    id: Arc<str>,
+    row: Option<Arc<SessionRow>>,
+    until_ms: i64,
+    place: Place,
+    /// The chat that asks the person something by way of this one.
+    asks_under: Option<String>,
+}
+
+/// What the lists read of a chat that neither its registry row nor the groups say.
+#[derive(Default, PartialEq)]
+struct Place {
+    settled: bool,
+    first: bool,
+    unstarted: bool,
+    old_aside: bool,
+    pull_request: Option<ChangeRequestState>,
+}
+
+/// What was written since the last rebuild, but for what [`Kept`] compares itself.
+#[derive(Default)]
+pub(crate) struct Moved {
+    pub registry: Touched,
+    /// Chats of which their host says something else.
+    pub chats: HashSet<String>,
+    pub checkouts: HashSet<String>,
+    pub settle_days: bool,
+}
+
+/// What a rebuild leaves for the next.
+#[derive(Default)]
+pub(crate) struct Kept {
+    now_ms: i64,
+    /// One per chat, in the state's order.
+    rows: Vec<Held>,
+    shared: Shared,
+    labels: HashMap<(String, String), String>,
+    sends: HashMap<String, SendState>,
+    sidebar: SidebarView,
+}
+
+fn held_at(rows: &[Held], chat_id: &str) -> Option<usize> {
+    rows.binary_search_by(|held| (*held.id).cmp(chat_id)).ok()
+}
+
+impl Kept {
+    /// The snapshot now, or `None` when a screen shows the same as with `cx.previous`. `moved` holds
+    /// all that was written since the last call.
+    pub(crate) fn rebuild(
+        &mut self,
+        state: &WorkspaceState,
+        prefs: Option<&SidebarPreferences>,
+        cx: &DeriveContext<'_>,
+        moved: &Moved,
+    ) -> Option<WorkspaceSnapshot> {
+        let mut relist = self.end_rows(state, prefs, cx, moved);
+        let (built, replaced) = self.build_rows(state, cx, &mut relist);
+
+        let mut next = match cx.previous {
+            Some(previous) if !relist => Cow::Borrowed(previous),
+            _ => Cow::Owned(lay_out(self, state, prefs, cx)),
+        };
+        if !relist && !replaced.is_empty() {
+            next.to_mut().replace(replaced);
+        }
+        let task_moved = |chat_id: &String| built.iter().any(|at| state.chats[*at].id == *chat_id);
+        if relist
+            || moved.registry.any(KIND_TASKS)
+            || state.tasks.iter().filter_map(|task| task.chat_id.as_ref()).any(task_moved)
+        {
+            let tasks = super::tasks::derive(state, &next.sessions, &next.devices, cx);
+            if tasks != next.tasks {
+                next.to_mut().tasks = tasks;
+            }
+        }
+        let today = super::today::derive(state, &next.sessions, &next.devices, cx);
+        if today != next.today {
+            next.to_mut().today = today;
+        }
+        if cx.synced != next.synced {
+            next.to_mut().synced = cx.synced;
+        }
+        let Cow::Owned(mut next) = next else {
+            return None;
+        };
+        if relist && cx.previous.is_some_and(|previous| next.shows_as(previous)) {
+            return None;
+        }
+        next.computed_at_ms = self.now_ms;
+        for shown in next.devices.iter_mut().chain(&mut next.cloud_machines) {
+            if let Some(device) = state.devices.iter().find(|device| device.id == shown.id) {
+                shown.last_seen_ms = last_seen_ms(device, cx);
+            }
+        }
+        Some(next)
+    }
+
+    /// Ends the rows that read something written, and says whether the lists did.
+    fn end_rows(
+        &mut self,
+        state: &WorkspaceState,
+        prefs: Option<&SidebarPreferences>,
+        cx: &DeriveContext<'_>,
+        moved: &Moved,
+    ) -> bool {
+        let now_ms = cx.now.timestamp_millis();
+        let registry = &moved.registry;
+        let mut all = registry.is_everything()
+            || cx.previous.is_none()
+            || moved.settle_days
+            || self.sidebar != cx.sidebar
+            || now_ms < self.now_ms;
+        self.now_ms = now_ms;
+        self.sidebar = cx.sidebar;
+
+        let others = all
+            || registry
+                .ids(KIND_CHATS)
+                .any(|id| chat_of(state, id).is_some() != held_at(&self.rows, id).is_some());
+        if others {
+            let mut old = std::mem::take(&mut self.rows).into_iter().peekable();
+            let row_of = |chat: &Chat| {
+                while old.next_if(|held| *held.id < *chat.id).is_some() {}
+                old.next_if(|held| *held.id == *chat.id).unwrap_or_else(|| Held {
+                    id: chat.id.as_str().into(),
+                    ..Held::default()
+                })
+            };
+            self.rows = state.chats.iter().map(row_of).collect();
+        }
+
+        if all || registry.any(KIND_DEVICES) {
+            let names = state
+                .devices
+                .iter()
+                .filter_map(|device| Some((device.id.clone(), device_display_name(device)?)))
+                .collect();
+            all |= self.shared.device_names != names;
+            self.shared.device_names = names;
+        }
+        if all || registry.any(KIND_SPACES) || registry.any(KIND_REPOSITORY_LOOKS) {
+            let project = |space: &Space| ProjectRef {
+                id: space.id.clone(),
+                name: space.display_name().to_owned(),
+                color_index: project_color_index(&representative_space(&state.spaces, space).path),
+            };
+            let projects =
+                state.spaces.iter().map(|space| (space.id.clone(), project(space))).collect();
+            all |= self.shared.projects != projects;
+            self.shared.projects = projects;
+        }
+        for ((harness, model), label) in &mut self.labels {
+            let learned = catalog::model_label(harness, model);
+            all |= learned != *label;
+            *label = learned;
+        }
+
+        if all || registry.sidebar() {
+            self.shared.placed = placed(prefs);
+            for held in &mut self.rows {
+                let (pinned, section) = self
+                    .shared
+                    .placed
+                    .get(&*held.id)
+                    .map_or((false, None), |(pinned, section)| (*pinned, section.as_ref()));
+                if let Some(row) = &held.row
+                    && (row.pinned, row.section_id.as_ref()) != (pinned, section)
+                {
+                    held.until_ms = 0;
+                }
+            }
+        }
+        let online: HashSet<String> = cx
+            .presence
+            .keys()
+            .filter(|id| device_online(id, cx.presence, cx.self_device_id, now_ms))
+            .cloned()
+            .collect();
+        let turned: HashSet<&String> = online.symmetric_difference(&self.shared.online).collect();
+        let devices_turned = !turned.is_empty();
+        if all || others || devices_turned || !moved.checkouts.is_empty() {
+            for (chat, held) in state.chats.iter().zip(&mut self.rows) {
+                if all
+                    || turned.contains(&chat.device_id)
+                    || (others && chat.moved.is_some())
+                    || chat
+                        .source_context
+                        .as_ref()
+                        .is_some_and(|source| moved.checkouts.contains(&source.checkout_id))
+                {
+                    held.until_ms = 0;
+                }
+            }
+        }
+        self.shared.online = online;
+        let sends = [cx.send_states, &self.sends]
+            .into_iter()
+            .flat_map(HashMap::keys)
+            .filter(|id| cx.send_states.get(*id) != self.sends.get(*id));
+        for id in registry
+            .ids(KIND_CHATS)
+            .chain(registry.ids(KIND_SESSIONS))
+            .chain(moved.chats.iter().map(String::as_str))
+            .chain(sends.map(String::as_str))
+        {
+            if let Some(at) = held_at(&self.rows, id) {
+                self.rows[at].until_ms = 0;
+            }
+        }
+        self.sends.clone_from(cx.send_states);
+
+        all || devices_turned
+            || registry.sidebar()
+            || [KIND_CHATS, KIND_DEVICES, KIND_SPACES, KIND_REPOSITORY_LOOKS]
+                .iter()
+                .any(|kind| registry.any(kind))
+    }
+
+    /// Builds the rows whose time has come: which they are, and those that say something new beside
+    /// what they said. `relist` where one stands elsewhere in the lists.
+    fn build_rows(
+        &mut self,
+        state: &WorkspaceState,
+        cx: &DeriveContext<'_>,
+        relist: &mut bool,
+    ) -> (Vec<usize>, Vec<(Arc<SessionRow>, Arc<SessionRow>)>) {
+        let ended = |held: &Held| held.until_ms <= self.now_ms;
+        let mut due: Vec<usize> = (0..self.rows.len()).filter(|at| ended(&self.rows[*at])).collect();
+        for at in &due {
+            let chat = &state.chats[*at];
+            self.rows[*at].asks_under = chat
+                .created_by_chat_id
+                .as_ref()
+                .filter(|_| chat.child_kind == Some(zeron_proto::ChildKind::Subagent) && !chat.archived)
+                .filter(|_| {
+                    let session = session_of(state, &chat.id);
+                    zeron_proto::view::native_display_status(chat, session, cx.now)
+                        == ChatIndicator::AwaitingInput
+                })
+                .cloned();
+        }
+        let asking = self.rows.iter().filter_map(|held| held.asks_under.clone()).collect();
+        for lead in self.shared.asking_under.symmetric_difference(&asking) {
+            if let Some(at) = held_at(&self.rows, lead)
+                && self.rows[at].until_ms > self.now_ms
+            {
+                due.push(at);
+            }
+        }
+        self.shared.asking_under = asking;
+
+        let mut replaced = Vec::new();
+        for at in &due {
+            let (chat, held) = (&state.chats[*at], &mut self.rows[*at]);
+            let session = session_of(state, &chat.id);
+            let row = build_row(chat, session, state, &self.shared, cx);
+            let place = Place {
+                settled: row.settled,
+                first: cx.sidebar.active_first && row.indicator != ChatIndicator::Idle,
+                unstarted: unstarted_aside(chat, cx),
+                old_aside: chat.is_old_aside(cx.now),
+                pull_request: row.pull_request.as_ref().map(|pr| pr.state),
+            };
+            *relist |= held.row.is_none() || held.place != place;
+            held.place = place;
+            held.until_ms = stands_until(chat, session, cx);
+            if let (Some(harness), Some(model), Some(label)) = (&row.harness, &row.model, &row.model_label) {
+                // (Not over the one there: it may be newer than what rows built before this one say.)
+                self.labels.entry((harness.clone(), model.clone())).or_insert_with(|| label.clone());
+            }
+            if held.row.as_deref() != Some(&row) {
+                let row = Arc::new(row);
+                replaced.extend(held.row.replace(row.clone()).map(|old| (old, row)));
+            }
+        }
+        (due, replaced)
+    }
+}
+
+/// Whether each chat is pinned, itself or with its group, and the group.
+fn placed(prefs: Option<&SidebarPreferences>) -> HashMap<String, (bool, Option<String>)> {
+    let mut placed: HashMap<String, (bool, Option<String>)> = HashMap::new();
+    let Some(prefs) = prefs else {
+        return placed;
+    };
+    for section in &prefs.sections {
+        for id in &section.session_ids {
+            placed
+                .entry(id.clone())
+                .or_insert_with(|| (section.pinned, Some(section.id.clone())));
+        }
+    }
+    for id in &prefs.pinned_session_ids {
+        placed.entry(id.clone()).or_default().0 = true;
+    }
+    placed
+}
+
+/// The snapshot from the rows, but for the pages worked out from it.
+fn lay_out(
+    kept: &Kept,
     state: &WorkspaceState,
     prefs: Option<&SidebarPreferences>,
     cx: &DeriveContext<'_>,
 ) -> WorkspaceSnapshot {
     let now_ms = cx.now.timestamp_millis();
+    let rows: Rows = kept
+        .rows
+        .iter()
+        .filter_map(|held| Some((held.id.clone(), held.row.clone()?)))
+        .collect();
     let pinned_order: &[String] = prefs.map_or(&[], |p| p.pinned_session_ids.as_slice());
     let sections: &[zeron_proto::SidebarSection] = prefs.map_or(&[], |p| p.sections.as_slice());
-    let mut section_of: HashMap<&str, &str> = HashMap::new();
-    for section in sections {
-        for id in &section.session_ids {
-            section_of.entry(id.as_str()).or_insert(section.id.as_str());
-        }
-    }
-    let rc = RowContext {
-        all_spaces: &state.spaces,
-        spaces: state.spaces.iter().map(|s| (s.id.as_str(), s)).collect(),
-        devices: state.devices.iter().map(|d| (d.id.as_str(), d)).collect(),
-        sessions: state
-            .sessions
-            .iter()
-            .map(|s| (s.chat_id.as_str(), s))
-            .collect(),
-        host_sessions: cx
-            .host_sessions
-            .values()
-            .flatten()
-            .map(|s| (s.chat_id.as_str(), s))
-            .collect(),
-        pinned: pinned_order.iter().map(String::as_str).collect(),
-        section_of,
-        pinned_sections: sections
-            .iter()
-            .filter(|s| s.pinned)
-            .map(|s| s.id.as_str())
-            .collect(),
-        asking_under: HashSet::new(),
-        chat_ids: state.chats.iter().map(|c| c.id.as_str()).collect(),
-    };
-    let rc = RowContext {
-        asking_under: state
-            .chats
-            .iter()
-            .filter(|c| c.child_kind == Some(zeron_proto::ChildKind::Subagent) && !c.archived)
-            .filter(|c| {
-                let session = rc.sessions.get(c.id.as_str()).copied();
-                zeron_proto::view::native_display_status(c, session, cx.now) == ChatIndicator::AwaitingInput
-            })
-            .filter_map(|c| c.created_by_chat_id.as_deref())
-            .collect(),
-        ..rc
-    };
-
-    let rows: HashMap<String, Arc<SessionRow>> = state
-        .chats
-        .iter()
-        .map(|chat| (chat.id.clone(), build_row(chat, &rc, cx)))
-        .collect();
+    let pins: HashSet<&str> = pinned_order.iter().map(String::as_str).collect();
+    let section_of =
+        |id: &str| kept.shared.placed.get(id).and_then(|(_, section)| section.as_deref());
+    let spaces_by_id: HashMap<&str, &Space> =
+        state.spaces.iter().map(|s| (s.id.as_str(), s)).collect();
+    let device_name = |id: &str| kept.shared.device_names.get(id).cloned();
 
     // Active = not archived, project alive (or projectless).
     let moved = zeron_proto::handoff::moved_copies(
@@ -810,7 +1207,7 @@ pub(crate) fn derive(
                 && !c.is_system()
                 && match aside_of(c) {
                     Some(from) => !standing.contains(from) && !c.is_old_aside(cx.now),
-                    None => c.is_top_level() || rc.section_of.contains_key(c.id.as_str()),
+                    None => c.is_top_level() || section_of(&c.id).is_some(),
                 }
         })
         .filter(|c| !unstarted_aside(c, cx))
@@ -823,7 +1220,7 @@ pub(crate) fn derive(
                         && !unstarted_aside(o, cx)
                         && o.space_id
                             .as_deref()
-                            .is_none_or(|id| rc.spaces.contains_key(id))
+                            .is_none_or(|id| spaces_by_id.contains_key(id))
                 })
                 || state.chats.iter().any(|o| {
                     aside_of(o) == Some(c.id.as_str())
@@ -835,15 +1232,15 @@ pub(crate) fn derive(
         .filter(|c| {
             c.space_id
                 .as_deref()
-                .is_none_or(|id| rc.spaces.contains_key(id))
+                .is_none_or(|id| spaces_by_id.contains_key(id))
         })
         .collect();
     sort_recency(&mut active);
-    let row = |chat: &Chat| rows[&chat.id].clone();
+    let row = |chat: &Chat| rows[chat.id.as_str()].clone();
 
     let active_ids: HashSet<&str> = active.iter().map(|c| c.id.as_str()).collect();
     let mut parent_of = nest_parents(&active_ids, state);
-    parent_of.retain(|id, _| !rc.section_of.contains_key(id));
+    parent_of.retain(|id, _| section_of(id).is_none());
     let listed: HashSet<&str> = active_ids
         .iter()
         .copied()
@@ -861,8 +1258,8 @@ pub(crate) fn derive(
             compare_sidebar_rows(
                 view.sort,
                 view.active_first,
-                (rows[&a.id].indicator, a),
-                (rows[&b.id].indicator, b),
+                (rows[a.id.as_str()].indicator, a),
+                (rows[b.id.as_str()].indicator, b),
             )
         }
     });
@@ -879,7 +1276,7 @@ pub(crate) fn derive(
     let pinned: Vec<Arc<SessionRow>> = pinned_order
         .iter()
         .filter(|id| listed.contains(id.as_str()) && seen.insert(id.as_str()))
-        .map(|id| rows[id].clone())
+        .map(|id| rows[id.as_str()].clone())
         .collect();
     let mut section_views: Vec<SectionView> = sections
         .iter()
@@ -891,10 +1288,10 @@ pub(crate) fn derive(
             sessions: section
                 .session_ids
                 .iter()
-                .filter(|id| listed.contains(id.as_str()) && !rc.pinned.contains(id.as_str()))
-                .filter(|id| rc.section_of.get(id.as_str()) == Some(&section.id.as_str()))
+                .filter(|id| listed.contains(id.as_str()) && !pins.contains(id.as_str()))
+                .filter(|id| section_of(id) == Some(section.id.as_str()))
                 .filter(|id| seen.insert(id.as_str()))
-                .map(|id| rows[id].clone())
+                .map(|id| rows[id.as_str()].clone())
                 .collect(),
         })
         .collect();
@@ -920,19 +1317,19 @@ pub(crate) fn derive(
         .copied()
         .filter(|c| {
             listed.contains(c.id.as_str())
-                && !rc.pinned.contains(c.id.as_str())
-                && !rc.section_of.contains_key(c.id.as_str())
+                && !pins.contains(c.id.as_str())
+                && section_of(&c.id).is_none()
         })
-        .partition(|c| inbox && rows[&c.id].settled);
+        .partition(|c| inbox && rows[c.id.as_str()].settled);
     let recent: Vec<Arc<SessionRow>> = unsettled.iter().map(|c| row(c)).collect();
     settled_chats
-        .sort_by_cached_key(|c| std::cmp::Reverse(cx.settled_at(c, rows[&c.id].indicator)));
+        .sort_by_cached_key(|c| std::cmp::Reverse(cx.settled_at(c, rows[c.id.as_str()].indicator)));
     let settled: Vec<Arc<SessionRow>> = settled_chats.iter().map(|c| row(c)).collect();
     let mut groups: Vec<FrontGroup> = Vec::new();
     for chat in &unsettled {
         let (id, name) = match view.organization {
             SidebarOrganization::ByProject => {
-                match chat.space_id.as_deref().and_then(|id| rc.spaces.get(id)) {
+                match chat.space_id.as_deref().and_then(|id| spaces_by_id.get(id)) {
                     Some(space) => (
                         project_key(space),
                         representative_space(&state.spaces, space)
@@ -944,10 +1341,7 @@ pub(crate) fn derive(
             }
             SidebarOrganization::ByDevice => (
                 chat.device_id.clone(),
-                rc.devices
-                    .get(chat.device_id.as_str())
-                    .and_then(|d| device_display_name(d))
-                    .unwrap_or_else(|| "Unknown device".to_owned()),
+                device_name(&chat.device_id).unwrap_or_else(|| "Unknown device".to_owned()),
             ),
             SidebarOrganization::InOneList | SidebarOrganization::Inbox => break,
         };
@@ -981,13 +1375,8 @@ pub(crate) fn derive(
                 .filter(|c| c.space_id.as_deref() == Some(space.id.as_str()))
                 .map(|c| row(c))
                 .collect();
-            let indicator = sessions
-                .iter()
-                .map(|r| r.indicator)
-                .min_by_key(|i| attention_rank(*i))
-                .unwrap_or(ChatIndicator::Idle);
             let representative = representative_space(&state.spaces, space);
-            ProjectView {
+            let mut project = ProjectView {
                 id: space.id.clone(),
                 name: space.display_name().to_owned(),
                 path: space.path.clone(),
@@ -996,9 +1385,7 @@ pub(crate) fn derive(
                 device_name: if is_cloud_device(&space.device_id) {
                     Some(CLOUD_NAME.to_owned())
                 } else {
-                    rc.devices
-                        .get(space.device_id.as_str())
-                        .and_then(|d| device_display_name(d))
+                    device_name(&space.device_id)
                 },
                 device_online: is_cloud_device(&space.device_id)
                     || device_online(&space.device_id, cx.presence, cx.self_device_id, now_ms),
@@ -1008,10 +1395,12 @@ pub(crate) fn derive(
                 created_at_ms: space.created_at.timestamp_millis(),
                 group_key: project_key(space),
                 group_name: representative.display_name().to_owned(),
-                indicator,
-                unseen_count: sessions.iter().filter(|r| r.unseen).count() as u32,
+                indicator: ChatIndicator::Idle,
+                unseen_count: 0,
                 sessions,
-            }
+            };
+            project.count();
+            project
         })
         .collect();
     let projectless: Vec<Arc<SessionRow>> = active
@@ -1060,11 +1449,7 @@ pub(crate) fn derive(
             name: device_display_name(device).unwrap_or_else(|| "Unknown device".to_owned()),
             platform: device.platform.clone(),
             online: device_online(&device.id, cx.presence, cx.self_device_id, now_ms),
-            last_seen_ms: cx
-                .presence
-                .get(&device.id)
-                .copied()
-                .or_else(|| device.last_seen_at.map(|t| t.timestamp_millis())),
+            last_seen_ms: last_seen_ms(device, cx),
             version: device.version.clone(),
             capabilities: device.capabilities.clone(),
             is_execution_host: is_execution_host(device),
@@ -1084,9 +1469,7 @@ pub(crate) fn derive(
             .then_with(|| a.id.cmp(&b.id))
     });
 
-    let tasks = super::tasks::derive(state, &rows, &devices, cx);
-    let today = super::today::derive(state, &rows, &devices, cx);
-    let mut snapshot = WorkspaceSnapshot {
+    WorkspaceSnapshot {
         revision: 0,
         computed_at_ms: now_ms,
         pins_ready: prefs.is_some(),
@@ -1105,84 +1488,29 @@ pub(crate) fn derive(
         archived,
         devices,
         cloud_machines,
-        tasks,
-        today,
+        tasks: super::TasksPage::default(),
+        today: super::TodayPage::default(),
         sessions: rows,
         children,
-        content_hash: 0,
-    };
-    snapshot.content_hash = snapshot_hash(&snapshot);
-    snapshot
+    }
 }
 
-fn snapshot_hash(s: &WorkspaceSnapshot) -> u64 {
-    let mut h = std::collections::hash_map::DefaultHasher::new();
-    let ids = |h: &mut std::collections::hash_map::DefaultHasher, rows: &[Arc<SessionRow>]| {
-        rows.len().hash(h);
-        for row in rows {
-            row.revision.hash(h);
-        }
-    };
-    s.pins_ready.hash(&mut h);
-    s.synced.hash(&mut h);
-    ids(&mut h, &s.front.pinned);
-    for section in &s.front.sections {
-        section.id.hash(&mut h);
-        section.name.hash(&mut h);
-        section.collapsed.hash(&mut h);
-        ids(&mut h, &section.sessions);
-    }
-    ids(&mut h, &s.front.recent);
-    ids(&mut h, &s.front.settled);
-    for group in &s.front.groups {
-        group.id.hash(&mut h);
-        group.name.hash(&mut h);
-        ids(&mut h, &group.sessions);
-    }
-    let mut nested: Vec<_> = s.front.nested.iter().collect();
-    nested.sort_by_key(|(lead, _)| *lead);
-    for (lead, rows) in nested {
-        lead.hash(&mut h);
-        ids(&mut h, rows);
-    }
-    for project in &s.projects {
-        project.id.hash(&mut h);
-        project.name.hash(&mut h);
-        project.path.hash(&mut h);
-        project.color_index.hash(&mut h);
-        project.group_key.hash(&mut h);
-        project.group_name.hash(&mut h);
-        project.device_name.hash(&mut h);
-        project.device_online.hash(&mut h);
-        project.is_cloud.hash(&mut h);
-        project.github_repo.hash(&mut h);
-        project.git_detected.hash(&mut h);
-        ids(&mut h, &project.sessions);
-    }
-    ids(&mut h, &s.projectless);
-    ids(&mut h, &s.archived);
-    for device in s.devices.iter().chain(&s.cloud_machines) {
-        device.hash(&mut h);
-    }
-    format!("{:?}{:?}", s.tasks, s.today).hash(&mut h);
-    let mut all: Vec<(&String, u64)> = s.sessions.iter().map(|(k, v)| (k, v.revision)).collect();
-    all.sort();
-    all.hash(&mut h);
-    h.finish()
+/// From nothing.
+#[cfg(test)]
+pub(super) fn derive(
+    state: &WorkspaceState,
+    prefs: Option<&SidebarPreferences>,
+    cx: &DeriveContext<'_>,
+) -> WorkspaceSnapshot {
+    let mut state = state.clone();
+    state.chats.sort_by(|a, b| a.id.cmp(&b.id));
+    state.sessions.sort_by(|a, b| a.chat_id.cmp(&b.chat_id));
+    let moved = Moved { registry: Touched::everything(), ..Moved::default() };
+    Kept::default().rebuild(&state, prefs, cx, &moved).expect("a first snapshot")
 }
 
-impl Hash for DeviceView {
-    fn hash<H: Hasher>(&self, h: &mut H) {
-        self.id.hash(h);
-        self.name.hash(h);
-        self.platform.hash(h);
-        self.online.hash(h);
-        self.version.hash(h);
-        self.capabilities.hash(h);
-        self.is_execution_host.hash(h);
-        self.session_count.hash(h);
-    }
-}
+#[cfg(test)]
+mod from_nothing;
 
 #[cfg(test)]
 mod tests {
@@ -1231,7 +1559,7 @@ mod tests {
                 self_device_id: "phone",
                 now: Utc::now(),
                 presence: &presence,
-                change_requests: &[],
+                change_requests: &HashMap::new(),
                 host_sessions: &Default::default(),
                 asks: &HashMap::new(),
                 send_states: &HashMap::new(),
@@ -1291,7 +1619,7 @@ mod tests {
                 self_device_id: "phone",
                 now,
                 presence: &HashMap::new(),
-                change_requests: &[],
+                change_requests: &HashMap::new(),
                 host_sessions: &Default::default(),
                 asks: &HashMap::new(),
                 send_states: &HashMap::new(),
@@ -1332,7 +1660,7 @@ mod tests {
                 self_device_id: "phone",
                 now,
                 presence: &HashMap::new(),
-                change_requests: &[],
+                change_requests: &HashMap::new(),
                 host_sessions: &Default::default(),
                 asks: &HashMap::new(),
                 send_states: &HashMap::new(),
@@ -1419,7 +1747,7 @@ mod tests {
                     self_device_id: "phone",
                     now,
                     presence: &HashMap::new(),
-                    change_requests: &[],
+                    change_requests: &HashMap::new(),
                     host_sessions: &Default::default(),
                     asks: &HashMap::new(),
                     send_states: &HashMap::new(),

@@ -2,6 +2,7 @@
 # Runs one command for this checkout on Reina's PC as if it ran here: sends the files as they are now
 # (uncommitted ones included), waits for the PC's turn, prints its output and returns its exit code.
 # Usage: scripts/pc-run.sh cargo <check|test|clippy ...> | ui [regex on test file names]
+# (A ui run of at most 4 files has a line of its own and starts at once.)
 # Exits 69 when the PC can't be reached, 75 when its disk is full. Files a command writes there stay there.
 set -euo pipefail
 

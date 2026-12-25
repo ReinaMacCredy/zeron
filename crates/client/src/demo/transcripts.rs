@@ -1862,6 +1862,17 @@ pub(crate) fn fixture(chat_id: &str, host: &str, last_activity: i64) -> Vec<Sess
                 ["Allow", "Deny"],
             ),
         ),
+        "chat-tag" => approval(
+            host,
+            now,
+            "Tag 0.3.21 and push it.",
+            "The tag is on `release/0.3`; pushing it starts the build.",
+            (
+                "Approve command",
+                "Claude wants to run `git push origin v0.3.21`. Allow it?",
+                ["Yes", "No"],
+            ),
+        ),
         "chat-errored" => errored(host, now),
         "chat-ios-scroll" => scroll(host, now),
         "chat-home" => home(host, now),

@@ -3529,7 +3529,7 @@ local function Transcript(props: Props): Node
 		end
 		return if voice_of(x, props) == "peer" then x.from_chat else nil
 	end
-	local cards_open: { [string]: boolean } = {}
+	local peers_unfolded: { [string]: boolean } = {}
 	local function peer_card(m: Message, index: State<number>, shape: () -> string, hovered: () -> boolean): Node
 		local ids = ui.computed(function(): { string }
 			local s = shape()
@@ -3550,80 +3550,55 @@ local function Transcript(props: Props): Node
 				strip({ id = id, role = "user", text = "" } :: Message, now :: any, hov),
 			}
 		end
-		local open = ui.use_state(cards_open[m.id] == true)
-		ui.effect(function()
-			cards_open[m.id] = if open:get() then true else nil
-		end)
-		local function newest(): string
-			local l = ids:get()
-			return l[#l] or m.id
-		end
-		return ui.column {
-			w_full = true,
-			min_w = 0,
-			Threads.Card {
-				id = `card-{m.id}`,
-				from = m.from_chat :: string,
-				threads = props.threads,
-				ids = function(): { string }
-					return ids:get()
-				end,
-				text = function(id: string): string
-					local x = at(id)
-					return if x then said_of(x) else ""
-				end,
-				clock = function(id: string): string?
-					local x = at(id)
-					return if x then x.clock else nil
-				end,
-				open = open,
-				fresh = function(): boolean
-					local came = arrived[m.id]
-					return came ~= nil and ui.now() - came < 1500
-				end,
-				woken = function(): boolean
-					return string.sub(shape(), 6, 6) == "w"
-				end,
-				found = if find
-					then function(): boolean
-						local c = (find :: TranscriptFind).current()
-						if not c then
-							return false
-						end
-						local i = index:get()
-						return c.row >= i and c.row < i + #ids:get()
+		return Threads.Card {
+			id = `card-{m.id}`,
+			from = m.from_chat :: string,
+			threads = props.threads,
+			ids = function(): { string }
+				return ids:get()
+			end,
+			clock = function(id: string): string?
+				local x = at(id)
+				return if x then x.clock else nil
+			end,
+			unfolded = peers_unfolded,
+			fresh = function(): boolean
+				local came = arrived[m.id]
+				return came ~= nil and ui.now() - came < 1500
+			end,
+			woken = function(): boolean
+				return string.sub(shape(), 6, 6) == "w"
+			end,
+			found = if find
+				then function(id: string): boolean
+					local c = (find :: TranscriptFind).current()
+					if not c then
+						return false
 					end
-					else nil,
-				body = function(id: string): Node
-					return ui.column {
-						class = "message message-peer",
-						provide = { message = id },
-						w_full = true,
-						min_w = 0,
-						Markdown {
-							text = function(): string
-								local x = at(id)
-								return if x then said_of(x) else ""
-							end,
-							breaks = true,
-							open = props.open_link,
-							chat_mark = chat_mark,
-							link_menu = props.link_menu,
-							find = if find_for then find_for(`{id}:u`) else nil,
-						},
-					}
-				end,
-				lane = lane,
-				hovered = hovered,
-			},
-			ui.show(
-				function(): boolean
-					return not open:get()
-				end,
-				ui.presence(newest, function(id: string): Node
-					return lane(id, hovered)
-				end, { w_full = true })
-			),
+					return c.row == index:get() + (table.find(ids:get(), id) or 0) - 1
+				end
+				else nil,
+			body = function(id: string): Node
+				return ui.column {
+					class = "message message-peer",
+					provide = { message = id },
+					w_full = true,
+					min_w = 0,
+					Markdown {
+						text = function(): string
+							local x = at(id)
+							return if x then said_of(x) else ""
+						end,
+						breaks = true,
+						open = props.open_link,
+						chat_mark = chat_mark,
+						link_menu = props.link_menu,
+						find = if find_for then find_for(`{id}:u`) else nil,
+					},
+				}
+			end,
+			lane = lane,
+			hovered = hovered,
 		}
 	end
 
