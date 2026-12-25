@@ -313,6 +313,8 @@ struct State {
     switch_by: HashMap<String, (String, By)>,
     model_by: HashMap<String, By>,
     turn_by: HashMap<String, By>,
+    /// Chats whose turn a restart cut and will take up again.
+    resumes: HashSet<String>,
     queued_by: HashMap<String, By>,
     declined: HashSet<(String, HarnessId)>,
     replies: HashMap<String, String>,
@@ -1571,10 +1573,7 @@ impl Agents {
 
     pub fn observe_sessions(&self, sessions: &[Session]) {
         let mut events = Vec::new();
-        let provider_of = |chat: &str| -> Option<String> {
-            let host = lock(&self.inner.host).clone()?;
-            host.chats().into_iter().find(|c| c.id == chat)?.config.map(|c| c.harness.as_str().to_owned())
-        };
+        let chat_of = |chat: &str| -> Option<Chat> { lock(&self.inner.host).clone()?.chats().into_iter().find(|c| c.id == chat) };
         let mut settled = false;
         {
             let mut st = self.state();
@@ -1585,6 +1584,12 @@ impl Agents {
                 let was = prev.remove(&s.chat_id);
                 next.insert(s.chat_id.clone(), s.status);
                 st.outcomes.insert(s.chat_id.clone(), s.last_turn_outcome.map(|o| o.status));
+                // Read before `first`: a restart's cut turn is only in that snapshot, and Working clears the outcome.
+                match s.last_turn_outcome {
+                    Some(o) if o.resumes => _ = st.resumes.insert(s.chat_id.clone()),
+                    Some(_) => _ = st.resumes.remove(&s.chat_id),
+                    None => {}
+                }
                 if first {
                     continue;
                 }
@@ -1603,6 +1608,9 @@ impl Agents {
                     (w, SessionStatus::Working) if !active(w) => {
                         st.problems.remove(&s.chat_id);
                         st.replies.remove(&s.chat_id);
+                        if st.resumes.remove(&s.chat_id) || s.compacting {
+                            chat["continues"] = json!(true);
+                        }
                         events.push(("turn.started", s.chat_id.clone(), chat));
                     }
                     (Some(SessionStatus::Working), SessionStatus::AwaitingInput) => {
@@ -1656,9 +1664,20 @@ impl Agents {
             .into_iter()
             .map(|(event, chat, mut data)| {
                 let reply = data.as_object_mut().and_then(|d| d.remove("@reply")).unwrap_or(Json::Null);
+                let row = chat_of(&chat);
+                let mut cwd = None;
+                if event == "turn.started"
+                    && let Some(row) = &row
+                {
+                    cwd = row.cwd.clone();
+                    if let Some(parent) = row.relation().filter(|r| r.goes_with) {
+                        data["parent"] = json!(parent.from);
+                    }
+                }
                 Raw::new(event, data)
-                    .with(MODELS_READ, "provider", json!(provider_of(&chat)))
+                    .with(MODELS_READ, "provider", json!(row.and_then(|c| c.config).map(|c| c.harness.as_str().to_owned())))
                     .with(MESSAGES_READ, "reply", reply)
+                    .with(FILES_READ, "cwd", json!(cwd))
             })
             .collect();
         self.tell(raws);

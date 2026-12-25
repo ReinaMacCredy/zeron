@@ -486,7 +486,7 @@ They're told as Zeron learns of a change, never by polling: when Settings, the c
 | `account.signed_out`, `login.expired` | `{ provider, account?, chat? }` | `accounts.read` |
 | `model.changed` | `{ chat, provider, model, effort, options, by? }`, or `{ default = true, provider, model, effort, by }` | `models.read` |
 | `models.updated` | `{ provider, models }`: a catalog changed | `models.read` |
-| `turn.started` | `{ chat, by? }` (`by`: the plugin whose message set it off) | `sessions.read` |
+| `turn.started` | `{ chat, by?, cwd?, parent?, continues? }`: `by`, the plugin whose message set it off; `cwd`, the chat's own folder, with `files.read`; `parent`, the chat it goes with; `continues`, the same turn goes on after a restart, or a compaction runs | `sessions.read` |
 | `turn.finished`, `turn.errored` | `{ chat, outcome, by?, reply? }`: `completed`, `errored`, `interrupted` or `limited`; `reply`, its final words (the last 16 KB), with `messages.read` | `sessions.read` |
 | `chat.awaiting_input`, `chat.input_answered` | `{ chat, by? }`: an agent asked a question or needs approval, and was answered | `sessions.read` |
 

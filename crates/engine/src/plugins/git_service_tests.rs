@@ -191,7 +191,7 @@ async fn branch_turn_and_commit_scopes() {
     git(&repo, &["commit", "-q", "-m", "Add b"]);
     write(&repo, "a.txt", "a\nmore\n");
 
-    let status = f.ok("status", json!({ "cwd": c })).await;
+    let status = f.ok("status", json!({ "cwd": c, "watch": true })).await;
     assert_eq!((status["branch"].as_str(), status["base"].as_str()), (Some("feature/x"), Some("main")), "{status}");
     assert_eq!(status["base_ahead"], 1, "{status}");
     assert_eq!(status["pushed"], false);
@@ -201,10 +201,24 @@ async fn branch_turn_and_commit_scopes() {
     assert!(files.contains_key("b.txt") && files.contains_key("a.txt"), "{branch}");
     assert_eq!(branch["base"], "main");
 
-    let started = f.ok("turn_start", json!({ "cwd": c, "chat": "chat-1" })).await;
-    assert!(started["tree"].is_string(), "{started}");
+    let host = std::sync::Arc::new(super::agents::tests::Host::default());
+    let mut row = super::agents::tests::chat("chat-1", "opus");
+    row.cwd = Some(c.clone());
+    host.chats.lock().unwrap().push(row);
+    let agents = f.plugins.agents().clone();
+    agents.set_host(host);
+    for status in [zeron_proto::SessionStatus::Idle, zeron_proto::SessionStatus::Working] {
+        agents.observe_sessions(&[super::agents::tests::session("chat-1", status, None)]);
+    }
+    let asked = json!({ "cwd": c, "scope": "turn", "chat": "chat-1" });
+    let waited = std::time::Instant::now();
+    while f.ask("changes", asked.clone()).await["ok"] != true {
+        assert!(waited.elapsed() < std::time::Duration::from_secs(20), "no start from the engine's event");
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
     write(&repo, "c.txt", "c\n");
-    let turn = f.ok("changes", json!({ "cwd": c, "scope": "turn", "chat": "chat-1" })).await;
+    f.ok("turn_start", json!({ "cwd": c, "chat": "chat-1" })).await;
+    let turn = f.ok("changes", asked).await;
     assert_eq!(by_path(&turn["files"]).keys().collect::<Vec<_>>(), vec!["c.txt"], "{turn}");
     let none = f.ask("changes", json!({ "cwd": c, "scope": "turn", "chat": "chat-2" })).await;
     assert!(none["message"].as_str().unwrap().starts_with("no_turn:"), "{none}");
