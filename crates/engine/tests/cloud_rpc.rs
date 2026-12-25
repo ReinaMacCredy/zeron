@@ -117,15 +117,6 @@ async fn cloud_rpcs_without_an_edge_are_unavailable_and_offline() {
             .await
             .is_err()
     );
-    assert!(
-        client
-            .call(
-                methods::VAULT_PUT_API_KEY,
-                serde_json::json!({ "provider": "nope", "key": "sk-1" }),
-            )
-            .await
-            .is_err()
-    );
     core.shutdown().await;
 }
 

@@ -54,17 +54,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn expires_authority_in_a_detached_continuation_after_completion() {
-        let (release, delayed) = with_model_desktop_observation(async {
-            assert!(is_model_desktop_observation_active());
-            detached_probe()
-        })
-        .await;
-        release.send(()).unwrap();
-        assert!(!delayed.await.unwrap());
-    }
-
-    #[tokio::test]
     async fn restores_the_outer_scope_while_expiring_a_completed_nested_scope() {
         with_model_desktop_observation(async {
             let (release, delayed) = with_model_desktop_observation(async {

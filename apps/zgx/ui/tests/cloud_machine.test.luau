@@ -1474,13 +1474,9 @@ test("what new chats reach is the person's pick in Settings → Cloud, and stick
 	expect(app:error()).to_be(nil)
 end)
 
-test("an old edge says nothing of reach, and shows no choice of it", function()
-	local app = settings(true)
-	expect(showing(app, `{PAGE} >> role:button "New chats reach"`)).to_be(false)
-end)
-
 test("an old edge offers no choice, and no section", function()
 	local app = settings(true)
+	expect(showing(app, `{PAGE} >> role:button "New chats reach"`)).to_be(false)
 	expect(showing(app, `{PAGE} >> role:radiogroup "Default machine"`)).to_be(false)
 	expect(app:has(`{PAGE} >> ~"credits used"`)).to_be(true)
 end)

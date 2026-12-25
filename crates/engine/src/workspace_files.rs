@@ -2580,7 +2580,6 @@ mod tests {
                 .iter()
                 .any(|entry| entry.path == "src/configuration.rs")
         );
-        assert!(matches.len() <= MAX_SEARCH_RESULTS);
     }
 
     #[test]

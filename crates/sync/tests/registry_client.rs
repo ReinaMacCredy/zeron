@@ -483,10 +483,10 @@ async fn applied_events_fire_for_republish() {
         d.upsert_chat(&chat("chat-1", "dev-a")).unwrap();
     }
     client_a.nudge();
-    let event = tokio::time::timeout(Duration::from_secs(5), async {
+    tokio::time::timeout(Duration::from_secs(5), async {
         loop {
             match events.recv().await {
-                Ok(RegistryEvent::Applied) => return RegistryEvent::Applied,
+                Ok(RegistryEvent::Applied) => return,
                 Ok(_) => continue,
                 Err(err) => panic!("event stream ended: {err}"),
             }
@@ -494,7 +494,6 @@ async fn applied_events_fire_for_republish() {
     })
     .await
     .expect("applied event");
-    assert_eq!(event, RegistryEvent::Applied);
     client_a.shutdown().await;
     client_b.shutdown().await;
 }

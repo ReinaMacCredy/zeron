@@ -61,7 +61,6 @@ end
 local function even(app: any, case: string)
 	local over, under, what = room(app)
 	expect(`{case}: over {over}, under {under}`).to_be(`{case}: over {over}, under {over}`)
-	expect(math.abs(over - under) <= 0.5).to_be(true)
 	if over > 8 then
 		error(`{case}: {over} over the first line{what}`)
 	end

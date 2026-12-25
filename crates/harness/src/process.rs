@@ -34,7 +34,7 @@ mod windows;
 #[cfg(windows)]
 pub use windows::{Child, ChildStdin, ChildStdout, Command, Stdio};
 
-#[cfg(any(windows, test))]
+#[cfg(windows)]
 const SPAWN_RETRY_DELAYS: [std::time::Duration; 3] = [
     std::time::Duration::from_millis(100),
     std::time::Duration::from_millis(300),
@@ -970,7 +970,6 @@ fn windows_spawn_retries_only_sharing_failures_and_fresh_images() {
     assert!(!spawn_retryable(&Error::from_raw_os_error(5), None));
     assert!(!spawn_retryable(&Error::from_raw_os_error(2), fresh));
     assert!(!spawn_retryable(&Error::from_raw_os_error(193), fresh));
-    assert_eq!(SPAWN_RETRY_DELAYS.len(), 3);
 }
 
 #[cfg(all(test, unix))]

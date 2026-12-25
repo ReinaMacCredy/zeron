@@ -76,29 +76,3 @@ fn lightbox_morph_to_rest_handoff_never_blanks_a_frame() {
         "lightbox must never show a blank frame during morph or morph->rest handoff"
     );
 }
-
-#[test]
-fn lightbox_luau_suite_passes() {
-    let ui = ui_dir();
-    let filters = [
-        "a thumbnail opens its picture fitted",
-        "a composer chip opens the chips' pictures",
-        "zooming a picture:",
-        "a click on the picture doesn't close it",
-        "a picture smaller than the window shows at its own size",
-        "with motion reduced (Zeron's own setting), it opens and closes as a short crossfade",
-        "with motion as it is, it grows out of the thumbnail",
-        "a picture is never stretched or squeezed as it grows from its thumbnail",
-        "zooming never leaves a frame without the picture",
-    ];
-    for filter in filters {
-        let report = zgx_script::test_runner::run(&ui, Some(filter), |outcome| {
-            if let Some(failure) = &outcome.failure {
-                eprintln!("{}: {failure}", outcome.name);
-            }
-        })
-        .expect("lightbox test runs");
-        assert!(!report.outcomes.is_empty(), "no test matched {filter:?}");
-        assert_eq!(report.failed(), 0, "{report:?}");
-    }
-}

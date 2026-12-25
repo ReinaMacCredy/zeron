@@ -2497,15 +2497,6 @@ mod tests {
         assert_eq!(
             decode_tool_use(
                 "TodoWrite",
-                &json!({"todos": [{"content": "t", "status": "completed"}]})
-            ),
-            ToolCall::Todo {
-                items: vec![TodoItem::new("t", TodoStatus::Completed)]
-            }
-        );
-        assert_eq!(
-            decode_tool_use(
-                "TodoWrite",
                 &json!({"todos": [
                     {"content": "a", "status": "completed"},
                     {"content": "b", "status": "in_progress", "activeForm": "Doing b"},

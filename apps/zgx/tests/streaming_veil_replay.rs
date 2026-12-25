@@ -182,6 +182,7 @@ fn probe_07_bracketed_text_and_unclosed_markers() {
     push_draft(&mut app, "Check prefix [INFO] done and 2**3 here\n\nNext paragraph.");
     let after = pieces(&mut app, "Check prefix");
     check_no_replay("paragraph with 2**3 when next paragraph starts", &before, &after, "Check prefix");
+    check_no_replay("text after 2**3 when block finishes", &before, &after, "here");
 }
 
 #[test]
@@ -347,18 +348,6 @@ fn probe_16_heading_with_file_link_then_paragraph() {
     push_draft(&mut app, "## Changes in [chat.rs](apps/zgx/src/chat.rs)!\n\nHere is what changed.");
     let h_after = pieces(&mut app, "Changes in");
     check_no_replay("heading with file link when paragraph arrives", &h_before, &h_after, "Changes in");
-}
-
-#[test]
-fn probe_17_unclosed_marker_after_2_pow_3() {
-    let mut app = setup_streaming_reply();
-    push_draft(&mut app, "Value is 2**3 here");
-    settle(&mut app);
-    let before = pieces(&mut app, "Value is");
-
-    push_draft(&mut app, "Value is 2**3 here\n\nNext paragraph.");
-    let after = pieces(&mut app, "Value is");
-    check_no_replay("text after 2**3 when block finishes", &before, &after, "here");
 }
 
 #[test]

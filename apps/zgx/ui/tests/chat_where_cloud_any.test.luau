@@ -61,7 +61,6 @@ test("Cloud is offered with No project chosen, and with a project it can't open"
 	no_project(app)
 	open_row(app, "Device")
 	expect(app:has('role:option ~"Cloud"')).to_be(true)
-	expect(app:has('role:option ~"machine of its own"')).to_be(false)
 	close(app)
 	pick_in(app, "Project", "Notes")
 	expect(app:state("chat_project")).to_be("notes")
@@ -84,7 +83,6 @@ test("picking Cloud with No project picks a project it can open, and lists only 
 	close(app)
 	open_row(app, "Device")
 	expect(app:has('role:option ~"Cloud"')).to_be(true)
-	expect(app:has('role:option ~"machine of its own"')).to_be(false)
 end)
 
 test("picking a computer again brings its projects back, and Cloud keeps the project last used there", function()

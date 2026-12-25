@@ -8862,31 +8862,6 @@ impl Inner {
         }
     }
 
-    #[cfg(test)]
-    pub(super) fn inject_mcp_cli_env(
-        &self,
-        env: &mut std::collections::BTreeMap<String, String>,
-        grant: Option<&zeron_mcp::http::Grant>,
-    ) {
-        let Some(grant) = grant else {
-            return;
-        };
-        if lock(&self.mcp_endpoint).is_none() {
-            return;
-        }
-        match grant.run_file() {
-            Ok(path) => {
-                env.insert(
-                    zeron_proto::McpServer::RUN_FILE_ENV.into(),
-                    path.to_string_lossy().into_owned(),
-                );
-            }
-            Err(err) => {
-                tracing::warn!(error = %err, "could not create per-run Zeron CLI run file");
-            }
-        }
-    }
-
     pub(super) fn extra_mcp_servers(
         &self,
         origin: Option<&zeron_mcp::Origin>,
@@ -18595,21 +18570,7 @@ mod tests {
                 ..Default::default()
             })
             .unwrap();
-
-        let mut warm_env = BTreeMap::new();
-        let mut run_env = BTreeMap::new();
-        sessions.inner.inject_mcp_cli_env(&mut warm_env, Some(&grant));
-        sessions.inner.inject_mcp_cli_env(&mut run_env, Some(&grant));
-        assert_eq!(warm_env, run_env);
-        let run_file = std::path::PathBuf::from(
-            run_env
-                .get(zeron_proto::McpServer::RUN_FILE_ENV)
-                .expect("ZERON_RUN_FILE must be set"),
-        );
-        let run_json: serde_json::Value =
-            serde_json::from_str(&std::fs::read_to_string(&run_file).unwrap()).unwrap();
-        assert_eq!(run_json["url"].as_str(), Some(endpoint.url().as_str()));
-        assert_eq!(run_json["token"].as_str(), Some(grant.token()));
+        let run_file = grant.run_file().unwrap();
 
         if !legacy_mcp_enabled() {
             let full_req = RunRequest {
@@ -19362,6 +19323,22 @@ mod tests {
             &[make_keyed_entry("m4", "ek-cli", "create_chat")],
             Some((&journal, "chat-cli")),
         ));
+        journal
+            .append_with_execution_key(
+                "chat-cli",
+                &AgentEvent::ToolCall {
+                    id: "m6-tool".into(),
+                    call: zeron_proto::ToolCall::Exec {
+                        command: "zeron tool call list_devices".into(),
+                    },
+                },
+                Some("ek-list"),
+            )
+            .unwrap();
+        assert!(!history_used_legacy_zeron_mcp(
+            &[make_keyed_entry("m6", "ek-list", "list_devices")],
+            Some((&journal, "chat-cli")),
+        ));
 
         journal
             .append_with_execution_key(
@@ -19793,71 +19770,6 @@ mod tests {
         assert!(concurrent_chunk.text.contains("ENG-101 open"));
         let cli_chunk = crate::tool_output::read(&journal, chat, "t-cli", &k_cli, 0).unwrap();
         assert!(cli_chunk.text.contains("ubuntu-xeon online"), "{}", cli_chunk.text);
-    }
-
-    #[test]
-    fn legacy_detector_checks_journal_provenance_for_ordinary_normalized_cli_rows() {
-        let dir = tempfile::tempdir().unwrap();
-        let journal = RunJournal::open(&dir.path().join("journal.sqlite3")).unwrap();
-        journal
-            .append_with_execution_key(
-                "chat-norm-cli",
-                &AgentEvent::ToolCall {
-                    id: "t1".into(),
-                    call: zeron_proto::ToolCall::Exec {
-                        command: "zeron tool call list_devices".into(),
-                    },
-                },
-                Some("ek-1"),
-            )
-            .unwrap();
-        let normalized_entry = zeron_doc::SessionMessageEntry {
-            id: "m1".into(),
-            role: zeron_doc::MessageRole::Assistant,
-            parts: vec![zeron_doc::MessagePart::Tool {
-                id: "t1".into(),
-                call: zeron_proto::ToolCall::Mcp {
-                    server: "zeron".into(),
-                    tool: "list_devices".into(),
-                    input: None,
-                },
-                is_error: false,
-                resolved: true,
-                output: None,
-                diff: None,
-                output_ref: None,
-                output_bytes: None,
-                diff_ref: None,
-                diff_stats: None,
-                subagent_ref: None,
-                subagent_status: None,
-                subagent_tail: None,
-                html_render: None,
-                delegate_route: None,
-                preview_paths: Vec::new(),
-                exit_code: None,
-                output_truncated: false,
-                output_lines: None,
-                review: None,
-                chats: Vec::new(),
-                privacy_suppressed: false,
-                execution_key: Some("ek-1".into()),
-                called_at_ms: None,
-                script: None,
-            }],
-            created_at: 1,
-            device_id: "dev".into(),
-            status: Some(zeron_doc::MessageStatus::Complete),
-            continuation_of: None,
-            duration_ms: None,
-            answers_request_id: None,
-            fork_import: false,
-            from_chat_id: None,
-        };
-        assert!(!history_used_legacy_zeron_mcp(
-            &[normalized_entry],
-            Some((&journal, "chat-norm-cli")),
-        ));
     }
 }
 

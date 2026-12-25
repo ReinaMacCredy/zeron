@@ -306,7 +306,6 @@ async fn the_first_turn_carries_the_source_copy_and_later_turns_do_not() {
         second,
         format!("{BOUNDARY}<latest_user_message>\nand the fix?\n</latest_user_message>")
     );
-    assert!(!second.contains("<sidechat_context>"), "{second}");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -449,11 +448,6 @@ async fn a_sidechat_turn_leaves_the_source_untouched() {
 
     assert_eq!(entries(&rig.core, SOURCE), before_entries);
     let after_row = rig.source_chat();
-    assert_eq!(after_row.harness_session_id, before_row.harness_session_id);
-    assert_eq!(
-        after_row.harness_session_cwd,
-        before_row.harness_session_cwd
-    );
     assert_eq!(after_row, before_row, "the whole source row is untouched");
     assert_eq!(
         rig.core

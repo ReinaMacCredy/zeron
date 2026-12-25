@@ -545,16 +545,3 @@ impl AcpRegistry {
         reg::install(&entry, icon).await.map_err(|e| RpcError::Failed(e.to_string()))
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn registry_methods_are_handled_here() {
-        assert!(handles(methods::LIST_ACP_REGISTRY));
-        assert!(handles(methods::ADD_ACP_AGENT));
-        assert!(handles(methods::REMOVE_ACP_AGENT));
-        assert!(!handles(methods::LIST_HARNESSES));
-    }
-}

@@ -1850,7 +1850,7 @@ mod welcome_tests {
 
 #[cfg(test)]
 mod script_limits_tests {
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
 
     use zgx_script::{Script, ScriptHost, testing::TestApp};
 
@@ -1863,9 +1863,6 @@ mod script_limits_tests {
         let (load, call) = (limits.load.unwrap(), limits.call.unwrap());
         assert!(load >= Duration::from_secs(10) && load <= Duration::from_secs(60));
         assert!(call >= Duration::from_secs(1) && call <= Duration::from_secs(10));
-        let now = Instant::now();
-        assert!(now.checked_add(load).is_some());
-        assert!(now.checked_add(call).is_some());
     }
 
     #[test]

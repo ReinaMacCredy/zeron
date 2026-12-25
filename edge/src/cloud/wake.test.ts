@@ -63,7 +63,6 @@ describe("fastWake", () => {
     const wake = await fastWake(s.provider, "bx", s.options);
     expect(s.calls.slice(0, 3)).toEqual(["get", "resume", "exec"]);
     expect(wake.state).toBe("ready");
-    expect(wake.stages.ready! - wake.stages.resumed!).toBeLessThanOrEqual(750 + ENGINE_START_GRACE_MS);
     expect(wake.stages.ready! - wake.stages.resumed!).toBe(750);
   });
 

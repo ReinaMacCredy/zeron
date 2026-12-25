@@ -408,16 +408,15 @@ async fn an_old_client_joining_is_healed_by_the_downgrade_rule() {
 
     let mut events = host.relay.as_ref().unwrap().events();
     let old = Peer::old(&chat, "old").await;
-    let event = loop {
+    loop {
         let event = tokio::time::timeout(Duration::from_secs(10), events.recv())
             .await
             .expect("the host hears about it")
             .unwrap();
         if event == RelayEvent::LegacyPeer {
-            break event;
+            break;
         }
-    };
-    assert_eq!(event, RelayEvent::LegacyPeer);
+    }
     assert_eq!(old.body(), "", "nothing stored yet: it can't see relayed ops");
 
     host.client.enqueue_update(host.commit("stored after the switch "));

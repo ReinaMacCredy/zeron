@@ -55,8 +55,20 @@ local function menu(app: any, name: string)
 	app:wait('"nothing"', { timeout_ms = 400 })
 end
 
+local function mac_node(app: any): string?
+	for line in app:tree(PAGE):gmatch("[^\n]+") do
+		if line:find(' text "MacBook Pro"', 1, true) then
+			return line:match("@(%d+)")
+		end
+	end
+	return nil
+end
+
 test("a device renames in place: Enter saves, Escape cancels, and nothing moves", function()
 	local app = open("Devices")
+	expect(shows(app, PAGE, "This device")).to_be(true)
+	local mac = mac_node(app)
+	expect(mac).never.to_be_nil()
 	local _, y0, _, h0 = box(app, `{PAGE} >> "devbox"`)
 	local _, ny, _, nh = box(app, `{PAGE} >> "MacBook Pro"`)
 	menu(app, "devbox")
@@ -84,6 +96,7 @@ test("a device renames in place: Enter saves, Escape cancels, and nothing moves"
 	expect(asked(app, "sessions.rename_device:box:build-box")).to_be(true)
 	expect(app:has(`{PAGE} >> "Name for devbox"`)).to_be(false)
 	expect(shows(app, PAGE, "build-box")).to_be(true)
+	expect(mac_node(app)).to_be(mac)
 end)
 
 test("an empty name can't be saved", function()

@@ -171,7 +171,6 @@ end)
 
 test("sessions put by hand go to the host and come back, the rows staying", function()
 	local app = open()
-	local docs = node(app, SIDE, "button", "Write the docs")
 	local atlas = node(app, SIDE, "button", "Atlas")
 	expect(atlas).never.to_be_nil()
 	app:set_state("shell_places", { pinned = { "a2" }, sections = {} })
@@ -180,7 +179,6 @@ test("sessions put by hand go to the host and come back, the rows staying", func
 	expect(node(app, SIDE, "button", "Pinned")).never.to_be_nil()
 	expect(`atlas @{node(app, SIDE, "button", "Atlas")}`).to_be(`atlas @{atlas}`)
 	expect(node(app, SIDE, "button", "Write the docs")).never.to_be_nil()
-	expect(docs).never.to_be_nil()
 
 	app:hover(`{SIDE} >> role:button "Tidy the tests"`)
 	app:frames(10)
