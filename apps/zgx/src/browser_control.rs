@@ -1072,14 +1072,15 @@ impl Pane {
         }
     }
 
+    /// Of the chat's tabs in another chat's panel, those its agent opened; one the person opened stays, and stays the chat's.
     fn drop_hosted(self: &Rc<Self>, chat: &str) {
         let mut gone: Vec<(TabKey, bool)> = Vec::new();
         self.controls.borrow_mut().retain(|c| {
-            let hosted = c.chat == chat && c.hosted;
-            if hosted {
+            let drops = c.chat == chat && c.hosted && c.opened;
+            if drops {
                 gone.push(((c.window, c.tab.clone()), c.hold == Hold::Person));
             }
-            !hosted
+            !drops
         });
         self.popups.borrow_mut().remove(chat);
         self.blocked_popups.borrow_mut().remove(chat);
@@ -2684,7 +2685,6 @@ impl Pane {
         controls[at].listed = true;
         if tab["hosted"].as_bool() == Some(true) {
             controls[at].hosted = true;
-            controls[at].opened = true;
         }
         controls[at].describe(&self.told(window, tab))
     }
@@ -3346,12 +3346,15 @@ mod tests {
         for (tab, paused) in [("held", false), ("taken", true)] {
             let mut control = Control::new("child", 1, tab);
             control.hosted = true;
+            control.opened = true;
             control.used = true;
             if paused {
                 control.hold = Hold::Person;
             }
             pane.controls.borrow_mut().push(control);
         }
+        pane.describe("child", 1, &json!({ "tab": "theirs", "hosted": true }));
+        pane.controls.borrow_mut()[2].used = true;
         let mut own = Control::new("child", 0, "own");
         own.used = true;
         pane.controls.borrow_mut().push(own);
@@ -3369,8 +3372,12 @@ mod tests {
             "a tab the person took over is handed to them, the agent's is closed"
         );
         let controls = pane.controls.borrow();
-        assert_eq!(controls.len(), 1);
-        assert!(controls[0].tab == "own" && controls[0].hold == Hold::Stopped);
+        let left: Vec<_> = controls.iter().map(|c| (c.tab.as_str(), c.hold)).collect();
+        assert_eq!(
+            left,
+            [("theirs", Hold::Stopped), ("own", Hold::Stopped)],
+            "a tab the person opened stays, in that panel too"
+        );
         assert!(pane.popups.borrow().is_empty());
     }
 

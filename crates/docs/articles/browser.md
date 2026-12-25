@@ -82,7 +82,7 @@ You usually sign in once: the browser keeps a site's sign-in as described in **W
 
 ### When a child chat browses
 
-A chat calls the browser itself, so it does not need a child chat for the web. When a child chat does open a page, its tab opens in the pane of the chat that started it, and its cards come to you, as a question waiting on that chat. **Stop** on the child's tab ends its browsing for that turn: the agent's tabs close, and one you had taken over stays open as your own. When the child finishes, its tabs close, and the message that brings its result back carries a **Browser pane facts** block that Zeron writes from the pane itself: the sites visited, blocked and declined, and where the last screenshot is. The child's own words are treated as untrusted.
+A chat calls the browser itself, so it does not need a child chat for the web. When a child chat does open a page, its tab opens in the pane of the chat that started it, and its cards come to you, as a question waiting on that chat. **Stop** on the child's tab ends its browsing for that turn: the agent's tabs close, and one you had taken over stays open as your own. When the child finishes, the tabs its agent opened close and one you opened stays, and the message that brings its result back carries a **Browser pane facts** block that Zeron writes from the pane itself: the sites visited, blocked and declined, and where the last screenshot is. The child's own words are treated as untrusted.
 
 ## Annotate
 
