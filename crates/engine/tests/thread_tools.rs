@@ -1306,14 +1306,13 @@ async fn a_peer_that_is_starting_holds_its_slot_without_holding_other_starts() {
 async fn summary_rpc_reads_a_bounded_preview_without_a_transcript_watch() {
     let rig = rig(Duration::from_millis(1));
     let handle = rig.core.doc_host.open("lead").unwrap();
-    handle
-        .doc()
-        .push_message(&zeron_doc::SessionMessageEntry {
-            id: "long".into(),
+    let say = |doc: &zeron_doc::SessionDoc, id: &str, text: String| {
+        doc.push_message(&zeron_doc::SessionMessageEntry {
+            id: id.into(),
             role: MessageRole::User,
             parts: vec![zeron_doc::MessagePart::Text {
                 id: "body".into(),
-                text: "界".repeat(100_000),
+                text,
             }],
             created_at: 0,
             device_id: "dev-a".into(),
@@ -1325,6 +1324,8 @@ async fn summary_rpc_reads_a_bounded_preview_without_a_transcript_watch() {
             duration_ms: None,
         })
         .unwrap();
+    };
+    say(handle.doc(), "long", "界".repeat(100_000));
     let client = zeron_rpc::memory_client(rig.core.rpc_service());
     let summary = client
         .call(
@@ -1337,6 +1338,44 @@ async fn summary_rpc_reads_a_bounded_preview_without_a_transcript_watch() {
     assert_eq!(summary["lastRole"], "user");
     assert_eq!(summary["lastText"], format!("{}…", "界".repeat(120)));
     assert!(summary.to_string().len() < 500);
+
+    // A closed chat hosted here is answered from the store and stays closed,
+    // until the store holds an update its snapshot lacks.
+    let store = rig.core.doc_host.store();
+    rig.core
+        .workspace
+        .create_chat("closed", Some("space-tt"), None, None, None)
+        .unwrap();
+    let closed = zeron_doc::SessionDoc::init("closed").unwrap();
+    say(&closed, "first", "first".into());
+    store
+        .save_snapshot_with_cursor("closed", &closed.export_snapshot().unwrap(), 0, 2)
+        .unwrap();
+    let saved = closed.doc().oplog_vv();
+    let last_text = || async {
+        let summary = client
+            .call(
+                zeron_rpc::methods::GET_THREAD_SUMMARY,
+                serde_json::json!({"chatId": "closed"}),
+            )
+            .await
+            .unwrap();
+        summary["lastText"].as_str().unwrap().to_owned()
+    };
+    assert_eq!([last_text().await, last_text().await], ["first", "first"]);
+    assert!(!rig.core.doc_host.sync_statuses().iter().any(|(id, _)| id == "closed"));
+    say(&closed, "second", "second".into());
+    let update = closed.doc().export(loro::ExportMode::updates(&saved)).unwrap();
+    store.journal_chat_inbox("closed", &update).unwrap();
+    assert_eq!(last_text().await, "second");
+    rig.core.doc_host.open("closed").unwrap().doc().push_message(&{
+        let mut third = closed.read_entries().unwrap().pop().unwrap();
+        third.id = "third".into();
+        third.parts = vec![zeron_doc::MessagePart::Text { id: "body".into(), text: "third".into() }];
+        third
+    })
+    .unwrap();
+    assert_eq!(last_text().await, "third", "an open chat answers with what it holds now");
 
     // Another device's chat with no copy here: an empty summary, and no
     // copy is made or synced for the list.

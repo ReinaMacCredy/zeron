@@ -780,6 +780,19 @@ impl DocsStore {
         })
     }
 
+    /// Whether the store holds updates of this chat that its snapshot may lack.
+    pub fn has_waiting_updates(&self, doc_id: &str) -> Result<bool, StoreError> {
+        store_blocking(|| {
+            Ok(self.conn().query_row(
+                "SELECT EXISTS(SELECT 1 FROM chat_outbox WHERE doc_id=?1)
+                 OR EXISTS(SELECT 1 FROM chat_inbox WHERE doc_id=?1)
+                 OR EXISTS(SELECT 1 FROM chat_inbox WHERE doc_id=?1 || '#parked')",
+                params![doc_id],
+                |row| row.get(0),
+            )?)
+        })
+    }
+
     fn pending_chat_updates_blocking(
         &self,
         doc_id: &str,
@@ -1456,7 +1469,7 @@ impl DocsStore {
 
     /// The stored document, and the key its text is kept under.
     #[allow(clippy::type_complexity)]
-    pub(crate) fn peek_stored(
+    pub fn peek_stored(
         &self,
         doc_id: &str,
     ) -> Result<Option<(loro::LoroDoc, Option<Vec<u8>>)>, StoreError> {

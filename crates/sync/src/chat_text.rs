@@ -13,8 +13,8 @@ use crate::store_recovery::is_corruption;
 
 // Not a `.sqlite3` name: an update backs those up, and this file can always be rebuilt.
 const FILE: &str = "chat-text.cache";
-const LAYOUT: i64 = 1;
-const TABLES: [&str; 1] = ["prose"];
+const LAYOUT: i64 = 2;
+const TABLES: [&str; 2] = ["prose", "summaries"];
 const BUSY_TIMEOUT: Duration = Duration::from_millis(250);
 const JOURNAL_SIZE_LIMIT_BYTES: i64 = 4 * 1024 * 1024;
 const SUBAGENT_MARK: &str = "--sub--";
@@ -88,9 +88,9 @@ fn empty_wal(conn: &Connection) -> rusqlite::Result<()> {
     conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))
 }
 
-/// The prose of chats, kept beside the store so a search need not decode
-/// every document. It is a copy: a missing, damaged or outdated row only
-/// means the document is read again.
+/// The prose and the summaries of chats, kept beside the store so a search or
+/// a list of threads need not decode every document. It is a copy: a missing,
+/// damaged or outdated row only means the document is read again.
 impl DocsStore {
     pub fn chat_prose(&self, doc_id: &str) -> Option<Vec<EntryProse>> {
         if let Some(stored) = self.stored_key(doc_id)
@@ -127,6 +127,34 @@ impl DocsStore {
             self.keep_prose(doc_id, None, &version, &prose);
         }
         prose
+    }
+
+    pub fn kept_summary(&self, doc_id: &str) -> Option<serde_json::Value> {
+        let stored = self.stored_key(doc_id)?;
+        let summary: String = self
+            .with_chat_text(false, |conn| {
+                conn.prepare_cached(
+                    "SELECT summary FROM summaries WHERE doc_id = ?1 AND stored = ?2",
+                )?
+                .query_row(params![doc_id, stored], |row| row.get(0))
+                .optional()
+            })
+            .flatten()?;
+        serde_json::from_str(&summary).ok()
+    }
+
+    /// `stored` is the key [`Self::peek_stored`] gave with the document.
+    pub fn keep_summary(&self, doc_id: &str, stored: &[u8], summary: &serde_json::Value) {
+        self.with_chat_text(true, |conn| {
+            if self.stored_key(doc_id).as_deref() != Some(stored) {
+                return Ok(());
+            }
+            conn.prepare_cached(
+                "INSERT OR REPLACE INTO summaries (doc_id, stored, summary) VALUES (?1, ?2, ?3)",
+            )?
+            .execute(params![doc_id, stored, summary.to_string()])
+            .map(drop)
+        });
     }
 
     fn stored_key(&self, doc_id: &str) -> Option<Vec<u8>> {
@@ -304,10 +332,18 @@ impl DocsStore {
                 version BLOB NOT NULL,
                 entries TEXT NOT NULL,
                 text    TEXT NOT NULL
+             ) STRICT;
+             CREATE TABLE IF NOT EXISTS summaries (
+                doc_id  TEXT PRIMARY KEY,
+                stored  BLOB NOT NULL,
+                summary TEXT NOT NULL
              ) STRICT",
         )?;
         conn.pragma_update(None, "user_version", LAYOUT)?;
-        let kept = doc_ids(conn, "SELECT doc_id FROM prose")?;
+        let kept = doc_ids(
+            conn,
+            "SELECT doc_id FROM prose UNION SELECT doc_id FROM summaries",
+        )?;
         if kept.is_empty() {
             return Ok(());
         }
@@ -398,6 +434,14 @@ mod tests {
         })
     }
 
+    fn keep_summary_of(store: &DocsStore, id: &str) -> serde_json::Value {
+        let (doc, stored) = store.peek_stored(id).unwrap().unwrap();
+        let summary = SessionDoc::from_doc(doc).thread_summary().unwrap();
+        store.keep_summary(id, &stored.unwrap(), &summary);
+        assert_eq!(store.kept_summary(id).as_ref(), Some(&summary));
+        summary
+    }
+
     #[test]
     fn kept_text_follows_every_change_of_a_chat_and_leaves_with_it() {
         let dir = tempfile::tempdir().unwrap();
@@ -410,6 +454,7 @@ mod tests {
             .unwrap();
         assert!(!dir.path().join(FILE).exists(), "a save writes no text");
         reads_as_stored(&store, "chat");
+        keep_summary_of(&store, "chat");
 
         let edit = |id: &str, text: &str| {
             let fork = SessionDoc::from_doc(doc.doc().fork());
@@ -420,8 +465,9 @@ mod tests {
         };
         let (one, other) = (edit("c", "delta one"), edit("c", "delta two"));
         assert!(store.append_snapshot_delta("chat", base, &one, 2).unwrap());
-        assert!(!is_kept(&store, "chat"));
+        assert!(!is_kept(&store, "chat") && store.kept_summary("chat").is_none());
         reads_as_stored(&store, "chat");
+        assert_eq!(keep_summary_of(&store, "chat")["lastText"], "delta one");
         store
             .snap_conn()
             .execute("UPDATE snapshot_deltas SET bytes = ?1", params![other])
@@ -485,6 +531,7 @@ mod tests {
             say(&doc, "a", &format!("{id} zebra"));
             store.save_snapshot(id, &snapshot(&doc)).unwrap();
             reads_as_stored(&store, id);
+            keep_summary_of(&store, id);
         }
         assert!(on_disk(dir.path(), "other words") && on_disk(dir.path(), "chat--sub--one zebra"));
         store.delete_snapshot("chat").unwrap();
