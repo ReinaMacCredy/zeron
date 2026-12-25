@@ -7470,6 +7470,7 @@
       "title": "Set up bot",
       "saved": "Saved",
       "saving": "Saving…",
+      "save_failed": "Couldn't save: {reason}",
       "name": "Name",
       "agent": "Agent",
       "model": "Model",
@@ -7513,6 +7514,7 @@
       "days_hint": "With none picked it runs every day.",
       "need_prompt": "Write what the bot should do.",
       "need_time": "Write the time as HH:MM.",
+      "failed": "Couldn't change the schedule",
       "runs_on": "These run on {device}, not on this computer."
     },
     "days": {

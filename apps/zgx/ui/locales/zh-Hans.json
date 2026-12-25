@@ -7470,6 +7470,7 @@
       "title": "设置 Bot",
       "saved": "已保存",
       "saving": "正在保存…",
+      "save_failed": "无法保存：{reason}",
       "name": "名称",
       "agent": "智能体",
       "model": "模型",
@@ -7513,6 +7514,7 @@
       "days_hint": "不选择则每天运行。",
       "need_prompt": "请写下 Bot 要做什么。",
       "need_time": "请按 HH:MM 填写时间。",
+      "failed": "无法更改定时任务",
       "runs_on": "这些计划任务在 {device} 上运行，而不是在这台电脑上。"
     },
     "days": {
