@@ -4907,6 +4907,11 @@ public protocol FileLoadProtocol: AnyObject, Sendable {
     func cancel() 
     
     /**
+     * The same file for a screen of another size.
+     */
+    func fitting(fit: PictureFit)  -> FileLoad
+    
+    /**
      * What there is to show next, or nothing once there is nothing better. Asked again after an error, it goes on
      * from what has arrived.
      */
@@ -4988,6 +4993,19 @@ open func cancel()  {try! rustCall() {
             self.uniffiCloneHandle(),uniffiCallStatus
     )
 }
+}
+    
+    /**
+     * The same file for a screen of another size.
+     */
+open func fitting(fit: PictureFit) -> FileLoad  {
+    return try!  FfiConverterTypeFileLoad_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_zeron_mobile_fn_method_fileload_fitting(
+            self.uniffiCloneHandle(),
+        FfiConverterTypePictureFit_lower(fit),uniffiCallStatus
+    )
+})
 }
     
     /**
@@ -11496,13 +11514,21 @@ public struct AccessModeInfo: Equatable, Hashable {
     public var mode: AccessMode
     public var label: String
     public var description: String
+    /**
+     * False only for the Auto of a chat whose harness has none.
+     */
+    public var available: Bool
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(mode: AccessMode, label: String, description: String) {
+    public init(mode: AccessMode, label: String, description: String, 
+        /**
+         * False only for the Auto of a chat whose harness has none.
+         */available: Bool) {
         self.mode = mode
         self.label = label
         self.description = description
+        self.available = available
     }
 
     
@@ -11523,7 +11549,8 @@ public struct FfiConverterTypeAccessModeInfo: FfiConverterRustBuffer {
             try AccessModeInfo(
                 mode: FfiConverterTypeAccessMode.read(from: &buf), 
                 label: FfiConverterString.read(from: &buf), 
-                description: FfiConverterString.read(from: &buf)
+                description: FfiConverterString.read(from: &buf), 
+                available: FfiConverterBool.read(from: &buf)
         )
     }
 
@@ -11531,6 +11558,7 @@ public struct FfiConverterTypeAccessModeInfo: FfiConverterRustBuffer {
         FfiConverterTypeAccessMode.write(value.mode, into: &buf)
         FfiConverterString.write(value.label, into: &buf)
         FfiConverterString.write(value.description, into: &buf)
+        FfiConverterBool.write(value.available, into: &buf)
     }
 }
 
@@ -20888,10 +20916,17 @@ public struct PendingSend: Equatable, Hashable {
     public var sentAtMs: Int64
     public var state: SendState
     public var removable: Bool
+    /**
+     * The host took it and it never came to the chat: a retry puts it back in the composer.
+     */
+    public var lost: Bool
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(messageId: String, text: String, visibleText: String, images: [String], kind: PendingKind, sentAtMs: Int64, state: SendState, removable: Bool) {
+    public init(messageId: String, text: String, visibleText: String, images: [String], kind: PendingKind, sentAtMs: Int64, state: SendState, removable: Bool, 
+        /**
+         * The host took it and it never came to the chat: a retry puts it back in the composer.
+         */lost: Bool) {
         self.messageId = messageId
         self.text = text
         self.visibleText = visibleText
@@ -20900,6 +20935,7 @@ public struct PendingSend: Equatable, Hashable {
         self.sentAtMs = sentAtMs
         self.state = state
         self.removable = removable
+        self.lost = lost
     }
 
     
@@ -20925,7 +20961,8 @@ public struct FfiConverterTypePendingSend: FfiConverterRustBuffer {
                 kind: FfiConverterTypePendingKind.read(from: &buf), 
                 sentAtMs: FfiConverterInt64.read(from: &buf), 
                 state: FfiConverterTypeSendState.read(from: &buf), 
-                removable: FfiConverterBool.read(from: &buf)
+                removable: FfiConverterBool.read(from: &buf), 
+                lost: FfiConverterBool.read(from: &buf)
         )
     }
 
@@ -20938,6 +20975,7 @@ public struct FfiConverterTypePendingSend: FfiConverterRustBuffer {
         FfiConverterInt64.write(value.sentAtMs, into: &buf)
         FfiConverterTypeSendState.write(value.state, into: &buf)
         FfiConverterBool.write(value.removable, into: &buf)
+        FfiConverterBool.write(value.lost, into: &buf)
     }
 }
 
@@ -30641,6 +30679,7 @@ public enum AccessMode: Equatable, Hashable {
     
     case supervised
     case autoAcceptEdits
+    case autoReview
     case fullAccess
 
 
@@ -30667,7 +30706,9 @@ public struct FfiConverterTypeAccessMode: FfiConverterRustBuffer {
         
         case 2: return .autoAcceptEdits
         
-        case 3: return .fullAccess
+        case 3: return .autoReview
+        
+        case 4: return .fullAccess
         
         default: throw UniffiInternalError.unexpectedEnumCase
         }
@@ -30685,8 +30726,12 @@ public struct FfiConverterTypeAccessMode: FfiConverterRustBuffer {
             writeInt(&buf, Int32(2))
         
         
-        case .fullAccess:
+        case .autoReview:
             writeInt(&buf, Int32(3))
+        
+        
+        case .fullAccess:
+            writeInt(&buf, Int32(4))
         
         }
     }
@@ -45258,13 +45303,14 @@ public func threadChangeWords(change: ThreadChange) -> String  {
 }
 /**
  * The modes a picker lists: those the harness `offered` (`None`, unknown
- * until a live catalog: every mode).
+ * until a live catalog: every mode), and a `chosen` Auto it lacks.
  */
-public func accessModes(offered: [AccessMode]?) -> [AccessModeInfo]  {
+public func accessModes(offered: [AccessMode]?, chosen: AccessMode?) -> [AccessModeInfo]  {
     return try!  FfiConverterSequenceTypeAccessModeInfo.lift(try! rustCall() {
         uniffiCallStatus in
     uniffi_zeron_mobile_fn_func_access_modes(
-        FfiConverterOptionSequenceTypeAccessMode.lower(offered),uniffiCallStatus
+        FfiConverterOptionSequenceTypeAccessMode.lower(offered),
+        FfiConverterOptionTypeAccessMode.lower(chosen),uniffiCallStatus
     )
 })
 }
@@ -45433,8 +45479,9 @@ public func quoteChipLabel(count: UInt32) -> String  {
 })
 }
 /**
- * The mode a chat that `wanted` one runs with on a harness that `offered`
- * these (`None`: unknown, so `wanted`).
+ * The mode a chat that `wanted` one shows on a harness that `offered`
+ * these (`None`: unknown, so `wanted`). Auto stays Auto: a harness with full
+ * access alone refuses that chat's runs, so it must not read as Full access.
  */
 public func resolveAccess(wanted: AccessMode, offered: [AccessMode]?) -> AccessMode  {
     return try!  FfiConverterTypeAccessMode_lift(try! rustCall() {
@@ -45735,6 +45782,16 @@ public func pageRowKey(card: String) -> UInt64  {
     )
 })
 }
+/**
+ * Memory is short: what no view shows is laid out again at the chat's next visit.
+ */
+public func dropKeptLayouts(client: CoreClient)  {try! rustCall() {
+        uniffiCallStatus in
+    uniffi_zeron_mobile_fn_func_drop_kept_layouts(
+        FfiConverterTypeCoreClient_lower(client),uniffiCallStatus
+    )
+}
+}
 public func htmlPickScript() -> String  {
     return try!  FfiConverterString.lift(try! rustCall() {
         uniffiCallStatus in
@@ -45959,7 +46016,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_zeron_mobile_checksum_func_thread_change_words() != 11104) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_zeron_mobile_checksum_func_access_modes() != 16601) {
+    if (uniffi_zeron_mobile_checksum_func_access_modes() != 47413) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_zeron_mobile_checksum_func_compact_command() != 48932) {
@@ -46016,7 +46073,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_zeron_mobile_checksum_func_quote_chip_label() != 38057) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_zeron_mobile_checksum_func_resolve_access() != 57672) {
+    if (uniffi_zeron_mobile_checksum_func_resolve_access() != 8636) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_zeron_mobile_checksum_func_sidechat_command() != 31806) {
@@ -46119,6 +46176,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_zeron_mobile_checksum_func_page_row_key() != 40956) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_zeron_mobile_checksum_func_drop_kept_layouts() != 58639) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_zeron_mobile_checksum_func_html_pick_script() != 40376) {
@@ -46821,6 +46881,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_zeron_mobile_checksum_method_fileload_cancel() != 16176) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_zeron_mobile_checksum_method_fileload_fitting() != 4980) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_zeron_mobile_checksum_method_fileload_next() != 45472) {

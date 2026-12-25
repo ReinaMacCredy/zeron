@@ -1727,6 +1727,11 @@ void uniffi_zeron_mobile_fn_free_fileload(uint64_t handle, RustCallStatus *_Nonn
 void uniffi_zeron_mobile_fn_method_fileload_cancel(uint64_t ptr, RustCallStatus *_Nonnull out_status
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_FILELOAD_FITTING
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_FILELOAD_FITTING
+uint64_t uniffi_zeron_mobile_fn_method_fileload_fitting(uint64_t ptr, RustBuffer fit, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_FILELOAD_NEXT
 #define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_FILELOAD_NEXT
 uint64_t uniffi_zeron_mobile_fn_method_fileload_next(uint64_t ptr
@@ -3165,7 +3170,7 @@ RustBuffer uniffi_zeron_mobile_fn_func_thread_change_words(RustBuffer change, Ru
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_FUNC_ACCESS_MODES
 #define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_FUNC_ACCESS_MODES
-RustBuffer uniffi_zeron_mobile_fn_func_access_modes(RustBuffer offered, RustCallStatus *_Nonnull out_status
+RustBuffer uniffi_zeron_mobile_fn_func_access_modes(RustBuffer offered, RustBuffer chosen, RustCallStatus *_Nonnull out_status
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_FUNC_COMPACT_COMMAND
@@ -3441,6 +3446,11 @@ RustBuffer uniffi_zeron_mobile_fn_func_html_render_source(RustBuffer html, RustC
 #ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_FUNC_PAGE_ROW_KEY
 #define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_FUNC_PAGE_ROW_KEY
 uint64_t uniffi_zeron_mobile_fn_func_page_row_key(RustBuffer card, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_FUNC_DROP_KEPT_LAYOUTS
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_FUNC_DROP_KEPT_LAYOUTS
+void uniffi_zeron_mobile_fn_func_drop_kept_layouts(uint64_t client, RustCallStatus *_Nonnull out_status
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_FUNC_HTML_PICK_SCRIPT
@@ -4225,6 +4235,12 @@ uint16_t uniffi_zeron_mobile_checksum_func_html_render_source(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_FUNC_PAGE_ROW_KEY
 #define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_FUNC_PAGE_ROW_KEY
 uint16_t uniffi_zeron_mobile_checksum_func_page_row_key(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_FUNC_DROP_KEPT_LAYOUTS
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_FUNC_DROP_KEPT_LAYOUTS
+uint16_t uniffi_zeron_mobile_checksum_func_drop_kept_layouts(void
     
 );
 #endif
@@ -5629,6 +5645,12 @@ uint16_t uniffi_zeron_mobile_checksum_method_modelmenulistener_on_change(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_FILELOAD_CANCEL
 #define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_FILELOAD_CANCEL
 uint16_t uniffi_zeron_mobile_checksum_method_fileload_cancel(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_FILELOAD_FITTING
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_FILELOAD_FITTING
+uint16_t uniffi_zeron_mobile_checksum_method_fileload_fitting(void
     
 );
 #endif
