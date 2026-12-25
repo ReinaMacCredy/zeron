@@ -2,7 +2,7 @@ import UIKit
 
 /// What a search found, in groups under one field. The phone answers for its own at once; the words in threads and the
 /// files come in later, from the computers that have them.
-final class SearchResults: UIView, UICollectionViewDelegate {
+final class SearchResults: UIView, SearchList, UICollectionViewDelegate {
     enum Target {
         case thread(String)
         case message(String, MessagePlace)

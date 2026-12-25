@@ -50,7 +50,7 @@ fn plugin(
     json!({
         "id": id, "name": name, "description": description, "version": version, "author": author,
         "status": status, "hash": format!("demo-{id}-{version}"), "own": false,
-        "permissions": permissions, "allowed": if status == "pending" { json!([]) } else { json!(permissions) },
+        "icon_svg": icon(id), "permissions": permissions, "allowed": if status == "pending" { json!([]) } else { json!(permissions) },
         "ask": if status == "pending" { json!(permissions) } else { json!([]) },
     })
 }
@@ -60,6 +60,22 @@ fn with(mut value: Value, extra: Value) -> Value {
         object.extend(extra);
     }
     value
+}
+
+/// The built-in plugins' own icons, as a computer sends them.
+fn icon(id: &str) -> Option<&'static str> {
+    match id {
+        "git" => Some(include_str!(
+            "../../../../apps/zgx/plugins-builtin/git/icon.svg"
+        )),
+        "github" => Some(include_str!(
+            "../../../../apps/zgx/plugins-builtin/github/icon.svg"
+        )),
+        "parallax-scenes" => Some(include_str!(
+            "../../../../apps/zgx/plugins-builtin/parallax-scenes/icon.svg"
+        )),
+        _ => None,
+    }
 }
 
 fn plugins(device_id: &str) -> Vec<Value> {

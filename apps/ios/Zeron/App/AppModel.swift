@@ -114,6 +114,7 @@ final class AppModel {
     @MainActor lazy var voice = RemoteVoiceController(app: self)
     @MainActor lazy var terminals = TerminalStore(app: self)
     @MainActor lazy var cloud = CloudStore(app: self)
+    @MainActor lazy var plugins = PluginsStore(app: self)
     private(set) var client: CoreClient?
     private var credentials: Credentials?
     private(set) var list = ListCopy()
@@ -285,7 +286,11 @@ final class AppModel {
             applySidebarView()
             // Only real accounts persist; dev bearers come from launch args
             // (and would be rejected by the production edge next launch).
-            if case .workOs = credentials { Credentials.store(credentials) }
+            if case .workOs = credentials {
+                Credentials.store(credentials)
+                // The computers know this phone by its key. A sign-in just made registers a new one.
+                Task { [client] in _ = try? await client?.setDeviceKeyStore(store: DeviceKeys()) }
+            }
             refreshWorkspace()
             loadQueue.async { [client] in client?.preloadSessions() }
             backfillProfile()
@@ -338,6 +343,17 @@ final class AppModel {
     @MainActor func signOut() {
         voice.stop()
         forgetOnSignOut = true
+        guard let client, !isDemo else { return leave() }
+        // This phone's key is taken back while the session still can; a network that doesn't answer holds nobody up.
+        Task {
+            await client.retireDeviceKey()
+            leave()
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in self?.leave() }
+    }
+
+    @MainActor private func leave() {
+        guard forgetOnSignOut else { return }
         onSignOut?()
     }
 
@@ -356,6 +372,7 @@ final class AppModel {
         clock?.invalidate()
         if forgetOnSignOut { try? FileManager.default.removeItem(at: Self.coreDir) }
         cloud.reset()
+        plugins.reset()
         forgetOnSignOut = false
         list = ListCopy()
         lastHosts = []
@@ -1198,16 +1215,17 @@ extension Credentials {
 }
 
 enum Keychain {
-    static func save(_ data: Data, service: String, account: String) {
+    @discardableResult
+    static func save(_ data: Data, service: String, account: String, access: CFString = kSecAttrAccessibleAfterFirstUnlock) -> Bool {
         delete(service: service, account: account)
         let q: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
             kSecAttrAccount as String: account,
             kSecValueData as String: data,
-            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlock,
+            kSecAttrAccessible as String: access,
         ]
-        SecItemAdd(q as CFDictionary, nil)
+        return SecItemAdd(q as CFDictionary, nil) == errSecSuccess
     }
 
     static func load(service: String, account: String) -> Data? {

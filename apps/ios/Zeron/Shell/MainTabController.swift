@@ -131,6 +131,12 @@ final class MainTabController: UITabBarController, UIGestureRecognizerDelegate, 
         }, covers: { [unowned self] in [page("more").view] })
     }()
 
+    /// While a page of More has a list of its own, the field searches that.
+    func search(in subject: SearchDeck.Subject?) {
+        search.turn(to: subject)
+        accessoryContent.setSearchWords(subject?.words ?? "Search")
+    }
+
     func open(_ found: SearchResults.Target) {
         switch found {
         case let .thread(id):
@@ -150,7 +156,7 @@ final class MainTabController: UITabBarController, UIGestureRecognizerDelegate, 
     private static let capsuleGap: CGFloat = 6
     let bar = ShellBar()
     private let barFade = EdgeFadeOverlay()
-    private let capsule = Glass.surface()
+    private let capsule = Glass.field()
     private var accessoryShown = true
 
     private func syncBar() {
@@ -528,6 +534,15 @@ final class MainTabController: UITabBarController, UIGestureRecognizerDelegate, 
         dismiss(animated: true) { home.compose(prompt: prompt) }
     }
 
+    /// Home's composer with a skill first in it, for an agent and a computer that have that skill.
+    func startChat(with skill: String, agent: String, on device: String) {
+        guard let nav = sessionsStack, let home else { return }
+        selectedTab = tabs.first { $0.identifier == "sessions" }
+        nav.popToRootViewController(animated: false)
+        syncAccessory()
+        home.compose(skill: skill, agent: agent, on: device)
+    }
+
     func showSettings() {
         presentSettings()
     }
@@ -709,10 +724,12 @@ final class AskAnythingAccessory: UIView {
     private var voiceLive = false
     private var live = AppModel.LiveCounts()
     private(set) var searching = false
+    private var searchWords = "Search"
     /// A call can be started from here and none runs.
     var idleVoice: Bool { voiceShown && !voiceLive }
     private var labelLead: NSLayoutConstraint!
     private var labelMiddle: NSLayoutConstraint!
+    private var labelEnd: NSLayoutConstraint!
     private var restConstraints: [NSLayoutConstraint] = []
     private var idleVoiceConstraints: [NSLayoutConstraint] = []
     private var liveVoiceConstraints: [NSLayoutConstraint] = []
@@ -791,7 +808,7 @@ final class AskAnythingAccessory: UIView {
             voice.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -7),
         ])
         // Yields while the call strip narrows this side to the plus.
-        let labelEnd = label.trailingAnchor.constraint(lessThanOrEqualTo: cells.leadingAnchor, constant: -10)
+        labelEnd = label.trailingAnchor.constraint(lessThanOrEqualTo: cells.leadingAnchor, constant: -10)
         labelEnd.priority = .defaultHigh
         labelEnd.isActive = true
         // Not required: on the narrower inline capsule it outgrew the width and pushed voice past the edge.
@@ -835,12 +852,25 @@ final class AskAnythingAccessory: UIView {
         mark.tintColor = on ? Palette.text : Palette.accent
         plate.backgroundColor = on ? .clear : Palette.accentSoft
         voice.bare = on
-        label.text = on ? "Search" : "New session"
+        label.text = on ? searchWords : "New session"
         label.textColor = on ? Palette.tertiary : Palette.text
-        NSLayoutConstraint.deactivate([on ? labelLead : labelMiddle])
-        NSLayoutConstraint.activate([on ? labelMiddle : labelLead])
+        // (A search has no count to keep clear of, and its words need that room.)
+        NSLayoutConstraint.deactivate(on ? [labelLead, labelEnd] : [labelMiddle])
+        NSLayoutConstraint.activate(on ? [labelMiddle] : [labelLead, labelEnd])
         newSession.accessibilityIdentifier = on ? "accessory-search" : "new-session"
         update(live)
+    }
+
+    func setSearchWords(_ words: String) {
+        guard words != searchWords else { return }
+        searchWords = words
+        guard searching else { return }
+        let change = {
+            self.label.text = words
+            self.fit()
+        }
+        guard window != nil else { return change() }
+        UIView.transition(with: label, duration: UIAccessibility.isReduceMotionEnabled ? 0.12 : 0.2, options: [.transitionCrossDissolve, .allowUserInteraction], animations: change)
     }
 
     private func summaryParts(_ live: AppModel.LiveCounts) -> [String] {

@@ -24,6 +24,8 @@ Tap the magnifying glass at the bottom of the drawer, or **Search** on **More**.
 
 Your computers look through the messages and the files, so one that is offline is left out, and a line at the end names it. Threads on [Cloud](zeron://docs/devices) machines are found by name only. Accents do not matter: `tim lai` finds `tìm lại`. When you write several words, all of them have to be there.
 
+On **More** > **Plugins** the same field searches that page: the plugins, skills and MCP servers of the computer it shows (see [Settings on iPhone](zeron://docs/mobile-settings)).
+
 **Search** on the keyboard, or a pull down on the results, puts the keyboard away and keeps the results. The **X** closes the search.
 
 On Home, the capsule above the tab bar holds **New session** and a live count such as "2 working", with a chip when sessions need you. Tap the chip to answer without leaving Home: the question opens in a card, and when you send, the next one that waits takes its place. With several, **3 waiting** on the card lists them all. An approval that deletes, pushes or changes files is answered in its session, behind **Open thread**. Tap the count for a sheet of the sessions that are working; each row opens its session.

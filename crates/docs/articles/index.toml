@@ -463,7 +463,7 @@ id = "mobile-settings"
 section = "iphone"
 title = "Settings on iPhone"
 icon = "lucide-sliders-horizontal"
-blurb = "Your Macs' accounts, usage, providers, profiles, routing and tools, the phone's own settings, What's New and Docs."
+blurb = "Your Macs' accounts, usage, providers, profiles, routing, tools, plugins, skills and MCP servers, the phone's own settings, What's New and Docs."
 actions = ["settings/devices", "changelog"]
 
 [[article]]
