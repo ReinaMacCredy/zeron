@@ -72,6 +72,7 @@ struct ThreadWatchesInner {
     path: PathBuf,
     state: Mutex<ThreadWatchesFile>,
     finishes: Mutex<Finishes>,
+    fold: Mutex<chrono::Duration>,
 }
 
 #[derive(Clone)]
@@ -99,8 +100,15 @@ impl ThreadWatches {
                 path,
                 state: Mutex::new(state),
                 finishes: Mutex::default(),
+                fold: Mutex::new(
+                    chrono::Duration::from_std(crate::takeover::FOLD).unwrap_or_default(),
+                ),
             }),
         })
+    }
+
+    pub fn set_fold(&self, fold: chrono::Duration) {
+        *lock(&self.inner.fold) = fold;
     }
 
     pub fn watched_by(&self, watcher: &str) -> Vec<String> {
@@ -179,7 +187,7 @@ impl ThreadWatches {
         now: DateTime<Utc>,
     ) -> Observed {
         let hold = chrono::Duration::milliseconds(crate::takeover::PERSON_HOLD_MS);
-        let fold = chrono::Duration::from_std(crate::takeover::FOLD).unwrap_or_default();
+        let fold = *lock(&self.inner.fold);
         let mut state = lock(&self.inner.state);
         let mut finishes = lock(&self.inner.finishes);
         let mut marks = state.marks.clone();

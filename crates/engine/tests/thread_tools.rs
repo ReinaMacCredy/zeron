@@ -4832,6 +4832,12 @@ fn asking_rig(approval: bool) -> Rig {
     Rig { prompts, ..rig }
 }
 
+/// Watched threads that end wake their watchers after 2 s here, not the 30 s they gather for in the app.
+fn short_fold(rig: &Rig) {
+    let watches = rig.core.doc_host.thread_watches().expect("thread watches");
+    watches.set_fold(chrono::Duration::seconds(2));
+}
+
 fn pending_request(core: &EngineCore, chat_id: &str) -> Option<String> {
     entries(core, chat_id).iter().rev().find_map(|entry| {
         entry.parts.iter().find_map(|part| match part {
@@ -4921,6 +4927,7 @@ async fn a_child_blocked_on_a_tool_approval_wakes_its_owner_with_the_request() {
 #[tokio::test]
 async fn a_watched_peer_that_asks_wakes_its_watcher_and_an_unwatched_one_does_not() {
     let rig = asking_rig(false);
+    short_fold(&rig);
     for peer in ["watched", "unwatched"] {
         rig.core
             .workspace
@@ -5024,6 +5031,7 @@ async fn a_watched_peer_that_asks_wakes_its_watcher_and_an_unwatched_one_does_no
 #[tokio::test]
 async fn a_wake_turn_never_wakes_the_thread_whose_end_started_it_but_passes_on() {
     let rig = asking_rig(false);
+    short_fold(&rig);
     for peer in ["left", "right", "outer"] {
         rig.core
             .workspace
@@ -5058,8 +5066,8 @@ async fn a_wake_turn_never_wakes_the_thread_whose_end_started_it_but_passes_on()
         );
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
-    // A wake back into right would fold for 30 s after left's turn ended.
-    tokio::time::sleep(Duration::from_secs(35)).await;
+    // A wake back into right would fold for 2 s after left's turn ended.
+    tokio::time::sleep(Duration::from_secs(6)).await;
     assert_eq!(woken("left"), 1);
     assert_eq!(woken("outer"), 1);
     assert_eq!(woken("right"), 0, "left's wake turn woke right back");
