@@ -2801,6 +2801,11 @@ async fn a_failed_compare_child_runs_its_request_again_on_retry() {
         .expect("start");
     let kid = compare_children(&started).remove(0);
     wait_for(|| working(&rig.core, &kid), "the child to start").await;
+    wait_for(
+        || compare_prompts(&rig, "HOLD UNTIL STOPPED").len() == 2,
+        "both agents to be asked",
+    )
+    .await;
     queue_interrupt(&rig.core, &kid);
     wait_for(
         || !delegation(&rig.core, &kid).is_running(),

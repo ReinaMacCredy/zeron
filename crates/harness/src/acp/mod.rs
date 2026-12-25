@@ -1674,17 +1674,13 @@ fn antigravity_db_has_active_background_task(db_path: &Path) -> bool {
         return false;
     };
     let _ = conn.busy_timeout(Duration::from_millis(200));
-    let found = conn.query_row(
+    conn.query_row(
         "SELECT 1 FROM steps WHERE status IN (1, 2) \
          AND task_details IS NOT NULL AND length(task_details) > 0 LIMIT 1",
         [],
         |_| Ok(()),
-    );
-    // Locked means the agent is writing to it, so it is alive.
-    match found {
-        Ok(()) => true,
-        Err(error) => error.sqlite_error_code() == Some(rusqlite::ErrorCode::DatabaseBusy),
-    }
+    )
+    .is_ok()
 }
 fn auth_methods(initialized: &Value) -> Vec<AcpAuthMethod> {
     initialized

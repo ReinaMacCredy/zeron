@@ -163,10 +163,10 @@ async fn entry_task(
         let probe = match (&last, &inputs) {
             (Some((seen, probe)), Some(now)) if seen == now => probe.clone(),
             _ => {
-                let in_repository = inputs.as_ref().map(|inputs| inputs.repository);
-                let probe = probe_git(&inner, &space_id, &entry.path, in_repository).await;
                 #[cfg(test)]
                 inner.git_probes.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                let in_repository = inputs.as_ref().map(|inputs| inputs.repository);
+                let probe = probe_git(&inner, &space_id, &entry.path, in_repository).await;
                 last = inputs.filter(|_| probe.complete).map(|inputs| (inputs, probe.clone()));
                 probe
             }
@@ -511,8 +511,18 @@ mod tests {
                 assert_eq!(probes(), n, "{what}: one probe");
             }
         };
+        // A probe counts as it starts; its answer lands later.
+        async fn lands(what: &str, right: impl Fn() -> bool) {
+            tokio::time::timeout(Duration::from_secs(20), async {
+                while !right() {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+            })
+            .await
+            .expect(what);
+        }
         reach(1, "the first check probes").await;
-        assert!(detected());
+        lands("the repository is seen", &detected).await;
 
         std::fs::write(repo.join("src/a.rs"), "b").unwrap();
         git(&repo, &["add", "."]);
@@ -532,13 +542,19 @@ mod tests {
         git(&repo, &["remote", "add", "origin", "https://github.com/o/r.git"]);
         kick();
         reach(3, "the config changed").await;
-        let space = workspace.read_spaces().unwrap().into_iter().find(|s| s.id == "space").unwrap();
-        assert_eq!(space.github_repo.as_deref(), Some("o/r"));
+        lands("the new origin is read", || {
+            workspace
+                .read_spaces()
+                .unwrap()
+                .iter()
+                .any(|s| s.id == "space" && s.github_repo.as_deref() == Some("o/r"))
+        })
+        .await;
 
         std::fs::rename(repo.join(".git"), repo.join("git-gone")).unwrap();
         kick();
         reach(4, "the repository went away").await;
-        assert!(!detected());
+        lands("its absence is seen", || !detected()).await;
         kick();
         settle().await;
         assert_eq!(probes(), 4, "an answered absence is not re-probed");
