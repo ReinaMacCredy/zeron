@@ -1636,7 +1636,8 @@
         "offline": "Offline",
         "signed_out": "Signed out",
         "failed": "The agent didn't take it",
-        "missing": "The question has gone"
+        "missing": "The question has gone",
+        "missing_approval": "The approval has gone"
       },
       "reasoning": {
         "minimal": "Minimal",

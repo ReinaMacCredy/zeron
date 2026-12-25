@@ -58,7 +58,8 @@ impl HtmlSlot {
         state.column = column;
         let frame = match state.content {
             Some(content) if !state.capped => content.max(shared::MIN_HEIGHT as f32),
-            _ => self.agent_height,
+            None => self.agent_height.min(shared::LOADING_HEIGHT),
+            Some(_) => self.agent_height,
         };
         (self.epoch.load(Ordering::Relaxed), frame)
     }
