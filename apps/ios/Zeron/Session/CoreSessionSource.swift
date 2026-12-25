@@ -474,7 +474,7 @@ final class CoreSessionSource: SessionSource {
         state.fast = model.flatMap { m in config.flatMap { speedToggle(model: m, config: $0) } }
         state.extend = model.flatMap { m in config.flatMap { ContextExtend(model: m, config: $0) } }
         let plan = capabilities.supportsPlan == true ? config?.plan ?? false : nil
-        state.access = Self.accessRow(resolveAccess(wanted: config?.access ?? .fullAccess, offered: capabilities.accessModes), plan: plan)
+        state.access = Self.accessRow(resolveAccess(wanted: config?.access ?? .fullAccess, offered: capabilities.accessModes), offered: capabilities.accessModes, plan: plan)
         return state
     }
 
@@ -545,36 +545,39 @@ final class CoreSessionSource: SessionSource {
     static func accessTag(_ mode: AccessMode, plan: Bool?) -> ComposerControls.Access? {
         let full = mode == .fullAccess
         guard full || plan == true else { return nil }
-        let label = accessModes(offered: nil).first(where: { $0.mode == mode })?.label ?? "Full access"
+        let label = accessModes(offered: nil, chosen: nil).first(where: { $0.mode == mode })?.label ?? "Full access"
         return ComposerControls.Access(title: full ? (plan == true ? "\(label) · Plan" : label) : "Plan", warning: full)
     }
 
-    static func accessRow(_ mode: AccessMode, plan: Bool?) -> ModelCardViewController.Access {
-        let label = accessModes(offered: nil).first { $0.mode == mode }?.label ?? "Access"
+    static func accessRow(_ mode: AccessMode, offered: [AccessMode]?, plan: Bool?) -> ModelCardViewController.Access {
+        let label = accessModes(offered: offered, chosen: mode).first { $0.mode == mode }?.label ?? "Access"
         let short = switch mode {
         case .supervised: "Ask"
         case .autoAcceptEdits: "Edits"
+        case .autoReview: label
         case .fullAccess: "Full"
         }
         return .init(title: plan == true ? "\(label) · Plan" : label, short: plan == true ? "Plan" : short, warning: mode == .fullAccess)
     }
 
     static func accessMenu(current: AccessMode, offered: [AccessMode]?, plan: Bool?, onPlan: @escaping (Bool) -> Void, onPick: @escaping (AccessMode) -> Void) -> UIMenu {
-        var items: [UIMenuElement] = accessModes(offered: offered).map { m in
-            UIAction(title: m.label, subtitle: m.description, image: UIImage(systemName: accessSymbol(m.mode)), state: m.mode == current ? .on : .off) { _ in onPick(m.mode) }
+        let modes = accessModes(offered: offered, chosen: current)
+        var items: [UIMenuElement] = modes.map { m in
+            UIAction(title: m.label, subtitle: m.description, image: UIImage(systemName: accessSymbol(m.mode)), attributes: m.available ? [] : .disabled, state: m.mode == current ? .on : .off) { _ in onPick(m.mode) }
         }
         if let plan {
             items.append(UIMenu(options: .displayInline, children: [
                 UIAction(title: "Plan mode", subtitle: "Explore and propose a plan before changing anything.", state: plan ? .on : .off) { _ in onPlan(!plan) },
             ]))
         }
-        return UIMenu(title: "Access", subtitle: accessModes(offered: nil).first { $0.mode == current }?.label, image: UIImage(systemName: accessSymbol(current)), children: items)
+        return UIMenu(title: "Access", subtitle: modes.first { $0.mode == current }?.label, image: UIImage(systemName: accessSymbol(current)), children: items)
     }
 
     static func accessSymbol(_ mode: AccessMode) -> String {
         switch mode {
         case .supervised: "checklist"
         case .autoAcceptEdits: "wand.and.sparkles"
+        case .autoReview: "checkmark.shield"
         case .fullAccess: "exclamationmark.triangle"
         }
     }

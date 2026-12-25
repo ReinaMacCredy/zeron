@@ -13,6 +13,8 @@ pub struct AccessModeInfo {
     pub mode: AccessMode,
     pub label: String,
     pub description: String,
+    /// False only for the Auto of a chat whose harness has none.
+    pub available: bool,
 }
 
 fn proto_modes(offered: Option<Vec<AccessMode>>) -> Option<Vec<zeron_proto::AccessMode>> {
@@ -20,33 +22,51 @@ fn proto_modes(offered: Option<Vec<AccessMode>>) -> Option<Vec<zeron_proto::Acce
 }
 
 /// The modes a picker lists: those the harness `offered` (`None`, unknown
-/// until a live catalog: every mode).
+/// until a live catalog: every mode), and a `chosen` Auto it lacks.
 #[uniffi::export]
-pub fn access_modes(offered: Option<Vec<AccessMode>>) -> Vec<AccessModeInfo> {
+pub fn access_modes(
+    offered: Option<Vec<AccessMode>>,
+    chosen: Option<AccessMode>,
+) -> Vec<AccessModeInfo> {
     let offered = proto_modes(offered);
     zeron_proto::AccessMode::ALL
         .into_iter()
-        .filter(|mode| *mode != zeron_proto::AccessMode::AutoReview)
-        .filter(|mode| {
-            offered
+        .filter_map(|mode| {
+            let available = offered
                 .as_ref()
-                .is_none_or(|offered| zeron_proto::resolve_access(*mode, offered) == *mode)
-        })
-        .map(|mode| AccessModeInfo {
-            mode: mode.into(),
-            label: mode.label().into(),
-            description: mode.description().into(),
+                .is_none_or(|offered| zeron_proto::resolve_access(mode, offered) == mode);
+            let (label, description) = if available {
+                (mode.label(), mode.description())
+            } else if mode == zeron_proto::AccessMode::AutoReview
+                && chosen == Some(AccessMode::AutoReview)
+            {
+                (
+                    "Auto unavailable",
+                    "This agent doesn't support Auto. Choose another access mode or agent.",
+                )
+            } else {
+                return None;
+            };
+            Some(AccessModeInfo {
+                mode: mode.into(),
+                label: label.into(),
+                description: description.into(),
+                available,
+            })
         })
         .collect()
 }
 
-/// The mode a chat that `wanted` one runs with on a harness that `offered`
-/// these (`None`: unknown, so `wanted`).
+/// The mode a chat that `wanted` one shows on a harness that `offered`
+/// these (`None`: unknown, so `wanted`). Auto stays Auto: a harness with full
+/// access alone refuses that chat's runs, so it must not read as Full access.
 #[uniffi::export]
 pub fn resolve_access(wanted: AccessMode, offered: Option<Vec<AccessMode>>) -> AccessMode {
     match proto_modes(offered) {
-        Some(offered) => zeron_proto::resolve_access(wanted.into(), &offered).into(),
-        None => wanted,
+        Some(offered) if wanted != AccessMode::AutoReview => {
+            zeron_proto::resolve_access(wanted.into(), &offered).into()
+        }
+        _ => wanted,
     }
 }
 
@@ -1190,9 +1210,19 @@ mod tests {
     fn the_picker_lists_what_the_harness_offers_and_shows_what_it_runs() {
         use AccessMode::*;
         let modes = |offered| -> Vec<AccessMode> {
-            access_modes(offered).into_iter().map(|m| m.mode).collect()
+            access_modes(offered, None)
+                .into_iter()
+                .map(|m| m.mode)
+                .collect()
         };
-        assert_eq!(modes(None), [Supervised, AutoAcceptEdits, FullAccess]);
+        assert_eq!(
+            modes(None),
+            [Supervised, AutoAcceptEdits, AutoReview, FullAccess]
+        );
+        assert_eq!(
+            modes(Some(vec![AutoReview, FullAccess])),
+            [AutoReview, FullAccess]
+        );
         assert_eq!(modes(Some(vec![FullAccess])), [FullAccess]);
         assert_eq!(modes(Some(Vec::new())), [FullAccess]);
         assert_eq!(resolve_access(Supervised, None), Supervised);
@@ -1204,8 +1234,24 @@ mod tests {
             resolve_access(AutoAcceptEdits, Some(vec![Supervised, FullAccess])),
             Supervised
         );
-        let labels: Vec<String> = access_modes(None).into_iter().map(|m| m.label).collect();
-        assert_eq!(labels, ["Supervised", "Auto-accept edits", "Full access"]);
+        let labels = |offered| -> Vec<String> {
+            access_modes(offered, Some(AutoReview))
+                .into_iter()
+                .map(|m| m.label)
+                .collect()
+        };
+        assert_eq!(
+            labels(None),
+            ["Supervised", "Auto-accept edits", "Auto", "Full access"]
+        );
+        assert_eq!(
+            resolve_access(AutoReview, Some(vec![FullAccess])),
+            AutoReview
+        );
+        assert_eq!(
+            labels(Some(vec![FullAccess])),
+            ["Auto unavailable", "Full access"]
+        );
     }
 
     #[test]
