@@ -31415,8 +31415,6 @@ public enum ColorRole: Equatable, Hashable {
     case agentTile
     case diffAddWash
     case diffDelWash
-    case diffAddBar
-    case diffDelBar
     case diffHunk
     case dangerWash
     case dangerSoft
@@ -31536,37 +31534,33 @@ public struct FfiConverterTypeColorRole: FfiConverterRustBuffer {
         
         case 42: return .diffDelWash
         
-        case 43: return .diffAddBar
+        case 43: return .diffHunk
         
-        case 44: return .diffDelBar
+        case 44: return .dangerWash
         
-        case 45: return .diffHunk
+        case 45: return .dangerSoft
         
-        case 46: return .dangerWash
+        case 46: return .cardBackground
         
-        case 47: return .dangerSoft
+        case 47: return .cardBorder
         
-        case 48: return .cardBackground
+        case 48: return .cardTile
         
-        case 49: return .cardBorder
+        case 49: return .successTile
         
-        case 50: return .cardTile
+        case 50: return .warningTile
         
-        case 51: return .successTile
+        case 51: return .buttonBorder
         
-        case 52: return .warningTile
+        case 52: return .onSolid
         
-        case 53: return .buttonBorder
+        case 53: return .cyan
         
-        case 54: return .onSolid
+        case 54: return .accentWash
         
-        case 55: return .cyan
+        case 55: return .warningWash
         
-        case 56: return .accentWash
-        
-        case 57: return .warningWash
-        
-        case 58: return .cyanWash
+        case 56: return .cyanWash
         
         default: throw UniffiInternalError.unexpectedEnumCase
         }
@@ -31744,68 +31738,60 @@ public struct FfiConverterTypeColorRole: FfiConverterRustBuffer {
             writeInt(&buf, Int32(42))
         
         
-        case .diffAddBar:
+        case .diffHunk:
             writeInt(&buf, Int32(43))
         
         
-        case .diffDelBar:
+        case .dangerWash:
             writeInt(&buf, Int32(44))
         
         
-        case .diffHunk:
+        case .dangerSoft:
             writeInt(&buf, Int32(45))
         
         
-        case .dangerWash:
+        case .cardBackground:
             writeInt(&buf, Int32(46))
         
         
-        case .dangerSoft:
+        case .cardBorder:
             writeInt(&buf, Int32(47))
         
         
-        case .cardBackground:
+        case .cardTile:
             writeInt(&buf, Int32(48))
         
         
-        case .cardBorder:
+        case .successTile:
             writeInt(&buf, Int32(49))
         
         
-        case .cardTile:
+        case .warningTile:
             writeInt(&buf, Int32(50))
         
         
-        case .successTile:
+        case .buttonBorder:
             writeInt(&buf, Int32(51))
         
         
-        case .warningTile:
+        case .onSolid:
             writeInt(&buf, Int32(52))
         
         
-        case .buttonBorder:
+        case .cyan:
             writeInt(&buf, Int32(53))
         
         
-        case .onSolid:
+        case .accentWash:
             writeInt(&buf, Int32(54))
         
         
-        case .cyan:
+        case .warningWash:
             writeInt(&buf, Int32(55))
         
         
-        case .accentWash:
-            writeInt(&buf, Int32(56))
-        
-        
-        case .warningWash:
-            writeInt(&buf, Int32(57))
-        
-        
         case .cyanWash:
-            writeInt(&buf, Int32(58))
+            writeInt(&buf, Int32(56))
         
         }
     }
