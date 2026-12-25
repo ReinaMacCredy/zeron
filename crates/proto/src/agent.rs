@@ -1070,10 +1070,10 @@ impl McpServer {
     /// The wording Sonnet and Opus were live-probed acting on, for runs that see Zeron's tools over MCP.
     pub const WAIT_ON_BACKGROUND_NOTE: &'static str = "\
 When you start background work you will come back to once it finishes (a test run, a build, a \
-long check) and you end your turn before it finishes, call the Zeron tool wait_on_background \
-with its task id first, so the person sees this chat waiting rather than finished. Never for work \
-you leave running on purpose (a dev server, a watcher). Zeron tools may be deferred: load it \
-with tool search first.";
+long check) and you end your turn before it finishes, call the Zeron tool `wait_on_background` \
+first, with `task_ids`, the list of their ids, so the person sees this chat waiting rather than \
+finished. Never for work you leave running on purpose (a dev server, a watcher). Zeron tools may \
+be deferred: load it with tool search first.";
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1251,6 +1251,18 @@ impl ToolCall {
                 if self.is_html_render() =>
             {
                 input.as_ref()?.get("url")?.as_str()
+            }
+            _ => None,
+        }
+    }
+
+    /// The thread whose page an `html_render` call showed instead of its own.
+    pub fn html_render_thread(&self) -> Option<&str> {
+        match self {
+            ToolCall::Unknown { input, .. } | ToolCall::Mcp { input, .. }
+                if self.is_html_render() =>
+            {
+                input.as_ref()?.get("thread")?.as_str()
             }
             _ => None,
         }
@@ -1766,7 +1778,33 @@ pub enum UserInputKind {
     Secret {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         placeholder: Option<String>,
+        /// The person signs in to a site: the desktop app fills the page, and no answer holds what they typed.
+        #[serde(default, rename = "signIn", skip_serializing_if = "Option::is_none")]
+        sign_in: Option<SignIn>,
     },
+}
+
+/// What a page asks for, read from the page itself and never from the agent. It is stored in the chat and synced,
+/// so an account name the page shows is not in it: the card reads that from the page.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SignIn {
+    pub origin: String,
+    pub fields: Vec<SignInField>,
+    /// Where the form goes, when that is another site.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub posts_to: Option<String>,
+    /// How long the code is, when the page says.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub digits: Option<u8>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SignInField {
+    Account,
+    Password,
+    Code,
 }
 
 impl UserInputQuestion {
@@ -1783,6 +1821,13 @@ impl UserInputQuestion {
 
     pub fn is_secret(&self) -> bool {
         matches!(self.kind, Some(UserInputKind::Secret { .. }))
+    }
+
+    pub fn sign_in(&self) -> Option<&SignIn> {
+        match &self.kind {
+            Some(UserInputKind::Secret { sign_in, .. }) => sign_in.as_ref(),
+            _ => None,
+        }
     }
 }
 

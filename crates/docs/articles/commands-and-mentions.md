@@ -20,7 +20,7 @@ Inside a chat you also get `/diff` (open changes), `/files` (open project files)
 
 `/model`, `/new`, `/resume`, `/settings`, and the five chat commands run in Zeron and are never sent to the agent; their menu descriptions start with **Zeron:**. If the agent has a command with one of these names, Zeron's shows as `/zeron:<name>`. `/compact`, `/btw`, and `/sidechat` work differently: when the agent lists its own command with that name, the menu shows only the agent's row, but Zeron still handles what you type. Zeron's `/computer-use` replaces any `/computer-use` the agent has.
 
-Type a request after `/computer-use`. With nothing after it, the message is not sent and the composer shows **Add a request after /computer-use.**
+Type a request after `/computer-use`. With nothing after it, the agent is only told to use Computer for the task at hand. The chat must be at **Full access**; see [Computer use](zeron://docs/computer-use).
 
 ## Claude Code's commands
 

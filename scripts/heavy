@@ -127,19 +127,29 @@ queue() {
   exec /usr/bin/lockf -k "$LOCK" "$SELF" --run "$$" "$@"
 }
 
-place() { # when it came, folder, pid: the merge gate's worktree goes first
-  case "$2/" in */.maestro/worktree/batch/*) printf '0%012d%07d' "$1" "$3" ;; *) printf '1%012d%07d' "$1" "$3" ;; esac
+# The merge gate's worktree goes first, and with it a round (worktree round-*): one build of several threads'
+# branches that stands for a turn of each. Then single cargo commands, then scripts: on 2026-12-24 sixteen
+# cargo jobs of 85 min in all waited 28 h behind turns of up to 47 min each.
+# (The main checkout itself, apart from .maestro/, goes with them: since 2026-12-24 everything lands on main
+# first and is built there once, on its warm caches.)
+place() { # when it came, folder, pid, command
+  case "$2/" in
+    */.maestro/worktree/batch/* | */.maestro/worktree/round-*/*) printf '0%012d%07d' "$1" "$3"; return ;;
+    "${SCRIPTS%/scripts}"/.maestro/*) ;;
+    "${SCRIPTS%/scripts}"/*) printf '0%012d%07d' "$1" "$3"; return ;;
+  esac
+  case "$4" in cargo\ * | \(*\)\ cargo\ *) printf '1%012d%07d' "$1" "$3" ;; *) printf '2%012d%07d' "$1" "$3" ;; esac
 }
 
 # Whether no other job waits in a better place than this one.
 first() {
-  local file since state dir _ mine
-  IFS=$'\t' read -r since state dir _ <"$STATE/jobs/$$"
-  mine="$(place "$since" "$dir" "$$")"
+  local file since state dir what mine
+  IFS=$'\t' read -r since state dir what <"$STATE/jobs/$$"
+  mine="$(place "$since" "$dir" "$$" "$what")"
   for file in "$STATE"/jobs/*; do
     state=''
-    { IFS=$'\t' read -r since state dir _ <"$file"; } 2>/dev/null
-    [ "$state" = waiting ] && [[ "$(place "$since" "$dir" "${file##*/}")" < "$mine" ]] || continue
+    { IFS=$'\t' read -r since state dir what <"$file"; } 2>/dev/null
+    [ "$state" = waiting ] && [[ "$(place "$since" "$dir" "${file##*/}" "$what")" < "$mine" ]] || continue
     alive "$file" && return 1
     drop "$file"
   done
@@ -153,6 +163,8 @@ run() {
   printf '%s\trunning\t%s\t%s\n' "$start" "$PWD" "${*##*/}" >"$job"
   # (A trial on a lock of its own doesn't have the Mac's turn, so it clears nothing on the real RAM disk.)
   [ -n "${ZERON_HEAVY_LOCK:-}" ] && [ -z "${ZERON_RAM_MOUNT:-}" ] || "$SCRIPTS/ram-target.sh" --room "$PWD"
+  # (Gradle's daemon outlives the build that started it, under no turn: the cargo it runs would wait for this very job.)
+  export GRADLE_OPTS="${GRADLE_OPTS:+$GRADLE_OPTS }-Dorg.gradle.daemon=false"
   nice -n 10 "$@"
   code=$?
   record mac $((start - ${since:-start})) $(($(date +%s) - start)) "$code" "$*"
@@ -191,7 +203,7 @@ stays() {
 }
 
 cargo_cmd() {
-  local bin arg sub skip built build=() start code
+  local bin arg sub skip built build=() start code ran took
   bin="$(real)" || exit
   for arg in "$@"; do
     [ -n "$skip" ] && { skip=''; continue; }
@@ -212,10 +224,18 @@ cargo_cmd() {
         exit 75
       }
       start="$(date +%s)"
-      "$SCRIPTS/pc-run.sh" cargo "$@"
+      # (cargo's own seconds stand in the PC's last line; the rest went to its line, the files, or a job sent again.)
+      exec 3>&1
+      ran="$("$SCRIPTS/pc-run.sh" cargo "$@" 3>&- | tee -a /dev/fd/3 |
+        LC_ALL=C sed -n '/\[pc-cargo\] exit /s/.* after \(.*\) s.*/\1/p'; exit "${PIPESTATUS[0]}")"
       code=$?
+      exec 3>&-
+      ran="${ran##*$'\n'}"
+      ran="${ran//[^0-9]/}"
+      took=$(($(date +%s) - start))
       mkdir -p "$STATE"
-      record pc - $(($(date +%s) - start)) "$code" "cargo $*"
+      if [ -n "$ran" ] && [ "$ran" -le "$took" ]; then record pc $((took - 10#$ran)) "$ran" "$code" "cargo $*"
+      else record pc - "$took" "$code" "cargo $*"; fi
       [ "$code" -eq 69 ] || exit "$code"
       say "the PC is off or out of reach, so this runs on the Mac"
       queue "$bin" "$@"

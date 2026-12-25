@@ -77,6 +77,7 @@ fn chat_row(id: &str, generation: u32, has_messages: bool) -> Chat {
         created_by_chat_id: None,
         child_kind: None,
         watching: Vec::new(),
+        order: None,
         forked_from_chat_id: None,
         previous_harnesses: Vec::new(),
         delegation: None,
@@ -231,9 +232,11 @@ impl Host {
     }
 
     fn say(&self, id: &str, text: &str) {
-        SessionDoc::from_doc(self.doc.clone())
-            .push_message(&message(id, MessageRole::Assistant, HOST, text))
-            .unwrap();
+        self.push(&message(id, MessageRole::Assistant, HOST, text));
+    }
+
+    fn push(&self, entry: &SessionMessageEntry) {
+        SessionDoc::from_doc(self.doc.clone()).push_message(entry).unwrap();
         self.doc.commit();
         let mut sent = self.sent.lock().unwrap();
         let bytes = self.doc.export(ExportMode::updates(&sent)).unwrap();
@@ -268,6 +271,13 @@ fn message(id: &str, role: MessageRole, device: &str, text: &str) -> SessionMess
         status: Some(zeron_doc::MessageStatus::Complete),
         continuation_of: None,
         duration_ms: None,
+    }
+}
+
+fn streaming(id: &str, text: &str) -> SessionMessageEntry {
+    SessionMessageEntry {
+        status: Some(zeron_doc::MessageStatus::Streaming),
+        ..message(id, MessageRole::Assistant, HOST, text)
     }
 }
 
@@ -912,9 +922,7 @@ async fn a_turn_saved_mid_stream_doesnt_claim_to_be_running_with_nobody_to_hear_
     leave(client);
 
     let doc = LoroDoc::new();
-    let mut tail = message("tail", MessageRole::Assistant, HOST, "half a sen");
-    tail.status = Some(zeron_doc::MessageStatus::Streaming);
-    SessionDoc::from_doc(doc.clone()).push_message(&tail).unwrap();
+    SessionDoc::from_doc(doc.clone()).push_message(&streaming("tail", "half a sen")).unwrap();
     doc.commit();
     DocsStore::open(dir.path())
         .unwrap()
@@ -933,6 +941,64 @@ async fn a_turn_saved_mid_stream_doesnt_claim_to_be_running_with_nobody_to_hear_
     assert!(session.composer().live.turn_running, "a send still queues rather than starts a turn");
     offline.set_network_online(true);
     leave(offline);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_running_chat_is_behind_until_its_host_says_this_is_all() {
+    let _serial = SERIAL.lock().await;
+    let chat = "behind";
+    let edge = MockEdge::start_relay().await;
+    let registry = Registry::start(&edge, &[chat_row(chat, 3, true)], true).await;
+    let dir = tempfile::tempdir().unwrap();
+    let client = phone(&edge, dir.path());
+    registered(&client, chat).await;
+    leave(client);
+
+    let doc = LoroDoc::new();
+    let saved = SessionDoc::from_doc(doc.clone());
+    saved.push_message(&streaming("m0", "its first minute")).unwrap();
+    doc.commit();
+    DocsStore::open(dir.path())
+        .unwrap()
+        .journal_chat_inbox(chat, &doc.export(ExportMode::all_updates()).unwrap())
+        .unwrap();
+    saved.push_message(&streaming("m1", "half an hour later")).unwrap();
+    doc.commit();
+
+    let client = phone(&edge, dir.path());
+    let session = client.open_session(chat).unwrap();
+    session.set_view_attached(true);
+    assert!(shows(&session, "its first minute"));
+    eventually("it to say the text is old", 10, || session.snapshot().behind).await;
+    assert!(session.snapshot().catching_up, "text that arrives now is played as if just said");
+    let host = Host::join(&edge, chat, doc).await;
+    eventually("the newer text", 10, || shows(&session, "half an hour later")).await;
+    let arrived = Instant::now();
+    eventually("the notice to go", 5, || !session.snapshot().behind).await;
+    println!("the notice went {:?} after the text", arrived.elapsed());
+    assert!(session.snapshot().working);
+
+    let quiet_for = async |time: Duration| {
+        let start = Instant::now();
+        while start.elapsed() < time {
+            assert!(!session.snapshot().behind, "said so after {:?}", start.elapsed());
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    };
+    session.set_view_attached(false);
+    session.set_view_attached(true);
+    quiet_for(Duration::from_secs(2)).await;
+    assert!(!session.snapshot().catching_up, "the host said this is all");
+    host.push(&streaming("m2", "said while they look"));
+    quiet_for(Duration::from_secs(12)).await;
+    assert!(!session.snapshot().catching_up, "words said while they look are played");
+    assert!(shows(&session, "said while they look"));
+
+    host.leave().await;
+    registry.be_present();
+    eventually("a host that left to be noticed", 20, || session.snapshot().behind).await;
+    assert!(session.snapshot().working);
+    leave(client);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

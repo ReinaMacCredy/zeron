@@ -11,12 +11,14 @@ import android.os.SystemClock
 import android.provider.Settings
 import android.util.Log
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
 import sh.zeron.android.design.Appearance
 import sh.zeron.android.design.ThemeMode
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import uniffi.zeron_core.ConnectivityState
 import uniffi.zeron_core.ProjectView
@@ -47,6 +49,7 @@ import uniffi.zeron_core.SessionTarget
 import uniffi.zeron_core.StreamSpeed
 import uniffi.zeron_core.ThreadMention
 import uniffi.zeron_core.TranscriptScale
+import uniffi.zeron_core.WorkspaceChange
 import uniffi.zeron_core.WorkspaceSnapshot
 import uniffi.zeron_core.WorktreeSpec
 import uniffi.zeron_core.authExchangeCode
@@ -98,6 +101,7 @@ class AppModel(private val app: Application) {
     private val _client = MutableStateFlow<CoreClient?>(null)
     val client: StateFlow<CoreClient?> = _client.asStateFlow()
 
+    private var list = ListCopy()
     private val _workspace = MutableStateFlow<WorkspaceSnapshot?>(null)
     val workspace: StateFlow<WorkspaceSnapshot?> = _workspace.asStateFlow()
 
@@ -156,6 +160,7 @@ class AppModel(private val app: Application) {
 
     /** Unsent composer text per chat (and the new-session page), kept across launches. */
     val drafts = Drafts(app)
+    val hiddenRuns = HiddenRuns(app)
 
     private val persistsNewSession get() = !launch.demo
     private var volatileNewSessionText = ""
@@ -197,7 +202,8 @@ class AppModel(private val app: Application) {
         private set
 
     val isDemo: Boolean get() = _client.value?.isDemo() == true
-    private var refreshScheduled = false
+    private var refreshing = false
+    private var refreshAgain = false
     private var authState: String?
         get() = settings.getString("authState", null)
         set(value) = settings.edit().putString("authState", value).apply()
@@ -232,7 +238,7 @@ class AppModel(private val app: Application) {
         scope.launch {
             while (true) {
                 delay(30_000)
-                if (inForeground) refreshWorkspace()
+                if (inForeground) scheduleRefresh()
             }
         }
     }
@@ -282,9 +288,11 @@ class AppModel(private val app: Application) {
             val client = CoreClient(config, credentials, listener)
             if (credentials is Credentials.WorkOs) this.credentials.store(credentials)
             _client.value = client
+            // Another core counts its revisions from the start.
+            list = ListCopy()
             client.setNetworkOnline(networkPath.online)
             refreshWorkspace()
-            client.preloadSessions()
+            scope.launch(Dispatchers.IO) { runCatching { client.preloadSessions() } }
             cloud.refresh()
             backfillProfile()
             true
@@ -380,6 +388,7 @@ class AppModel(private val app: Application) {
         cloud.reset()
         _client.value?.shutdown()
         _client.value = null
+        list = ListCopy()
         _workspace.value = null
         _connectivity.value = null
         if (!wasDemo) {
@@ -418,19 +427,34 @@ class AppModel(private val app: Application) {
     }
 
     private fun scheduleRefresh() {
-        if (refreshScheduled) return
-        refreshScheduled = true
-        main.post {
-            refreshScheduled = false
-            refreshWorkspace()
+        val client = _client.value ?: return
+        if (refreshing) {
+            refreshAgain = true
+            return
+        }
+        refreshing = true
+        val since = list.revision
+        scope.launch {
+            val change = withContext(Dispatchers.Default) { runCatching { client.workspaceSince(since) }.getOrNull() }
+            refreshing = false
+            if (_client.value === client && change != null) {
+                if (show(change)) sweepFreshSideChats() else refreshAgain = refreshAgain || change.revision > list.revision
+            }
+            if (refreshAgain) {
+                refreshAgain = false
+                scheduleRefresh()
+            }
         }
     }
 
+    /** What the person just did shows in the same frame. */
     fun refreshWorkspace() {
         val client = _client.value ?: return
-        _workspace.value = client.workspace()
+        show(client.workspaceSince(list.revision))
         sweepFreshSideChats()
     }
+
+    private fun show(change: WorkspaceChange): Boolean = list.take(change).also { if (it) _workspace.value = list.snapshot }
 
     private var inForeground = true
 

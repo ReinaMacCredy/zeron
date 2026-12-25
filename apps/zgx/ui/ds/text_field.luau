@@ -26,6 +26,8 @@ export type Props = {
 	select_on_focus: boolean?,
 	autofocus: boolean?,
 	on_commit: ((text: string) -> ())?,
+	-- Enter alone: `on_commit` also comes when the field only loses the focus, on the way to a Cancel.
+	on_enter: (() -> ())?,
 	on_key: ((e: any) -> boolean?)?,
 	on_focus_change: ((focused: boolean) -> ())?,
 	role: string?,
@@ -117,6 +119,10 @@ return ui.component(function(props: Props): Node
 				else nil,
 			on_key = function(e)
 				if props.on_key and props.on_key(e) then
+					return true
+				end
+				if e.key == "Enter" and props.on_enter then
+					props.on_enter()
 					return true
 				end
 				if e.key == "Escape" and props.escape_clears and value:peek() ~= "" then

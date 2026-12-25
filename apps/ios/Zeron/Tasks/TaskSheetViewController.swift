@@ -31,6 +31,18 @@ final class TaskSheetViewController: UIViewController, UICollectionViewDelegate 
 
     required init?(coder: NSCoder) { fatalError() }
 
+    static func present(app: AppModel, taskId: String, from host: UIViewController, openThread: @escaping (String) -> Void) {
+        let sheet = TaskSheetViewController(app: app, taskId: taskId) { [weak host] chatId in
+            host?.dismiss(animated: true) { openThread(chatId) }
+        }
+        let nav = UINavigationController(rootViewController: sheet)
+        if let presentation = nav.sheetPresentationController {
+            presentation.detents = [.medium(), .large()]
+            presentation.prefersGrabberVisible = true
+        }
+        host.present(nav, animated: true)
+    }
+
     private var task: TaskRow? { detail?.row }
 
     override func viewDidLoad() {

@@ -40,6 +40,9 @@ pub(crate) fn store_blocking<T>(f: impl FnOnce() -> T) -> T {
     }
 }
 
+/// The file's version, and the pending work as it was read at that version.
+type KeptPendingWork = Option<(i64, std::sync::Arc<crate::sync_jobs::PendingWork>)>;
+
 const MIGRATIONS: &[&str] = &[
     "CREATE TABLE snapshots (
         doc_id   TEXT PRIMARY KEY,
@@ -122,6 +125,13 @@ const MIGRATIONS: &[&str] = &[
      SET rev = rev + 1, pending_rev = rev + 1
      WHERE pending_body IS NOT NULL AND pending_rev IS NULL;",
 ];
+
+/// `saved_at` and the columns after it stand behind the blob, and SQLite walks the blob's pages to
+/// reach them. It picks the primary key over this index unless told, and walks them again.
+const SNAPSHOT_HEADS_INDEX: &str = "CREATE INDEX IF NOT EXISTS snapshots_head
+    ON snapshots(doc_id, saved_at, cursor, epoch, cursor_verified)";
+const SNAPSHOT_HEADS_AT_OPEN_BYTES: i64 = 32 * 1024 * 1024;
+const SNAPSHOT_HEADS_TRIES: usize = 5;
 
 const STORE_BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 const BUSY_RETRY_DEADLINE: Duration = Duration::from_secs(20);
@@ -427,11 +437,15 @@ pub struct DocsStore {
     deltas_stopped: std::sync::atomic::AtomicBool,
     loaded: Mutex<std::collections::HashMap<String, LoadedBase>>,
     delta_merges: std::sync::atomic::AtomicU64,
+    heads_indexed: std::sync::atomic::AtomicBool,
     path: PathBuf,
+    seal: crate::store_recovery::Seal,
     recovery: Option<crate::store_recovery::Recovery>,
     sync_jobs_changed: tokio::sync::watch::Sender<u64>,
     outbox_changed: tokio::sync::watch::Sender<u64>,
     outbox_changed_docs: Mutex<HashSet<String>>,
+    version_conn: Mutex<Connection>,
+    pending_work: Mutex<KeptPendingWork>,
 }
 
 impl DocsStore {
@@ -439,25 +453,36 @@ impl DocsStore {
         let data_dir = data_dir.as_ref();
         std::fs::create_dir_all(data_dir)?;
         let path = data_dir.join("docs.sqlite3");
-        let damaged = path
-            .exists()
-            .then(|| crate::store_recovery::damage(&path))
-            .flatten()
-            .map(|reason| -> Result<_, StoreError> {
-                tracing::error!(%reason, path = %path.display(), "docs store: damaged; rebuilding it");
-                Ok((reason, crate::store_recovery::quarantine(&path)?))
-            })
-            .transpose()?;
-        let mut conn = Connection::open(&path)?;
-        conn.busy_timeout(STORE_BUSY_TIMEOUT)?;
-        let page_count: i64 = conn.pragma_query_value(None, "page_count", |row| row.get(0))?;
-        if page_count == 0 {
-            conn.pragma_update(None, "auto_vacuum", "INCREMENTAL")?;
+        let seal = crate::store_recovery::Seal::intact(&path);
+        let checked = match seal {
+            None if path.exists() => crate::store_recovery::damage(&path),
+            _ => Ok(None),
+        };
+        if let Err(err) = &checked {
+            tracing::warn!(%err, "docs store: couldn't check the database at open; the next open does");
         }
-        conn.pragma_update(None, "journal_mode", "WAL")?;
-        conn.pragma_update(None, "synchronous", "NORMAL")?;
-        conn.pragma_update(None, "journal_size_limit", JOURNAL_SIZE_LIMIT_BYTES)?;
-        migrate(&mut conn)?;
+        let unchecked = checked.is_err();
+        let opened = match checked {
+            Ok(Some(reason)) => Err(reason),
+            _ => match connect(&path) {
+                Err(err) if crate::store_recovery::is_corruption(&err) => Err(err.to_string()),
+                opened => Ok(opened?),
+            },
+        };
+        let (conn, damaged) = match opened {
+            Ok(conn) => (conn, None),
+            Err(reason) => {
+                tracing::error!(%reason, path = %path.display(), "docs store: damaged; rebuilding it");
+                let kept_at = crate::store_recovery::quarantine(&path)?;
+                (connect(&path)?, Some((reason, kept_at)))
+            }
+        };
+        let seal = match seal {
+            Some(seal) if damaged.is_none() => seal,
+            None if damaged.is_none() && unchecked => crate::store_recovery::Seal::unchecked(&path),
+            _ => crate::store_recovery::Seal::just_checked(&path),
+        };
+        let heads_indexed = index_heads_at_open(&conn);
         conn.busy_timeout(MAINTENANCE_BUSY_TIMEOUT)?;
         checkpoint_truncate(&conn, &path, "open");
         conn.busy_timeout(STORE_BUSY_TIMEOUT)?;
@@ -475,6 +500,9 @@ impl DocsStore {
         snap_conn.busy_timeout(STORE_BUSY_TIMEOUT)?;
         snap_conn.pragma_update(None, "synchronous", "NORMAL")?;
         snap_conn.pragma_update(None, "journal_size_limit", JOURNAL_SIZE_LIMIT_BYTES)?;
+        let version_conn = Connection::open(&path)?;
+        version_conn.busy_timeout(STORE_BUSY_TIMEOUT)?;
+        seal.follow();
         Ok(Self {
             conn: TimedMutex::new(conn),
             snap_conn: TimedMutex::new(snap_conn),
@@ -493,11 +521,15 @@ impl DocsStore {
             deltas_stopped: std::sync::atomic::AtomicBool::new(false),
             loaded: Mutex::new(std::collections::HashMap::new()),
             delta_merges: std::sync::atomic::AtomicU64::new(0),
+            heads_indexed: std::sync::atomic::AtomicBool::new(heads_indexed),
             path,
+            seal,
             recovery,
             sync_jobs_changed: tokio::sync::watch::Sender::new(0),
             outbox_changed: tokio::sync::watch::Sender::new(0),
             outbox_changed_docs: Mutex::new(HashSet::new()),
+            version_conn: Mutex::new(version_conn),
+            pending_work: Mutex::new(None),
         })
     }
 
@@ -549,6 +581,34 @@ impl DocsStore {
             .unwrap_or_else(PoisonError::into_inner);
     }
 
+    /// Another number after every commit, those of another process with the file open included.
+    /// SQLite counts only what other connections commit, so this one never writes.
+    pub(crate) fn data_version(&self) -> Result<i64, StoreError> {
+        let conn = self.version_conn.lock().unwrap_or_else(PoisonError::into_inner);
+        Ok(conn.prepare_cached("PRAGMA data_version")?.query_row([], |row| row.get(0))?)
+    }
+
+    pub(crate) fn kept_pending_work(&self, at: i64) -> Option<std::sync::Arc<crate::sync_jobs::PendingWork>> {
+        let kept = self.pending_work.lock().unwrap_or_else(PoisonError::into_inner);
+        kept.as_ref().filter(|(read_at, _)| *read_at == at).map(|(_, work)| work.clone())
+    }
+
+    pub(crate) fn keep_pending_work(&self, at: i64, work: &std::sync::Arc<crate::sync_jobs::PendingWork>) {
+        *self.pending_work.lock().unwrap_or_else(PoisonError::into_inner) = Some((at, work.clone()));
+    }
+
+    /// For small reads. They run on this thread while the connection is free: in WAL mode they wait
+    /// for no writer, and handing the thread's tasks over costs more than the read.
+    pub(crate) fn read<T>(
+        &self,
+        op: impl FnOnce(&Connection) -> Result<T, StoreError>,
+    ) -> Result<T, StoreError> {
+        match self.conn.try_lock_until(Instant::now()) {
+            Some(conn) => op(&conn),
+            None => store_blocking(|| op(&self.conn())),
+        }
+    }
+
     pub fn watch_sync_jobs(&self) -> tokio::sync::watch::Receiver<u64> {
         self.sync_jobs_changed.subscribe()
     }
@@ -597,7 +657,9 @@ impl DocsStore {
             on_ready();
             let _snapshots = self.snap_conn();
             let conn = self.conn();
-            checkpoint_truncate(&conn, &self.path, "sleep")
+            let folded = checkpoint_truncate(&conn, &self.path, "sleep");
+            self.seal.settle(folded);
+            folded
         })
     }
 
@@ -656,7 +718,7 @@ impl DocsStore {
         deadline: Duration,
         op: &mut impl FnMut(&mut Connection) -> rusqlite::Result<T>,
     ) -> Result<T, StoreError> {
-        retry_locked_conn(
+        let written = retry_locked_conn(
             &self.conn,
             deadline,
             || {},
@@ -669,14 +731,16 @@ impl DocsStore {
                 let _ = self.interrupt_maintenance();
             },
             op,
-        )
+        );
+        self.seal.follow();
+        written
     }
 
     fn retry_snap_conn<T>(
         &self,
         mut op: impl FnMut(&mut Connection) -> rusqlite::Result<T>,
     ) -> Result<T, StoreError> {
-        retry_locked_conn(
+        let written = retry_locked_conn(
             &self.snap_conn,
             BUSY_RETRY_DEADLINE,
             || self.wait_for_outbox(),
@@ -689,7 +753,9 @@ impl DocsStore {
                 let _ = self.interrupt_maintenance();
             },
             &mut op,
-        )
+        );
+        self.seal.follow();
+        written
     }
 
     fn enqueue_chat_update_blocking(
@@ -726,8 +792,7 @@ impl DocsStore {
         &self,
         doc_id: &str,
     ) -> Result<Vec<(String, Vec<u8>)>, StoreError> {
-        store_blocking(|| {
-            let conn = self.conn();
+        self.read(|conn| {
             let mut stmt = conn.prepare(
                 "SELECT batch_id,bytes FROM chat_outbox WHERE doc_id=?1 AND needs_checkpoint=0 ORDER BY ordinal",
             )?;
@@ -762,16 +827,6 @@ impl DocsStore {
         store_blocking(|| {
             Ok(self.conn().query_row(
                 "SELECT EXISTS(SELECT 1 FROM chat_outbox WHERE doc_id=?1 AND needs_checkpoint=1)",
-                params![doc_id],
-                |row| row.get(0),
-            )?)
-        })
-    }
-
-    pub fn has_pending_chat_updates(&self, doc_id: &str) -> Result<bool, StoreError> {
-        store_blocking(|| {
-            Ok(self.conn().query_row(
-                "SELECT EXISTS(SELECT 1 FROM chat_outbox WHERE doc_id=?1)",
                 params![doc_id],
                 |row| row.get(0),
             )?)
@@ -1128,21 +1183,15 @@ impl DocsStore {
                 if self.deltas_stopped.load(std::sync::atomic::Ordering::Acquire) {
                     return Ok(false);
                 }
-                let current: Option<i64> = tx
-                    .query_row(
-                        "SELECT saved_at FROM snapshots WHERE doc_id = ?1",
-                        params![doc_id],
-                        |row| row.get(0),
-                    )
-                    .optional()?;
+                let current = self.snapshot_head::<i64>(&tx, "saved_at", doc_id)?;
                 if current != Some(saved_at) {
                     return Ok(false);
                 }
+                let seq = next_delta_seq(&tx, "snapshot_deltas", doc_id, saved_at)?;
                 tx.execute(
                     "INSERT INTO snapshot_deltas (doc_id, bytes, cursor, base_saved_at, seq)
-                     VALUES (?1, ?2, ?3, ?4, (SELECT COALESCE(MAX(seq), 0) + 1 FROM snapshot_deltas
-                                              WHERE doc_id = ?1 AND base_saved_at = ?4))",
-                    params![doc_id, bytes, cursor as i64, saved_at],
+                     VALUES (?1, ?2, ?3, ?4, ?5)",
+                    params![doc_id, bytes, cursor as i64, saved_at, seq],
                 )?;
                 self.invalidate_failed_publication(&tx, doc_id)?;
                 tx.commit()?;
@@ -1229,21 +1278,14 @@ impl DocsStore {
                 if self.deltas_stopped.load(std::sync::atomic::Ordering::Acquire) {
                     return Ok(false);
                 }
-                let current: Option<i64> = tx
-                    .query_row(
-                        "SELECT saved_at FROM snapshots WHERE doc_id = ?1",
-                        params![doc_id],
-                        |row| row.get(0),
-                    )
-                    .optional()?;
+                let current = self.snapshot_head::<i64>(&tx, "saved_at", doc_id)?;
                 if current != Some(saved_at) {
                     return Ok(false);
                 }
+                let seq = next_delta_seq(&tx, "row_deltas", doc_id, saved_at)?;
                 tx.execute(
-                    "INSERT INTO row_deltas (doc_id, bytes, base_saved_at, seq)
-                     VALUES (?1, ?2, ?3, (SELECT COALESCE(MAX(seq), 0) + 1 FROM row_deltas
-                                          WHERE doc_id = ?1 AND base_saved_at = ?3))",
-                    params![doc_id, bytes, saved_at],
+                    "INSERT INTO row_deltas (doc_id, bytes, base_saved_at, seq) VALUES (?1, ?2, ?3, ?4)",
+                    params![doc_id, bytes, saved_at, seq],
                 )?;
                 tx.commit()?;
                 Ok(true)
@@ -1396,36 +1438,18 @@ impl DocsStore {
                     |row| row.get::<_, bool>(0),
                 )?;
             if has_deltas {
-                return Ok(self
-                    .load_snapshot_with_cursor_blocking(doc_id)?
-                    .map_or(0, |(_, cursor, _)| cursor));
+                let Some(stored) = self.read_base(doc_id)? else { return Ok(0) };
+                let merged = self.merge_base(doc_id, &stored)?;
+                return Ok(merged.map_or(stored.cursor, |(_, cursor)| cursor));
             }
             Ok(self
-                .conn()
-                .query_row(
-                    "SELECT COALESCE(cursor, 0) FROM snapshots WHERE doc_id = ?1",
-                    params![doc_id],
-                    |row| row.get::<_, i64>(0),
-                )
-                .optional()?
+                .snapshot_head::<i64>(&self.conn(), "COALESCE(cursor, 0)", doc_id)?
                 .unwrap_or(0) as u64)
         })
     }
 
     pub fn snapshot_cursor_verified(&self, doc_id: &str) -> Result<bool, StoreError> {
-        store_blocking(|| self.snapshot_cursor_verified_blocking(doc_id))
-    }
-
-    fn snapshot_cursor_verified_blocking(&self, doc_id: &str) -> Result<bool, StoreError> {
-        Ok(self
-            .conn()
-            .query_row(
-                "SELECT cursor_verified FROM snapshots WHERE doc_id = ?1",
-                params![doc_id],
-                |row| row.get(0),
-            )
-            .optional()?
-            .unwrap_or(false))
+        self.read(|conn| Ok(self.snapshot_head(conn, "cursor_verified", doc_id)?.unwrap_or(false)))
     }
 
     pub fn load_snapshot_with_cursor(
@@ -1443,6 +1467,44 @@ impl DocsStore {
             )?;
             let ids = query
                 .query_map(params![needle], |row| row.get::<_, String>(0))?
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(ids)
+        })
+    }
+
+    fn snapshot_heads(&self) -> &'static str {
+        if self.heads_indexed.load(std::sync::atomic::Ordering::Acquire) {
+            "snapshots INDEXED BY snapshots_head"
+        } else {
+            "snapshots"
+        }
+    }
+
+    fn snapshot_head<T: rusqlite::types::FromSql>(
+        &self,
+        conn: &Connection,
+        column: &str,
+        doc_id: &str,
+    ) -> rusqlite::Result<Option<T>> {
+        conn.query_row(
+            &format!("SELECT {column} FROM {} WHERE doc_id = ?1", self.snapshot_heads()),
+            params![doc_id],
+            |row| row.get(0),
+        )
+        .optional()
+    }
+
+    pub fn doc_ids_below_epoch(&self, epoch: u32) -> Result<Vec<String>, StoreError> {
+        store_blocking(|| {
+            // Its own connection: without the index this reads the whole file, and a save would wait for it.
+            let conn = Connection::open_with_flags(&self.path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+            conn.busy_timeout(STORE_BUSY_TIMEOUT)?;
+            let ids = conn
+                .prepare(&format!(
+                    "SELECT doc_id FROM {} WHERE COALESCE(epoch, 0) < ?1",
+                    self.snapshot_heads()
+                ))?
+                .query_map(params![epoch], |row| row.get::<_, String>(0))?
                 .collect::<Result<Vec<_>, _>>()?;
             Ok(ids)
         })
@@ -1478,17 +1540,7 @@ impl DocsStore {
 
     /// Read admission metadata without fetching or decoding the snapshot blob.
     pub fn snapshot_epoch(&self, doc_id: &str) -> Result<u32, StoreError> {
-        store_blocking(|| {
-            Ok(self
-                .conn()
-                .query_row(
-                    "SELECT COALESCE(epoch, 0) FROM snapshots WHERE doc_id = ?1",
-                    params![doc_id],
-                    |row| row.get::<_, u32>(0),
-                )
-                .optional()?
-                .unwrap_or(0))
-        })
+        self.read(|conn| Ok(self.snapshot_head(conn, "COALESCE(epoch, 0)", doc_id)?.unwrap_or(0)))
     }
 
     fn load_snapshot_with_cursor_blocking(
@@ -1499,6 +1551,36 @@ impl DocsStore {
     }
 
     fn load_merged(&self, doc_id: &str) -> Result<Option<(Vec<u8>, u64, u32)>, StoreError> {
+        let Some(stored) = self.read_base(doc_id)? else { return Ok(None) };
+        if let Some((doc, cursor)) = self.merge_base(doc_id, &stored)? {
+            match doc.export(loro::ExportMode::Snapshot) {
+                Ok(bytes) => return Ok(Some((bytes, cursor, stored.epoch))),
+                Err(error) => {
+                    tracing::warn!(doc = doc_id, %error, "merged snapshot did not export; loading the base");
+                }
+            }
+        }
+        Ok(Some((stored.bytes, stored.cursor, stored.epoch)))
+    }
+
+    /// The stored document itself, built from its base and rows once.
+    pub fn load_doc(&self, doc_id: &str) -> Result<Option<StoredDoc>, StoreError> {
+        store_blocking(|| {
+            let Some(stored) = self.read_base(doc_id)? else { return Ok(None) };
+            let rows: usize = stored.deltas.iter().map(|delta| delta.bytes.len()).sum();
+            let bytes = stored.bytes.len() + rows;
+            let (doc, cursor) = match self.merge_base(doc_id, &stored)? {
+                Some((doc, cursor)) => (Ok(doc), cursor),
+                None => {
+                    let doc = loro::LoroDoc::new();
+                    (doc.import(&stored.bytes).map(|_| doc), stored.cursor)
+                }
+            };
+            Ok(Some(StoredDoc { doc, cursor, epoch: stored.epoch, bytes }))
+        })
+    }
+
+    fn read_base(&self, doc_id: &str) -> Result<Option<StoredBase>, StoreError> {
         let mut conn = self.snap_conn();
         let read = conn.transaction()?;
         let row = read
@@ -1518,34 +1600,36 @@ impl DocsStore {
         let Some((bytes, cursor, epoch, saved_at)) = row else { return Ok(None) };
         let deltas = load_deltas(&read, doc_id)?;
         read.commit()?;
-        drop(conn);
+        Ok(Some(StoredBase { bytes, cursor, epoch, saved_at, deltas }))
+    }
+
+    /// The base with its rows applied and the cursor of the last one, or `None` for the base alone.
+    fn merge_base(
+        &self,
+        doc_id: &str,
+        stored: &StoredBase,
+    ) -> Result<Option<(loro::LoroDoc, u64)>, StoreError> {
+        let StoredBase { bytes, cursor, epoch, saved_at, deltas } = stored;
         if deltas.is_empty() {
-            if let Ok(meta) = loro::LoroDoc::decode_import_blob_meta(&bytes, false) {
-                self.offer_base(doc_id, saved_at, epoch, meta.partial_end_vv, 0, 0, bytes.len());
+            if let Ok(meta) = loro::LoroDoc::decode_import_blob_meta(bytes, false) {
+                self.offer_base(doc_id, *saved_at, *epoch, meta.partial_end_vv, 0, 0, bytes.len());
             }
-            return Ok(Some((bytes, cursor, epoch)));
+            return Ok(None);
         }
         self.delta_merges
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let merge = merge_deltas(doc_id, &bytes, &deltas);
+        let merge = merge_deltas(doc_id, bytes, deltas);
         if let Some((at, kind)) = merge.stop {
             self.park_delta_tail(doc_id, &deltas[at..], kind)?;
         }
-        if merge.stop.is_none()
-            && let Some(version) = &merge.version
-            && deltas.iter().all(|delta| delta.base_saved_at == saved_at)
-        {
+        let Some(doc) = merge.doc else { return Ok(None) };
+        if merge.stop.is_none() && deltas.iter().all(|delta| delta.base_saved_at == *saved_at) {
             let delta_bytes = deltas.iter().map(|delta| delta.bytes.len()).sum();
-            self.offer_base(doc_id, saved_at, epoch, version.clone(), deltas.len(), delta_bytes, bytes.len());
+            self.offer_base(doc_id, *saved_at, *epoch, doc.oplog_vv(), deltas.len(), delta_bytes, bytes.len());
         }
-        Ok(Some(match merge.merged {
-            Some(merged) => {
-                let last = &deltas[merge.applied - 1];
-                let cursor = if last.base_saved_at == saved_at { last.cursor } else { cursor };
-                (merged, cursor, epoch)
-            }
-            None => (bytes, cursor, epoch),
-        }))
+        let last = &deltas[merge.applied - 1];
+        let cursor = if last.base_saved_at == *saved_at { last.cursor } else { *cursor };
+        Ok(Some((doc, cursor)))
     }
 
     fn offer_base(
@@ -1755,7 +1839,45 @@ impl DocsStore {
     }
 
     pub fn reclaim_free_space(&self) {
+        if !self.heads_indexed.load(std::sync::atomic::Ordering::Acquire) {
+            store_blocking(|| self.index_snapshot_heads());
+        }
         self.reclaim_free_space_inner(|| {});
+    }
+
+    fn index_snapshot_heads(&self) {
+        let started = Instant::now();
+        let built = (|| -> rusqlite::Result<()> {
+            let conn = Connection::open(&self.path)?;
+            conn.busy_timeout(STORE_BUSY_TIMEOUT)?;
+            conn.pragma_update(None, "synchronous", "NORMAL")?;
+            // Reads every page the build needs, while nobody waits for it.
+            conn.query_row("SELECT sum(cursor_verified) FROM snapshots", [], |_| Ok(()))?;
+            for _ in 1..SNAPSHOT_HEADS_TRIES {
+                if let Some(_guard) = MaintenanceGuard::try_enter(&self.outbox_gate, &conn)
+                    && conn.execute_batch(SNAPSHOT_HEADS_INDEX).is_ok()
+                {
+                    return Ok(());
+                }
+                std::thread::sleep(MAINTENANCE_BUSY_TIMEOUT);
+            }
+            // Nothing interrupts this one, so a machine that never rests gets the index too.
+            conn.execute_batch(SNAPSHOT_HEADS_INDEX)
+        })();
+        match built {
+            Ok(()) => {
+                self.heads_indexed.store(true, std::sync::atomic::Ordering::Release);
+                tracing::info!(
+                    elapsed_ms = started.elapsed().as_millis() as u64,
+                    "docs store: snapshot heads indexed"
+                );
+            }
+            Err(err) => {
+                crate::store_recovery::note_error(&err);
+                tracing::warn!(%err, "docs store: snapshot heads not indexed");
+            }
+        }
+        self.seal.follow();
     }
 
     fn reclaim_free_space_inner(&self, on_enter: impl FnOnce()) {
@@ -1783,6 +1905,7 @@ impl DocsStore {
             maintain_with(&conn, &self.path, || self.maintenance_should_yield());
             drop(conn);
             drop(guard);
+            self.seal.follow();
         });
     }
 
@@ -1878,6 +2001,18 @@ impl DocsStore {
     }
 }
 
+impl Drop for DocsStore {
+    /// Folded here, or the last connection to close folds the WAL after the file was sealed.
+    fn drop(&mut self) {
+        let folded = {
+            let conn = self.conn();
+            let _ = conn.busy_timeout(MAINTENANCE_BUSY_TIMEOUT);
+            checkpoint_truncate(&conn, &self.path, "close")
+        };
+        self.seal.settle(folded);
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PendingSidecarCorrection {
     pub blob_key: String,
@@ -1888,6 +2023,22 @@ pub struct PendingSidecarCorrection {
     pub body: Vec<u8>,
 }
 
+pub struct StoredDoc {
+    pub doc: Result<loro::LoroDoc, loro::LoroError>,
+    pub cursor: u64,
+    pub epoch: u32,
+    /// What it takes in the store.
+    pub bytes: usize,
+}
+
+struct StoredBase {
+    bytes: Vec<u8>,
+    cursor: u64,
+    epoch: u32,
+    saved_at: i64,
+    deltas: Vec<Delta>,
+}
+
 #[derive(Debug, Clone)]
 struct Delta {
     ordinal: i64,
@@ -1895,6 +2046,32 @@ struct Delta {
     cursor: u64,
     base_saved_at: i64,
     seq: i64,
+}
+
+/// MAX(seq) walks the bytes of every earlier row, so it is only the way out when the newest row
+/// is of another base or was written before `seq` existed.
+fn next_delta_seq(
+    conn: &Connection,
+    table: &str,
+    doc_id: &str,
+    saved_at: i64,
+) -> rusqlite::Result<i64> {
+    let newest: Option<(i64, i64)> = conn
+        .query_row(
+            &format!("SELECT base_saved_at, seq FROM {table} WHERE doc_id = ?1 ORDER BY ordinal DESC LIMIT 1"),
+            params![doc_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?;
+    match newest {
+        None => Ok(1),
+        Some((base, seq)) if base == saved_at && seq > 0 => Ok(seq + 1),
+        Some(_) => conn.query_row(
+            &format!("SELECT COALESCE(MAX(seq), 0) + 1 FROM {table} WHERE doc_id = ?1 AND base_saved_at = ?2"),
+            params![doc_id, saved_at],
+            |row| row.get(0),
+        ),
+    }
 }
 
 fn load_deltas(conn: &Connection, doc_id: &str) -> Result<Vec<Delta>, StoreError> {
@@ -1923,14 +2100,13 @@ enum MergeStop {
 }
 
 struct Merge {
-    merged: Option<Vec<u8>>,
-    version: Option<loro::VersionVector>,
+    doc: Option<loro::LoroDoc>,
     applied: usize,
     stop: Option<(usize, MergeStop)>,
 }
 
 fn merge_deltas(doc_id: &str, base: &[u8], deltas: &[Delta]) -> Merge {
-    let none = |stop| Merge { merged: None, version: None, applied: 0, stop };
+    let none = |stop| Merge { doc: None, applied: 0, stop };
     let doc = loro::LoroDoc::new();
     if let Err(error) = doc.import(base) {
         tracing::warn!(doc = doc_id, %error, "snapshot base did not decode for its deltas; loading it alone");
@@ -1981,16 +2157,44 @@ fn merge_deltas(doc_id: &str, base: &[u8], deltas: &[Delta]) -> Merge {
     } else {
         doc
     };
-    match doc.export(loro::ExportMode::Snapshot) {
-        Ok(bytes) => Merge { merged: Some(bytes), version: Some(doc.oplog_vv()), applied, stop },
-        Err(error) => {
-            tracing::warn!(doc = doc_id, %error, "merged snapshot did not export; loading the base");
-            none(stop)
-        }
-    }
+    Merge { doc: Some(doc), applied, stop }
 }
 
-fn migrate(conn: &mut Connection) -> Result<(), StoreError> {
+fn connect(path: &Path) -> rusqlite::Result<Connection> {
+    let mut conn = Connection::open(path)?;
+    conn.busy_timeout(STORE_BUSY_TIMEOUT)?;
+    let page_count: i64 = conn.pragma_query_value(None, "page_count", |row| row.get(0))?;
+    if page_count == 0 {
+        conn.pragma_update(None, "auto_vacuum", "INCREMENTAL")?;
+    }
+    conn.pragma_update(None, "journal_mode", "WAL")?;
+    conn.pragma_update(None, "synchronous", "NORMAL")?;
+    conn.pragma_update(None, "journal_size_limit", JOURNAL_SIZE_LIMIT_BYTES)?;
+    migrate(&mut conn)?;
+    Ok(conn)
+}
+
+/// Building the index reads the whole file, so a large store gets it while running.
+fn index_heads_at_open(conn: &Connection) -> bool {
+    let indexed = (|| {
+        let pragma = |name: &str| conn.pragma_query_value(None, name, |row| row.get::<_, i64>(0));
+        if pragma("page_size")? * pragma("page_count")? <= SNAPSHOT_HEADS_AT_OPEN_BYTES {
+            conn.execute_batch(SNAPSHOT_HEADS_INDEX)?;
+        }
+        conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='index' AND name='snapshots_head')",
+            [],
+            |row| row.get(0),
+        )
+    })();
+    indexed.unwrap_or_else(|err: rusqlite::Error| {
+        crate::store_recovery::note_error(&err);
+        tracing::warn!(%err, "docs store: snapshot heads not indexed");
+        false
+    })
+}
+
+fn migrate(conn: &mut Connection) -> rusqlite::Result<()> {
     conn.execute_batch(
         "CREATE TABLE IF NOT EXISTS schema_migrations (
             version    INTEGER PRIMARY KEY,
@@ -2051,7 +2255,10 @@ fn maintain_with(conn: &Connection, path: &Path, should_yield: impl Fn() -> bool
             }
         }
         Ok(false) => {}
-        Err(err) => tracing::warn!(%err, "docs store: VACUUM skipped"),
+        Err(err) => {
+            crate::store_recovery::note_error(&err);
+            tracing::warn!(%err, "docs store: VACUUM skipped");
+        }
     }
 }
 
@@ -2085,6 +2292,7 @@ fn checkpoint_truncate(conn: &Connection, path: &Path, reason: &str) -> bool {
             false
         }
         Err(err) => {
+            crate::store_recovery::note_error(&err);
             tracing::warn!(reason, %err, "docs store: WAL checkpoint failed");
             false
         }
@@ -2280,9 +2488,14 @@ mod tests {
     }
 
     fn loaded_text(store: &DocsStore) -> (String, u64) {
-        let (bytes, cursor, _) = store.load_snapshot_with_cursor("chat").unwrap().unwrap();
+        let (bytes, cursor, epoch) = store.load_snapshot_with_cursor("chat").unwrap().unwrap();
         let doc = loro::LoroDoc::new();
         doc.import(&bytes).unwrap();
+        let direct = store.load_doc("chat").unwrap().unwrap();
+        assert_eq!((direct.cursor, direct.epoch), (cursor, epoch));
+        let direct = direct.doc.unwrap();
+        assert_eq!(direct.get_deep_value(), doc.get_deep_value());
+        assert_eq!(direct.oplog_vv(), doc.oplog_vv());
         (doc.get_text("t").to_string(), cursor)
     }
 
@@ -2470,8 +2683,11 @@ mod tests {
         let base_bytes = doc.export(loro::ExportMode::Snapshot).unwrap();
         let base = store.save_base_snapshot("chat", &base_bytes, 10, 2).unwrap();
         assert!(store.append_snapshot_delta("chat", base, b"not a loro blob", 99).unwrap());
+        assert_eq!(loaded_text(&store), ("base".into(), 10));
         let (bytes, cursor, _) = store.load_snapshot_with_cursor("chat").unwrap().unwrap();
         assert_eq!((bytes, cursor), (base_bytes, 10));
+        store.save_snapshot("chat", b"not a loro blob").unwrap();
+        assert!(store.load_doc("chat").unwrap().unwrap().doc.is_err());
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -2883,6 +3099,42 @@ mod maintenance_tests {
             pragma(&store.conn(), "journal_size_limit"),
             JOURNAL_SIZE_LIMIT_BYTES
         );
+    }
+
+    #[test]
+    fn snapshot_heads_come_from_an_index_that_a_large_store_gets_while_running() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = DocsStore::open(dir.path()).unwrap();
+        for i in 0..40 {
+            store
+                .save_verified_snapshot_with_cursor(&format!("d{i}"), &vec![7; MIB], i, if i == 3 { 1 } else { 2 })
+                .unwrap();
+        }
+        store.conn().execute_batch("DROP INDEX snapshots_head").unwrap();
+        drop(store);
+
+        let store = DocsStore::open(dir.path()).unwrap();
+        let plan = || -> String {
+            let sql = format!(
+                "EXPLAIN QUERY PLAN SELECT saved_at FROM {} WHERE doc_id = 'd7'",
+                store.snapshot_heads()
+            );
+            store.conn().query_row(&sql, [], |row| row.get(3)).unwrap()
+        };
+        let heads = || {
+            assert_eq!(store.snapshot_cursor("d7").unwrap(), 7);
+            assert_eq!((store.snapshot_epoch("d3").unwrap(), store.snapshot_epoch("d4").unwrap()), (1, 2));
+            assert!(store.snapshot_cursor_verified("d7").unwrap());
+            assert!(!store.snapshot_cursor_verified("missing").unwrap());
+            assert_eq!(store.doc_ids_below_epoch(2).unwrap(), ["d3"]);
+        };
+        assert_eq!(plan(), "SEARCH snapshots USING INDEX sqlite_autoindex_snapshots_1 (doc_id=?)");
+        heads();
+        store.reclaim_free_space();
+        assert_eq!(plan(), "SEARCH snapshots USING COVERING INDEX snapshots_head (doc_id=?)");
+        heads();
+        let base = store.save_base_snapshot("d7", b"base", 8, 2).unwrap();
+        assert!(store.append_snapshot_delta("d7", base, b"delta", 9).unwrap());
     }
 
     #[test]

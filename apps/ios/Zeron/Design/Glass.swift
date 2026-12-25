@@ -18,6 +18,19 @@ enum Glass {
         return v
     }
 
+    /// Glass for words that stay while a list scrolls under them. It has enough of its own colour, the one it shows over
+    /// a bare page, that the list doesn't read through it.
+    static func field() -> UIVisualEffectView {
+        let v = surface()
+        let ground = UIView(frame: v.contentView.bounds)
+        ground.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        ground.backgroundColor = Palette.dynamic(0xF7F7F9, 0x262628, alpha: 0.92)
+        ground.cornerConfiguration = .capsule()
+        ground.isUserInteractionEnabled = false
+        v.contentView.addSubview(ground)
+        return v
+    }
+
     static func setVisible(_ view: UIVisualEffectView, _ visible: Bool, content: UIView? = nil, animated: Bool = true) {
         let target: UIVisualEffect? = visible ? effect() : nil
         let apply = {

@@ -9,6 +9,9 @@ final class TranscriptLabViewController: UIViewController {
     private var entries: [DebugEntry] = []
     private var streamTimer: Timer?
     private let fixture = layoutFixtureMarkdown()
+    #if DEBUG
+    private let heavy = HeavyTranscript.asked()
+    #endif
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -48,6 +51,9 @@ final class TranscriptLabViewController: UIViewController {
             entries.append(DebugEntry(id: "u\(i)", user: true, text: Self.prompts[i % Self.prompts.count], streaming: false))
             entries.append(DebugEntry(id: "a\(i)", user: false, text: fixture, streaming: false))
         }
+        #if DEBUG
+        if let heavy { return runHeavy(heavy) }
+        #endif
         engine.setDebugEntries(entries: entries, working: false)
         if args.contains("-autostream") {
             DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in self?.send("Stream the plan again, slowly.") }
@@ -84,9 +90,32 @@ final class TranscriptLabViewController: UIViewController {
     }
 
     private func applyFrame() {
+        #if DEBUG
+        if let heavy { return heavy.merge(engine.frame()) { [weak self] in self?.list.apply($0) } }
+        #endif
         list.apply(engine.frame())
         meter.layoutMicros = engine.frame().buildMicros()
     }
+
+    #if DEBUG
+    private func runHeavy(_ heavy: HeavyTranscript) {
+        entries = heavy.entries
+        list.htmlLoader = { _, _ in HeavyPage() }
+        engine.setDebugEntries(entries: entries, working: false)
+        if LiveBench.asked("-pageprobe") {
+            Task { [list] in await LiveBench.probePage(list: list) }
+            return
+        }
+        entries.append(DebugEntry(id: "live", user: false, text: "", streaming: true))
+        Task { [weak self, list] in
+            await LiveBench.run(list: list, heavy: heavy, say: { words in
+                guard let self else { return }
+                self.entries[self.entries.count - 1].text += words
+                self.engine.setDebugEntries(entries: self.entries, working: true)
+            }, show: { self?.applyFrame() })
+        }
+    }
+    #endif
 
     private func send(_ text: String) {
         stopStream()

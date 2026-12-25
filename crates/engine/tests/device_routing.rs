@@ -19,8 +19,8 @@ use tokio_tungstenite::tungstenite::handshake::server::{
 
 use zeron_doc::{SessionCommandEntry, SessionCommandPayload, SessionCommandStatus};
 use zeron_engine::{
-    BranchHeadContext, ChangeRequestError, CheckoutChangeRequestLookup, CheckoutChangeRequests,
-    CheckoutSourceContext, EngineCore, HarnessRegistry,
+    Auth, AuthConfig, BranchHeadContext, ChangeRequestError, CheckoutChangeRequestLookup,
+    CheckoutChangeRequests, CheckoutSourceContext, EngineCore, HarnessRegistry,
 };
 use zeron_harness::{Harness, HarnessError, RunControls};
 use zeron_proto::{
@@ -1763,6 +1763,313 @@ async fn workspace_file_surface_proxies_over_the_relay() {
 
     core_a.shutdown().await;
     core_b.shutdown().await;
+}
+
+/// The room where devices pair for the direct connection: it passes what one says to the other.
+async fn pairing_room() -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind room");
+    let url = format!("http://{}", listener.local_addr().expect("addr"));
+    let devices: Arc<Mutex<HashMap<String, mpsc::UnboundedSender<WsMessage>>>> = Default::default();
+    tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            let devices = devices.clone();
+            tokio::spawn(async move {
+                let mut device = String::new();
+                let admit = |req: &WsRequest, res: WsResponse| {
+                    let query = req.uri().query().unwrap_or_default();
+                    let named = query.split('&').find_map(|kv| kv.strip_prefix("device="));
+                    device = named.unwrap_or_default().to_owned();
+                    Ok(res)
+                };
+                let Ok(ws) = tokio_tungstenite::accept_hdr_async(stream, admit).await else {
+                    return;
+                };
+                let (mut sink, mut said) = ws.split();
+                let (tx, mut rx) = mpsc::unbounded_channel();
+                devices
+                    .lock()
+                    .expect("lock")
+                    .insert(device.clone(), tx.clone());
+                tokio::spawn(async move {
+                    while let Some(message) = rx.recv().await {
+                        if sink.send(message).await.is_err() {
+                            break;
+                        }
+                    }
+                });
+                while let Some(Ok(WsMessage::Text(text))) = said.next().await {
+                    if text == "ping" {
+                        let _ = tx.send(WsMessage::Text("pong".into()));
+                        continue;
+                    }
+                    let message: serde_json::Value = serde_json::from_str(&text).expect("json");
+                    let to = message["to"].as_str().unwrap_or_default();
+                    if let Some(to) = devices.lock().expect("lock").get(to) {
+                        let signal = serde_json::json!({
+                            "type": "signal", "from": device, "signal": message["signal"],
+                        });
+                        let _ = to.send(WsMessage::Text(signal.to_string()));
+                    }
+                }
+            });
+        }
+    });
+    url
+}
+
+struct RoomToken;
+
+#[async_trait]
+impl zeron_preview::signaling::TokenSource for RoomToken {
+    async fn token(&self) -> anyhow::Result<String> {
+        Ok("token".into())
+    }
+}
+
+async fn pair_in(room: &str, previews: &zeron_preview::PreviewService) {
+    let signaling = zeron_preview::signaling::Config {
+        edge_url: room.into(),
+        org_id: "org".into(),
+        tokens: Arc::new(RoomToken),
+    };
+    previews.pair_over_loopback();
+    previews
+        .start(Arc::new(zeron_preview::Scope::default), Some(signaling))
+        .await
+        .expect("previews start");
+}
+
+/// A folder's way out: a junction on Windows, which unlike a symlink needs no privilege there.
+fn link_folder(to: &std::path::Path, at: &std::path::Path) {
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(to, at).expect("symlink");
+    #[cfg(windows)]
+    assert!(
+        std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .args([at, to])
+            .status()
+            .expect("mklink")
+            .success()
+    );
+}
+
+/// Each call goes over the relay and then over a live direct connection to the same engine.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_direct_connection_serves_nothing_the_relay_refuses() {
+    let dirs = tempfile::tempdir().expect("tempdir");
+    let root = dunce::canonicalize(dirs.path()).expect("root");
+    let (folder, elsewhere) = (root.join("folder"), root.join("elsewhere"));
+    init_workspace_repo(&folder).await;
+    std::fs::create_dir_all(&elsewhere).expect("elsewhere");
+    let inside = b"\x89PNG\r\n\x1a\ninside".to_vec();
+    std::fs::write(folder.join("inside.png"), &inside).expect("inside");
+    for name in ["secret.png", "secret.txt"] {
+        std::fs::write(elsewhere.join(name), "a secret").expect("secret");
+    }
+
+    let (relay_url, _relay) = fake_device_room().await;
+    let core = assemble(&root.join("engine"), "device-b");
+    core.set_auth(Auth::new(AuthConfig::new(&relay_url, root.join("engine"))));
+    let folder_text = folder.to_string_lossy().into_owned();
+    core.workspace
+        .create_space("space", "device-b", &folder_text, None, true)
+        .expect("space");
+    core.workspace
+        .create_chat("chat", Some("space"), None, None, None)
+        .expect("chat");
+    core.workspace
+        .create_chat("chat-c", None, Some("device-c"), None, Some(folder_text))
+        .expect("another device's chat");
+    let _host = core.start_host_relay(&relay_url);
+    let room = pairing_room().await;
+    pair_in(&room, &core.previews).await;
+    let phone = zeron_preview::PreviewService::new(
+        root.join("phone.json"),
+        "device-a".into(),
+        "device-a".into(),
+    )
+    .expect("phone");
+    pair_in(&room, &phone).await;
+
+    let links = LinkCache::new(LinkCacheConfig::new(
+        relay_url,
+        Arc::new(StaticToken("test-user".into())),
+    ));
+    let (mut relayed, mut straight) = (None, None);
+    tokio::time::timeout(Duration::from_secs(60), async {
+        while relayed.is_none() || straight.is_none() {
+            relayed = links.client("device-b").await.ok();
+            straight = phone
+                .open_peer_stream("device-b", zeron_rpc::DIRECT_UPLOADS)
+                .await
+                .ok()
+                .map(zeron_rpc::stream_client);
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .expect("both ways open");
+    let (relayed, straight) = (relayed.unwrap(), straight.unwrap());
+
+    let both = async |method: &str, params: serde_json::Value| {
+        let relay = relayed.call(method, params.clone()).await;
+        let direct = straight.call(method, params.clone()).await;
+        let [relay, direct] = [relay, direct].map(|answer| answer.map_err(|err| err.to_string()));
+        assert_eq!(relay, direct, "{method} {params}");
+        relay
+    };
+    let piece = |id: &str| serde_json::json!({ "moveId": id, "offset": 0 });
+    relayed
+        .call(
+            methods::PACK_WORK,
+            serde_json::json!({ "workId": "direct-boundary", "cwd": folder }),
+        )
+        .await
+        .expect("work packed for another device");
+    let bundle = both(methods::READ_MOVE_BUNDLE, piece("direct-boundary"))
+        .await
+        .expect("the bundle under way");
+    assert!(!bundle["data"].as_str().expect("data").is_empty());
+    relayed
+        .call(
+            methods::RELEASE_WORK,
+            serde_json::json!({ "workId": "direct-boundary", "release": false }),
+        )
+        .await
+        .expect("released");
+    for id in ["direct-boundary", "another", "", "../direct-boundary"] {
+        let read = both(methods::READ_MOVE_BUNDLE, piece(id)).await;
+        assert!(read.is_err(), "{id:?}");
+    }
+
+    link_folder(&elsewhere, &folder.join("way-out"));
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(elsewhere.join("secret.png"), folder.join("link.png"))
+        .expect("symlink");
+    let slashed = |path: std::path::PathBuf| path.to_string_lossy().replace('\\', "/");
+    let mut outside = vec![
+        slashed(elsewhere.join("secret.png")),
+        slashed(folder.join("way-out/secret.png")),
+        slashed(folder.join("../elsewhere/secret.png")),
+        slashed(folder.join("link.png")),
+        elsewhere.join("secret.png").to_string_lossy().into_owned(),
+    ];
+    if cfg!(windows) {
+        let share = slashed(elsewhere.join("secret.png")).replacen(':', "$", 1);
+        outside.push(format!("//localhost/{share}"));
+        outside.push(format!("//localhost/{share}").replace('/', "\\"));
+        outside.push(format!(r"\\?\{}", elsewhere.join("secret.png").display()));
+    }
+
+    let read = both(
+        methods::READ_ATTACHMENT_CHUNK,
+        serde_json::json!({ "path": folder.join("inside.png"), "offset": 0 }),
+    )
+    .await
+    .expect("a picture in the chat's folder");
+    assert_eq!(read["data"], BASE64.encode(&inside));
+    for path in &outside {
+        let params = serde_json::json!({ "path": path, "offset": 0 });
+        let read = both(methods::READ_ATTACHMENT_CHUNK, params).await;
+        assert!(read.is_err(), "{path}: {read:?}");
+    }
+
+    let file = async |mut params: serde_json::Value, path: &str| {
+        params["path"] = path.into();
+        let text = both(methods::READ_WORKSPACE_FILE, params.clone()).await;
+        params["offset"] = 0.into();
+        params["expectedCheckoutId"] = match &text {
+            Ok(text) if text["checkoutId"] != "" => text["checkoutId"].clone(),
+            _ => "unknown".into(),
+        };
+        (text, both(methods::READ_WORKSPACE_IMAGE, params).await)
+    };
+    let chat = serde_json::json!({ "chatId": "chat" });
+    let space = serde_json::json!({ "spaceId": "space" });
+    for target in [&chat, &space] {
+        let (text, image) = file(target.clone(), "inside.png").await;
+        assert_eq!(text.expect("a file in the folder")["path"], "inside.png");
+        assert_eq!(image.expect("its picture")["data"], BASE64.encode(&inside));
+        for path in ["way-out/secret.png", "../elsewhere/secret.png", "link.png"] {
+            let (text, image) = file(target.clone(), path).await;
+            assert!(
+                text.is_err() || text.as_ref().is_ok_and(|text| text["text"].is_null()),
+                "{path}: {text:?}"
+            );
+            assert!(image.is_err(), "{path}: {image:?}");
+        }
+    }
+    for path in &outside {
+        let (text, image) = file(space.clone(), path).await;
+        assert!(text.is_err() && image.is_err(), "{path}");
+        // By a chat the relay reads any file of the host, and says that it lies outside.
+        let (text, image) = file(chat.clone(), path).await;
+        println!(
+            "by a chat, both ways: {path}: text {}, picture {}",
+            text.is_ok(),
+            image.is_ok()
+        );
+    }
+    for target in ["chat-c", "nobody"] {
+        let (text, image) = file(serde_json::json!({ "chatId": target }), "inside.png").await;
+        assert!(text.is_err() && image.is_err(), "{target}");
+    }
+
+    let slice = |id: &str| serde_json::json!({ "uploadId": id, "data": "c2xpY2U=", "seq": 0 });
+    let commit = |id: &str, chunks: u64| {
+        serde_json::json!({
+            "uploadId": id, "fileName": "../../secret.txt", "chunks": chunks, "bytes": 5 * chunks,
+        })
+    };
+    for id in [
+        "",
+        "../elsewhere",
+        "..\\elsewhere",
+        "/elsewhere",
+        "C:elsewhere",
+    ] {
+        let sent = both(methods::UPLOAD_CHUNK, slice(id)).await;
+        assert!(sent.is_err(), "{id:?}");
+        let committed = both(methods::UPLOAD_COMMIT, commit(id, 1)).await;
+        assert!(committed.is_err(), "{id:?}");
+    }
+    let unknown = both(methods::UPLOAD_COMMIT, commit("another", 1)).await;
+    assert!(
+        unknown
+            .as_ref()
+            .map_or(true, |answer| answer["path"].is_null())
+    );
+    relayed
+        .call(methods::UPLOAD_CHUNK, slice("shared"))
+        .await
+        .expect("a slice over the relay");
+    let sent = both(methods::UPLOAD_COMMIT, commit("shared", 1))
+        .await
+        .expect("whole");
+    let sent = std::path::PathBuf::from(sent["path"].as_str().expect("path"));
+    assert!(sent.starts_with(root.join("engine")), "{sent:?}");
+    assert_eq!(std::fs::read(&sent).expect("the upload"), b"slice");
+    assert_eq!(
+        std::fs::read(elsewhere.join("secret.txt")).expect("secret"),
+        b"a secret"
+    );
+
+    core.auth().sign_out();
+    tokio::time::timeout(Duration::from_secs(5), straight.closed())
+        .await
+        .expect("the direct connection's stream ends with the sign-out");
+    if let Ok(stream) = phone
+        .open_peer_stream("device-b", zeron_rpc::DIRECT_UPLOADS)
+        .await
+    {
+        let late = zeron_rpc::stream_client(stream);
+        let read = late.call(methods::READ_WORKSPACE_FILE, chat).await;
+        assert!(read.is_err(), "{read:?}");
+    }
+
+    phone.shutdown().await;
+    core.shutdown().await;
 }
 
 #[tokio::test]

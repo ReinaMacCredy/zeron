@@ -113,6 +113,16 @@ function M.code_family(): string
 	return if type(own) == "string" and own ~= "" then own else "mono"
 end
 
+-- (What `ui.measure_text` takes: a family, not a "$token".)
+function M.interface_family(): string?
+	local chosen = M.interface_font:get()
+	if chosen ~= "" then
+		return chosen
+	end
+	local own = ui.theme.get("font.sans")
+	return if type(own) == "string" and own ~= "" then own else nil
+end
+
 function M.wallpaper_theme(color: string?): { [string]: any }?
 	local c = color or M.wallpaper_tint:get()
 	if not c then
@@ -172,7 +182,6 @@ function M.accented_theme(on: boolean?): { [string]: any }?
 		["zeron.editor.match_current"] = "$zeron.accented.find_current",
 		["zeron.composer.token.file"] = "$zeron.accented.ink",
 		["zeron.prose.marker"] = "$zeron.accented.ink",
-		["zeron.prose.quote_rail"] = "$zeron.accented.rail",
 		["zeron.prose.code_wash"] = "$zeron.accented.code_wash",
 	}
 end
@@ -214,8 +223,8 @@ local DIVIDERS = {
 	-- (/config's own hairline: no base edge under it, so its own colour.)
 	["zeron.config.hairline"] = "zeron.config.hairline",
 }
--- What no level takes: a checkbox's box, a quote's rail, a faint fill.
-local KEPT = { "zeron.check.edge", "zeron.prose.quote_rail", "zeron.faint" }
+-- What no level takes: a checkbox's box, a faint fill.
+local KEPT = { "zeron.check.edge", "zeron.faint" }
 -- What an outlined card fills with, a step up, once its outline is gone.
 local LIFTED = { "zeron.settings.card", "zeron.option.bg", "zeron.outlined" }
 

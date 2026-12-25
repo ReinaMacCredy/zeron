@@ -32,4 +32,4 @@ A short summary of the day: how many prompts you sent across how many chats, how
 
 Your plan limits are not on the Inbox. Hover the usage ring in the rail to see each account's limits, or click it for the [Usage](zeron://docs/usage) page.
 
-> The sidebar has its own Inbox mode: open the **...** menu above the sidebar (**Sidebar view options**) and pick **Inbox** to sort chats into **Inbox** and **Marked done**, plus **Working** when **Show > Working** is on. See [Sessions in the sidebar](zeron://docs/sessions-sidebar).
+> The sidebar has its own Inbox mode: open the **...** menu above the sidebar (**Sidebar view options**) and pick **Inbox** to sort chats into **Working**, **Inbox** and **Settled**. See [Sessions in the sidebar](zeron://docs/sessions-sidebar).

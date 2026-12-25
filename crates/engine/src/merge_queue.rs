@@ -11,15 +11,20 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use tokio::sync::Semaphore;
+use tokio::sync::{Notify, Semaphore, watch};
 use tokio_util::sync::CancellationToken;
-use zeron_proto::UserInputAnswer;
+use zeron_proto::{Device, UserInputAnswer};
 
 use crate::commands::Commands;
 use crate::compare::git;
 use crate::project_actions::persist_json;
 use crate::work_trees::{canonical, parse_worktree_list};
 use crate::{EngineError, now_ms};
+
+mod devices;
+
+pub use devices::{Call, Pace, Place, Tell};
+use devices::{Job, Remote, Step, Stray, Wait};
 
 const STORE_FILE: &str = "merge-queue.json";
 const STORE_VERSION: u32 = 1;
@@ -31,6 +36,10 @@ const KEPT_ENTRIES: usize = 50;
 const KEPT_ASKS: usize = 20;
 const CHECK_TIMEOUT: Duration = Duration::from_secs(2 * 60 * 60);
 const LOG_TAIL: usize = 3000;
+const KEPT_LANDED: usize = 10;
+const PICTURE_BYTES: u64 = 32 * 1024 * 1024;
+/// The most the app decodes on a side.
+const PICTURE_SIDE: u32 = 8192;
 
 pub const ASK_ID: &str = "merge-queue:";
 pub const ALLOW: &str = "Allow";
@@ -46,14 +55,74 @@ pub struct Check {
     pub paths: Vec<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub heavy: bool,
+    /// Ids of the devices it may run on, the whole list; empty is this device alone.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub devices: Vec<String>,
+}
+
+impl Check {
+    fn runs_on(&self, device: &str, here: &str) -> bool {
+        if self.devices.is_empty() {
+            device == here
+        } else {
+            self.devices.iter().any(|id| id == device)
+        }
+    }
+}
+
+/// A check as the managing chat proposes it. Without a `command` it stands for
+/// the project's own check of that name, with what it gives here changed.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProposedCheck {
+    name: String,
+    #[serde(default)]
+    command: Option<String>,
+    #[serde(default)]
+    paths: Option<Vec<String>>,
+    #[serde(default)]
+    heavy: Option<bool>,
+    #[serde(default)]
+    devices: Option<Vec<String>>,
+}
+
+impl ProposedCheck {
+    fn over(self, base: Option<&Check>) -> Result<Check, String> {
+        let command = self
+            .command
+            .or_else(|| base.map(|check| check.command.clone()))
+            .ok_or_else(|| {
+                format!(
+                    "the project has no check named {}: give its `command`",
+                    self.name
+                )
+            })?;
+        let old = |pick: fn(&Check) -> Vec<String>| base.map(pick).unwrap_or_default();
+        Ok(Check {
+            name: self.name,
+            command,
+            paths: self.paths.unwrap_or_else(|| old(|c| c.paths.clone())),
+            heavy: self.heavy.unwrap_or_else(|| base.is_some_and(|c| c.heavy)),
+            devices: self.devices.unwrap_or_else(|| old(|c| c.devices.clone())),
+        })
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "is", rename_all = "camelCase")]
+#[serde(tag = "is", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum EntryState {
     Waiting,
-    Returned { reason: String },
-    Merged { commit: String },
+    Returned {
+        reason: String,
+        /// The person sent it back, from the Git page.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        by_person: bool,
+        #[serde(default)]
+        at: i64,
+    },
+    Merged {
+        commit: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -72,6 +141,54 @@ pub struct Entry {
     /// When the person said yes to exactly this commit.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub approved_at: Option<i64>,
+    /// Lines it adds and removes against the target, as handed in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub added: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub removed: Option<u64>,
+    /// The person undid a merge of this branch: it lands again only on a new yes.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub undone: bool,
+    /// The queue's own copies of what the change looks like, at `commit`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pictures: Vec<Picture>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PictureKind {
+    Before,
+    After,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Picture {
+    pub kind: PictureKind,
+    pub path: String,
+    pub w: u32,
+    pub h: u32,
+    pub commit: String,
+}
+
+/// Pictures handed in by path, before they are copied.
+#[derive(Debug, Clone, Default)]
+pub struct Shown {
+    pub before: Option<PathBuf>,
+    pub after: Option<PathBuf>,
+}
+
+impl Shown {
+    pub fn is_empty(&self) -> bool {
+        self.before.is_none() && self.after.is_none()
+    }
+}
+
+impl Entry {
+    /// Whether it waits for the person's yes to exactly this commit.
+    pub fn needs_yes(&self) -> bool {
+        (self.visible || self.undone) && self.approved_at.is_none()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -90,6 +207,41 @@ struct Run {
     checks: Vec<Check>,
     done: usize,
     started_at: i64,
+    /// The check running now: its log grows while it runs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    now: Option<Now>,
+    /// Since when, and why, the check at `done` has no device to run on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    wait: Option<Wait>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Now {
+    log: String,
+    on_target: bool,
+    #[serde(default)]
+    step: Step,
+    started_at: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    device: Option<Place>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    remote: Option<Remote>,
+}
+
+/// A batch that landed, kept so the person still sees what went in.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct LandedBatch {
+    commit: String,
+    base: String,
+    target: String,
+    entries: Vec<String>,
+    fixes: Vec<String>,
+    checks: Vec<Value>,
+    at: i64,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    undone: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -108,6 +260,9 @@ struct CheckResult {
     error: Option<String>,
     log: String,
     duration_ms: u64,
+    /// `None` is from before checks ran on other devices.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    device: Option<Place>,
 }
 
 impl CheckResult {
@@ -164,6 +319,16 @@ struct Project {
     waived: Vec<Waiver>,
     #[serde(default)]
     asks: Vec<Ask>,
+    #[serde(default)]
+    landed: Vec<LandedBatch>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    strays: Vec<Stray>,
+    /// By device: the folder there in which the project's setup has run.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    ready: BTreeMap<String, String>,
+    /// This device's id.
+    #[serde(skip)]
+    here: String,
 }
 
 impl Project {
@@ -171,11 +336,41 @@ impl Project {
         self.entries.iter().find(|entry| entry.id == id)
     }
 
+    fn device_of<'a>(&'a self, result: &'a CheckResult) -> &'a str {
+        result
+            .device
+            .as_ref()
+            .map_or(self.here.as_str(), |device| &device.id)
+    }
+
+    /// Whether the check's own command gave this result, on a device it is allowed on.
+    fn counts(&self, result: &CheckResult, check: &Check) -> bool {
+        result.of(check) && check.runs_on(self.device_of(result), &self.here)
+    }
+
     fn latest(&self, check: &Check, tree: &str) -> Option<&CheckResult> {
         self.results
             .iter()
             .rev()
-            .find(|result| result.of(check) && result.tree == tree)
+            .find(|result| result.tree == tree && self.counts(result, check))
+    }
+
+    /// The latest result one device gave: only there is a red on the target the same red.
+    fn ran(&self, check: &Check, tree: &str, device: &str) -> Option<&CheckResult> {
+        self.results.iter().rev().find(|result| {
+            result.of(check) && result.tree == tree && self.device_of(result) == device
+        })
+    }
+
+    /// How the target alone, at `base`, did where `result` came from.
+    fn on_target(&self, check: &Check, result: &CheckResult, base: &str) -> Option<bool> {
+        self.results
+            .iter()
+            .rev()
+            .find(|old| {
+                old.of(check) && old.commit == base && self.device_of(old) == self.device_of(result)
+            })
+            .map(|old| old.passed)
     }
 
     fn batch_dir(&self) -> PathBuf {
@@ -201,8 +396,23 @@ struct Inner {
     state: Mutex<QueueFile>,
     /// One batch is put together, checked for landing or landed at a time.
     gate: tokio::sync::Mutex<()>,
-    heavy: Semaphore,
+    here: Place,
+    devices: watch::Receiver<Vec<Device>>,
+    call: Mutex<Option<Call>>,
+    pace: Mutex<Pace>,
+    /// One heavy check at a time on each device.
+    heavy: Mutex<HashMap<String, Arc<Semaphore>>>,
+    /// A device may have become free for a heavy check.
+    freed: Arc<Notify>,
+    lanes: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    stray: Arc<Notify>,
+    sweeping: std::sync::Once,
     running: Mutex<HashMap<String, CancellationToken>>,
+    /// Bumped on every change the store keeps.
+    changed: watch::Sender<u64>,
+    /// The projects whose queue waits for the person, once something follows it.
+    waits: watch::Sender<Vec<String>>,
+    following: std::sync::Once,
 }
 
 #[derive(Clone)]
@@ -216,6 +426,7 @@ pub struct Submission {
     pub asked: String,
     pub visible: bool,
     pub note: Option<String>,
+    pub shown: Shown,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -258,6 +469,26 @@ async fn is_ancestor(dir: &Path, old: &str, new: &str) -> bool {
 async fn changed(dir: &Path, from: &str, to: &str) -> Result<Vec<String>, String> {
     let names = git(dir, &["diff", "--no-renames", "--name-only", from, to]).await?;
     Ok(names.lines().map(str::to_owned).collect())
+}
+
+/// Lines added and removed over `range`; binary files count for none.
+async fn numstat(dir: &Path, range: &str) -> (Option<u64>, Option<u64>) {
+    let Ok(lines) = git(dir, &["diff", "--numstat", "--no-renames", range]).await else {
+        return (None, None);
+    };
+    let (mut added, mut removed) = (0, 0);
+    for line in lines.lines() {
+        let mut parts = line.split('\t');
+        added += parts
+            .next()
+            .and_then(|n| n.parse::<u64>().ok())
+            .unwrap_or(0);
+        removed += parts
+            .next()
+            .and_then(|n| n.parse::<u64>().ok())
+            .unwrap_or(0);
+    }
+    (Some(added), Some(removed))
 }
 
 async fn merging(dir: &Path) -> bool {
@@ -377,6 +608,7 @@ pub fn normalize_checks(checks: Vec<Check>) -> Result<Vec<Check>, String> {
                 .filter(|path| !path.is_empty())
                 .collect(),
             heavy: check.heavy,
+            devices: check.devices,
         };
         if check.name.is_empty() || check.command.is_empty() {
             return Err("every check has a name and a command".into());
@@ -406,7 +638,25 @@ async fn file_checks(dir: &Path, commit: &str) -> Result<Option<Vec<Check>>, Str
     };
     let file: ProjectFile =
         serde_json::from_str(&text).map_err(|e| format!("invalid {PROJECT_FILE}: {e}"))?;
-    file.checks.map(normalize_checks).transpose()
+    let checks = file.checks.map(normalize_checks).transpose()?;
+    if let Some(check) = checks.iter().flatten().find(|c| !c.devices.is_empty()) {
+        return Err(format!(
+            "{PROJECT_FILE} names `devices` for {}: everyone on the project shares that file, and devices are each person's own. Take them out of it and pass them in ask_checks",
+            check.name
+        ));
+    }
+    Ok(checks)
+}
+
+/// The file never names devices: two lists that differ only there are the same.
+fn without_devices(checks: &[Check]) -> Vec<Check> {
+    checks
+        .iter()
+        .map(|check| Check {
+            devices: Vec::new(),
+            ..check.clone()
+        })
+        .collect()
 }
 
 fn tail(log: &str) -> String {
@@ -432,10 +682,14 @@ fn took(ms: u64) -> String {
 }
 
 impl MergeQueue {
-    pub fn open(profile_store_root: &Path) -> Result<Self, EngineError> {
+    pub fn open(
+        profile_store_root: &Path,
+        here: Place,
+        devices: watch::Receiver<Vec<Device>>,
+    ) -> Result<Self, EngineError> {
         std::fs::create_dir_all(profile_store_root)?;
         let path = profile_store_root.join(STORE_FILE);
-        let state = match std::fs::read(&path) {
+        let mut state = match std::fs::read(&path) {
             Ok(bytes) => match serde_json::from_slice::<QueueFile>(&bytes) {
                 Ok(file) if file.version == STORE_VERSION => file,
                 Ok(_) | Err(_) => {
@@ -449,14 +703,28 @@ impl MergeQueue {
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => empty_file(),
             Err(err) => return Err(err.into()),
         };
+        for project in state.projects.values_mut() {
+            project.here = here.id.clone();
+        }
         Ok(Self {
             inner: Arc::new(Inner {
                 path,
                 logs: profile_store_root.join("merge-queue"),
                 state: Mutex::new(state),
                 gate: tokio::sync::Mutex::new(()),
-                heavy: Semaphore::new(1),
+                here,
+                devices,
+                call: Mutex::default(),
+                pace: Mutex::default(),
+                heavy: Mutex::default(),
+                freed: Arc::default(),
+                lanes: Mutex::default(),
+                stray: Arc::default(),
+                sweeping: std::sync::Once::new(),
                 running: Mutex::default(),
+                changed: watch::channel(0).0,
+                waits: watch::channel(Vec::new()).0,
+                following: std::sync::Once::new(),
             }),
         })
     }
@@ -486,8 +754,69 @@ impl MergeQueue {
         if next != *state {
             persist_json(&self.inner.path, &next).map_err(|e| e.to_string())?;
             *state = next;
+            self.inner.changed.send_modify(|n| *n += 1);
         }
         Ok(out)
+    }
+
+    /// Ticks whenever anything a page shows may have changed.
+    pub fn subscribe(&self) -> watch::Receiver<u64> {
+        self.inner.changed.subscribe()
+    }
+
+    /// The projects whose queue waits for the person, kept up to date from
+    /// the first call on by one task: nothing runs while no queue changes.
+    pub fn waits(&self) -> watch::Receiver<Vec<String>> {
+        let out = self.inner.waits.subscribe();
+        self.inner.following.call_once(|| {
+            let inner = Arc::downgrade(&self.inner);
+            let mut changes = self.inner.changed.subscribe();
+            tokio::spawn(async move {
+                loop {
+                    let Some(queue) = inner.upgrade().map(|inner| MergeQueue { inner }) else {
+                        return;
+                    };
+                    let _ = changes.borrow_and_update();
+                    let projects = lock(&queue.inner.state).projects.clone();
+                    let mut now = Vec::new();
+                    for (space, project) in &projects {
+                        if waits_for_person(project).await {
+                            now.push(space.clone());
+                        }
+                    }
+                    queue.inner.waits.send_if_modified(|was| {
+                        let differs = *was != now;
+                        *was = now;
+                        differs
+                    });
+                    drop(queue);
+                    if changes.changed().await.is_err() {
+                        return;
+                    }
+                }
+            });
+        });
+        out
+    }
+
+    pub fn has(&self, space: &str) -> bool {
+        lock(&self.inner.state).projects.contains_key(space)
+    }
+
+    pub fn running(&self, space: &str) -> bool {
+        lock(&self.inner.state)
+            .projects
+            .get(space)
+            .is_some_and(|project| project.run.is_some())
+    }
+
+    /// Whether a check prints now: its log grows without the store changing.
+    pub fn printing(&self, space: &str) -> bool {
+        lock(&self.inner.state)
+            .projects
+            .get(space)
+            .and_then(|project| project.run.as_ref())
+            .is_some_and(|run| run.now.is_some())
     }
 
     /// The project's queue, made on first use. `target` changes the branch it merges into.
@@ -541,9 +870,14 @@ impl MergeQueue {
                         results: Vec::new(),
                         waived: Vec::new(),
                         asks: Vec::new(),
+                        landed: Vec::new(),
+                        strays: Vec::new(),
+                        ready: BTreeMap::new(),
+                        here: self.inner.here.id.clone(),
                     });
                 persist_json(&self.inner.path, &next).map_err(|e| e.to_string())?;
                 *state = next;
+                self.inner.changed.send_modify(|n| *n += 1);
                 return Ok(());
             }
         }
@@ -591,7 +925,9 @@ impl MergeQueue {
                 new.branch, project.target
             ));
         }
-        self.update(space, |project| {
+        let (added, removed) = numstat(&project.root, &format!("{target}...{commit}")).await;
+        let copies = self.keep_pictures(space, &commit, &new.shown)?;
+        let done = self.update(space, |project| {
             let waiting = project
                 .entries
                 .iter()
@@ -603,10 +939,18 @@ impl MergeQueue {
                     format!("m{}", project.last_id)
                 }
             };
-            let approved_at = waiting
+            let same = waiting
                 .map(|at| &project.entries[at])
-                .filter(|old| old.commit == commit)
-                .and_then(|old| old.approved_at);
+                .filter(|old| old.commit == commit);
+            let approved_at = same.and_then(|old| old.approved_at);
+            // A new commit shows something else: its old pictures are not its own.
+            let mut pictures = same.map(|old| old.pictures.clone()).unwrap_or_default();
+            let mut gone: Vec<Picture> = waiting
+                .map(|at| &project.entries[at])
+                .filter(|old| old.commit != commit)
+                .map(|old| old.pictures.clone())
+                .unwrap_or_default();
+            gone.extend(put(&mut pictures, copies.clone()));
             let entry = Entry {
                 id,
                 branch: new.branch,
@@ -614,10 +958,14 @@ impl MergeQueue {
                 chat: new.chat,
                 asked: new.asked,
                 visible: new.visible || waiting.is_some_and(|at| project.entries[at].visible),
+                undone: waiting.is_some_and(|at| project.entries[at].undone),
                 note: new.note,
                 at: now_ms(),
                 state: EntryState::Waiting,
                 approved_at,
+                added,
+                removed,
+                pictures,
             };
             match waiting {
                 Some(at) => project.entries[at] = entry.clone(),
@@ -632,10 +980,84 @@ impl MergeQueue {
             project.entries.retain(|e| {
                 let goes = drop > 0 && e.state != EntryState::Waiting;
                 drop -= usize::from(goes);
+                if goes {
+                    gone.extend(e.pictures.iter().cloned());
+                }
                 !goes
             });
-            Ok(entry)
-        })
+            Ok((entry, gone))
+        });
+        settle(done, copies)
+    }
+
+    /// Copies what an agent hands in, so the pictures outlive its worktree.
+    fn keep_pictures(
+        &self,
+        space: &str,
+        commit: &str,
+        shown: &Shown,
+    ) -> Result<Vec<Picture>, String> {
+        let mut out = Vec::new();
+        for (kind, path) in [
+            (PictureKind::Before, &shown.before),
+            (PictureKind::After, &shown.after),
+        ] {
+            let Some(path) = path else { continue };
+            let word = match kind {
+                PictureKind::Before => "before",
+                PictureKind::After => "after",
+            };
+            let kept = read_picture(path, word).and_then(|(bytes, ext, w, h)| {
+                let dir = self.inner.logs.join(space).join("pictures");
+                std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+                // A fresh name each time: the page caches a picture by its path.
+                let to = dir.join(format!(
+                    "{}-{word}-{}.{ext}",
+                    short(commit),
+                    crate::new_id()
+                ));
+                std::fs::write(&to, bytes).map_err(|e| e.to_string())?;
+                Ok(Picture {
+                    kind,
+                    path: to.to_string_lossy().into_owned(),
+                    w,
+                    h,
+                    commit: commit.to_owned(),
+                })
+            });
+            match kept {
+                Ok(picture) => out.push(picture),
+                Err(error) => {
+                    forget(out);
+                    return Err(error);
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    /// The managing chat adds or replaces a waiting branch's pictures.
+    pub fn show(&self, space: &str, id: &str, shown: &Shown) -> Result<Entry, String> {
+        if shown.is_empty() {
+            return Err("name a `before` or an `after` picture, or both".into());
+        }
+        let project = self.project(space)?;
+        let commit = project
+            .entry(id)
+            .filter(|entry| entry.state == EntryState::Waiting)
+            .map(|entry| entry.commit.clone())
+            .ok_or_else(|| format!("{id} is not a waiting entry"))?;
+        let copies = self.keep_pictures(space, &commit, shown)?;
+        let done = self.update(space, |project| {
+            let entry = project
+                .entries
+                .iter_mut()
+                .find(|entry| entry.id == id && entry.state == EntryState::Waiting && entry.commit == commit)
+                .ok_or_else(|| format!("{id} was handed in again meanwhile: look at its new commit, then send its pictures again"))?;
+            let gone = put(&mut entry.pictures, copies.clone());
+            Ok((entry.clone(), gone))
+        });
+        settle(done, copies)
     }
 
     /// Takes a waiting branch out, for its owner or the manager.
@@ -664,6 +1086,8 @@ impl MergeQueue {
             }
             entry.state = EntryState::Returned {
                 reason: reason.to_owned(),
+                by_person: false,
+                at: now_ms(),
             };
             Ok(entry.clone())
         })
@@ -721,6 +1145,12 @@ impl MergeQueue {
                     .all(|id| wanted.iter().any(|entry| entry.id == *id))
             })
             .filter(|_| dir.exists());
+        // Built on a target that has since gone back (an undo, a reset by hand): it would bring that code back.
+        if let Some(batch) = &before
+            && !is_ancestor(root, &batch.base, &target).await
+        {
+            before = None;
+        }
         let mut dropped = Vec::new();
         if dir.exists() {
             own_worktree(root, &dir).await?;
@@ -846,7 +1276,7 @@ impl MergeQueue {
                 .results
                 .iter()
                 .rev()
-                .filter(|result| result.passed && result.of(check))
+                .filter(|result| result.passed && project.counts(result, check))
             {
                 if seen.contains(&&result.tree) {
                     continue;
@@ -931,7 +1361,7 @@ impl MergeQueue {
                             short(&entry.commit)
                         ));
                     }
-                    if entry.visible && entry.approved_at.is_none() {
+                    if entry.needs_yes() {
                         unseen.push(format!("{} ({})", entry.branch, entry.id));
                     }
                 }
@@ -950,7 +1380,7 @@ impl MergeQueue {
             Some(allowed) => {
                 if file_checks(&dir, head)
                     .await?
-                    .is_some_and(|checks| checks != *allowed)
+                    .is_some_and(|checks| checks != without_devices(allowed))
                 {
                     out.push(format!(
                         "this batch's {PROJECT_FILE} has other checks than the person allowed: call ask_checks"
@@ -1004,6 +1434,7 @@ impl MergeQueue {
             if let Ok(head) = head {
                 if project.checks.is_some() {
                     let needed = self.needed(&project, &head).await?;
+                    let tree = rev(&dir, &format!("{head}^{{tree}}")).await;
                     view["checks"] = needed
                         .iter()
                         .map(|(check, standing)| {
@@ -1013,7 +1444,14 @@ impl MergeQueue {
                                 Standing::Failed { .. } => "failed",
                                 Standing::Missing => "not run",
                             };
-                            json!({ "name": check.name, "is": is })
+                            let mut row = json!({ "name": check.name, "is": is });
+                            if let Ok(tree) = &tree
+                                && let Some(result) = project.latest(check, tree)
+                                && let Some(device) = on_device(check, result.device.as_ref())
+                            {
+                                row["device"] = json!(device);
+                            }
+                            row
                         })
                         .collect();
                 }
@@ -1029,8 +1467,248 @@ impl MergeQueue {
                 "of": run.checks.len(),
                 "forMs": now_ms() - run.started_at,
             });
+            match (&run.now, &run.wait) {
+                (Some(now), _) => {
+                    if let Some(check) = run.checks.get(run.done)
+                        && let Some(device) = on_device(check, now.device.as_ref())
+                    {
+                        out["running"]["device"] = json!(device);
+                    }
+                }
+                (None, Some(wait)) => out["running"]["waiting"] = json!(wait.words()),
+                (None, None) => {}
+            }
         }
         Ok(out)
+    }
+
+    /// Every check the batch at `head` is judged by, as the person's page shows it.
+    async fn check_rows(&self, project: &Project, head: &str) -> Result<Vec<Value>, String> {
+        let dir = project.batch_dir();
+        let tree = rev(&dir, &format!("{head}^{{tree}}")).await?;
+        let run = project.run.as_ref().filter(|run| run.commit == head);
+        let on_target = |check: &Check| {
+            let base = &project.batch.as_ref()?.base;
+            project.on_target(check, project.latest(check, &tree)?, base)
+        };
+        let needed = self.needed(project, head).await?;
+        let mut out = Vec::new();
+        for check in project.checks.iter().flatten() {
+            let Some((_, standing)) = needed.iter().find(|(c, _)| c == check) else {
+                out.push(json!({ "name": check.name, "command": check.command, "paths": check.paths, "is": "skipped" }));
+                continue;
+            };
+            let at = run.and_then(|run| {
+                run.checks
+                    .iter()
+                    .position(|c| c == check)
+                    .map(|at| (at, run))
+            });
+            let waits = |run: &Run| run.now.is_none() && run.wait.is_some();
+            let is = match at {
+                Some((at, run)) if at == run.done && waits(run) => "waiting",
+                Some((at, run)) if at == run.done => "running",
+                Some((at, run)) if at > run.done => "queued",
+                _ => match standing {
+                    Standing::Passed => "passed",
+                    Standing::Waived => "waived",
+                    Standing::Failed { .. } => "failed",
+                    Standing::Missing => "notRun",
+                },
+            };
+            let mut row = json!({ "name": check.name, "command": check.command, "paths": check.paths, "is": is });
+            match (is, run.and_then(|run| run.now.as_ref())) {
+                ("running", Some(now)) => {
+                    row["startedAt"] = json!(now.started_at);
+                    row["onTarget"] = json!(now.on_target);
+                    row["log"] = json!(tail(&now.log));
+                    row["device"] = json!(on_device(check, now.device.as_ref()));
+                }
+                ("waiting", _) => {
+                    let wait = run.and_then(|run| run.wait.as_ref());
+                    row["waiting"] = json!(wait.map(|wait| &wait.devices));
+                    row["log"] = json!(wait.and_then(|wait| wait.log.as_deref()).map(tail));
+                }
+                ("running" | "queued", _) => {}
+                _ => {
+                    if let Some(result) = project.latest(check, &tree) {
+                        row["durationMs"] = json!(result.duration_ms);
+                        row["flaky"] = json!(result.flaky);
+                        row["exitCode"] = json!(result.exit_code);
+                        row["error"] = json!(result.error);
+                        row["log"] = json!(tail(&result.log));
+                        row["device"] = json!(on_device(check, result.device.as_ref()));
+                    } else if is == "passed" {
+                        row["reused"] = json!(true);
+                    }
+                    if is == "failed" || is == "waived" {
+                        row["passesOnTarget"] = json!(on_target(check));
+                    }
+                }
+            }
+            out.push(row);
+        }
+        Ok(out)
+    }
+
+    /// The queue as the person's page shows it; null when the project has none.
+    pub async fn page(&self, space: &str) -> Result<Value, String> {
+        let Some(project) = lock(&self.inner.state).projects.get(space).cloned() else {
+            return Ok(Value::Null);
+        };
+        let mut out = json!({
+            "target": project.target,
+            "manager": project.manager,
+            "checks": project.checks,
+            "entries": project.entries,
+            "asks": project.asks,
+            "landed": project.landed,
+            "devices": self.named_devices(project.checks.iter().flatten().chain(
+                project.asks.iter().flat_map(|ask| match &ask.kind {
+                    AskKind::Checks { checks } => checks.as_slice(),
+                    _ => &[],
+                }),
+            )),
+            "batch": null,
+            "running": null,
+        });
+        if let Some(batch) = &project.batch {
+            let dir = project.batch_dir();
+            let mut view = json!({ "base": batch.base, "entries": batch.entries, "worktree": dir });
+            match rev(&dir, "HEAD").await {
+                Ok(head) => {
+                    let todo = self.blockers(&project, &head).await?;
+                    view["ready"] = json!(todo.is_empty());
+                    view["todo"] = json!(todo);
+                    view["merging"] = json!(merging(&dir).await);
+                    view["fixes"] = json!(self.fixes(&project, &dir, &head).await);
+                    if project.checks.is_some() {
+                        view["checks"] = json!(self.check_rows(&project, &head).await?);
+                    }
+                    view["commit"] = json!(head);
+                }
+                Err(_) => {
+                    view["ready"] = json!(false);
+                    view["todo"] = json!(["the batch's worktree is gone: call batch"]);
+                }
+            }
+            out["batch"] = view;
+        }
+        if let Some(run) = &project.run {
+            out["running"] = json!({
+                "commit": run.commit,
+                "check": run.checks.get(run.done).map(|check| &check.name),
+                "done": run.done,
+                "of": run.checks.len(),
+                "startedAt": run.started_at,
+            });
+        }
+        Ok(out)
+    }
+
+    /// One of this queue's open cards, by its request.
+    pub fn ask(&self, space: &str, request_id: &str) -> Option<(String, AskKind)> {
+        lock(&self.inner.state)
+            .projects
+            .get(space)?
+            .asks
+            .iter()
+            .find(|ask| ask.request_id == request_id)
+            .map(|ask| (ask.chat.clone(), ask.kind.clone()))
+    }
+
+    /// The person takes a waiting branch out, with what should change.
+    pub fn send_back(&self, space: &str, id: &str, reason: &str) -> Result<Entry, String> {
+        self.update(space, |project| {
+            let entry = project
+                .entries
+                .iter_mut()
+                .find(|entry| entry.id == id && entry.state == EntryState::Waiting)
+                .ok_or_else(|| format!("{id} is no longer waiting"))?;
+            entry.state = EntryState::Returned {
+                reason: reason.to_owned(),
+                by_person: true,
+                at: now_ms(),
+            };
+            Ok(entry.clone())
+        })
+    }
+
+    /// Puts the target back where the last batch found it, while nothing has
+    /// landed on it since and it was not pushed; its branches wait again.
+    pub async fn undo(&self, space: &str, commit: &str) -> Result<(String, Vec<Entry>), String> {
+        let _gate = self.inner.gate.lock().await;
+        let project = self.project(space)?;
+        let last = project
+            .landed
+            .last()
+            .filter(|landed| landed.commit == commit && !landed.undone)
+            .ok_or("only the last merge can be undone, once")?;
+        let branch = format!("refs/heads/{}", last.target);
+        if rev(&project.root, &branch).await? != last.commit {
+            return Err(format!(
+                "not undone: {} has moved on since that merge, and nothing was changed",
+                last.target
+            ));
+        }
+        if let Ok(upstream) = rev(&project.root, &format!("{branch}@{{upstream}}")).await
+            && is_ancestor(&project.root, &last.commit, &upstream).await
+        {
+            return Err(
+                "not undone: that merge was pushed already, and nothing was changed".into(),
+            );
+        }
+        let listing = git(&project.root, &["worktree", "list", "--porcelain"]).await?;
+        let holder = parse_worktree_list(&listing)
+            .into_iter()
+            .find(|worktree| worktree.branch.as_deref() == Some(last.target.as_str()));
+        match holder {
+            // `--keep` refuses rather than touch a file with uncommitted changes.
+            Some(holder) => {
+                git(&holder.path, &["reset", "-q", "--keep", &last.base])
+                    .await
+                    .map_err(|error| {
+                        format!(
+                            "not undone, and nothing in {} was changed: {error}",
+                            holder.path.display()
+                        )
+                    })?;
+            }
+            None => {
+                git(
+                    &project.root,
+                    &["update-ref", &branch, &last.base, &last.commit],
+                )
+                .await?;
+            }
+        }
+        let entries = self.update(space, |project| {
+            let Some(last) = project.landed.last_mut() else {
+                return Ok(Vec::new());
+            };
+            last.undone = true;
+            let ids = last.entries.clone();
+            let mut back = Vec::new();
+            for id in &ids {
+                let Some(merged) = project.entries.iter().position(|e| e.id == *id) else {
+                    continue;
+                };
+                let branch = project.entries[merged].branch.clone();
+                // Handed in again meanwhile: that entry waits, and carries the undo.
+                let at = project
+                    .entries
+                    .iter()
+                    .position(|e| e.branch == branch && e.state == EntryState::Waiting)
+                    .unwrap_or(merged);
+                let entry = &mut project.entries[at];
+                entry.state = EntryState::Waiting;
+                entry.approved_at = None;
+                entry.undone = true;
+                back.push(entry.clone());
+            }
+            Ok(back)
+        })?;
+        Ok((project.target, entries))
     }
 
     pub async fn start_run(&self, space: &str, names: Option<Vec<String>>) -> Result<(), String> {
@@ -1092,6 +1770,8 @@ impl MergeQueue {
             checks,
             done: 0,
             started_at: now_ms(),
+            now: None,
+            wait: None,
         };
         self.update(space, |project| {
             project.run = Some(run);
@@ -1113,10 +1793,20 @@ impl MergeQueue {
         if let Some(token) = lock(&self.inner.running).remove(space) {
             token.cancel();
         }
-        self.update(space, |project| match project.run.take() {
-            Some(_) => Ok(()),
-            None => Err("no check is running".into()),
-        })
+        self.update(space, |project| {
+            let run = project.run.take().ok_or("no check is running")?;
+            if let Some(Now {
+                device: Some(device),
+                remote: Some(command),
+                ..
+            }) = run.now
+            {
+                project.strays.push(Stray::new(device, command));
+            }
+            Ok(())
+        })?;
+        self.sweep();
+        Ok(())
     }
 
     pub fn end_run(&self, space: &str) {
@@ -1135,66 +1825,26 @@ impl MergeQueue {
         space: &str,
         commands: &Commands,
         setup: Option<String>,
+        tell: Tell,
     ) -> Option<String> {
         let token = CancellationToken::new();
         lock(&self.inner.running).insert(space.to_owned(), token.clone());
         let work = async {
+            let run = self.project(space).ok()?.run?.started_at;
+            let job = Job {
+                space,
+                run,
+                commands,
+                setup: setup.as_deref(),
+                tell: &tell,
+            };
             loop {
                 let project = self.project(space).ok()?;
-                let run = project.run.clone()?;
-                let Some(check) = run.checks.get(run.done).cloned() else {
-                    return Some(report(&project, &run));
-                };
-                let _heavy = if check.heavy {
-                    self.inner.heavy.acquire().await.ok()
-                } else {
-                    None
-                };
-                let setup = setup.as_deref();
-                let mut result = self
-                    .execute(
-                        space,
-                        &project,
-                        &check,
-                        &run.commit,
-                        &run.tree,
-                        commands,
-                        setup,
-                    )
-                    .await;
-                if !result.passed {
-                    self.record(space, result);
-                    result = self
-                        .execute(
-                            space,
-                            &project,
-                            &check,
-                            &run.commit,
-                            &run.tree,
-                            commands,
-                            setup,
-                        )
-                        .await;
-                    result.flaky = result.passed;
+                let run = project.run.as_ref()?;
+                if run.done >= run.checks.len() {
+                    return Some(report(&project, run));
                 }
-                let failed = !result.passed;
-                self.record(space, result);
-                if failed
-                    && let Ok(tree) = rev(&project.root, &format!("{}^{{tree}}", run.base)).await
-                    && project.latest(&check, &tree).is_none()
-                {
-                    let base = self
-                        .execute(space, &project, &check, &run.base, &tree, commands, setup)
-                        .await;
-                    self.record(space, base);
-                }
-                self.update(space, |project| {
-                    if let Some(run) = &mut project.run {
-                        run.done += 1;
-                    }
-                    Ok(())
-                })
-                .ok()?;
+                self.finish_check(&job).await?;
             }
         };
         tokio::select! {
@@ -1214,66 +1864,6 @@ impl MergeQueue {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
-    async fn execute(
-        &self,
-        space: &str,
-        project: &Project,
-        check: &Check,
-        commit: &str,
-        tree: &str,
-        commands: &Commands,
-        setup: Option<&str>,
-    ) -> CheckResult {
-        let started = std::time::Instant::now();
-        let log =
-            self.inner
-                .logs
-                .join(space)
-                .join(format!("{}-{}.log", short(commit), crate::new_id()));
-        let ran = async {
-            if let Some(parent) = log.parent() {
-                std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-            }
-            let mut file = std::fs::File::create(&log).map_err(|e| e.to_string())?;
-            let dir = project.check_dir();
-            let created = check_out(&project.root, &dir, commit, true).await?;
-            let env = [
-                ("ZERON_PROJECT_ROOT", project.root.as_path()),
-                ("ZERON_WORKTREE_PATH", dir.as_path()),
-            ];
-            if created && let Some(setup) = setup {
-                commands
-                    .run_logged(&dir, setup, &env, &mut file, CHECK_TIMEOUT)
-                    .await?;
-            }
-            commands
-                .run_logged(&dir, &check.command, &env, &mut file, CHECK_TIMEOUT)
-                .await
-        }
-        .await;
-        let (exit_code, error) = match ran {
-            Ok(Some(code)) => (Some(code), None),
-            Ok(None) => (
-                None,
-                Some("it was still running after 2 hours, or was killed".to_owned()),
-            ),
-            Err(error) => (None, Some(error)),
-        };
-        CheckResult {
-            tree: tree.to_owned(),
-            commit: commit.to_owned(),
-            name: check.name.clone(),
-            command: check.command.clone(),
-            passed: exit_code == Some(0),
-            flaky: false,
-            exit_code,
-            error,
-            log: log.to_string_lossy().into_owned(),
-            duration_ms: started.elapsed().as_millis() as u64,
-        }
-    }
-
     pub async fn land(&self, space: &str) -> Result<Landed, String> {
         let _gate = self.inner.gate.lock().await;
         let project = self.project(space)?;
@@ -1288,6 +1878,7 @@ impl MergeQueue {
             return Err(format!("not merged:\n- {}", blockers.join("\n- ")));
         }
         let fixes = self.fixes(&project, &dir, &head).await;
+        let checks = self.check_rows(&project, &head).await?;
         let branch = format!("refs/heads/{}", project.target);
         let listing = git(&project.root, &["worktree", "list", "--porcelain"]).await?;
         let holder = parse_worktree_list(&listing)
@@ -1333,6 +1924,18 @@ impl MergeQueue {
                 landed.push(entry.clone());
             }
             project.waived.clear();
+            project.landed.push(LandedBatch {
+                commit: head.clone(),
+                base: batch.base.clone(),
+                target: project.target.clone(),
+                entries: ids,
+                fixes: fixes.clone(),
+                checks,
+                at: now_ms(),
+                undone: false,
+            });
+            let extra = project.landed.len().saturating_sub(KEPT_LANDED);
+            project.landed.drain(..extra);
             Ok(landed)
         })?;
         Ok(Landed {
@@ -1343,26 +1946,66 @@ impl MergeQueue {
         })
     }
 
-    /// The checks a card should put to the person: `proposed`, or what the batch's `zeron.json` asks for.
+    /// The checks a card should put to the person: `proposed`, or what the batch's
+    /// `zeron.json` asks for. A check of the file keeps the devices it was allowed on,
+    /// and a proposed one without a command changes only its own row of that list.
     pub async fn proposed_checks(
         &self,
         space: &str,
-        proposed: Option<Vec<Check>>,
+        proposed: Option<Vec<ProposedCheck>>,
     ) -> Result<Vec<Check>, String> {
-        if let Some(checks) = proposed {
-            return normalize_checks(checks);
-        }
         let project = self.project(space)?;
-        let (dir, commit) = match &project.batch {
-            Some(_) => (project.batch_dir(), "HEAD".to_owned()),
-            None => (
-                project.root.clone(),
-                format!("refs/heads/{}", project.target),
-            ),
+        let checks = match proposed {
+            Some(all) if all.iter().all(|check| check.command.is_some()) => all
+                .into_iter()
+                .map(|check| check.over(None))
+                .collect::<Result<_, _>>()?,
+            proposed => {
+                let (dir, commit) = match &project.batch {
+                    Some(_) => (project.batch_dir(), "HEAD".to_owned()),
+                    None => (
+                        project.root.clone(),
+                        format!("refs/heads/{}", project.target),
+                    ),
+                };
+                let allowed = project.checks.unwrap_or_default();
+                let mut checks = match file_checks(&dir, &commit).await? {
+                    Some(checks) => checks,
+                    None if proposed.is_some() => allowed.clone(),
+                    None => {
+                        return Err(format!(
+                            "{PROJECT_FILE} has no checks: read the project and pass the ones you propose"
+                        ));
+                    }
+                };
+                for check in &mut checks {
+                    if let Some(old) = allowed.iter().find(|old| old.name == check.name) {
+                        check.devices = old.devices.clone();
+                    }
+                }
+                for change in proposed.into_iter().flatten() {
+                    let at = checks.iter().position(|check| check.name == change.name);
+                    let check = change.over(at.map(|at| &checks[at]))?;
+                    match at {
+                        Some(at) => checks[at] = check,
+                        None => checks.push(check),
+                    }
+                }
+                checks
+            }
         };
-        file_checks(&dir, &commit).await?.ok_or_else(|| {
-            format!("{PROJECT_FILE} has no checks: read the project and pass the ones you propose")
-        })
+        let mut checks = normalize_checks(checks)?;
+        for check in &mut checks {
+            let mut ids: Vec<String> = Vec::new();
+            for key in &check.devices {
+                let id = self.named_device(key.trim())?;
+                if !ids.contains(&id) {
+                    ids.push(id);
+                }
+            }
+            check.devices = ids;
+        }
+        Ok(checks)
     }
 
     pub fn unapproved(&self, space: &str) -> Result<(String, Vec<Entry>), String> {
@@ -1372,7 +2015,7 @@ impl MergeQueue {
             .iter()
             .flat_map(|batch| &batch.entries)
             .filter_map(|id| project.entry(id))
-            .filter(|e| e.state == EntryState::Waiting && e.visible && e.approved_at.is_none())
+            .filter(|e| e.state == EntryState::Waiting && e.needs_yes())
             .cloned()
             .collect();
         Ok((project.target, entries))
@@ -1391,8 +2034,12 @@ impl MergeQueue {
         let dir = project.batch_dir();
         let tree = rev(&dir, "HEAD^{tree}").await?;
         let base = rev(&dir, &format!("{}^{{tree}}", batch.base)).await?;
-        let fails = |tree: &str| project.latest(check, tree).is_some_and(|r| !r.passed);
-        if !fails(&tree) || !fails(&base) {
+        let both = project
+            .latest(check, &tree)
+            .filter(|result| !result.passed)
+            .and_then(|result| project.ran(check, &base, project.device_of(result)))
+            .is_some_and(|result| !result.passed);
+        if !both {
             return Err(format!(
                 "{name} is not red on both this batch and {}, so it is the batch's own fault: fix it or return the branch",
                 project.target
@@ -1459,6 +2106,15 @@ impl MergeQueue {
             };
             match project.asks.remove(at).kind {
                 AskKind::Checks { checks } if said("checks", ALLOW) => {
+                    // A check that waits for a device may get one from this yes.
+                    for running in project.run.iter_mut().flat_map(|run| &mut run.checks) {
+                        if let Some(check) = checks
+                            .iter()
+                            .find(|c| c.name == running.name && c.command == running.command)
+                        {
+                            running.devices = check.devices.clone();
+                        }
+                    }
                     project.checks = Some(checks)
                 }
                 AskKind::Waive { tree, name } if said("waive", LET_THROUGH) => {
@@ -1485,25 +2141,171 @@ impl MergeQueue {
     }
 }
 
+/// Puts `new` in place of the pictures of the same kind; what it replaced goes.
+fn put(pictures: &mut Vec<Picture>, new: Vec<Picture>) -> Vec<Picture> {
+    let mut gone = Vec::new();
+    for picture in new {
+        if let Some(at) = pictures.iter().position(|p| p.kind == picture.kind) {
+            gone.push(std::mem::replace(&mut pictures[at], picture));
+        } else {
+            pictures.push(picture);
+        }
+    }
+    pictures.sort_by_key(|p| p.kind == PictureKind::After);
+    gone
+}
+
+fn forget(pictures: impl IntoIterator<Item = Picture>) {
+    for picture in pictures {
+        let _ = std::fs::remove_file(picture.path);
+    }
+}
+
+/// Removes the copies a refused change made, or the pictures a kept one let go.
+fn settle(
+    done: Result<(Entry, Vec<Picture>), String>,
+    copies: Vec<Picture>,
+) -> Result<Entry, String> {
+    match done {
+        Ok((entry, gone)) => {
+            forget(gone);
+            Ok(entry)
+        }
+        Err(error) => {
+            forget(copies);
+            Err(error)
+        }
+    }
+}
+
+/// Reads a picture an agent named, refusing what the Git page cannot show.
+fn read_picture(path: &Path, what: &str) -> Result<(Vec<u8>, &'static str, u32, u32), String> {
+    use std::io::Read;
+    let at = path.display();
+    let meta = std::fs::metadata(path).map_err(|_| {
+        format!("{what}: nothing at {at}: give the full path of a picture file on this device")
+    })?;
+    if !meta.is_file() {
+        return Err(format!(
+            "{what}: {at} is not a file: give the path of a PNG, JPEG or WebP picture"
+        ));
+    }
+    let too_big = || {
+        format!(
+            "{what}: {at} is over {} MB: send a smaller capture, a PNG screenshot or a JPEG",
+            PICTURE_BYTES / (1024 * 1024)
+        )
+    };
+    if meta.len() > PICTURE_BYTES {
+        return Err(too_big());
+    }
+    let mut bytes = Vec::new();
+    std::fs::File::open(path)
+        .and_then(|file| file.take(PICTURE_BYTES + 1).read_to_end(&mut bytes))
+        .map_err(|e| format!("{what}: {at} cannot be read: {e}"))?;
+    if bytes.len() as u64 > PICTURE_BYTES {
+        return Err(too_big());
+    }
+    let not_one = || {
+        format!(
+            "{what}: {at} is not a PNG, JPEG or WebP picture: send a screenshot in one of those"
+        )
+    };
+    let format = image::guess_format(&bytes).map_err(|_| not_one())?;
+    let ext = match format {
+        image::ImageFormat::Png => "png",
+        image::ImageFormat::Jpeg => "jpg",
+        image::ImageFormat::WebP => "webp",
+        _ => return Err(not_one()),
+    };
+    let mut reader = image::ImageReader::new(std::io::Cursor::new(&bytes));
+    reader.set_format(format);
+    let (w, h) = reader.into_dimensions().map_err(|_| not_one())?;
+    if w == 0 || h == 0 || w > PICTURE_SIDE || h > PICTURE_SIDE {
+        return Err(format!(
+            "{what}: {at} is {w}x{h} pixels, and Zeron shows at most {PICTURE_SIDE} on a side: crop or scale it down"
+        ));
+    }
+    Ok((bytes, ext, w, h))
+}
+
+/// Whether the project's queue waits for the person, as the Git page's own
+/// "Waiting for you" says: checks to allow, a merge to approve, a check to let through.
+async fn waits_for_person(project: &Project) -> bool {
+    if project.checks.is_none() {
+        return project
+            .asks
+            .iter()
+            .any(|ask| matches!(ask.kind, AskKind::Checks { .. }));
+    }
+    if project.batch.is_none() || project.run.is_some() {
+        return false;
+    }
+    let merge = project.asks.iter().any(|ask| match &ask.kind {
+        AskKind::Merge { entries } => entries.iter().any(|(id, commit)| {
+            project.entry(id).is_some_and(|entry| {
+                entry.state == EntryState::Waiting
+                    && entry.commit == *commit
+                    && entry.approved_at.is_none()
+            })
+        }),
+        _ => false,
+    });
+    if merge {
+        return true;
+    }
+    let Some((tree, name)) = project.asks.iter().rev().find_map(|ask| match &ask.kind {
+        AskKind::Waive { tree, name } => Some((tree, name)),
+        _ => None,
+    }) else {
+        return false;
+    };
+    let Some(check) = project
+        .checks
+        .iter()
+        .flatten()
+        .find(|check| check.name == *name)
+    else {
+        return false;
+    };
+    let waived = project
+        .waived
+        .iter()
+        .any(|waiver| waiver.tree == *tree && waiver.name == *name);
+    if waived
+        || !project
+            .latest(check, tree)
+            .is_some_and(|result| !result.passed)
+    {
+        return false;
+    }
+    rev(&project.batch_dir(), "HEAD^{tree}")
+        .await
+        .is_ok_and(|now| now == *tree)
+}
+
+/// The device's name, for a check that may run on more than this one.
+fn on_device<'a>(check: &Check, device: Option<&'a Place>) -> Option<&'a str> {
+    device
+        .filter(|_| !check.devices.is_empty())
+        .map(|device| device.name.as_str())
+}
+
 fn report(project: &Project, run: &Run) -> String {
     let mut text = format!(
         "Merge queue: the checks on batch {} ended.\n",
         short(&run.commit)
     );
-    let base = |check: &Check| {
-        project
-            .results
-            .iter()
-            .rev()
-            .find(|result| result.of(check) && result.commit == run.base)
-    };
     for check in &run.checks {
         let Some(result) = project.latest(check, &run.tree) else {
             continue;
         };
+        let on = on_device(check, result.device.as_ref())
+            .map(|name| format!(" on {name}"))
+            .unwrap_or_default();
         if result.passed {
             text.push_str(&format!(
-                "- {}: passed in {}{}\n",
+                "- {}: passed in {}{on}{}\n",
                 check.name,
                 took(result.duration_ms),
                 if result.flaky {
@@ -1519,19 +2321,19 @@ fn report(project: &Project, run: &Run) -> String {
             (None, Some(code)) => format!("exit {code}"),
             (None, None) => "no exit code".into(),
         };
-        let blame = match base(check) {
-            Some(base) if base.passed => format!(
+        let blame = match project.on_target(check, result, &run.base) {
+            Some(true) => format!(
                 "It passes on {} without this batch, so one of these branches broke it.",
                 project.target
             ),
-            Some(_) => format!(
+            Some(false) => format!(
                 "It fails on {} too, so no branch here is to blame: the person decides with ask_waive.",
                 project.target
             ),
             None => String::new(),
         };
         text.push_str(&format!(
-            "- {}: failed twice ({why}). {blame}\n  Log: {}\n  Its end:\n{}\n",
+            "- {}: failed twice{on} ({why}). {blame}\n  Log: {}\n  Its end:\n{}\n",
             check.name,
             result.log,
             tail(&result.log)

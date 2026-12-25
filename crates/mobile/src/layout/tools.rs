@@ -12,10 +12,11 @@ use zeron_client::workspace::WorkspaceSnapshot;
 use zeron_doc::parts::{MessagePart, SubagentStatus};
 use zeron_markdown::parser::{Block, BlockTree, IncrementalParser, InlineRun, InlineStyle};
 use zeron_proto::computer::presentation::{
-    computer_action_label, computer_call, computer_call_app, computer_call_js_actions, computer_call_rows, computer_group_segment,
+    browser_group_segment, computer_action_label, computer_call, computer_call_app, computer_call_js_actions, computer_call_rows, computer_group_segment,
     computer_js_action_label, computer_output_hidden,
 };
 use zeron_proto::device_tools::device_call;
+use zeron_proto::tools::BROWSER_TOOL;
 use zeron_proto::{ChildRoute, DelegationStatus, HarnessId, ToolCall, tool_words};
 use zeron_text::WhiteSpace;
 
@@ -157,9 +158,13 @@ fn group_summary(thoughts: usize, calls: &[(ToolCall, bool)], computer_apps: &[&
         1 => segments.push("thought process".into()),
         n => segments.push(format!("thought {n} times")),
     }
-    let computer_actions = calls.iter().filter(|(call, _)| computer_call(call).is_some()).count();
-    if computer_actions > 0 {
-        segments.push(computer_group_segment(computer_apps, computer_actions));
+    let driven = calls.iter().filter_map(|(call, _)| computer_call(call));
+    let (browser, computer): (Vec<_>, Vec<_>) = driven.partition(|call| call.tool == BROWSER_TOOL);
+    if !browser.is_empty() {
+        segments.push(browser_group_segment(browser.len()));
+    }
+    if !computer.is_empty() {
+        segments.push(computer_group_segment(computer_apps, computer.len()));
     }
     let calls: Vec<(ToolCall, bool)> = calls.iter().filter(|(call, _)| computer_call(call).is_none()).cloned().collect();
     let devices = calls.iter().filter(|(call, _)| device_call(call).is_some()).count();
@@ -513,6 +518,21 @@ fn command_lines(ctx: &mut Ctx, st: &Styles, whole: &mcp::Whole) -> Option<Detai
     capped_lines(ctx, st, &shown, None, FULL_OUTPUT_MAX_LINES + 1)
 }
 
+/// The calls a group's summary counts. A plain command's words are left out: only their number shows.
+fn counted<'a>(ctx: &Ctx, parts: impl Iterator<Item = &'a MessagePart>) -> Vec<(ToolCall, bool)> {
+    parts
+        .filter_map(|p| match p {
+            MessagePart::Tool { is_error, .. } if ctx.shells.plain(p) => Some((ToolCall::Exec { command: String::new() }, *is_error)),
+            MessagePart::Tool { call, is_error, .. } => Some((call.clone(), *is_error)),
+            _ => None,
+        })
+        .collect()
+}
+
+fn ran(command: &str) -> (Cow<'static, str>, String) {
+    ("Ran".into(), single_line(&tool_words::short_command(command)))
+}
+
 /// What a call did, in the desktop transcript's words, and to what.
 fn said(call: &ToolCall, output: Option<&str>, workspace: Option<&WorkspaceSnapshot>) -> (Cow<'static, str>, String) {
     if let Some(tool) = zeron_tool(call).filter(|tool| tool_words::SAID_TOOLS.contains(tool)) {
@@ -525,7 +545,7 @@ fn said(call: &ToolCall, output: Option<&str>, workspace: Option<&WorkspaceSnaps
     let (_, chip) = zeron_proto::view::tool_chip_content(call);
     let (verb, detail) = match call {
         call if call.is_advisor() => ("Advisor", chip),
-        ToolCall::Exec { command } => ("Ran", single_line(&tool_words::short_command(command))),
+        ToolCall::Exec { command } => return ran(command),
         ToolCall::ReadFile { .. } => ("Read", chip),
         ToolCall::WriteFile { .. } => ("Wrote", chip),
         ToolCall::EditFile { .. } => ("Edited", chip),
@@ -561,17 +581,16 @@ fn zeron_tool(call: &ToolCall) -> Option<&str> {
     }
 }
 
-fn chat_title(id: &str, workspace: Option<&WorkspaceSnapshot>) -> Option<String> {
+pub(crate) fn chat_title(id: &str, workspace: Option<&WorkspaceSnapshot>) -> Option<String> {
     let row = workspace?.session(id)?;
     Some(row.title.trim().to_owned()).filter(|title| row.has_title && !title.is_empty())
 }
 
-/// The titles of the chats a reply's Zeron calls name, for its rows' cache.
-pub(crate) fn named_chats(part: &MessagePart, workspace: Option<&WorkspaceSnapshot>) -> Option<String> {
-    let MessagePart::Tool { call, .. } = part else { return None };
-    zeron_tool(call).filter(|tool| tool_words::SAID_TOOLS.contains(tool))?;
-    let input = call_input(call)?;
-    ["threadId", "taskId", "task"].iter().find_map(|key| chat_title(input.get(*key)?.as_str()?, workspace))
+/// The chats a reply's Zeron call may show by title, for its rows' cache.
+pub(crate) fn named_chats(call: &ToolCall) -> impl Iterator<Item = &str> {
+    let said = zeron_tool(call).filter(|tool| tool_words::SAID_TOOLS.contains(tool));
+    let input = said.and_then(|_| call_input(call));
+    ["threadId", "taskId", "task"].into_iter().filter_map(move |key| input?.get(key)?.as_str())
 }
 
 /// A call the transcript leaves out: Claude looking up its tools, and one
@@ -603,7 +622,7 @@ pub(crate) fn display_tool(call: &ToolCall) -> Option<&str> {
 
 /// Flatten a parsed thought into styled logical lines — the desktop's
 /// `thought_lines`: inline markers become real styling, blocks flatten
-/// structurally (headings bold, list markers, quote bars, verbatim code
+/// structurally (headings bold, list markers, quote marks, verbatim code
 /// lines, tables as `·`-joined rows). Desktop wraps at a char budget to keep
 /// its detail height analytic; here the text engine wraps each line at the
 /// painted width beside its gutter, so heights stay exact anyway.
@@ -754,11 +773,12 @@ fn thought_block_lines(block: &Block, indent: usize, out: &mut Vec<Vec<InlineRun
                 }
                 thought_block_lines(child, indent + 2, out);
             }
-            for line in &mut out[mark..] {
+            for (ix, line) in out[mark..].iter_mut().enumerate() {
                 if let Some(first) = line.first_mut()
                     && first.text.len() >= indent + 2
                 {
-                    first.text.replace_range(indent..indent + 2, "│ ");
+                    // An en space: about as wide as the mark, so the lines after it hang under the words.
+                    first.text.replace_range(indent..indent + 2, if ix == 0 { "\u{201c} " } else { "\u{2002} " });
                 }
             }
         }
@@ -793,7 +813,6 @@ fn thought_block_lines(block: &Block, indent: usize, out: &mut Vec<Vec<InlineRun
 pub(crate) struct ThoughtLine {
     indent: f32,
     gutter: Option<PText>,
-    bars: Option<PText>,
     body: Option<PText>,
 }
 
@@ -824,18 +843,14 @@ fn prepare_thought(ctx: &mut Ctx, st: &Styles, lines: &[Vec<InlineRun>], more: b
     let mut prepared = Vec::with_capacity(lines.len());
     for line in lines {
         let Some((head, runs)) = line.split_first() else {
-            prepared.push(ThoughtLine { indent: 0.0, gutter: None, bars: None, body: None });
+            prepared.push(ThoughtLine { indent: 0.0, gutter: None, body: None });
             continue;
         };
         let gutter = (!head.text.is_empty()).then(|| prepare_plain(ctx, &head.text, st.label, st.out_lh, ColorRole::TextFaint, WhiteSpace::Pre));
         let indent = gutter.as_ref().map_or(0.0, |g| g.p.max_content_width());
         let gutter = gutter.filter(|_| !head.text.trim().is_empty());
-        let bars = head.text.contains('│').then(|| {
-            let bars: String = head.text.chars().map(|c| if c == '│' { c } else { ' ' }).collect();
-            prepare_plain(ctx, &bars, st.label, st.out_lh, ColorRole::TextFaint, WhiteSpace::Pre)
-        });
         if runs.iter().all(|r| r.text.trim().is_empty()) {
-            prepared.push(ThoughtLine { indent, gutter, bars, body: None });
+            prepared.push(ThoughtLine { indent, gutter, body: None });
             continue;
         }
         let mut text = String::new();
@@ -907,7 +922,7 @@ fn prepare_thought(ctx: &mut Ctx, st: &Styles, lines: &[Vec<InlineRun>], more: b
             marks: Vec::new(),
             math: Vec::new(),
         };
-        prepared.push(ThoughtLine { indent, gutter, bars, body: Some(body) });
+        prepared.push(ThoughtLine { indent, gutter, body: Some(body) });
     }
     ThoughtBody { lines: prepared, more, cap, lh: st.out_lh }
 }
@@ -932,7 +947,7 @@ impl ThoughtLine {
 }
 
 /// Paint a thought's lines from `by`: gutters, wrapped bodies beside them,
-/// quote bars down wrapped lines; a streaming one cut with a bottom fade.
+/// a streaming one cut with a bottom fade.
 fn place_thought(t: &ThoughtBody, bx: f32, by: f32, bw: f32, o: &mut DisplayBuilder) {
     let (shown, cut) = thought_extent(t, bw);
     let runs_before = o.runs.len();
@@ -945,11 +960,6 @@ fn place_thought(t: &ThoughtBody, bx: f32, by: f32, bw: f32, o: &mut DisplayBuil
         let n = line.visual_lines(bw);
         if let Some(g) = &line.gutter {
             place_text(g, bx, y, g.p.max_content_width() + 1.0, Some(o));
-        }
-        if let Some(bars) = &line.bars {
-            for k in 1..n.min(shown - row) {
-                place_text(bars, bx, y + k as f32 * t.lh, bars.p.max_content_width() + 1.0, Some(o));
-            }
         }
         if let Some(body) = &line.body {
             place_text(body, bx + line.indent, y, (bw - line.indent).max(1.0), Some(o));
@@ -1070,13 +1080,7 @@ impl RowBuilder {
     }
 
     pub(crate) fn work_header(&mut self, ctx: &mut Ctx, entry_id: &str, key: &str, parts: &[MessagePart], worked_secs: Option<i64>, open: bool) -> RowCore {
-        let calls: Vec<(ToolCall, bool)> = parts
-            .iter()
-            .filter_map(|p| match p {
-                MessagePart::Tool { call, is_error, .. } => Some((call.clone(), *is_error)),
-                _ => None,
-            })
-            .collect();
+        let calls = counted(ctx, parts.iter());
         let thoughts = parts.iter().filter(|p| matches!(p, MessagePart::Reasoning { .. })).count();
         let text = match worked_secs {
             Some(secs) => format!("Worked for {}", zeron_proto::transcript::format_elapsed(secs)),
@@ -1127,13 +1131,7 @@ impl RowBuilder {
         }
         let computer_apps = computer_apps(parts.iter().copied());
         let computer_apps: Vec<&str> = computer_apps.iter().map(String::as_str).collect();
-        let calls: Vec<(ToolCall, bool)> = parts
-            .iter()
-            .filter_map(|p| match p {
-                MessagePart::Tool { call, is_error, .. } => Some((call.clone(), *is_error)),
-                _ => None,
-            })
-            .collect();
+        let calls = counted(ctx, parts.iter().copied());
         let thoughts = parts.iter().filter(|p| matches!(p, MessagePart::Reasoning { .. })).count();
         let expanded = agents
             || if self.expanded.contains(&key) {
@@ -1155,7 +1153,7 @@ impl RowBuilder {
         let medium = ctx.typo.style(Family::Sans, Weight::Medium, false, size);
         let small = ctx.typo.style(Family::Sans, Weight::Regular, false, 11.0 * T);
         let small_lh = ctx.typo.px(AGENT_SUB * T);
-        let advisor_out = parts.iter().any(|p| matches!(p, MessagePart::Tool { call, resolved: false, .. } if call.is_advisor()));
+        let advisor_out = parts.iter().any(|p| matches!(p, MessagePart::Tool { call, resolved: false, .. } if !ctx.shells.plain(p) && call.is_advisor()));
         let summary = prepare_plain(ctx, &group_summary(thoughts, &calls, &computer_apps, advisor_out), st.label, st.lh, ColorRole::TextSecondary, WhiteSpace::Pre);
         let faces = Faces { st, medium, small, small_lh };
         let group = Group { entry_id, id, agents, chats, own, workspace };
@@ -1263,6 +1261,7 @@ impl RowBuilder {
                         zeron_proto::device_tools::device_call_label(device, *resolved, *is_error).into(),
                         zeron_proto::device_tools::device_call_detail(device, output.as_deref().unwrap_or("")).unwrap_or_default(),
                     ),
+                    (None, None) if !agents && ctx.shells.plain(part) && let ToolCall::Exec { command } = call => ran(command),
                     (None, None) if !agents => said(call, output.as_deref(), workspace),
                     (None, None) => {
                         let (label, detail) = zeron_proto::view::tool_chip_content(call);
@@ -1361,6 +1360,7 @@ impl RowBuilder {
                 });
                 Some(ToolLine {
                     icon: match (&computer, agents) {
+                        (Some(c), _) if c.tool == BROWSER_TOOL => "tool-global".to_owned(),
                         (Some(_), _) => "cursorarrow".to_owned(),
                         (None, false) if device.is_some() => "tool-smartphone".to_owned(),
                         (None, true) if subagent_ref.is_some() => brand_icon(self.harness, call.subagent_model()),
@@ -1965,7 +1965,7 @@ fn lines_heap_bytes(lines: &[ToolLine]) -> usize {
                         DetailBlock::Thought(t) => t
                             .lines
                             .iter()
-                            .flat_map(|l| [&l.gutter, &l.bars, &l.body])
+                            .flat_map(|l| [&l.gutter, &l.body])
                             .flatten()
                             .map(|p| p.p.heap_bytes())
                             .sum::<usize>(),

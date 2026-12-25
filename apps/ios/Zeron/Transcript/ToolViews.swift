@@ -4,6 +4,8 @@ enum Motion {
     static let fold: TimeInterval = 0.14
     static let rowReveal: TimeInterval = 0.36
     static let expo = UICubicTimingParameters(controlPoint1: CGPoint(x: 0.16, y: 1), controlPoint2: CGPoint(x: 0.3, y: 1))
+    static let card: TimeInterval = 0.26
+    static let cardCurve = UICubicTimingParameters(controlPoint1: CGPoint(x: 0.2, y: 0.8), controlPoint2: CGPoint(x: 0.2, y: 1))
     static let connector: Double = 0.48
     static let stagger: Double = 0.065
     static let leadIn: Double = 0.09
@@ -56,11 +58,15 @@ final class ToolRailView: UIView {
     static var quietUntil: CFTimeInterval = 0
 
     private let trunkX: CGFloat, bend: CGFloat, branchEnd: CGFloat, rowMid: CGFloat
-    private let tops: [CGFloat], heights: [CGFloat]
+    private var tops: [CGFloat], heights: [CGFloat]
     private let rowWidth: CGFloat
     private let color: UIColor
+    private let key: UInt64
+    /// Its row wears the mask of `revealMask` for the branches it has now.
+    var revealed = false
 
     init(key: UInt64, trunkX: Float, bend: Float, branchEnd: Float, rowMid: Float, tops: [Float], heights: [Float], rowWidth: CGFloat, live: Bool) {
+        self.key = key
         self.trunkX = CGFloat(trunkX)
         self.bend = CGFloat(bend)
         self.branchEnd = CGFloat(branchEnd)
@@ -77,7 +83,31 @@ final class ToolRailView: UIView {
         Self.revealed[key] = max(known ?? 0, count)
         let quiet = CACurrentMediaTime() < Self.quietUntil || UIAccessibility.isReduceMotionEnabled
         let from: Int? = if quiet { nil } else if let known { known < count ? known : nil } else { live ? 0 : nil }
-        build(animateFrom: from, brandNew: known == nil)
+        settle(upTo: from ?? count)
+        drawIn(from: from ?? count, brandNew: known == nil)
+    }
+
+    /// More calls under the ones it has: their branches are drawn in while those still on their way go on. False for any
+    /// other change, which takes a new rail.
+    func grow(trunkX: Float, bend: Float, branchEnd: Float, rowMid: Float, tops: [Float], heights: [Float]) -> Bool {
+        let first = self.tops.count
+        let quiet = CACurrentMediaTime() < Self.quietUntil || UIAccessibility.isReduceMotionEnabled
+        guard !quiet, tops.count > first, Self.revealed[key] == first,
+              (CGFloat(trunkX), CGFloat(bend), CGFloat(branchEnd), CGFloat(rowMid)) == (self.trunkX, self.bend, self.branchEnd, self.rowMid),
+              zip(tops, self.tops).allSatisfy({ CGFloat($0) == $1 }), zip(heights, self.heights).allSatisfy({ CGFloat($0) == $1 })
+        else { return false }
+        self.tops = tops.map { CGFloat($0) }
+        self.heights = heights.map { CGFloat($0) }
+        Self.revealed[key] = tops.count
+        revealed = false
+        if CACurrentMediaTime() >= revealEnd {
+            strokes.forEach { $0.removeFromSuperlayer() }
+            strokes.removeAll()
+            reveals.removeAll()
+            settle(upTo: first)
+        }
+        drawIn(from: first, brandNew: false)
+        return true
     }
 
     required init?(coder: NSCoder) { fatalError() }
@@ -107,7 +137,7 @@ final class ToolRailView: UIView {
     private var revealEnd: CFTimeInterval = 0
 
     func revealMask(origin: CGPoint, bounds: CGRect) -> (mask: CALayer, ends: CFTimeInterval)? {
-        guard !reveals.isEmpty else { return nil }
+        guard !reveals.isEmpty, CACurrentMediaTime() < revealEnd else { return nil }
         let outer = bounds.insetBy(dx: -400, dy: -400)
         let mask = CALayer()
         mask.anchorPoint = .zero
@@ -161,8 +191,7 @@ final class ToolRailView: UIView {
         return l
     }
 
-    private func build(animateFrom: Int?, brandNew: Bool) {
-        let first = animateFrom ?? tops.count
+    private func settle(upTo first: Int) {
         let settled = UIBezierPath()
         for i in 0..<first {
             let s = segments(i)
@@ -171,6 +200,9 @@ final class ToolRailView: UIView {
             if let c = s.continuation, i + 1 < first { settled.append(c) }
         }
         if !settled.isEmpty { _ = shape(settled) }
+    }
+
+    private func drawIn(from first: Int, brandNew: Bool) {
         guard first < tops.count else { return }
         let now = CACurrentMediaTime()
         for i in first..<tops.count {
@@ -220,15 +252,12 @@ final class ToolRailView: UIView {
 final class ShimmerView: UIView {
     private let text = ShimmerText()
     private let sweepMask = CAGradientLayer()
+    private let since = CACurrentMediaTime()
 
     init(model: RowModel, rect: CGRect) {
         super.init(frame: rect)
         isUserInteractionEnabled = false
-        text.model = model
-        text.origin = rect.origin
-        text.frame = CGRect(origin: .zero, size: rect.size)
         addSubview(text)
-        let w = max(rect.width, 1)
         sweepMask.startPoint = CGPoint(x: 0, y: 0.5)
         sweepMask.endPoint = CGPoint(x: 1, y: 0.5)
         let half = 0.36 / 9
@@ -243,15 +272,36 @@ final class ShimmerView: UIView {
         }
         sweepMask.colors = colors
         sweepMask.locations = locations
-        sweepMask.frame = CGRect(x: -6 * w, y: 0, width: 9 * w, height: rect.height)
         layer.mask = sweepMask
-        guard !UIAccessibility.isReduceMotionEnabled else {
-            isHidden = true
-            return
-        }
+        isHidden = UIAccessibility.isReduceMotionEnabled
+        show(model, at: rect)
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    /// Its line as `model` has it: the light goes on from where it is.
+    func show(_ model: RowModel, at rect: CGRect) {
+        text.model = model
+        text.origin = rect.origin
+        text.frame = CGRect(origin: .zero, size: rect.size)
+        text.setNeedsDisplay()
+        let w = max(rect.width, 1)
+        let mask = CGRect(x: -6 * w, y: 0, width: 9 * w, height: rect.height)
+        guard sweepMask.frame.size != mask.size else { return }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        sweepMask.frame = mask
+        CATransaction.commit()
+        sweep()
+    }
+
+    private func sweep() {
+        guard !UIAccessibility.isReduceMotionEnabled else { return }
+        let w = sweepMask.bounds.width / 9
         let sweep = CABasicAnimation(keyPath: "position.x")
-        sweep.fromValue = -6 * w + 4.5 * w
+        sweep.fromValue = -1.5 * w
         sweep.toValue = 4.5 * w
+        sweep.beginTime = since
         sweep.duration = 3.4
         sweep.repeatCount = .infinity
         sweep.timingFunction = CAMediaTimingFunction(name: .linear)
@@ -259,20 +309,9 @@ final class ShimmerView: UIView {
         sweepMask.add(sweep, forKey: "sweep")
     }
 
-    required init?(coder: NSCoder) { fatalError() }
-
     override func didMoveToWindow() {
         super.didMoveToWindow()
-        if window != nil, sweepMask.animation(forKey: "sweep") == nil, !UIAccessibility.isReduceMotionEnabled {
-            let w = max(bounds.width, 1)
-            let sweep = CABasicAnimation(keyPath: "position.x")
-            sweep.fromValue = -6 * w + 4.5 * w
-            sweep.toValue = 4.5 * w
-            sweep.duration = 3.4
-            sweep.repeatCount = .infinity
-            sweep.isRemovedOnCompletion = false
-            sweepMask.add(sweep, forKey: "sweep")
-        }
+        if window != nil, sweepMask.animation(forKey: "sweep") == nil { sweep() }
     }
 }
 

@@ -24,6 +24,7 @@ struct SessionChrome: Equatable {
         var prefill: String? = nil
         var multiline: Bool = false
         var secret: Bool = false
+        var secretNote: String? = nil
     }
 
     /// What the agent waits on, by request: the same question asked again is another request.
@@ -101,6 +102,7 @@ struct SessionChrome: Equatable {
         case reconnecting
         case offline
         case hostAway
+        case missing
 
         var text: String {
             switch self {
@@ -108,6 +110,7 @@ struct SessionChrome: Equatable {
             case .reconnecting: "Reconnecting…"
             case .offline: "Offline — this chat loads when you're back online"
             case .hostAway: "This chat lives on another device — it loads when that device is back online"
+            case .missing: "Can't open this session: it was deleted or isn't in your workspace"
             }
         }
 
@@ -135,12 +138,15 @@ protocol SessionSource: AnyObject {
     func send(text: String, images: [StagedImage], mode: DeliveryMode) -> Bool
     /// Only these words: what the person has staged for their own message stays.
     func sendAlone(text: String, mode: DeliveryMode) -> Bool
+    /// The person's message to another chat, written in this one.
+    func send(text: String, images: [StagedImage], to chat: String, mode: DeliveryMode) -> Bool
     func stop()
     /// False when it could not be sent; the question stays open.
     func answer(requestId: String, answers: [(questionId: String, labels: [String])]) -> Bool
     func answerConsent(requestId: String, questionId: String, answer: String)
-    func computerStill() async -> (sequence: UInt64, image: UIImage)?
-    func computerStop() async throws -> Bool
+    func controlRun(_ turn: String) -> ControlRun?
+    func controlPicture(_ turn: String, _ seq: UInt32) async -> UIImage?
+    func stopControl() async throws
     func terminals() async throws -> [AgentTerminalTab]
     func terminal(_ id: String, dark: Bool) async throws -> AgentTerminalScreen
     func projectActions() async throws -> ProjectActions?
@@ -158,10 +164,13 @@ protocol SessionSource: AnyObject {
     func signInTarget() -> AgentAccountsViewController.Target?
     func contextCardController() -> ComposerCard?
     func pullRequestMenu() -> UIMenuElement?
+    @MainActor
     func loadImage(_ reference: String, into view: UIImageView)
-    func image(_ reference: String) async -> UIImage?
+    @MainActor
+    func openImage(_ reference: String) -> FileLoad?
     func attachmentText(_ reference: String) async -> String?
-    func chatFile(_ path: String) async throws -> Data
+    @MainActor
+    func chatFile(_ path: String) -> FileLoad?
     /// Workspace files for `@` mentions.
     func searchFiles(_ query: String) async -> [FileMatch]
     func branchBlocked(rewind: Bool) async -> String?
@@ -172,7 +181,7 @@ protocol SessionSource: AnyObject {
     func limitCard(chatId: String) -> LimitCard?
     func resolveLimit(chatId: String, choice: String) async throws
     func setLimitResume(chatId: String, auto: Bool) async throws
-    func htmlPage(deviceId: String, path: String) async throws -> String
+    func htmlPage(deviceId: String, path: String) -> FileLoad?
     func threadMentions(_ query: String) -> [ThreadMention]
     @MainActor
     func invocationCatalog(skill: Bool) async -> InvocationCatalog?
@@ -227,7 +236,7 @@ extension SessionSource {
 
 extension SessionChrome.Question {
     init(_ q: UserInputQuestion) {
-        self.init(id: q.id, header: q.header, text: q.question, options: q.options, multiSelect: q.multiSelect, prefill: q.prefill, multiline: q.multiline, secret: q.secret)
+        self.init(id: q.id, header: q.header, text: q.question, options: q.options, multiSelect: q.multiSelect, prefill: q.prefill, multiline: q.multiline, secret: q.secret, secretNote: q.secretNote)
     }
 }
 
@@ -281,6 +290,8 @@ final class FixtureSessionSource: SessionSource {
     func sendAlone(text: String, mode: DeliveryMode) -> Bool {
         send(text: text, images: [], mode: mode)
     }
+
+    func send(text: String, images: [StagedImage], to chat: String, mode: DeliveryMode) -> Bool { true }
 
     func send(text: String, images: [StagedImage], mode: DeliveryMode) -> Bool {
         if chrome.running, mode == .queue {
@@ -343,8 +354,9 @@ final class FixtureSessionSource: SessionSource {
     }
 
     func answerConsent(requestId: String, questionId: String, answer: String) {}
-    func computerStill() async -> (sequence: UInt64, image: UIImage)? { nil }
-    func computerStop() async throws -> Bool { false }
+    func controlRun(_ turn: String) -> ControlRun? { nil }
+    func controlPicture(_ turn: String, _ seq: UInt32) async -> UIImage? { nil }
+    func stopControl() async throws {}
     func terminals() async throws -> [AgentTerminalTab] { [] }
     func terminal(_ id: String, dark: Bool) async throws -> AgentTerminalScreen { throw CancellationError() }
     func projectActions() async throws -> ProjectActions? { nil }
@@ -386,9 +398,9 @@ final class FixtureSessionSource: SessionSource {
         return card
     }
     func loadImage(_ reference: String, into view: UIImageView) {}
-    func image(_ reference: String) async -> UIImage? { nil }
+    func openImage(_ reference: String) -> FileLoad? { nil }
     func attachmentText(_ reference: String) async -> String? { nil }
-    func chatFile(_ path: String) async throws -> Data { throw CancellationError() }
+    func chatFile(_ path: String) -> FileLoad? { nil }
     func searchFiles(_ query: String) async -> [FileMatch] { [] }
     func branchBlocked(rewind: Bool) async -> String? { "Not available in the lab" }
     func fork(from entryId: String) async throws -> String { throw CancellationError() }
@@ -398,7 +410,7 @@ final class FixtureSessionSource: SessionSource {
     func limitCard(chatId: String) -> LimitCard? { nil }
     func resolveLimit(chatId: String, choice: String) async throws { throw CancellationError() }
     func setLimitResume(chatId: String, auto: Bool) async throws { throw CancellationError() }
-    func htmlPage(deviceId: String, path: String) async throws -> String { throw CancellationError() }
+    func htmlPage(deviceId: String, path: String) -> FileLoad? { nil }
     func threadMentions(_ query: String) -> [ThreadMention] { [] }
 }
 

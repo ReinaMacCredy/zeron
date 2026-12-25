@@ -414,14 +414,7 @@ impl EngineRpc {
         }
         let space_id = space.map(|space| space.id);
         self.workspace
-            .create_chat_from(
-                chat_id,
-                space_id.as_deref(),
-                Some(&device),
-                config.clone(),
-                None,
-                None,
-            )
+            .create_chat(chat_id, space_id.as_deref(), Some(&device), config.clone(), None)
             .map_err(failed)?;
         let reads =
             lead.and_then(|_| self.context_reads(&task, space_id.as_deref(), config.as_ref()));
@@ -620,14 +613,7 @@ impl EngineRpc {
         }
         let space_id = space.map(|space| space.id);
         self.workspace
-            .create_chat_from(
-                chat_id,
-                space_id.as_deref(),
-                Some(&device),
-                config,
-                None,
-                None,
-            )
+            .create_chat(chat_id, space_id.as_deref(), Some(&device), config, None)
             .map_err(failed)?;
         let title = match tasks.len() {
             1 => tasks[0].title.clone(),

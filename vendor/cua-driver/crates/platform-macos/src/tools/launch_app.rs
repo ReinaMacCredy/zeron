@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Cua AI, Inc.
+
 use async_trait::async_trait;
 use cua_driver_core::{
     protocol::ToolResult,
@@ -41,7 +44,7 @@ fn def() -> &'static ToolDef {
                 },
                 "name": {
                     "type": "string",
-                    "description": "App display name. Used only when bundle_id is absent."
+                    "description": "App display name, or absolute path to a .app bundle (e.g. launch_path from list_apps). Used only when bundle_id is absent."
                 },
                 "urls": {
                     "type": "array",
@@ -83,8 +86,10 @@ impl Tool for LaunchAppTool {
 
     async fn invoke(&self, args: Value) -> ToolResult {
         use cua_driver_core::tool_args::ArgsExt;
+        crate::focus_arbiter::note_intentional();
         let bundle_id = args.opt_str("bundle_id");
         let name = args.opt_str("name");
+        let mut located = None;
         let mut response_bundle_id = bundle_id.clone();
         let response_requested_name = name.clone();
         let urls: Vec<String> = args
@@ -92,11 +97,6 @@ impl Tool for LaunchAppTool {
             .into_iter()
             .map(normalize_launch_url)
             .collect();
-        if args.get("cdp_debugging_port").is_some() {
-            return ToolResult::error(
-                "cdp_debugging_port moved to browser_prepare so DevTools is never enabled on an unproven user profile",
-            );
-        }
         let webkit_inspector_port = args.opt_u64("webkit_inspector_port").map(|v| v as u16);
         let creates_new_instance = args.bool_or("creates_new_application_instance", false);
         let hidden = args.bool_or("hidden", false);
@@ -109,10 +109,10 @@ impl Tool for LaunchAppTool {
         }
         if additional_arguments
             .iter()
-            .any(|argument| contains_remote_debugging_flag(argument))
+            .any(|argument| cua_driver_core::launch_guard::contains_remote_debugging_flag(argument))
         {
             return ToolResult::error(
-                "Chromium remote-debugging flags moved to browser_prepare so DevTools is never enabled on an unproven user profile",
+                cua_driver_core::launch_guard::REMOTE_DEBUGGING_LAUNCH_REFUSAL,
             );
         }
 
@@ -132,22 +132,19 @@ impl Tool for LaunchAppTool {
                     serde_json::json!({ "bundle_id": bid }),
                 );
             }
-        } else if let Some(ref n) = name {
-            let Some(locator) = crate::apps::locate_by_name(n) else {
-                return structured_launch_error(
-                    "APP_NOT_INSTALLED",
-                    format!("No installed macOS app found for name '{n}'."),
-                    serde_json::json!({ "name": n }),
-                );
+        } else if let Some(n) = name.as_deref() {
+            let locator = match crate::apps::locate_by_name(n) {
+                Ok(locator) => locator,
+                Err(miss) => return name_miss_refusal(n, &miss),
             };
-            let (_, resolved_bundle_id) = locator.app_ref_and_bundle_id();
-            response_bundle_id = resolved_bundle_id.clone();
-            if resolved_bundle_id
+            response_bundle_id = locator.bundle_id();
+            if response_bundle_id
                 .as_deref()
                 .is_some_and(is_cua_driver_bundle_id)
             {
                 return protected_host_launch_refusal();
             }
+            located = Some(locator);
         }
         if let Some(err) = preflight_file_urls(&urls) {
             return err;
@@ -184,7 +181,7 @@ impl Tool for LaunchAppTool {
                     && env.is_empty()
                     && !creates_new_instance
                 {
-                    crate::apps::launch_app_with_options(bid, hidden)?
+                    crate::apps::launch_app(bid, hidden)?
                 } else {
                     crate::apps::launch_with_urls_by_bundle(
                         bid,
@@ -196,16 +193,16 @@ impl Tool for LaunchAppTool {
                     )?
                 }
             } else {
-                let n = name.as_deref().unwrap();
+                let located = located.expect("a name resolves before launch");
                 if urls.is_empty()
                     && additional_arguments.is_empty()
                     && env.is_empty()
                     && !creates_new_instance
                 {
-                    crate::apps::launch_app_by_name_with_options(n, hidden)?
+                    crate::apps::launch_located(located, hidden)?
                 } else {
-                    crate::apps::launch_with_urls_by_name(
-                        n,
+                    crate::apps::launch_with_urls_located(
+                        located,
                         &urls,
                         &additional_arguments,
                         &env,
@@ -298,11 +295,6 @@ impl Tool for LaunchAppTool {
     }
 }
 
-fn contains_remote_debugging_flag(value: &str) -> bool {
-    let lower = value.to_ascii_lowercase();
-    lower.contains("--remote-debugging-port") || lower.contains("--remote-debugging-pipe")
-}
-
 fn is_cua_driver_bundle_id(bundle_id: &str) -> bool {
     matches!(bundle_id, "com.trycua.driver" | "com.trycua.driver.local")
 }
@@ -325,11 +317,11 @@ fn resolve_windows_for_pid(
     deadline: std::time::Instant,
 ) -> Vec<crate::windows::WindowInfo> {
     loop {
-        let windows: Vec<_> = crate::windows::all_windows()
-            .into_iter()
-            .filter(|window| window.pid == pid && window.layer == 0)
-            .filter(|window| window.bounds.width > 1.0 && window.bounds.height > 1.0)
-            .collect();
+        let mut windows = crate::windows::pid_windows_with_space_snapshot(pid, false).windows;
+        windows.retain(|window| {
+            window.layer == 0 && window.bounds.width > 1.0 && window.bounds.height > 1.0
+        });
+        rank_launch_windows(&mut windows);
         if requested_hidden
             || launch_window_reason(&windows, crate::apps::app_is_hidden(pid)).is_none()
             || (!windows.is_empty()
@@ -346,6 +338,24 @@ fn resolve_windows_for_pid(
                 .min(deadline.saturating_duration_since(std::time::Instant::now())),
         );
     }
+}
+
+fn rank_launch_windows(windows: &mut [crate::windows::WindowInfo]) {
+    windows.sort_by_key(|window| std::cmp::Reverse(!window.title.trim().is_empty()));
+}
+
+/// A name that resolves to no app is `APP_NOT_INSTALLED`, one that fits
+/// several equally well `APP_NAME_AMBIGUOUS`; both carry the closest names.
+fn name_miss_refusal(name: &str, miss: &cua_driver_core::app_names::NameMiss) -> ToolResult {
+    structured_launch_error(
+        if miss.ambiguous {
+            "APP_NAME_AMBIGUOUS"
+        } else {
+            "APP_NOT_INSTALLED"
+        },
+        crate::apps::name_miss_message(name, miss),
+        serde_json::json!({ "name": name, "suggestions": miss.suggestions }),
+    )
 }
 
 fn launch_window_reason(
@@ -451,6 +461,9 @@ fn structured_launch_failure(error: &anyhow::Error) -> ToolResult {
             LaunchError::NoApp => ("LAUNCH_RESULT_MISSING", true),
             LaunchError::Timeout => ("LAUNCH_CALLBACK_TIMEOUT", true),
             LaunchError::BadUrl(_) => ("APP_URL_INVALID", false),
+            // The clean launch process did not start or did not answer, so
+            // no launch is known to have been requested.
+            LaunchError::Helper(_) => ("LAUNCH_HELPER_FAILED", false),
             LaunchError::Cancelled => ("LAUNCH_CANCELLED", false),
         }
     } else {
@@ -556,10 +569,11 @@ fn hex_value(byte: u8) -> Option<u8> {
 #[cfg(test)]
 mod tests {
     use super::{
-        contains_remote_debugging_flag, is_cua_driver_bundle_id, launch_window_reason,
-        local_file_target, normalize_launch_url, preflight_file_urls, response_identity,
+        is_cua_driver_bundle_id, launch_window_reason, local_file_target, name_miss_refusal,
+        normalize_launch_url, preflight_file_urls, rank_launch_windows, response_identity,
         structured_launch_failure, LaunchAppTool,
     };
+    use cua_driver_core::app_names::NameMiss;
     use cua_driver_core::tool::Tool;
     use serde_json::json;
     use std::path::PathBuf;
@@ -580,9 +594,8 @@ mod tests {
                 height: 300.0,
             },
             layer: 0,
-            z_index: 0,
+            z_index: Some(0),
             is_on_screen,
-            on_screen_evidence: Some(is_on_screen),
             current_space_id: Some(1),
             on_current_space,
             space_ids: Some(vec![if on_current_space == Some(false) {
@@ -591,6 +604,94 @@ mod tests {
                 1
             }]),
         }
+    }
+
+    #[test]
+    fn a_name_two_apps_answer_to_is_refused_with_both() {
+        let result = name_miss_refusal(
+            "Adobe InDesign",
+            &NameMiss {
+                ambiguous: true,
+                suggestions: vec!["Adobe InDesign 2025".into(), "Adobe InDesign 2026".into()],
+            },
+        );
+        assert_eq!(result.is_error, Some(true));
+        let structured = result.structured_content.expect("structured error");
+        assert_eq!(structured["error"], "APP_NAME_AMBIGUOUS");
+        assert_eq!(
+            structured["suggestions"],
+            json!(["Adobe InDesign 2025", "Adobe InDesign 2026"])
+        );
+
+        let result = name_miss_refusal(
+            "note",
+            &NameMiss {
+                ambiguous: false,
+                suggestions: vec!["Keynote".into()],
+            },
+        );
+        let structured = result.structured_content.expect("structured error");
+        assert_eq!(structured["error"], "APP_NOT_INSTALLED");
+        assert_eq!(structured["suggestions"], json!(["Keynote"]));
+    }
+
+    fn window(window_id: u32, title: &str, width: f64, height: f64) -> crate::windows::WindowInfo {
+        crate::windows::WindowInfo {
+            window_id,
+            pid: 42,
+            app_name: "Calculator".to_owned(),
+            title: title.to_owned(),
+            bounds: crate::windows::WindowBounds {
+                x: 0.0,
+                y: 0.0,
+                width,
+                height,
+            },
+            layer: 0,
+            z_index: Some(window_id as usize),
+            is_on_screen: true,
+            current_space_id: None,
+            on_current_space: None,
+            space_ids: None,
+        }
+    }
+
+    #[test]
+    fn launch_windows_prefer_titled_document_windows_over_chrome_strips() {
+        let mut windows = vec![
+            window(10174, "", 1470.0, 33.0),
+            window(10169, "", 1920.0, 30.0),
+            window(10166, "Calculator", 674.0, 408.0),
+        ];
+
+        rank_launch_windows(&mut windows);
+
+        assert_eq!(
+            windows
+                .iter()
+                .map(|window| window.window_id)
+                .collect::<Vec<_>>(),
+            vec![10166, 10174, 10169]
+        );
+    }
+
+    #[test]
+    fn launch_window_ranking_preserves_window_server_order_within_groups() {
+        let mut windows = vec![
+            window(3, "New small document", 300.0, 200.0),
+            window(2, "Old large document", 1200.0, 900.0),
+            window(1, "", 1920.0, 30.0),
+        ];
+
+        rank_launch_windows(&mut windows);
+
+        assert_eq!(
+            windows
+                .iter()
+                .map(|window| window.window_id)
+                .collect::<Vec<_>>(),
+            vec![3, 2, 1]
+        );
     }
 
     #[test]
@@ -680,15 +781,6 @@ mod tests {
     }
 
     #[test]
-    fn rejects_all_chromium_remote_debugging_spellings() {
-        assert!(contains_remote_debugging_flag("--remote-debugging-port=0"));
-        assert!(contains_remote_debugging_flag("--REMOTE-DEBUGGING-PIPE"));
-        assert!(!contains_remote_debugging_flag(
-            "--user-data-dir=/tmp/profile"
-        ));
-    }
-
-    #[test]
     fn recognizes_release_and_local_protected_host_bundle_ids() {
         assert!(is_cua_driver_bundle_id("com.trycua.driver"));
         assert!(is_cua_driver_bundle_id("com.trycua.driver.local"));
@@ -731,6 +823,19 @@ mod tests {
         assert_eq!(structured["launch_state"]["requested"], false);
         assert_eq!(structured["launch_state"]["process_running"], false);
         assert_eq!(structured["launch_state"]["window_ready"], false);
+    }
+
+    #[test]
+    fn launch_helper_failure_reports_request_was_not_sent() {
+        let error = anyhow::Error::new(crate::apps::nsworkspace::LaunchError::Helper(
+            "cannot start launch helper".to_owned(),
+        ))
+        .context("Failed to launch com.example.App");
+        let result = structured_launch_failure(&error);
+        let structured = result.structured_content.expect("structured error");
+
+        assert_eq!(structured["error"], "LAUNCH_HELPER_FAILED");
+        assert_eq!(structured["launch_state"]["requested"], false);
     }
 
     #[test]

@@ -99,6 +99,10 @@ fn render_one(entry: &SessionMessageEntry, options: RenderOptions) -> RenderedMe
             }
             MessagePart::Image { name, .. } => tools.push(format!("image: {name}")),
             MessagePart::Visual { title, .. } => tools.push(format!("visual: {title}")),
+            MessagePart::Page { html_render, .. } => {
+                tools.push(format!("page: {}", html_render.title))
+            }
+            MessagePart::PageAnswer { .. } => {}
             MessagePart::Handoff { .. }
             | MessagePart::Classifier { .. }
             | MessagePart::Compaction { .. }

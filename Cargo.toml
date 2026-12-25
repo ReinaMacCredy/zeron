@@ -113,7 +113,7 @@ clap = { version = "4", features = ["derive"] }
 chrono = { version = "0.4", features = ["serde"] }
 sha2 = "0.10"
 icu_normalizer = { version = "2.3", default-features = false, features = ["compiled_data"] }
-zip = { version = "7.2", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+zip = { version = "9.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 notify = "7"
 portable-pty = "0.8"
 alacritty_terminal = "0.26"
@@ -122,7 +122,7 @@ unicode-segmentation = "1"
 unicode-width = "0.2"
 fontdb = "0.23"
 ttf-parser = "0.25.1"
-reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "stream", "system-proxy"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "stream", "system-proxy", "gzip"] }
 ignore = "0.4"
 # Pinned exactly: crates.io also carries `0.11.1-nightly.*` prereleases.
 fff-search = "=0.11.0"
@@ -145,6 +145,10 @@ debug = true
 
 [profile.dev-debug.package."*"]
 debug = true
+
+# Alone it held up a cold build: 209 s at 2, 122 s at 1.
+[profile.dev.package.fff-search]
+opt-level = 1
 
 [profile.dev.package.zeron-visual]
 opt-level = 3

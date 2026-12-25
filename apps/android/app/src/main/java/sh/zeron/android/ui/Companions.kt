@@ -41,6 +41,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.key
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -90,7 +91,7 @@ enum class CompanionSection(val title: String) { Agents("Agents"), Threads("Your
 
 /** A chat's threads come sorted and worded from the core, the same list on every device. */
 @Stable
-class Companions(val agents: List<SubagentRow>, val threads: ThreadList, val terminals: List<TerminalTab>) {
+data class Companions(val agents: List<SubagentRow>, val threads: ThreadList, val terminals: List<TerminalTab>) {
     private val lines get() = threads.groups.flatMap { it.lines }.flatMap { it.batch.ifEmpty { listOf(it) } }
     val workingThreads: Int get() = lines.count { !it.yours && it.mark == ThreadMark.WORKING }
     val runningAgents: Int get() = agents.count { it.chatId == null && it.state == SubagentState.RUNNING } + workingThreads
@@ -108,25 +109,26 @@ internal fun askCommand(question: String): String? {
 internal fun answersInPlace(input: InputRequest): Boolean =
     !input.isApproval && input.questions.size == 1 && input.questions[0].let { !it.multiSelect && it.options.size in 1..5 }
 
+/** A state, so a screen that shows only its counts isn't composed again for each time or word that changes in the lists. */
 @Composable
-fun rememberCompanions(model: AppModel, chatId: String): Companions {
+fun rememberCompanions(model: AppModel, chatId: String): State<Companions> {
     fun load() = Companions(
         model.sessionSubagents(chatId),
         model.threads(chatId),
         model.terminals.tabs(chatId),
     )
-    var value by remember(chatId) { mutableStateOf(load()) }
+    val state = remember(chatId) { mutableStateOf(load()) }
     LaunchedEffect(chatId) {
         val dirty = Channel<Unit>(Channel.CONFLATED)
         launch { model.sessionEvents.collect { if (it == chatId) dirty.trySend(Unit) } }
         launch { model.workspace.collect { dirty.trySend(Unit) } }
         launch { model.terminals.changes.collect { if (it == chatId) dirty.trySend(Unit) } }
         for (unit in dirty) {
-            value = load()
+            state.value = load()
             delay(250)
         }
     }
-    return value
+    return state
 }
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
@@ -182,7 +184,7 @@ fun CompanionsContent(
     onReview: () -> Unit = {},
     onStopReview: () -> Unit = {},
 ) {
-    val c = rememberCompanions(model, chatId)
+    val c by rememberCompanions(model, chatId)
     val scope = rememberCoroutineScope()
     val view = LocalView.current
     var forking by remember { mutableStateOf(false) }
@@ -658,8 +660,12 @@ private fun AskCard(ask: ChildAsk, index: Int, count: Int, modifier: Modifier, o
                     Text(q.question, style = MaterialTheme.typography.bodyMedium, maxLines = 6, overflow = TextOverflow.Ellipsis)
                 }
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End), verticalAlignment = Alignment.CenterVertically) {
-                    androidx.compose.material3.TextButton(onClick = { answer(q.id, "No") }, enabled = held == null || held == "No") { Busy(held == "No", "Deny") }
-                    androidx.compose.material3.Button(onClick = { answer(q.id, "Yes") }, enabled = held == null || held == "Yes") { Busy(held == "Yes", "Allow once") }
+                    if (input.destructive) {
+                        androidx.compose.material3.TextButton(onClick = onOpen) { Text("Answer in its chat") }
+                    } else {
+                        androidx.compose.material3.TextButton(onClick = { answer(q.id, "No") }, enabled = held == null || held == "No") { Busy(held == "No", "Deny") }
+                        androidx.compose.material3.Button(onClick = { answer(q.id, "Yes") }, enabled = held == null || held == "Yes") { Busy(held == "Yes", "Allow once") }
+                    }
                 }
             } else {
                 Text(q.question, style = MaterialTheme.typography.bodyMedium, maxLines = 6, overflow = TextOverflow.Ellipsis)

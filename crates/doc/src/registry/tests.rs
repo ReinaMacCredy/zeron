@@ -278,6 +278,7 @@ fn chat(id: &str, device_id: &str) -> Chat {
         created_by_chat_id: None,
         child_kind: None,
         watching: Vec::new(),
+        order: None,
         forked_from_chat_id: None,
         previous_harnesses: Vec::new(),
         delegation: None,
@@ -549,6 +550,30 @@ fn a_taken_over_thread_stays_taken_when_its_old_host_writes_late_and_a_newer_rec
     assert_eq!(read.thread, None);
     doc.upsert_chat(&read).unwrap();
     assert_eq!(doc.overlay_row(KIND_CHATS, "child").unwrap().fields["thread"], newer);
+}
+
+#[test]
+fn an_order_outlives_a_whole_row_write_and_a_late_word_from_the_lead_before() {
+    let mut doc = RegistryDoc::new("dev-a");
+    doc.upsert_chat(&chat("child", "dev-a")).unwrap();
+    let order = |by: &str, at: &str| -> zeron_proto::Order {
+        serde_json::from_value(serde_json::json!({
+            "by": by, "id": by, "message": "m", "turn": "t", "title": "Audit", "at": at, "seen": "queued",
+        }))
+        .unwrap()
+    };
+    let (first, second) = (order("one", "2026-12-22T10:00:00Z"), order("two", "2026-12-22T11:00:00Z"));
+    let read = |doc: &RegistryDoc| doc.chat("child").unwrap().unwrap().order;
+    assert!(doc.set_chat_order("child", Some(&first), "one").unwrap());
+    doc.upsert_chat(&chat("child", "dev-a")).unwrap();
+    assert_eq!(read(&doc).as_ref(), Some(&first), "a build that does not know the key leaves it");
+    assert!(doc.set_chat_order("child", Some(&second), "two").unwrap());
+    assert!(!doc.set_chat_order("child", Some(&first), "one").unwrap());
+    assert!(!doc.set_chat_order("child", None, "one").unwrap());
+    assert_eq!(read(&doc), Some(second));
+    assert!(doc.set_chat_order("child", None, "two").unwrap());
+    assert_eq!(read(&doc), None);
+    assert!(!doc.set_chat_order("nobody", Some(&first), "one").unwrap());
 }
 
 #[test]
@@ -1828,6 +1853,45 @@ fn sidebar_groups_take_in_the_chats_a_chat_opens() {
     doc.upsert_chat(&chat("again", "a")).unwrap();
     doc.group_opened("opened", "again", "Opened").unwrap();
     assert_eq!(doc.sidebar_preferences().unwrap().sections.len(), 1);
+}
+
+#[test]
+fn a_group_cleared_out_comes_back_with_undo_or_with_the_next_chat_its_lead_opens() {
+    let (mut server, mut seq) = (HashMap::new(), 0u64);
+    let mut a = RegistryDoc::new("a");
+    let mut b = RegistryDoc::new("b");
+    a.upsert_chat(&chat("lead", "a")).unwrap();
+    let ids: Vec<String> = (0..450).map(|n| format!("kid-{n:03}")).collect();
+    for id in &ids {
+        a.upsert_chat(&chat(id, "a")).unwrap();
+        a.group_opened("lead", id, "Lead").unwrap();
+    }
+    let own = "opened:lead".to_owned();
+    section_change(&mut a, zeron_proto::SidebarSectionChange::Collapse { id: own.clone(), collapsed: true });
+    server_round(&mut server, &mut seq, &mut [&mut a, &mut b]);
+    let before = b.sidebar_preferences().unwrap();
+    let away = |doc: &RegistryDoc| doc.read_chats().unwrap().iter().filter(|c| c.archived).count();
+
+    b.archive_chats(&ids, std::slice::from_ref(&own), true).unwrap();
+    server_round(&mut server, &mut seq, &mut [&mut a, &mut b]);
+    assert_eq!(away(&a), 450);
+    assert!(a.sidebar_preferences().unwrap().sections.is_empty());
+    b.archive_chats(&ids, std::slice::from_ref(&own), false).unwrap();
+    server_round(&mut server, &mut seq, &mut [&mut a, &mut b]);
+    assert_eq!(away(&a), 0);
+    assert_eq!(a.sidebar_preferences().unwrap(), before);
+
+    a.archive_chats(&ids, std::slice::from_ref(&own), true).unwrap();
+    a.upsert_chat(&chat("next", "a")).unwrap();
+    a.group_opened("lead", "next", "Lead").unwrap();
+    let section = a.sidebar_preferences().unwrap().sections.remove(0);
+    assert!(!section.collapsed);
+    assert!(section.session_ids.contains(&"lead".to_owned()) && section.session_ids.contains(&"next".to_owned()));
+    // The person's own Delete stands, whatever cleared the group before.
+    section_change(&mut a, zeron_proto::SidebarSectionChange::Delete { id: own.clone() });
+    a.group_opened("lead", "next", "Lead").unwrap();
+    a.archive_chats(&[], std::slice::from_ref(&own), false).unwrap();
+    assert!(a.sidebar_preferences().unwrap().sections.is_empty());
 }
 
 #[test]
@@ -4662,6 +4726,97 @@ fn a_held_batch_holds_back_the_writes_to_its_rows_on_either_transport_until_acke
     // The create acked: the rename goes.
     assert!(restored.ack_batch(&create[0].batch, 1));
     assert_eq!(sent(restored.take_pushable()), vec![rename]);
+}
+
+#[test]
+fn beats_share_one_batch_and_a_held_or_refused_row_keeps_back_no_other() {
+    let ids = ["a", "b", "c"];
+    let beat = |ids: &[&str], ms| -> Vec<Session> {
+        let at = |id: &&str| Session {
+            updated_at: ts(ms),
+            ..session(id, "dev-a", SessionStatus::Working)
+        };
+        ids.iter().map(at).collect()
+    };
+    let sent = |doc: &mut RegistryDoc| -> Vec<Vec<String>> {
+        let batches = doc.take_pushable();
+        let ids = |b: &PendingBatch| b.ops.iter().map(|op| op.id.clone()).collect();
+        batches.iter().map(ids).collect()
+    };
+    let shown = |doc: &RegistryDoc| -> Vec<i64> {
+        let rows = doc.read_sessions().unwrap();
+        rows.iter()
+            .map(|s| s.updated_at.timestamp_millis())
+            .collect()
+    };
+    let mut doc = RegistryDoc::new("dev-a");
+    let (mut server, mut seq) = (HashMap::new(), 0);
+    // The first word on a chat creates its row.
+    doc.touch_sessions(&beat(&ids, 4_000)).unwrap();
+    assert_eq!(doc.urgent_pending_len(), 3);
+    server_round(&mut server, &mut seq, &mut [&mut doc]);
+
+    // Offline, across a restart: one batch, with the last word on each.
+    for ms in 5_000..5_100 {
+        doc.touch_sessions(&beat(&ids, ms)).unwrap();
+    }
+    doc = RegistryDoc::from_bytes(&doc.to_bytes().unwrap(), "dev-a").unwrap();
+    doc.touch_sessions(&beat(&["a"], 6_000)).unwrap();
+    assert_eq!((doc.pending_len(), doc.pending_ops_len()), (1, 3));
+    assert_eq!(doc.urgent_pending_len(), 0);
+    assert_eq!(shown(&doc), [6_000, 5_099, 5_099]);
+    server_round(&mut server, &mut seq, &mut [&mut doc]);
+    assert_eq!(doc.pending_len(), 0);
+    assert_eq!(shown(&doc), [6_000, 5_099, 5_099]);
+    let row = &server[&(KIND_SESSIONS.to_string(), "a".to_string())];
+    assert_eq!(
+        row.fields["status"],
+        json!("working"),
+        "a beat changes nothing else"
+    );
+
+    // The room holds a write to b: b's beat waits for it, the others' don't.
+    doc.upsert_session(&session("b", "dev-a", SessionStatus::AwaitingInput))
+        .unwrap();
+    let write = doc.take_pushable().remove(0).batch;
+    doc.hold_batch(&write);
+    doc.touch_sessions(&beat(&ids, 7_000)).unwrap();
+    assert_eq!(sent(&mut doc), [["a", "c"]]);
+    doc.touch_sessions(&beat(&ids, 8_000)).unwrap();
+    assert_eq!(sent(&mut doc), [["a", "c"]]);
+    assert_eq!(doc.pending_ops_len(), 6, "b has its write and one beat");
+    doc.ack_batch(&write, seq);
+    assert_eq!(sent(&mut doc), [["b"]]);
+
+    // The room refuses a shared beat: its rows beat one by one from there.
+    for named in [true, false] {
+        let mut doc = RegistryDoc::from_bytes(&doc.to_bytes().unwrap(), "dev-a").unwrap();
+        doc.pending.clear();
+        doc.touch_sessions(&beat(&ids, 9_000)).unwrap();
+        let refused = doc.take_pushable().remove(0).batch;
+        if named {
+            assert!(doc.reject_batch(&refused, "bad id"));
+        } else {
+            assert!(doc.hold_batch(&refused));
+        }
+        assert_eq!(sent(&mut doc), [["a"], ["b"], ["c"]]);
+        doc.touch_sessions(&beat(&ids, 10_000)).unwrap();
+        assert_eq!(shown(&doc), [10_000; 3]);
+        for batch in doc.take_pushable() {
+            assert_eq!(batch.ops.len(), 1);
+            if batch.ops[0].id == "b" {
+                doc.hold_batch(&batch.batch);
+            } else {
+                doc.ack_batch(&batch.batch, seq);
+            }
+        }
+        doc.touch_sessions(&beat(&ids, 11_000)).unwrap();
+        assert_eq!(
+            sent(&mut doc),
+            [vec!["a", "c"], vec!["b"]],
+            "those the room took beat together again"
+        );
+    }
 }
 
 #[test]

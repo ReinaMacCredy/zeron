@@ -10,7 +10,7 @@ use regex::Regex;
 use sha2::{Digest, Sha256};
 use zeron_proto::html_render::{
     HtmlPreview, HtmlPreviewRequest, HtmlRenderRef, MAX_HTML_BYTES, MAX_IMAGE_BYTES,
-    MAX_PAGE_BYTES, MAX_TITLE_CHARS, PreviewAppearance, PreviewInspect, clamp_height,
+    MAX_PAGE_BYTES, MAX_TITLE_CHARS, Pick, PreviewAppearance, PreviewInspect, clamp_height,
 };
 
 use crate::uploads::Uploads;
@@ -350,24 +350,20 @@ pub fn publish(
     title: &str,
     height: f64,
 ) -> Result<HtmlRenderRef, PrepareError> {
-    use std::io::Write;
     let title = validate(html, title)?;
-    let (page, _) = inline_local_images(html, true)?;
-    let store = || PrepareError::Invalid("The page could not be saved. Try again.".into());
-    let dir = chat_dir(uploads, chat_id);
-    std::fs::create_dir_all(&dir).map_err(|_| store())?;
-    let path = dir.join(format!("{}.html", html_key(&page)));
-    let mut temporary = tempfile::NamedTempFile::new_in(&dir).map_err(|_| store())?;
-    temporary.write_all(page.as_bytes()).map_err(|_| store())?;
-    temporary.as_file().sync_all().map_err(|_| store())?;
-    temporary.persist(&path).map_err(|_| store())?;
+    // (Trimmed, so an agent that writes out a file it read makes the file's page: see `holders`.)
+    let (page, _) = inline_local_images(html.trim(), true)?;
+    let path = store_page(uploads, chat_id, page.as_bytes())
+        .map_err(|_| PrepareError::Invalid("The page could not be saved. Try again.".into()))?;
     Ok(HtmlRenderRef {
-        path: path.to_string_lossy().into_owned(),
+        path,
         title,
         height: clamp_height(height),
         url: None,
         groups: zeron_proto::html_render::pick_groups(&page),
         closed: false,
+        shown_in: Vec::new(),
+        from: None,
     })
 }
 
@@ -381,38 +377,81 @@ pub fn live_page(url: &str, title: &str, height: f64) -> Result<HtmlRenderRef, P
         url: Some(live.url.to_owned()),
         groups: Vec::new(),
         closed: false,
+        shown_in: Vec::new(),
+        from: None,
     })
 }
 
 /// A chat that copies another's history (fork, side chat) gets its own copy
-/// of each page, so deleting either chat never takes the other's pages.
+/// of each page, so deleting either chat never takes the other's pages. The chats that show the
+/// original do not show the copy.
 pub fn adopt_pages(uploads: &Uploads, chat_id: &str, entry: &mut zeron_doc::SessionMessageEntry) {
-    let root = uploads.dir().join("html");
     for part in &mut entry.parts {
-        let zeron_doc::MessagePart::Tool {
+        let (zeron_doc::MessagePart::Tool {
             html_render: Some(page),
             ..
-        } = part
+        }
+        | zeron_doc::MessagePart::Page {
+            html_render: page, ..
+        }) = part
         else {
             continue;
         };
-        let source = PathBuf::from(&page.path);
-        let (Some(name), true) = (source.file_name(), source.starts_with(&root)) else {
-            continue;
-        };
-        let dir = chat_dir(uploads, chat_id);
-        let target = dir.join(name);
-        if target == source {
-            continue;
-        }
-        let copied = std::fs::create_dir_all(&dir).is_ok()
-            && (target.exists()
-                || std::fs::hard_link(&source, &target).is_ok()
-                || std::fs::copy(&source, &target).is_ok());
-        if copied {
-            page.path = target.to_string_lossy().into_owned();
+        page.shown_in.clear();
+        if let Some(path) = adopt_file(uploads, chat_id, &page.path) {
+            page.path = path;
         }
     }
+}
+
+/// `chat_id`'s own copy of a page stored on this device.
+pub fn adopt_file(uploads: &Uploads, chat_id: &str, path: &str) -> Option<String> {
+    let source = PathBuf::from(path);
+    let name = source
+        .starts_with(uploads.dir().join("html"))
+        .then(|| source.file_name())
+        .flatten()?;
+    let dir = chat_dir(uploads, chat_id);
+    let target = dir.join(name);
+    let copied = target.exists()
+        || (std::fs::create_dir_all(&dir).is_ok()
+            && (std::fs::hard_link(&source, &target).is_ok()
+                || std::fs::copy(&source, &target).is_ok()));
+    copied.then(|| target.to_string_lossy().into_owned())
+}
+
+/// Stores a finished page read from another device.
+pub fn store_page(uploads: &Uploads, chat_id: &str, page: &[u8]) -> std::io::Result<String> {
+    use std::io::Write;
+    let dir = chat_dir(uploads, chat_id);
+    std::fs::create_dir_all(&dir)?;
+    let path = dir.join(format!("{:x}.html", Sha256::digest(page)));
+    let mut temporary = tempfile::NamedTempFile::new_in(&dir)?;
+    temporary.write_all(page)?;
+    temporary.as_file().sync_all()?;
+    temporary.persist(&path)?;
+    Ok(path.to_string_lossy().into_owned())
+}
+
+/// The other chats that hold this very document, the first to store it first.
+pub fn holders(uploads: &Uploads, page: &HtmlRenderRef) -> Vec<String> {
+    let path = std::path::Path::new(&page.path);
+    let (Some(own), Some(file)) = (path.parent(), path.file_name()) else {
+        return Vec::new();
+    };
+    let Ok(chats) = std::fs::read_dir(uploads.dir().join("html")) else {
+        return Vec::new();
+    };
+    let mut found: Vec<_> = chats
+        .flatten()
+        .filter(|chat| chat.path() != own)
+        .filter_map(|chat| {
+            let at = std::fs::metadata(chat.path().join(file)).ok()?.modified().ok()?;
+            Some((at, chat.file_name().to_string_lossy().into_owned()))
+        })
+        .collect();
+    found.sort();
+    found.into_iter().map(|(_, chat)| chat).collect()
 }
 
 /// A deleted chat takes its pages with it.
@@ -435,67 +474,95 @@ pub struct OpenPage {
     pub groups_left: Vec<String>,
 }
 
-struct Shown {
-    key: String,
-    title: String,
-    groups: Vec<String>,
-    sent: Vec<String>,
-    closed: bool,
+/// A page as its chat's transcript leaves it.
+#[derive(Debug, Clone)]
+pub struct Shown {
+    pub entry: String,
+    pub part: String,
+    pub page: HtmlRenderRef,
+    pub sent: Vec<Pick>,
+    /// A later page of the same title took its place.
+    pub replaced: bool,
 }
 
-fn shown_pages(entries: &[zeron_doc::SessionMessageEntry]) -> Vec<Shown> {
+impl Shown {
+    pub fn closed(&self) -> bool {
+        self.replaced || self.page.closed
+    }
+
+    pub fn groups_left(&self) -> Vec<String> {
+        let sent = |group: &String| self.sent.iter().any(|p| p.group.as_ref() == Some(group));
+        self.page
+            .groups
+            .iter()
+            .filter(|g| !sent(g))
+            .cloned()
+            .collect()
+    }
+}
+
+/// Every page of a transcript with what was sent on it, oldest first; `waiting` are messages
+/// still on their way into it.
+pub fn shown_pages<'a>(
+    entries: impl IntoIterator<Item = &'a zeron_doc::SessionMessageEntry>,
+    waiting: &[String],
+) -> Vec<Shown> {
     use zeron_doc::{MessagePart, MessageRole};
     use zeron_proto::html_render::{sent_picks, title_key};
     let mut pages: Vec<Shown> = Vec::new();
+    let take = |pages: &mut Vec<Shown>, text: &str| {
+        for (card, picks) in sent_picks(text) {
+            let key = title_key(&card);
+            if let Some(page) = pages
+                .iter_mut()
+                .find(|p| !p.replaced && title_key(&p.page.title) == key)
+            {
+                page.sent.extend(picks);
+            }
+        }
+    };
     for entry in entries {
         for part in &entry.parts {
             match (&entry.role, part) {
-                (
-                    MessageRole::Assistant,
-                    MessagePart::Tool {
-                        html_render: Some(page),
-                        is_error: false,
-                        ..
-                    },
-                ) => {
+                (MessageRole::User, MessagePart::Text { text, .. }) => take(&mut pages, text),
+                (MessageRole::Assistant | MessageRole::System, part) => {
+                    let Some(page) = part.html_page() else {
+                        continue;
+                    };
                     let key = title_key(&page.title);
-                    pages.retain(|p| p.key != key);
-                    pages.push(Shown {
-                        key,
-                        title: page.title.clone(),
-                        groups: page.groups.clone(),
-                        sent: Vec::new(),
-                        closed: page.closed,
-                    });
-                }
-                (MessageRole::User, MessagePart::Text { text, .. }) => {
-                    for (card, picks) in sent_picks(text) {
-                        let key = title_key(&card);
-                        if let Some(page) = pages.iter_mut().find(|p| p.key == key) {
-                            page.sent.extend(picks.into_iter().filter_map(|p| p.group));
-                        }
+                    for earlier in &mut pages {
+                        earlier.replaced |= title_key(&earlier.page.title) == key;
                     }
+                    pages.push(Shown {
+                        entry: entry.continuation_of.as_ref().unwrap_or(&entry.id).clone(),
+                        part: part.id().to_owned(),
+                        sent: page
+                            .from
+                            .as_ref()
+                            .map(|f| f.sent.clone())
+                            .unwrap_or_default(),
+                        page: page.clone(),
+                        replaced: false,
+                    });
                 }
                 _ => {}
             }
         }
+    }
+    for text in waiting {
+        take(&mut pages, text);
     }
     pages
 }
 
 /// Pages with groups left that nobody closed; a page shown before groups were recorded never counts.
 pub fn open_pages(entries: &[zeron_doc::SessionMessageEntry]) -> Vec<OpenPage> {
-    shown_pages(entries)
+    shown_pages(entries, &[])
         .into_iter()
-        .filter(|page| !page.closed)
+        .filter(|page| !page.closed())
         .map(|page| OpenPage {
-            groups_left: page
-                .groups
-                .iter()
-                .filter(|g| !page.sent.contains(g))
-                .cloned()
-                .collect(),
-            title: page.title,
+            groups_left: page.groups_left(),
+            title: page.page.title,
         })
         .filter(|page| !page.groups_left.is_empty())
         .collect()
@@ -516,13 +583,15 @@ pub fn check_close(
     entries: &[zeron_doc::SessionMessageEntry],
     close: &[String],
 ) -> Result<(), String> {
-    let shown = shown_pages(entries);
+    let shown = shown_pages(entries, &[]);
     let unknown: Vec<&str> = close
         .iter()
         .map(|t| t.trim())
         .filter(|t| {
             let key = zeron_proto::html_render::title_key(t);
-            !shown.iter().any(|p| p.key == key)
+            !shown
+                .iter()
+                .any(|p| zeron_proto::html_render::title_key(&p.page.title) == key)
         })
         .collect();
     if unknown.is_empty() {
@@ -1149,4 +1218,3 @@ mod tests {
         assert!(live_page("http://localhost:5391/", " ", 400.0).is_err());
     }
 }
-

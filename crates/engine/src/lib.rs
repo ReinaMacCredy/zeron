@@ -50,6 +50,7 @@ mod advisor;
 mod commit_messages;
 mod instruction_drafts;
 pub mod computer;
+pub mod control;
 pub mod device_hub;
 mod cloud_accounts;
 pub mod cloud_client;
@@ -88,6 +89,7 @@ pub mod playbooks;
 pub mod predictions;
 pub mod merge_queue;
 pub mod model_publish;
+mod picture_copy;
 mod plugin_agents;
 pub mod plugins;
 pub mod profile;
@@ -107,6 +109,7 @@ pub mod secret_requests;
 pub mod wake_trace;
 pub mod wake_update;
 pub mod self_schedule;
+pub mod sign_in;
 pub mod sign_in_catalog;
 pub mod sessions;
 pub mod source_control;
@@ -379,6 +382,7 @@ impl EngineCore {
             },
         )?;
         doc_host.set_workspace(workspace.clone());
+        sessions.delegations().attach(&workspace, default_harness);
         if runner::is_cloud_platform() {
             let workspace = workspace.clone();
             registry.follow_cloud_choices(move |harness| workspace.cloud_agent_choices(harness));
@@ -508,6 +512,7 @@ impl EngineCore {
         let project_actions = ProjectActionsStore::open(profile.store_root())?;
         doc_host.set_project_action_runtime(project_actions.clone(), terminals.clone());
         doc_host.set_thread_watches(thread_watches::ThreadWatches::open(profile.store_root())?);
+        doc_host.set_shown_pages(doc_host::ShownPages::open(profile.store_root())?);
         let settle_registry = registry.clone();
         doc_host.set_takeover(
             takeover::Takeover::open(profile.store_root())?,
@@ -515,7 +520,14 @@ impl EngineCore {
         );
         doc_host.spawn_takeover(workspace.watch_chats(), sessions.watch_sessions());
         doc_host.set_merge_queue(
-            merge_queue::MergeQueue::open(profile.store_root())?,
+            merge_queue::MergeQueue::open(
+                profile.store_root(),
+                merge_queue::Place {
+                    id: device_id.clone(),
+                    name: local_device_name(&device_id),
+                },
+                workspace.watch_devices(),
+            )?,
             commands.clone(),
         );
         let agent_profiles = AgentProfilesStore::open(profile.store_root())?;
@@ -542,13 +554,6 @@ impl EngineCore {
             uploads.add_read_only_root(&root);
         }
         doc_host.set_uploads(uploads.clone());
-        previews.serve_streams(
-            zeron_rpc::DIRECT_UPLOADS,
-            Arc::new(direct_uploads::UploadReceiver {
-                uploads: uploads.clone(),
-                doc_host: doc_host.clone(),
-            }),
-        );
         let agent_accounts_config = AgentAccountsConfig::detect(data_dir);
         let codex_home = if runner::is_cloud_platform() {
             credentials::managed_codex_home(data_dir)
@@ -766,6 +771,9 @@ impl EngineCore {
     }
 
     pub fn set_links(&self, links: Arc<zeron_rpc::LinkCache>) {
+        links.set_direct(Arc::new(zeron_term_link::files::DirectDevices::new(Arc::new(
+            self.previews.clone(),
+        ))));
         self.doc_host.set_links(links.clone());
         self.plugins.set_links(links.clone());
         *self
@@ -838,6 +846,7 @@ impl EngineCore {
         rpc.resume_chat_moves();
         rpc.publish_work_switch();
         rpc.follow_sent_work();
+        rpc.connect_merge_queue();
         rpc.follow_awaited_commands();
         let mut service: Arc<dyn RpcService> = Arc::new(RelayRpc { inner: rpc });
         // Cloud runner: requests served to remote devices are the heartbeat's
@@ -845,6 +854,13 @@ impl EngineCore {
         if let Some(activity) = self.relay_activity() {
             service = activity.wrap(service);
         }
+        self.previews.serve_streams(
+            zeron_rpc::DIRECT_UPLOADS,
+            Arc::new(direct_uploads::DirectFiles {
+                service: Arc::downgrade(&service),
+                account: self.auth().watch_state(),
+            }),
+        );
         zeron_rpc::HostRelay::spawn(config, service, on_nudge)
     }
 
@@ -1053,6 +1069,7 @@ fn relay_refused(method: &str) -> bool {
         method,
         methods::REQUEST_SECRET
             | methods::ANSWER_SECRET
+            | methods::ANSWER_SIGN_IN
             | methods::WATCH_COMPUTER_HOST_REQUESTS
             | methods::RESPOND_COMPUTER_HOST_REQUEST
             | methods::WATCH_ZERON_BROWSER_HOST
@@ -1068,9 +1085,14 @@ fn relay_refused(method: &str) -> bool {
             | methods::COMPUTER_ACTION
             | methods::COMPUTER_EMERGENCY_STOP
             | methods::WATCH_COMPUTER_EVENTS
+            | methods::HOLD_CONTROL
+            | methods::REPORT_CONTROL
             | methods::SET_TAKEOVER
             | methods::GET_TAKEOVER
             | methods::WATCH_TAKEOVER
+            | methods::GET_MERGE_QUEUE
+            | methods::ANSWER_MERGE_QUEUE
+            | methods::WATCH_MERGE_QUEUE_WAITS
             | methods::CLOSE_TAKEOVER_TABS
             | methods::REPORT_TABS
             | methods::REPORT_PERSON_TYPING
@@ -1298,6 +1320,7 @@ impl Engine {
         lock: Option<InstanceLock>,
         tool_server_port: Option<u16>,
     ) -> anyhow::Result<EngineRuntime> {
+        zeron_sync::budget::size_for(open_files_allowed());
         let edge_enabled = match profile.scope() {
             WorkspaceScope::Local => false,
             WorkspaceScope::Synced => {
@@ -2044,6 +2067,38 @@ fn env_or(key: &str, default: &str) -> String {
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| default.to_string())
+}
+
+/// How many files this process may have open, once it has asked for as many as
+/// the desktop app does. An engine that app started has them already.
+fn open_files_allowed() -> Option<u64> {
+    #[cfg(unix)]
+    {
+        const WANTED: libc::rlim_t = 10_240;
+        let mut limit = libc::rlimit {
+            rlim_cur: 0,
+            rlim_max: 0,
+        };
+        // SAFETY: both calls only read or write `limit`.
+        unsafe {
+            if libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) != 0 {
+                return None;
+            }
+            let before = limit.rlim_cur;
+            if before < WANTED {
+                limit.rlim_cur = WANTED.min(limit.rlim_max);
+                if libc::setrlimit(libc::RLIMIT_NOFILE, &limit) != 0 {
+                    let error = std::io::Error::last_os_error();
+                    tracing::warn!(%error, before, "couldn't raise the open file limit");
+                    limit.rlim_cur = before;
+                }
+            }
+        }
+        Some(limit.rlim_cur as u64)
+    }
+    // Windows only limits handles at about 16 million a process.
+    #[cfg(not(unix))]
+    Some(u64::MAX)
 }
 
 fn load_or_create_device_id(data_dir: &Path) -> Result<String, EngineError> {

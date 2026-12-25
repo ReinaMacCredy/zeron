@@ -6,7 +6,9 @@ use futures::{SinkExt, StreamExt};
 use serde::Deserialize;
 use std::{sync::Arc, time::Duration};
 use tokio::sync::{Notify, mpsc, watch};
-use tokio_tungstenite::tungstenite::{Message, client::IntoClientRequest};
+use tokio_tungstenite::tungstenite::{
+    Message, client::IntoClientRequest, protocol::frame::coding::CloseCode,
+};
 use tokio_util::sync::CancellationToken;
 use zeron_proto::PreviewService;
 #[async_trait::async_trait]
@@ -140,11 +142,13 @@ async fn run_signing_in_unless_resting(
             signing_in(),
         );
         let mut rest = resting.clone();
+        let mut recycled = false;
         let refused = tokio::select! {
             _ = stop.cancelled() => break,
             _ = resting_is(&mut rest, true) => false,
             result = connected => {
                 let refused = result.as_ref().is_err_and(credentials_refused);
+                recycled = result.is_ok();
                 if let Err(error) = result { tracing::debug!(%error, "preview coordinator disconnected"); }
                 refused
             }
@@ -156,6 +160,9 @@ async fn run_signing_in_unless_resting(
             peers.clear_unopened().await;
         }
         while outgoing.try_recv().is_ok() {}
+        if recycled {
+            continue;
+        }
         tokio::select! {
             _ = stop.cancelled() => break,
             _ = tokio::time::sleep(Duration::from_secs(3)) => {}
@@ -195,6 +202,9 @@ fn coordinator_url(
 }
 
 const WAKE_PROBE: Duration = Duration::from_millis(2500);
+const RECYCLED: &str = "Refresh device presence";
+// The room recycles no socket under 45 s old; a younger one closed this way waits like any other loss.
+const RECYCLE_AGE: Duration = Duration::from_secs(30);
 async fn connect(
     config: &Config,
     catalog: &Catalog,
@@ -217,6 +227,7 @@ async fn connect(
         tokio_tungstenite::connect_async_with_config(request, Some(websocket_config), false),
     )
     .await??;
+    let opened = tokio::time::Instant::now();
     let (mut write, mut read) = socket.split();
     let mut changes = catalog.subscribe();
     let mut advertised = catalog.local_services();
@@ -269,6 +280,7 @@ async fn connect(
                         }
                     }
                     Message::Ping(bytes) => write.send(Message::Pong(bytes)).await?,
+                    Message::Close(Some(frame)) if frame.code == CloseCode::Normal && frame.reason == RECYCLED && opened.elapsed() >= RECYCLE_AGE => return Ok(()),
                     Message::Close(_) => anyhow::bail!("preview coordinator closed"),
                     Message::Binary(_) => anyhow::bail!("application traffic is not allowed on preview signaling"),
                     _ => {}

@@ -40,11 +40,9 @@ struct HostOption: Equatable {
 
 struct ModelChoice: Equatable {
     let harness: String
-    let harnessLabel: String
     let id: String
     let label: String
     let efforts: [String]
-    var detail: String? = nil
     let info: ModelInfo
 }
 
@@ -307,57 +305,48 @@ final class NewSessionViewController: UIViewController, UIGestureRecognizerDeleg
         return p.isCloud || app.cloud.reaches(p.githubRepo)
     }
 
-    /// The last catalog each host reported, so the chip opens on a real model
-    /// name while a fresh one comes back over the relay.
-    private static var modelCache: [String: (harnesses: [HarnessInfo], models: [ModelChoice])] = [:]
     private var modelsDevice: String?
+    private var modelMenu: ModelMenu?
 
     private func loadModels() {
         let device = runsOnCloud ? Self.cloudModelsKey : deviceId
         guard device != modelsDevice else { return refreshControls() }
         modelsDevice = device
-        let cloud = device == Self.cloudModelsKey
-        if cloud {
-            // Cloud runs the agents it has accounts for: Claude Code, Codex.
-            harnesses = []
-            models = Self.modelCache[device]?.models ?? Self.catalogModels().filter { AppModel.cloudHarnesses.contains($0.harness) }
-            if !models.contains(where: { $0.harness == draft.harness }), let first = models.first {
-                draft.harness = first.harness
-                draft.model = nil
-                draft.effort = nil
-            }
-        } else {
-            harnesses = Self.modelCache[device]?.harnesses ?? []
-            models = Self.modelCache[device]?.models ?? Self.catalogModels()
+        openModelMenu()
+        // Cloud runs the agents it has accounts for: Claude Code, Codex.
+        if runsOnCloud, !models.contains(where: { $0.harness == draft.harness }), let first = models.first {
+            draft.harness = first.harness
+            draft.model = nil
+            draft.effort = nil
         }
         refreshControls()
-        fetchModels()
     }
 
     /// Asked again each time the picker opens: this screen outlives a host's catalog,
     /// which gains models when its agent updates.
-    private func fetchModels() {
+    private func openModelMenu() {
         guard let device = modelsDevice else { return }
-        let cloud = device == Self.cloudModelsKey
-        Task { [weak self] in
-            guard let self else { return }
-            let fresh = cloud ? (harnesses: [], models: await self.app.cloudModels()) : await self.app.models(for: device)
-            guard !fresh.models.isEmpty else { return }
-            Self.modelCache[device] = fresh
-            guard self.modelsDevice == device else { return }
-            self.harnesses = fresh.harnesses
-            self.models = fresh.models
-            self.refreshControls()
+        let agents = device == Self.cloudModelsKey ? AppModel.cloudHarnesses.map { ModelProvider(harness: $0, instanceId: nil) } : []
+        modelMenu = app.client?.openModelMenu(deviceId: device, first: agents, agents: agents.isEmpty, accounts: false, listener: ModelMenuRelay { [weak self] in
+            self?.showModels()
+            self?.refreshControls()
+            self?.shownModel?.modelsChanged()
+        })
+        showModels()
+    }
+
+    private func showModels() {
+        harnesses = modelMenu?.harnesses() ?? []
+        models = (modelMenu?.groups() ?? []).flatMap { group in
+            let harness = group.provider.harness
+            // The draft's chip and efforts stand on the built-in list until the host's is known.
+            let list = group.models.isEmpty ? fallbackModels(harness: harness) : group.models
+            return list.map { ModelChoice(harness: harness, id: $0.id, label: $0.label, efforts: $0.reasoningLevels, info: $0) }
         }
     }
 
-    private static let cloudModelsKey = "\u{0}cloud"
-
-    private static func catalogModels() -> [ModelChoice] {
-        fallbackHarnesses().filter(\.offered).flatMap { h in
-            fallbackModels(harness: h.id).map { ModelChoice(harness: h.id, harnessLabel: h.label, id: $0.id, label: $0.label, efforts: $0.reasoningLevels, detail: $0.description, info: $0) }
-        }
-    }
+    /// The core reads a device by this prefix as Cloud, whichever machine it is.
+    private static let cloudModelsKey = "cloud-"
 
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
@@ -368,6 +357,30 @@ final class NewSessionViewController: UIViewController, UIGestureRecognizerDeleg
     func compose(prompt: String?) {
         loadViewIfNeeded()
         if let prompt { composer.text = prompt }
+        setComposing(true, animated: view.window != nil)
+    }
+
+    /// A skill goes before what is already typed, for an agent and a computer that have it.
+    func compose(skill: String, agent: String, on device: String) {
+        loadViewIfNeeded()
+        if deviceId != device || runsOnCloud {
+            if let project = app.projectOptions.first(where: { $0.device == device && !$0.isCloud }) {
+                pickCheckout(project)
+            } else {
+                draft.projectId = nil
+                draft.hostId = device
+                draft.cloud = nil
+                draft.branch = nil
+                loadModels()
+            }
+        }
+        if draft.harness != agent {
+            draft.harness = agent
+            draft.model = nil
+            draft.effort = nil
+            refreshControls()
+        }
+        composer.text = skill + " " + composer.text
         setComposing(true, animated: view.window != nil)
     }
 
@@ -775,6 +788,10 @@ final class NewSessionViewController: UIViewController, UIGestureRecognizerDeleg
         pickCheckout(pick)
     }
 
+    func pick(project id: String) {
+        if let project = app.projectOptions.first(where: { $0.id == id }) { pickCheckout(project) }
+    }
+
     private func pickCheckout(_ p: ProjectOption) {
         if p.id != draft.projectId || draft.cloud == true { draft.branch = nil }
         draft.projectId = p.id
@@ -900,6 +917,7 @@ final class NewSessionViewController: UIViewController, UIGestureRecognizerDeleg
     }
 
     private func openModel() {
+        openModelMenu()
         let card = ModelCardViewController(
             state: { [weak self] in self?.modelCardState ?? .init() },
             setEffort: { [weak self] level in
@@ -922,34 +940,30 @@ final class NewSessionViewController: UIViewController, UIGestureRecognizerDeleg
                 self.draft.adopt(config)
                 self.refreshControls()
             }),
+            quota: (app, { [weak self] in
+                guard let self else { return nil }
+                if self.runsOnCloud { return .init(name: "Cloud") }
+                return self.deviceId.isEmpty ? nil : .init(device: self.deviceId, name: self.app.deviceName(self.deviceId))
+            }),
             groups: { [weak self] in self?.modelGroups() ?? [] }
         )
         shownModel = card
         composer.showCard(card, from: .model)
-        fetchModels()
     }
 
     private var modelCardState: ModelCardViewController.State {
         let access = draftAccess
-        return .init(harness: draft.harness, modelId: draftModel?.id, model: draftModelLabel, efforts: draftModel?.efforts ?? [], effort: draftEffort, fast: draftFast, access: CoreSessionSource.accessRow(access.current, plan: access.plan), extend: draftModel.flatMap { ContextExtend(model: $0.info, config: draft.config) }, profiles: profiles, catalog: models)
+        return .init(harness: draft.harness, modelId: draftModel?.id, model: draftModelLabel, efforts: draftModel?.efforts ?? [], effort: draftEffort, fast: draftFast, access: CoreSessionSource.accessRow(access.current, plan: access.plan), extend: draftModel.flatMap { ContextExtend(model: $0.info, config: draft.config) }, profiles: profiles)
     }
 
     private func modelGroups() -> [ModelCardViewController.Group] {
-        var groups: [ModelCardViewController.Group] = []
-        var harnesses: [String] = []
-        for m in models where !harnesses.contains(m.harness) { harnesses.append(m.harness) }
-        for h in harnesses {
-            let list = models.filter { $0.harness == h }
-            groups.append(.init(title: ModelCardViewController.vendor(h), harness: h, rows: list.map { m in
-                .init(id: m.id, agent: h, title: m.label, detail: m.detail, action: .pick { [weak self] in
-                    self?.draft.harness = m.harness
-                    self?.draft.model = m.id
-                    self?.draft.effort = nil
-                    self?.refreshControls()
-                })
-            }))
+        guard let modelMenu else { return [] }
+        return ModelCardViewController.groups(of: modelMenu) { [weak self] group, model in
+            self?.draft.harness = group.provider.harness
+            self?.draft.model = model.id
+            self?.draft.effort = nil
+            self?.refreshControls()
         }
-        return groups
     }
 
     private func showCreateFailed() {

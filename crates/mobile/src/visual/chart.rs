@@ -9,6 +9,14 @@ pub(crate) const LEGEND_GAP: f32 = 8.0;
 const LEGEND_GAP_X: f32 = 14.0;
 const LEGEND_GAP_Y: f32 = 2.0;
 const SWATCH: f32 = 8.0;
+/// How much of the width the names of horizontal bars may take before they go over their bars.
+const NAMES_SHARE: f32 = 0.35;
+const TICK_GAP: f32 = 8.0;
+const BAND_GAP: f32 = 6.0;
+/// The least a group's bar gets of a crowded chart, which grows for it up to `GROWN`.
+const BAR_LEAST: f32 = 8.0;
+const GROWN: f32 = 900.0;
+const NAME_LINES: usize = 6;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) struct Hover {
@@ -106,6 +114,35 @@ fn measure(ctx: &mut TextCtx, text: &str, face: Face) -> f32 {
     ctx.line(text, face, Rgba::default()).natural()
 }
 
+fn widest<'t>(ctx: &mut TextCtx, texts: impl Iterator<Item = &'t str>) -> f32 {
+    texts.map(|t| measure(ctx, t, xs())).fold(0.0, f32::max)
+}
+
+fn is_horizontal(chart: &Chart) -> bool {
+    chart.kind == ChartKind::Bar && chart.horizontal
+}
+
+/// Every how many ticks one is labelled, so that no two labels touch. `ends` is the room past the
+/// plot: a label wider than that leans inwards.
+fn tick_stride(ctx: &mut TextCtx, labels: &[String], step: f32, ends: f32) -> usize {
+    let label = widest(ctx, labels.iter().map(String::as_str));
+    let need = label + (label / 2.0 - ends).max(0.0) + TICK_GAP;
+    ((need / step.max(1.0)).ceil() as usize).max(1)
+}
+
+/// Whether the tick at `ix` is one of those labelled: counted from zero where there is one.
+fn labelled(ticks: &[f64], ix: usize, stride: usize) -> bool {
+    let from = ticks.iter().position(|t| *t == 0.0).unwrap_or(0);
+    ix.abs_diff(from) % stride == 0
+}
+
+fn step(ticks: &[f64], lo: f64, hi: f64, width: f32) -> f32 {
+    match ticks {
+        [a, b, ..] => width * ((b - a) / (hi - lo)) as f32,
+        _ => width,
+    }
+}
+
 fn show_legend(chart: &Chart) -> bool {
     chart.legend && chart.series.len() > 1 && chart.series.iter().any(|s| !s.name.is_empty())
 }
@@ -139,7 +176,7 @@ pub(crate) fn legend_height(
     let widths: Vec<f32> = chart
         .series
         .iter()
-        .map(|s| SWATCH + 6.0 + measure(ctx, &s.name, sm(Weight::Regular)))
+        .map(|s| (SWATCH + 6.0 + measure(ctx, &s.name, sm(Weight::Regular))).min(width))
         .collect();
     let rows = flow(&widths, width).last().map_or(0, |(_, row)| *row) + 1;
     rows as f32 * line + (rows - 1) as f32 * LEGEND_GAP_Y
@@ -153,15 +190,119 @@ struct Plan {
     x_lo: f64,
     x_hi: f64,
     x_ticks: Vec<f64>,
-    label_stride: usize,
+    tick_stride: usize,
+    x_stride: usize,
+    names: Names,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Names {
+    /// One in every so many has its name, on one line.
+    Every(usize),
+    /// Under its own bar, on lines this wide.
+    Wrapped(f32),
+    /// Over its own bar.
+    Above,
+}
+
+/// The names under upright bars or along a line, and how many lines they take.
+fn names_below(ctx: &mut TextCtx, chart: &Chart, plot: f32) -> (Names, usize) {
+    let n = categories(chart).max(1);
+    let label = widest(ctx, chart.x.iter().map(String::as_str));
+    if chart.kind != ChartKind::Bar {
+        // The first and last lean inwards by half their width.
+        let step = plot / n.saturating_sub(1).max(1) as f32;
+        let need = if n > 1 { label * 1.5 + BAND_GAP } else { label };
+        return (
+            Names::Every(((need / step.max(1.0)).ceil() as usize).max(1)),
+            1,
+        );
+    }
+    let band = plot / n as f32;
+    let stride = (((label + 12.0) / band.max(1.0)).ceil() as usize).max(1);
+    let room = band - BAND_GAP;
+    if stride > 1 && widest(ctx, chart.x.iter().flat_map(|x| x.split_whitespace())) <= room {
+        let lines = chart
+            .x
+            .iter()
+            .map(|x| ctx.line(x, xs(), Rgba::default()).p.line_count(room))
+            .max()
+            .unwrap_or(1);
+        if lines <= NAME_LINES {
+            return (Names::Wrapped(room), lines);
+        }
+    }
+    (Names::Every(stride), 1)
+}
+
+fn value_axis(chart: &Chart) -> (f64, f64, Vec<f64>) {
+    let (lo, hi) = value_range(chart);
+    domain(lo, hi, chart.kind != ChartKind::Scatter)
+}
+
+fn left(ctx: &mut TextCtx, chart: &Chart, ticks: &[f64], width: f32) -> (f32, bool) {
+    if !is_horizontal(chart) {
+        let labels: Vec<String> = ticks.iter().map(|t| chart.format.format(*t)).collect();
+        return (
+            widest(ctx, labels.iter().map(String::as_str)) + AXIS_GAP,
+            false,
+        );
+    }
+    let names = widest(ctx, chart.x.iter().map(String::as_str));
+    if names > width * NAMES_SHARE {
+        (0.0, true)
+    } else {
+        (names + AXIS_GAP, false)
+    }
+}
+
+const RIGHT: f32 = 4.0;
+const RIGHT_TICKS: f32 = 12.0;
+
+/// The narrowest it reads in beside others: `base`, or what its names need up to twice that.
+pub(crate) fn least(ctx: &mut TextCtx, chart: &Chart, base: f32) -> f32 {
+    let need = if is_horizontal(chart) {
+        widest(ctx, chart.x.iter().map(String::as_str))
+    } else if chart.kind == ChartKind::Bar {
+        let word = widest(ctx, chart.x.iter().flat_map(|x| x.split_whitespace()));
+        let (_, _, ticks) = value_axis(chart);
+        let (left, _) = left(ctx, chart, &ticks, 0.0);
+        left + categories(chart) as f32 * (word + BAND_GAP) + RIGHT
+    } else {
+        0.0
+    };
+    need.clamp(base, base * 2.0)
+}
+
+/// Its height without the legend: what the script asks for, or what its names need.
+pub(crate) fn height(ctx: &mut TextCtx, chart: &Chart, width: f32) -> f32 {
+    let line = ctx.line_height(TextSize::Xs);
+    let n = categories(chart).max(1);
+    if chart.kind == ChartKind::Scatter {
+        return chart.height;
+    }
+    let (_, _, ticks) = value_axis(chart);
+    let (left, above) = left(ctx, chart, &ticks, width);
+    if !is_horizontal(chart) {
+        let (_, lines) = names_below(ctx, chart, (width - left - RIGHT).max(0.0));
+        return chart.height + (lines - 1) as f32 * line;
+    }
+    let groups = if chart.stacked {
+        1
+    } else {
+        chart.series.len().max(1)
+    };
+    let bars = groups as f32 * BAR_LEAST;
+    let band = if above { line + bars } else { line.max(bars) } + BAND_GAP;
+    let need = n as f32 * band + line * 1.5 + AXIS_GAP / 2.0;
+    chart.height.max(need.min(GROWN))
 }
 
 fn plan(ctx: &mut TextCtx, chart: &Chart, width: f32, legend: f32) -> Plan {
     let tick_line = ctx.line_height(TextSize::Xs);
     let scatter = chart.kind == ChartKind::Scatter;
-    let horizontal = chart.kind == ChartKind::Bar && chart.horizontal;
-    let (lo, hi) = value_range(chart);
-    let (lo, hi, ticks) = domain(lo, hi, !scatter);
+    let horizontal = is_horizontal(chart);
+    let (lo, hi, ticks) = value_axis(chart);
     let (x_lo, x_hi, x_ticks) = if scatter {
         let (a, b) = x_extent(chart);
         domain(a, b, false)
@@ -169,39 +310,49 @@ fn plan(ctx: &mut TextCtx, chart: &Chart, width: f32, legend: f32) -> Plan {
         (0.0, 1.0, Vec::new())
     };
     let n = categories(chart).max(1);
-    let left = if horizontal {
-        chart
-            .x
-            .iter()
-            .map(|l| measure(ctx, l, xs()))
-            .fold(0.0, f32::max)
-            .min(width * 0.35)
+    let (left, above) = left(ctx, chart, &ticks, width);
+    let right = if horizontal || scatter {
+        RIGHT_TICKS
     } else {
-        ticks
-            .iter()
-            .map(|t| measure(ctx, &chart.format.format(*t), xs()))
-            .fold(0.0, f32::max)
-    } + AXIS_GAP;
+        RIGHT
+    };
+    let plot_width = (width - left - right).max(0.0);
+    let (names, lines) = if above {
+        (Names::Above, 1)
+    } else if horizontal || scatter {
+        (Names::Every(1), 1)
+    } else {
+        names_below(ctx, chart, plot_width)
+    };
     let top = legend + LEGEND_GAP + tick_line / 2.0;
-    let bottom = tick_line + AXIS_GAP / 2.0;
-    let right = if horizontal || scatter { 12.0 } else { 4.0 };
-    let plot = [
-        left,
-        top,
-        (width - left - right).max(0.0),
-        (legend + LEGEND_GAP + chart.height - bottom - top).max(0.0),
-    ];
-    let label_stride = if horizontal || scatter {
-        1
+    let bottom = tick_line * lines as f32 + AXIS_GAP / 2.0;
+    let total = legend + LEGEND_GAP + height(ctx, chart, width);
+    let plot = [left, top, plot_width, (total - bottom - top).max(0.0)];
+    let names = match names {
+        Names::Every(_) if horizontal => {
+            let band = plot[3] / n as f32;
+            Names::Every(((tick_line / band.max(1.0)).ceil() as usize).max(1))
+        }
+        names => names,
+    };
+    let stride = |ctx: &mut TextCtx, ticks: &[f64], lo, hi, format: &zeron_visual::NumberFormat| {
+        let labels: Vec<String> = ticks.iter().map(|t| format.format(*t)).collect();
+        tick_stride(
+            ctx,
+            &labels,
+            step(ticks, lo, hi, plot_width),
+            left.min(right),
+        )
+    };
+    let along = if horizontal {
+        stride(ctx, &ticks, lo, hi, &chart.format)
     } else {
-        let widest = chart
-            .x
-            .iter()
-            .map(|l| measure(ctx, l, xs()))
-            .fold(0.0, f32::max)
-            + 12.0;
-        let band = plot[2] / n as f32;
-        ((widest / band.max(1.0)).ceil() as usize).max(1)
+        ((tick_line / step(&ticks, lo, hi, plot[3]).max(1.0)).ceil() as usize).max(1)
+    };
+    let x_stride = if scatter {
+        stride(ctx, &x_ticks, x_lo, x_hi, &chart.x_format)
+    } else {
+        1
     };
     Plan {
         plot,
@@ -211,7 +362,9 @@ fn plan(ctx: &mut TextCtx, chart: &Chart, width: f32, legend: f32) -> Plan {
         x_lo,
         x_hi,
         x_ticks,
-        label_stride,
+        tick_stride: along,
+        x_stride,
+        names,
     }
 }
 
@@ -245,7 +398,7 @@ pub(crate) fn hover_at(
             point: best.map(|(_, s, p)| (s, p)),
         };
     }
-    let along = if chart.horizontal && chart.kind == ChartKind::Bar {
+    let along = if is_horizontal(chart) {
         (y - py) / ph
     } else {
         (x - px) / pw
@@ -272,7 +425,7 @@ pub(crate) fn paint(
     let mut out = Paint::default();
     paint_legend(&mut out, ctx, palette, chart, width, legend, hover);
     let plan = plan(ctx, chart, width, legend);
-    paint_plot(&mut out, ctx, palette, chart, &plan, hover);
+    paint_plot(&mut out, ctx, palette, chart, &plan, width, hover);
     out
 }
 
@@ -337,18 +490,19 @@ fn paint_legend(
     let widths: Vec<f32> = items
         .iter()
         .map(|item| {
-            item.swatch.map_or(0.0, |_| SWATCH + 6.0)
-                + measure(ctx, &item.name, sm(item.weight))
-                + item
-                    .value
-                    .as_ref()
-                    .map_or(0.0, |v| 6.0 + measure(ctx, v, sm(Weight::Regular)))
+            let name = item.swatch.map_or(0.0, |_| SWATCH + 6.0)
+                + measure(ctx, &item.name, sm(item.weight));
+            let value = item
+                .value
+                .as_ref()
+                .map_or(0.0, |v| 6.0 + measure(ctx, v, sm(Weight::Regular)));
+            (name + value).min(width)
         })
         .collect();
     let rows = ((band + LEGEND_GAP_Y) / (line + LEGEND_GAP_Y))
         .floor()
         .max(1.0) as usize;
-    for ((x, row), item) in flow(&widths, width).into_iter().zip(&items) {
+    for (((x, row), item), room) in flow(&widths, width).into_iter().zip(&items).zip(&widths) {
         if row >= rows {
             break;
         }
@@ -358,15 +512,14 @@ fn paint_legend(
             out.rect(at, top + (line - SWATCH) / 2.0, SWATCH, SWATCH, 2.0, swatch);
             at += SWATCH + 6.0;
         }
-        at += out.label(
-            ctx,
-            &item.name,
-            sm(item.weight),
-            item.color,
-            [at, top],
-            Align::Start,
-            Align::Start,
-        );
+        let value = item
+            .value
+            .as_ref()
+            .map_or(0.0, |v| 6.0 + measure(ctx, v, sm(Weight::Regular)));
+        let name = ctx.line(&item.name, sm(item.weight), item.color);
+        let room = (x + room - at - value + 0.5).max(1.0);
+        out.draw_para(ctx, &name, at, top, room, Align::Start, true);
+        at += name.natural().min(room);
         if let Some(value) = &item.value {
             out.label(
                 ctx,
@@ -387,36 +540,41 @@ fn paint_plot(
     palette: &Palette,
     chart: &Chart,
     plan: &Plan,
+    width: f32,
     hover: Hover,
 ) {
     let [ox, oy, pw, ph] = plan.plot;
     if pw <= 4.0 || ph <= 4.0 {
         return;
     }
-    let horizontal = chart.kind == ChartKind::Bar && chart.horizontal;
+    let horizontal = is_horizontal(chart);
     let n = categories(chart).max(1);
     let value_t = |v: f64| ((v - plan.lo) / (plan.hi - plan.lo)) as f32;
     let vy = |v: f64| oy + ph * (1.0 - value_t(v));
     let vx = |v: f64| ox + pw * value_t(v);
     let (grid, muted) = (palette.border, palette.muted);
 
-    for tick in &plan.ticks {
+    let under = |out: &mut Paint, ctx: &mut TextCtx, label: &str, x: f32| {
+        let half = measure(ctx, label, xs()) / 2.0;
+        let x = x.min(width - half).max(half);
+        let at = [x, oy + ph + AXIS_GAP / 2.0];
+        out.label(ctx, label, xs(), muted, at, Align::Center, Align::Start);
+    };
+    for (ix, tick) in plan.ticks.iter().enumerate() {
         let label = chart.format.format(*tick);
+        let shown = labelled(&plan.ticks, ix, plan.tick_stride);
         if horizontal {
             let x = vx(*tick);
             out.stroke([[x, oy], [x, oy + ph]], false, 1.0, None, grid);
-            out.label(
-                ctx,
-                &label,
-                xs(),
-                muted,
-                [x, oy + ph + AXIS_GAP / 2.0],
-                Align::Center,
-                Align::Start,
-            );
+            if shown {
+                under(out, ctx, &label, x);
+            }
         } else {
             let y = vy(*tick);
             out.stroke([[ox, y], [ox + pw, y]], false, 1.0, None, grid);
+            if !shown {
+                continue;
+            }
             out.label(
                 ctx,
                 &label,
@@ -445,10 +603,19 @@ fn paint_plot(
             } else {
                 chart.series.len().max(1)
             };
-            let inner = band * 0.72;
+            let name = if plan.names == Names::Above {
+                ctx.line_height(TextSize::Xs)
+            } else {
+                0.0
+            };
+            let inner = if name > 0.0 {
+                (band - name - BAND_GAP).max(1.0)
+            } else {
+                band * 0.72
+            };
             let bar = (inner / groups as f32).max(1.0);
             for i in 0..n {
-                let start = band * i as f32 + (band - inner) / 2.0;
+                let start = band * i as f32 + name + (band - name - inner) / 2.0;
                 let (mut pos, mut neg) = (0.0f64, 0.0f64);
                 for (s, series) in chart.series.iter().enumerate() {
                     let Some(v) = series.values.get(i).copied().flatten() else {
@@ -485,30 +652,31 @@ fn paint_plot(
                 }
             }
             for (i, label) in chart.x.iter().enumerate().take(n) {
-                if i % plan.label_stride != 0 {
-                    continue;
-                }
                 let center = band * (i as f32 + 0.5);
-                if horizontal {
-                    out.label(
-                        ctx,
-                        label,
-                        xs(),
-                        muted,
-                        [ox - AXIS_GAP, oy + center],
-                        Align::End,
-                        Align::Center,
-                    );
-                } else {
-                    out.label(
-                        ctx,
-                        label,
-                        xs(),
-                        muted,
-                        [ox + center, oy + ph + AXIS_GAP / 2.0],
-                        Align::Center,
-                        Align::Start,
-                    );
+                match plan.names {
+                    Names::Every(stride) if i % stride != 0 => {}
+                    Names::Every(_) if horizontal => {
+                        out.label(
+                            ctx,
+                            label,
+                            xs(),
+                            muted,
+                            [ox - AXIS_GAP, oy + center],
+                            Align::End,
+                            Align::Center,
+                        );
+                    }
+                    Names::Every(_) => under(out, ctx, label, ox + center),
+                    Names::Wrapped(room) => {
+                        let para = ctx.line(label, xs(), muted);
+                        let (x, y) = (ox + center - room / 2.0, oy + ph + AXIS_GAP / 2.0);
+                        out.draw_para(ctx, &para, x, y, room, Align::Center, false);
+                    }
+                    Names::Above => {
+                        let para = ctx.line(label, xs(), muted);
+                        let y = oy + band * i as f32 + BAND_GAP / 2.0;
+                        out.draw_para(ctx, &para, ox, y, width - ox, Align::Start, true);
+                    }
                 }
             }
         }
@@ -587,7 +755,7 @@ fn paint_plot(
                 }
             }
             for (i, label) in chart.x.iter().enumerate().take(n) {
-                if i % plan.label_stride != 0 {
+                if matches!(plan.names, Names::Every(stride) if i % stride != 0) {
                     continue;
                 }
                 let align = if n > 1 && i == 0 {
@@ -610,18 +778,12 @@ fn paint_plot(
         }
         ChartKind::Scatter => {
             let sx = |x: f64| ox + pw * ((x - plan.x_lo) / (plan.x_hi - plan.x_lo)) as f32;
-            for tick in &plan.x_ticks {
+            for (ix, tick) in plan.x_ticks.iter().enumerate() {
                 let x = sx(*tick);
                 out.stroke([[x, oy], [x, oy + ph]], false, 1.0, None, grid);
-                out.label(
-                    ctx,
-                    &chart.x_format.format(*tick),
-                    xs(),
-                    muted,
-                    [x, oy + ph + AXIS_GAP / 2.0],
-                    Align::Center,
-                    Align::Start,
-                );
+                if labelled(&plan.x_ticks, ix, plan.x_stride) {
+                    under(out, ctx, &chart.x_format.format(*tick), x);
+                }
             }
             for (s, series) in chart.series.iter().enumerate() {
                 let color = palette.color(series.color);

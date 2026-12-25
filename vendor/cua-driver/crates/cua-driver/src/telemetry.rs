@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Cua AI, Inc.
+
 //! Content-free product telemetry for Cua Driver.
 //!
 //! Routine telemetry is disabled by default, with precedence
@@ -17,7 +20,6 @@ use std::collections::{HashMap, HashSet};
 use std::fs::{File, OpenOptions, TryLockError};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -214,16 +216,53 @@ pub fn is_enabled() -> bool {
 }
 
 fn effective_enabled() -> (bool, &'static str) {
+    // The cross-tool opt-out wins over everything.
+    if crate::env_vars::var("DO_NOT_TRACK").is_some_and(|v| {
+        let v = v.trim();
+        !v.is_empty() && v != "0" && !v.eq_ignore_ascii_case("false")
+    }) {
+        return (false, "do_not_track");
+    }
     if let Some(value) = parse_env_bool(ENV_TELEMETRY_ENABLED) {
         return (value, "environment");
     }
     if let Some(value) = parse_env_bool(ENV_TELEMETRY_ENABLED_COMPAT) {
         return (value, "environment_compat");
     }
+    // The switches every Cua program shares: `CUA_TELEMETRY`, then
+    // `cua config set telemetry off` / the Spaces app setting.
+    if let Some(value) = parse_env_bool("CUA_TELEMETRY") {
+        return (value, "environment_shared");
+    }
+    if shared_config_disabled() {
+        return (false, "shared_config");
+    }
     if let Some(value) = persisted_enabled() {
         return (value, "persisted");
     }
     (false, "default")
+}
+
+/// `[telemetry] enabled = "off"` in `$CUA_HOME/config.toml` (outside
+/// tests, `~/.cua/config.toml` when `CUA_HOME` is unset). Only an explicit
+/// off counts here; on is the driver's own default.
+fn shared_config_disabled() -> bool {
+    let home = crate::env_vars::var_os("CUA_HOME")
+        .map(PathBuf::from)
+        .or_else(|| (!cfg!(test)).then(home_root)?.map(|home| home.join(".cua")));
+    home.and_then(|home| std::fs::read_to_string(home.join("config.toml")).ok())
+        .and_then(|text| text.parse::<toml_edit::DocumentMut>().ok())
+        .and_then(|config| {
+            let enabled = config.get("telemetry")?.get("enabled")?;
+            Some(match enabled.as_str() {
+                Some(text) => matches!(
+                    text.trim().to_ascii_lowercase().as_str(),
+                    "0" | "false" | "no" | "off"
+                ),
+                None => enabled.as_bool() == Some(false),
+            })
+        })
+        .unwrap_or(false)
 }
 
 pub fn status() -> TelemetryStatus {
@@ -255,7 +294,7 @@ pub fn reset_id() -> Result<(), String> {
     let Some(home) = telemetry_home_dir() else {
         return Ok(());
     };
-    let legacy = if std::env::var_os(ENV_TELEMETRY_HOME).is_none()
+    let legacy = if crate::env_vars::var_os(ENV_TELEMETRY_HOME).is_none()
         && !crate::bundle::is_local_installation()
     {
         home_root().map(|root| root.join(LEGACY_HOME_SUBDIRECTORY))
@@ -358,6 +397,7 @@ pub fn inspect_event(event_name: &str) -> Result<Value, String> {
             ("path", Value::String("daemon_proxy".into())),
             ("daemon", Value::String("already_running".into())),
             ("success", Value::Bool(true)),
+            ("reason", Value::String("none".into())),
             ("duration_bucket", Value::String("lt_100ms".into())),
             ("execution_mode", Value::String(execution_mode().into())),
         ]),
@@ -367,7 +407,6 @@ pub fn inspect_event(event_name: &str) -> Result<Value, String> {
             ("concurrent_sessions_bucket", Value::String("1".into())),
             ("entry_transport", Value::String("mcp_stdio".into())),
             ("client_kind", Value::String("mcp".into())),
-            ("capture_scope", Value::String("auto".into())),
             ("execution_mode", Value::String(execution_mode().into())),
         ]),
         event::AGENT_SESSION_ENDED => bounded_properties(&[
@@ -391,9 +430,6 @@ pub fn inspect_event(event_name: &str) -> Result<Value, String> {
             ("multi_cursor_bucket", Value::String("1".into())),
             ("observed_multiple_transports", Value::Bool(false)),
             ("client_kind", Value::String("mcp".into())),
-            ("capture_scope", Value::String("auto".into())),
-            ("auto_escalated_to_desktop", Value::Bool(true)),
-            ("escalation_reason", Value::String("other".into())),
             ("execution_mode", Value::String(execution_mode().into())),
         ]),
         event::PERMISSIONS_GATE_STARTED => bounded_properties(&[
@@ -461,7 +497,9 @@ pub fn register_stdio_observer() {
 }
 
 fn execution_mode() -> &'static str {
-    if cua_driver_core::embedded_mode() {
+    if cua_driver_core::is_embedded_sentinel(
+        crate::env_vars::var_os(cua_driver_core::EMBEDDED_ENV).as_deref(),
+    ) {
         "embedded"
     } else {
         "standalone"
@@ -487,9 +525,6 @@ struct AgentSessionState {
     started: std::time::Instant,
     entry_transport: Transport,
     client_kind: cua_driver_core::session::SessionClientKind,
-    capture_scope: cua_driver_core::CaptureScope,
-    auto_escalated_to_desktop: bool,
-    escalation_reason: Option<cua_driver_core::EscalationReason>,
     transport_bits: u8,
     tool_count: u64,
     computer_action_count: u64,
@@ -510,15 +545,11 @@ impl AgentSessionState {
     fn new(
         entry_transport: Transport,
         client_kind: cua_driver_core::session::SessionClientKind,
-        capture_scope: cua_driver_core::CaptureScope,
     ) -> Self {
         Self {
             started: std::time::Instant::now(),
             entry_transport,
             client_kind,
-            capture_scope,
-            auto_escalated_to_desktop: false,
-            escalation_reason: None,
             transport_bits: transport_bit(entry_transport),
             tool_count: 0,
             computer_action_count: 0,
@@ -541,12 +572,8 @@ impl AgentSessionState {
         transport: Transport,
         computer_action: bool,
         capture_modality: Option<cua_driver_core::session::CaptureModality>,
-        escalation_reason: Option<cua_driver_core::EscalationReason>,
         outcome: &cua_driver_core::server::ToolCompletionObservation,
     ) {
-        if is_history_tool(&outcome.tool_name) {
-            return;
-        }
         self.transport_bits |= transport_bit(transport);
         self.used_window_modality |= matches!(
             capture_modality,
@@ -557,15 +584,6 @@ impl AgentSessionState {
             Some(cua_driver_core::session::CaptureModality::Desktop)
         );
         let tool_name = outcome.tool_name.as_str();
-        if tool_name == "escalate_session"
-            && outcome.success
-            && self.capture_scope == cua_driver_core::CaptureScope::Auto
-        {
-            if let Some(reason) = escalation_reason {
-                self.auto_escalated_to_desktop = true;
-                self.escalation_reason = Some(reason);
-            }
-        }
         if matches!(tool_name, "start_session" | "end_session") {
             return;
         }
@@ -574,6 +592,7 @@ impl AgentSessionState {
             "get_browser_state"
                 | "browser_prepare"
                 | "browser_navigate"
+                | "browser_motion_policy"
                 | "browser_click"
                 | "browser_type"
                 | "browser_dialog"
@@ -601,12 +620,10 @@ impl AgentSessionState {
                 | "set_agent_cursor_motion"
                 | "set_agent_cursor_style"
                 | "set_agent_cursor_theme"
+                | "set_agent_cursor_badge"
                 | "get_agent_cursor_state"
         );
-        self.used_recording |= matches!(
-            tool_name,
-            "start_recording" | "stop_recording" | "replay_trajectory"
-        );
+        self.used_recording |= matches!(tool_name, "start_recording" | "stop_recording");
         self.used_config_write |= tool_name == "set_config";
     }
 
@@ -692,19 +709,7 @@ impl AgentSessionState {
             ),
             (
                 "client_kind",
-                Value::String(session_client_kind(self.client_kind).into()),
-            ),
-            (
-                "capture_scope",
-                Value::String(capture_scope(self.capture_scope).into()),
-            ),
-            (
-                "auto_escalated_to_desktop",
-                Value::Bool(self.auto_escalated_to_desktop),
-            ),
-            (
-                "escalation_reason",
-                Value::String(escalation_reason(self.escalation_reason).into()),
+                Value::String(self.client_kind.as_str().into()),
             ),
             ("execution_mode", Value::String(execution_mode().into())),
         ])
@@ -726,37 +731,6 @@ fn session_transport(transport: cua_driver_core::session::SessionTransport) -> T
         cua_driver_core::session::SessionTransport::Daemon => Transport::Daemon,
         cua_driver_core::session::SessionTransport::McpStdio => Transport::McpStdio,
         cua_driver_core::session::SessionTransport::McpHttp => Transport::McpHttp,
-    }
-}
-
-fn session_client_kind(kind: cua_driver_core::session::SessionClientKind) -> &'static str {
-    match kind {
-        cua_driver_core::session::SessionClientKind::Cli => "cli",
-        cua_driver_core::session::SessionClientKind::Direct => "direct",
-        cua_driver_core::session::SessionClientKind::Mcp => "mcp",
-        cua_driver_core::session::SessionClientKind::PythonSdk => "python_sdk",
-        cua_driver_core::session::SessionClientKind::TypescriptSdk => "typescript_sdk",
-    }
-}
-
-fn capture_scope(scope: cua_driver_core::CaptureScope) -> &'static str {
-    match scope {
-        cua_driver_core::CaptureScope::Auto => "auto",
-        cua_driver_core::CaptureScope::Window => "window",
-        cua_driver_core::CaptureScope::Desktop => "desktop",
-    }
-}
-
-fn escalation_reason(reason: Option<cua_driver_core::EscalationReason>) -> &'static str {
-    match reason {
-        Some(cua_driver_core::EscalationReason::AxTreePixelMismatch) => "ax_tree_pixel_mismatch",
-        Some(cua_driver_core::EscalationReason::BackgroundDeliveryFailed) => {
-            "background_delivery_failed"
-        }
-        Some(cua_driver_core::EscalationReason::ForegroundIneffective) => "foreground_ineffective",
-        Some(cua_driver_core::EscalationReason::NoWindowTarget) => "no_window_target",
-        Some(cua_driver_core::EscalationReason::Other) => "other",
-        None => "not_applicable",
     }
 }
 
@@ -830,11 +804,7 @@ impl cua_driver_core::session::SessionObserver for TelemetryObserver {
             }
             sessions.insert(
                 session_id.to_owned(),
-                AgentSessionState::new(
-                    transport,
-                    observation.client_kind,
-                    observation.capture_scope,
-                ),
+                AgentSessionState::new(transport, observation.client_kind),
             );
             sessions.len()
         };
@@ -856,11 +826,7 @@ impl cua_driver_core::session::SessionObserver for TelemetryObserver {
                 ("entry_transport", Value::String(transport.as_str().into())),
                 (
                     "client_kind",
-                    Value::String(session_client_kind(observation.client_kind).into()),
-                ),
-                (
-                    "capture_scope",
-                    Value::String(capture_scope(observation.capture_scope).into()),
+                    Value::String(observation.client_kind.as_str().into()),
                 ),
                 ("execution_mode", Value::String(execution_mode().into())),
             ]),
@@ -874,7 +840,6 @@ impl cua_driver_core::session::SessionObserver for TelemetryObserver {
         transport: cua_driver_core::session::SessionTransport,
         computer_action: bool,
         capture_modality: Option<cua_driver_core::session::CaptureModality>,
-        escalation_reason: Option<cua_driver_core::EscalationReason>,
         outcome: &cua_driver_core::server::ToolCompletionObservation,
     ) {
         let sessions = AGENT_SESSIONS.get_or_init(|| Mutex::new(HashMap::new()));
@@ -888,7 +853,6 @@ impl cua_driver_core::session::SessionObserver for TelemetryObserver {
                 session_transport(transport),
                 computer_action,
                 capture_modality,
-                escalation_reason,
                 outcome,
             );
         }
@@ -998,9 +962,6 @@ pub(crate) fn capture_tool_completed(
     outcome: cua_driver_core::server::ToolCompletionObservation,
     transport: Transport,
 ) {
-    if is_history_tool(&outcome.tool_name) {
-        return;
-    }
     let is_first_value_candidate =
         outcome.computer_action && outcome.success && !outcome.refusal_code.is_refusal();
     if !is_enabled() || !should_capture_tool_completion(Instant::now(), is_first_value_candidate) {
@@ -1012,10 +973,6 @@ pub(crate) fn capture_tool_completed(
         Value::String(execution_mode().into()),
     );
     capture_bounded(event::MCP_TOOL_COMPLETED, properties, transport);
-}
-
-fn is_history_tool(tool_name: &str) -> bool {
-    matches!(tool_name, "history_status" | "history_query")
 }
 
 #[derive(Debug)]
@@ -1072,10 +1029,10 @@ fn tool_completion_properties(
         ToolErrorClass::UnknownTool | ToolErrorClass::InvalidParams
     ) {
         "other".to_owned()
-    } else if outcome.tool_name == "type_text_chars" {
-        "type_text".to_owned()
     } else {
-        outcome.tool_name
+        // Re-checked against the compile-time registry, as on the CLI
+        // path: an extension or dynamically named tool is `other`.
+        fixed_tool_name(&outcome.tool_name)
     };
     let error_class = match outcome.error_class {
         ToolErrorClass::None => "none",
@@ -1084,7 +1041,8 @@ fn tool_completion_properties(
         ToolErrorClass::PermissionDenied => "permission_denied",
         ToolErrorClass::BackgroundUnavailable => "background_unavailable",
         ToolErrorClass::TransportError => "transport_error",
-        ToolErrorClass::InternalError => "internal_error",
+        // Every other class is a closed, content-free label owned by core.
+        other => other.as_str(),
     };
     let duration_bucket = match outcome.duration_bucket {
         DurationBucket::Under10Ms => "lt_10ms",
@@ -1131,10 +1089,29 @@ fn tool_completion_properties(
     ])
 }
 
+/// Closed list of daemon launch failure reasons (see
+/// `cli::LaunchDaemonReason`). Anything else is `unknown`.
+fn startup_reason_label(reason: &str) -> &'static str {
+    match reason {
+        "none" => "none",
+        "exec_failed" => "exec_failed",
+        "app_bundle_missing" => "app_bundle_missing",
+        "open_exited_nonzero" => "open_exited_nonzero",
+        "socket_never_appeared" => "socket_never_appeared",
+        "socket_not_answering" => "socket_not_answering",
+        "executable_unavailable" => "executable_unavailable",
+        "spawn_failed" => "spawn_failed",
+        "launch_agent_not_loaded" => "launch_agent_not_loaded",
+        "launch_agent_ignores_grants" => "launch_agent_ignores_grants",
+        _ => "unknown",
+    }
+}
+
 pub(crate) fn capture_mcp_startup_completed(
     path: &'static str,
     daemon: &'static str,
     success: bool,
+    reason: &'static str,
     elapsed: Duration,
 ) {
     let path = match path {
@@ -1151,12 +1128,14 @@ pub(crate) fn capture_mcp_startup_completed(
         "unsupported_relaunch" => "unsupported_relaunch",
         _ => "unknown",
     };
+    let reason = startup_reason_label(reason);
     capture_bounded(
         event::MCP_STARTUP_COMPLETED,
         bounded_properties(&[
             ("path", Value::String(path.into())),
             ("daemon", Value::String(daemon.into())),
             ("success", Value::Bool(success)),
+            ("reason", Value::String(reason.into())),
             (
                 "duration_bucket",
                 Value::String(duration_bucket(elapsed).into()),
@@ -1167,6 +1146,7 @@ pub(crate) fn capture_mcp_startup_completed(
     );
 }
 
+#[cfg(any(target_os = "macos", test))]
 pub(crate) fn capture_permissions_gate_completed(
     missing_accessibility: bool,
     missing_screen_recording: bool,
@@ -1201,6 +1181,7 @@ pub(crate) fn capture_permissions_gate_completed(
     );
 }
 
+#[cfg(any(target_os = "macos", test))]
 pub(crate) const fn permissions_gate_resolution(
     gate_failed: bool,
     dismissed: bool,
@@ -1214,6 +1195,7 @@ pub(crate) const fn permissions_gate_resolution(
     }
 }
 
+#[cfg(any(target_os = "macos", test))]
 pub(crate) fn capture_permissions_gate_started(
     missing_accessibility: bool,
     missing_screen_recording: bool,
@@ -1231,6 +1213,7 @@ pub(crate) fn capture_permissions_gate_started(
     );
 }
 
+#[cfg(any(target_os = "macos", test))]
 pub(crate) fn capture_permissions_gate_dismissed(
     missing_accessibility: bool,
     missing_screen_recording: bool,
@@ -1331,8 +1314,6 @@ fn normalize_model(value: Option<&str>) -> String {
         } else {
             "gemini_other"
         }
-    } else if raw.starts_with("grok-") {
-        "grok"
     } else if raw.starts_with("nova-") {
         "amazon_nova"
     } else if raw.starts_with("phi-") {
@@ -1399,6 +1380,24 @@ pub(crate) fn run_lifecycle_worker_if_requested() -> bool {
     true
 }
 
+fn spawn_detached_worker_with_args<S: AsRef<std::ffi::OsStr>>(
+    executable: &Path,
+    args: impl IntoIterator<Item = S>,
+    envs: &[(&str, String)],
+) -> std::io::Result<u32> {
+    cua_driver_core::process::ManagedChild::builder()
+        .detached()
+        .spawn_with_env(
+            executable,
+            args,
+            envs.iter().map(|(key, value)| (*key, value.as_str())),
+        )
+}
+
+fn spawn_detached_worker(executable: &Path, envs: &[(&str, String)]) -> std::io::Result<u32> {
+    spawn_detached_worker_with_args(executable, std::iter::empty::<&std::ffi::OsStr>(), envs)
+}
+
 pub(crate) fn spawn_first_run_registration_worker() {
     if !is_enabled() || lifecycle_is_current() || lifecycle_retry_deferred() {
         return;
@@ -1409,12 +1408,7 @@ pub(crate) fn spawn_first_run_registration_worker() {
     let Ok(executable) = std::env::current_exe() else {
         return;
     };
-    let _ = std::process::Command::new(executable)
-        .env(ENV_LIFECYCLE_WORKER, "1")
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn();
+    let _ = spawn_detached_worker(&executable, &[(ENV_LIFECYCLE_WORKER, "1".to_owned())]);
 }
 
 pub fn capture_install() {
@@ -1638,38 +1632,38 @@ fn spawn_update_event_worker(
     let Ok(executable) = std::env::current_exe() else {
         return;
     };
-    let mut worker = std::process::Command::new(executable);
-    worker
-        .env(ENV_UPDATE_EVENT_WORKER, "1")
-        .env(ENV_UPDATE_EVENT_NAME, event_name)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
+    let mut envs = vec![
+        (ENV_UPDATE_EVENT_WORKER, "1".to_owned()),
+        (ENV_UPDATE_EVENT_NAME, event_name.to_owned()),
+    ];
     if let Some(source) = source {
-        worker.env(ENV_UPDATE_SOURCE, source);
+        envs.push((ENV_UPDATE_SOURCE, source.to_owned()));
     }
     if let Some(outcome) = outcome {
-        worker.env(ENV_UPDATE_OUTCOME, outcome);
+        envs.push((ENV_UPDATE_OUTCOME, outcome.to_owned()));
     }
     if let Some(version) = target_version.and_then(strict_release_version) {
-        worker.env(ENV_UPDATE_TARGET_VERSION, version);
+        envs.push((ENV_UPDATE_TARGET_VERSION, version));
     }
     if let Some(cache_hit) = cache_hit {
-        worker.env(ENV_UPDATE_CACHE_HIT, if cache_hit { "1" } else { "0" });
+        envs.push((
+            ENV_UPDATE_CACHE_HIT,
+            if cache_hit { "1" } else { "0" }.to_owned(),
+        ));
     }
     if let Some(daemon_was_running) = daemon_was_running {
-        worker.env(
+        envs.push((
             ENV_UPDATE_DAEMON_WAS_RUNNING,
-            if daemon_was_running { "1" } else { "0" },
-        );
+            if daemon_was_running { "1" } else { "0" }.to_owned(),
+        ));
     }
     if let Some(failure_class) = failure_class {
-        worker.env(ENV_UPDATE_FAILURE_CLASS, failure_class);
+        envs.push((ENV_UPDATE_FAILURE_CLASS, failure_class.to_owned()));
     }
     if let Some(elapsed) = elapsed {
-        worker.env(ENV_UPDATE_DURATION_MS, elapsed.as_millis().to_string());
+        envs.push((ENV_UPDATE_DURATION_MS, elapsed.as_millis().to_string()));
     }
-    let _ = worker.spawn();
+    let _ = spawn_detached_worker(&executable, &envs);
 }
 
 /// Run the hidden update-event delivery worker before CLI parsing. Every
@@ -1789,7 +1783,6 @@ pub(crate) fn capture_cli_completed(
         "stop" => "stop",
         "status" => "status",
         "recording" => "recording",
-        "history" => "history",
         "dump_docs" => "dump_docs",
         "update" => "update",
         "check_update" => "check_update",
@@ -1797,7 +1790,9 @@ pub(crate) fn capture_cli_completed(
         "diagnose" => "diagnose",
         "permissions" => "permissions",
         "autostart" => "autostart",
+        "kwin_capture" => "kwin_capture",
         "skills" => "skills",
+        "extension" => "extension",
         "config" => "config",
         _ => "other",
     };
@@ -1872,7 +1867,7 @@ pub(crate) fn run_cli_completion_worker_if_requested() -> bool {
         .map(Duration::from_millis)
         .unwrap_or_default();
     let command = fixed_cli_command(&command);
-    let tool_name = std::env::var(ENV_CLI_COMPLETION_TOOL).ok();
+    let tool_name = crate::env_vars::var(ENV_CLI_COMPLETION_TOOL);
     let computer_action = parse_env_bool(ENV_CLI_COMPLETION_COMPUTER_ACTION).unwrap_or(false);
     let operation = std::env::var(ENV_CLI_COMPLETION_OPERATION).unwrap_or_default();
     let client_kind = std::env::var(ENV_CLI_COMPLETION_CLIENT_KIND).unwrap_or_default();
@@ -1888,6 +1883,54 @@ pub(crate) fn run_cli_completion_worker_if_requested() -> bool {
     true
 }
 
+#[allow(clippy::too_many_arguments)]
+fn spawn_cli_completion_worker_with_args<S: AsRef<std::ffi::OsStr>>(
+    executable: &Path,
+    args: impl IntoIterator<Item = S>,
+    command: &'static str,
+    tool_name: Option<&str>,
+    computer_action: bool,
+    operation: &str,
+    client_kind: &str,
+    exit_code: i32,
+    elapsed: Duration,
+) -> Option<u32> {
+    if !is_enabled() {
+        return None;
+    }
+    let mut envs = vec![
+        (ENV_CLI_COMPLETION_WORKER, "1".to_owned()),
+        (
+            ENV_CLI_COMPLETION_COMMAND,
+            fixed_cli_command(command).to_owned(),
+        ),
+        (
+            ENV_CLI_COMPLETION_COMPUTER_ACTION,
+            if computer_action { "1" } else { "0" }.to_owned(),
+        ),
+        (
+            ENV_CLI_COMPLETION_OPERATION,
+            fixed_cli_operation(command, operation).to_owned(),
+        ),
+        (
+            ENV_CLI_COMPLETION_CLIENT_KIND,
+            fixed_cli_client_kind(command, client_kind).to_owned(),
+        ),
+        (ENV_CLI_COMPLETION_EXIT_CODE, exit_code.to_string()),
+        (
+            ENV_CLI_COMPLETION_DURATION_MS,
+            elapsed.as_millis().to_string(),
+        ),
+    ];
+    if let Some(tool_name) = tool_name {
+        envs.push((
+            ENV_CLI_COMPLETION_TOOL,
+            fixed_tool_name(tool_name).to_owned(),
+        ));
+    }
+    spawn_detached_worker_with_args(executable, args, &envs).ok()
+}
+
 pub(crate) fn spawn_cli_completion_worker(
     command: &'static str,
     tool_name: Option<&str>,
@@ -1897,41 +1940,20 @@ pub(crate) fn spawn_cli_completion_worker(
     exit_code: i32,
     elapsed: Duration,
 ) {
-    if !is_enabled() {
-        return;
-    }
     let Ok(executable) = std::env::current_exe() else {
         return;
     };
-    let mut worker = std::process::Command::new(executable);
-    worker
-        .env(ENV_CLI_COMPLETION_WORKER, "1")
-        .env(ENV_CLI_COMPLETION_COMMAND, fixed_cli_command(command))
-        .env(
-            ENV_CLI_COMPLETION_COMPUTER_ACTION,
-            if computer_action { "1" } else { "0" },
-        )
-        .env(
-            ENV_CLI_COMPLETION_OPERATION,
-            fixed_cli_operation(command, operation),
-        )
-        .env(
-            ENV_CLI_COMPLETION_CLIENT_KIND,
-            fixed_cli_client_kind(command, client_kind),
-        )
-        .env(ENV_CLI_COMPLETION_EXIT_CODE, exit_code.to_string())
-        .env(
-            ENV_CLI_COMPLETION_DURATION_MS,
-            elapsed.as_millis().to_string(),
-        );
-    if let Some(tool_name) = tool_name {
-        worker.env(ENV_CLI_COMPLETION_TOOL, fixed_tool_name(tool_name));
-    }
-    let _ = worker
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn();
+    let _ = spawn_cli_completion_worker_with_args(
+        &executable,
+        std::iter::empty::<&std::ffi::OsStr>(),
+        command,
+        tool_name,
+        computer_action,
+        operation,
+        client_kind,
+        exit_code,
+        elapsed,
+    );
 }
 
 fn fixed_cli_command(command: &str) -> &'static str {
@@ -1944,7 +1966,6 @@ fn fixed_cli_command(command: &str) -> &'static str {
         "stop" => "stop",
         "status" => "status",
         "recording" => "recording",
-        "history" => "history",
         "dump_docs" => "dump_docs",
         "update" => "update",
         "check_update" => "check_update",
@@ -1952,16 +1973,15 @@ fn fixed_cli_command(command: &str) -> &'static str {
         "diagnose" => "diagnose",
         "permissions" => "permissions",
         "autostart" => "autostart",
+        "kwin_capture" => "kwin_capture",
         "skills" => "skills",
+        "extension" => "extension",
         "config" => "config",
         _ => "other",
     }
 }
 
 fn fixed_tool_name(tool_name: &str) -> String {
-    if tool_name == "type_text_chars" {
-        return "type_text".into();
-    }
     if cua_driver_core::tool::default_capabilities_for(tool_name).is_empty() {
         "other".into()
     } else {
@@ -1982,21 +2002,10 @@ fn fixed_cli_operation(command: &str, operation: &str) -> &'static str {
             "render" => "render",
             _ => "other",
         },
-        "history" => match operation {
-            "enable" => "enable",
-            "disable" => "disable",
-            "pause" => "pause",
-            "resume" => "resume",
-            "status" => "status",
-            "flush" => "flush",
-            "list" => "list",
-            "show" => "show",
-            "delete" => "delete",
-            _ => "other",
-        },
         "permissions" => match operation {
             "status" => "status",
             "grant" => "grant",
+            "vnc" => "vnc",
             _ => "other",
         },
         "config" => match operation {
@@ -2013,11 +2022,27 @@ fn fixed_cli_operation(command: &str, operation: &str) -> &'static str {
             "kick" => "kick",
             _ => "other",
         },
+        "kwin_capture" => match operation {
+            "status" => "status",
+            "on" => "on",
+            "off" => "off",
+            _ => "other",
+        },
         "skills" => match operation {
             "install" => "install",
             "update" => "update",
             "uninstall" => "uninstall",
             "status" => "status",
+            "path" => "path",
+            _ => "other",
+        },
+        "extension" => match operation {
+            "list" => "list",
+            "info" => "info",
+            "status" => "status",
+            "install" => "install",
+            "update" => "update",
+            "uninstall" => "uninstall",
             "path" => "path",
             _ => "other",
         },
@@ -2047,6 +2072,7 @@ fn fixed_cli_client_kind(command: &str, client_kind: &str) -> &'static str {
         "qwen_code" => "qwen_code",
         "factory_droid" => "factory_droid",
         "zcode" => "zcode",
+        "deepseek_harness" => "deepseek_harness",
         _ => "other",
     }
 }
@@ -2091,6 +2117,8 @@ fn build_payload(
     );
     event_properties.insert("id_persisted".into(), Value::Bool(identity.persisted));
     event_properties.insert("$process_person_profile".into(), Value::Bool(false));
+    // No location lookup from the request IP (same as Lume and the cua SDK).
+    event_properties.insert("$geoip_disable".into(), Value::Bool(true));
     event_properties.insert("$lib".into(), Value::String("cua-driver-rs".into()));
     event_properties.insert(
         "$lib_version".into(),
@@ -2106,6 +2134,13 @@ fn build_payload(
 }
 
 fn spawn_payload(event_name: &'static str, payload: Value) {
+    // Unit tests run in one process, so a capture from any test (e.g. an MCP
+    // session started by an HTTP transport test) would hold PENDING_SENDS
+    // above zero while the flush test asserts it starts at zero. Payload shape
+    // is covered by the build_* tests; delivery is not.
+    if cfg!(test) {
+        return;
+    }
     PENDING_SENDS.fetch_add(1, Ordering::SeqCst);
     let task = move || {
         let _pending = PendingSendGuard;
@@ -2180,6 +2215,11 @@ fn post_to_posthog(payload: &Value) -> Result<u16, String> {
 }
 
 fn post_to_posthog_with_timeout(payload: &Value, timeout: Duration) -> Result<u16, String> {
+    // Unit tests drive the real capture paths; none of them may reach the
+    // network, whatever the developer's or runner's opt-out variables say.
+    if cfg!(test) {
+        return Err("telemetry delivery is disabled in unit tests".to_owned());
+    }
     let agent = ureq::Agent::config_builder()
         .timeout_global(Some(timeout))
         .build()
@@ -2195,16 +2235,11 @@ fn post_to_posthog_with_timeout(payload: &Value, timeout: Duration) -> Result<u1
 }
 
 fn telemetry_home_dir() -> Option<PathBuf> {
-    if let Some(path) = std::env::var_os(ENV_TELEMETRY_HOME) {
-        return Some(PathBuf::from(path));
-    }
-    home_root().map(|home| home.join(crate::bundle::user_home_subdirectory()))
+    crate::bundle::app_paths().telemetry_dir
 }
 
 fn home_root() -> Option<PathBuf> {
-    std::env::var_os("HOME")
-        .or_else(|| std::env::var_os("USERPROFILE"))
-        .map(PathBuf::from)
+    crate::bundle::app_paths().user_home
 }
 
 fn config_path() -> Option<PathBuf> {
@@ -2310,7 +2345,9 @@ fn try_lifecycle_lock(home: &Path) -> Option<File> {
 }
 
 fn migrate_legacy_telemetry_home() {
-    if std::env::var_os(ENV_TELEMETRY_HOME).is_some() || crate::bundle::is_local_installation() {
+    if crate::env_vars::var_os(ENV_TELEMETRY_HOME).is_some()
+        || crate::bundle::is_local_installation()
+    {
         return;
     }
     let Some(root) = home_root() else {
@@ -2433,8 +2470,7 @@ fn current_product_version() -> &'static str {
 }
 
 fn release_version() -> String {
-    std::env::var(ENV_RELEASE_VERSION)
-        .ok()
+    crate::env_vars::var(ENV_RELEASE_VERSION)
         .and_then(|value| strict_release_version(&value))
         .unwrap_or_else(|| current_product_version().to_owned())
 }
@@ -2479,8 +2515,7 @@ fn duration_bucket(elapsed: Duration) -> &'static str {
 }
 
 fn install_channel() -> &'static str {
-    std::env::var(ENV_INSTALL_CHANNEL)
-        .ok()
+    crate::env_vars::var(ENV_INSTALL_CHANNEL)
         .and_then(|value| normalize_install_channel(&value))
         .or_else(|| {
             marker_path(TELEMETRY_INSTALL_CHANNEL_FILE_NAME)
@@ -2507,7 +2542,7 @@ fn process_session_id() -> String {
 }
 
 fn parse_env_bool(name: &str) -> Option<bool> {
-    let value = std::env::var(name).ok()?;
+    let value = crate::env_vars::var(name)?;
     match value.trim().to_ascii_lowercase().as_str() {
         "0" | "false" | "no" | "off" => Some(false),
         "1" | "true" | "yes" | "on" => Some(true),
@@ -2561,12 +2596,19 @@ fn os_version() -> String {
         .arg("-productVersion")
         .output();
     #[cfg(target_os = "windows")]
-    let command = std::process::Command::new("cmd")
-        .args(["/c", "ver"])
-        .output();
+    let command = {
+        let mut command = std::process::Command::new("cmd");
+        command.args(["/c", "ver"]);
+        // Detached telemetry workers run under DETACHED_PROCESS with no console;
+        // without CREATE_NO_WINDOW, `cmd /c ver` allocates and flashes a window.
+        cua_driver_core::process::ManagedChild::builder()
+            .no_window()
+            .configure(&mut command);
+        command.output()
+    };
     #[cfg(target_os = "linux")]
     {
-        return std::fs::read_to_string("/etc/os-release")
+        std::fs::read_to_string("/etc/os-release")
             .ok()
             .and_then(|contents| {
                 contents
@@ -2574,7 +2616,7 @@ fn os_version() -> String {
                     .find_map(|line| line.strip_prefix("VERSION_ID=").map(str::to_owned))
             })
             .map(|value| value.trim_matches('"').to_owned())
-            .unwrap_or_else(|| "unknown".into());
+            .unwrap_or_else(|| "unknown".into())
     }
     #[cfg(not(target_os = "linux"))]
     command
@@ -2614,7 +2656,7 @@ fn is_ci() -> bool {
     ];
     VARIABLES
         .iter()
-        .any(|name| std::env::var_os(name).is_some())
+        .any(|name| crate::env_vars::var_os(name).is_some())
 }
 
 #[cfg(test)]
@@ -2624,7 +2666,18 @@ mod tests {
     use std::sync::Mutex;
     use std::time::Instant;
 
+    use crate::env_vars::Overrides;
+
+    // Telemetry tests share process-wide statics (pending sends, session
+    // aggregates), so they still run one at a time. Environment changes are
+    // thread-local `Overrides`, never `std::env::set_var`.
     static ENV_LOCK: Mutex<()> = Mutex::new(());
+
+    fn env_lock() -> std::sync::MutexGuard<'static, ()> {
+        ENV_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
     const TEST_CHILD_KIND: &str = "CUA_DRIVER_TELEMETRY_TEST_CHILD_KIND";
     const TEST_CHILD_ROOT: &str = "CUA_DRIVER_TELEMETRY_TEST_CHILD_ROOT";
     const TEST_CHILD_INDEX: &str = "CUA_DRIVER_TELEMETRY_TEST_CHILD_INDEX";
@@ -2633,22 +2686,17 @@ mod tests {
     fn with_isolated_home<R>(test: impl FnOnce(&Path) -> R) -> R {
         let root = std::env::temp_dir().join(format!("cua-telemetry-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&root).unwrap();
-        let telemetry_home = root.join(HOME_SUBDIRECTORY);
-        let old_telemetry_home = std::env::var_os(ENV_TELEMETRY_HOME);
-        unsafe {
-            std::env::set_var(ENV_TELEMETRY_HOME, &telemetry_home);
-            std::env::remove_var(ENV_TELEMETRY_ENABLED);
-            std::env::remove_var(ENV_TELEMETRY_ENABLED_COMPAT);
-        }
+        let mut env = Overrides::new();
+        env.set(ENV_TELEMETRY_HOME, root.join(HOME_SUBDIRECTORY))
+            .unset(ENV_TELEMETRY_ENABLED)
+            .unset(ENV_TELEMETRY_ENABLED_COMPAT)
+            .unset("DO_NOT_TRACK")
+            .unset("CUA_TELEMETRY")
+            .unset("CUA_HOME");
         set_enabled(true).unwrap();
         let result = test(&root);
+        drop(env);
         let _ = std::fs::remove_dir_all(&root);
-        unsafe {
-            match old_telemetry_home {
-                Some(value) => std::env::set_var(ENV_TELEMETRY_HOME, value),
-                None => std::env::remove_var(ENV_TELEMETRY_HOME),
-            }
-        }
         result
     }
 
@@ -2693,7 +2741,9 @@ mod tests {
     }
 
     fn spawn_test_child(kind: &str, root: &Path, index: usize) -> Child {
-        Command::new(std::env::current_exe().expect("current test executable"))
+        let mut command = Command::new(std::env::current_exe().expect("current test executable"));
+        Overrides::apply(&mut command);
+        command
             .arg(match kind {
                 "identity" => "telemetry::tests::identity_process_child",
                 "lifecycle-winner" | "lifecycle-contender" => {
@@ -2761,7 +2811,7 @@ mod tests {
 
     #[test]
     fn installation_identity_creation_is_atomic_across_processes() {
-        let _guard = ENV_LOCK.lock().unwrap();
+        let _guard = env_lock();
         with_isolated_home(|root| {
             const CHILDREN: usize = 8;
             let mut children: Vec<_> = (0..CHILDREN)
@@ -2797,7 +2847,7 @@ mod tests {
 
     #[test]
     fn lifecycle_registration_is_single_writer_and_non_blocking_across_processes() {
-        let _guard = ENV_LOCK.lock().unwrap();
+        let _guard = env_lock();
         with_isolated_home(|root| {
             let mut winner = spawn_test_child("lifecycle-winner", root, 0);
             assert!(wait_for_path(
@@ -2872,25 +2922,50 @@ mod tests {
 
     #[test]
     fn precedence_is_environment_then_persisted_then_default() {
-        let _guard = ENV_LOCK.lock().unwrap();
+        let _guard = env_lock();
         with_isolated_home(|_| {
             std::fs::remove_file(config_path().unwrap()).unwrap();
             assert_eq!(effective_enabled(), (false, "default"));
             set_enabled(false).unwrap();
             assert_eq!(effective_enabled(), (false, "persisted"));
-            unsafe {
-                std::env::set_var(ENV_TELEMETRY_ENABLED, "true");
-            }
+            let mut env = Overrides::new();
+            env.set(ENV_TELEMETRY_ENABLED, "true");
             assert_eq!(effective_enabled(), (true, "environment"));
-            unsafe {
-                std::env::remove_var(ENV_TELEMETRY_ENABLED);
-            }
+        });
+    }
+
+    #[test]
+    fn shared_cua_switches_turn_the_driver_off() {
+        let _guard = env_lock();
+        with_isolated_home(|home| {
+            assert_eq!(effective_enabled(), (true, "persisted"));
+            let mut env = Overrides::new();
+            env.set("DO_NOT_TRACK", "1")
+                .set(ENV_TELEMETRY_ENABLED, "true");
+            assert_eq!(effective_enabled(), (false, "do_not_track"));
+            env.unset("DO_NOT_TRACK")
+                .unset(ENV_TELEMETRY_ENABLED)
+                .set("CUA_TELEMETRY", "0");
+            assert_eq!(effective_enabled(), (false, "environment_shared"));
+            env.unset("CUA_TELEMETRY");
+            let cua_home = home.join("cua-home");
+            std::fs::create_dir_all(&cua_home).unwrap();
+            std::fs::write(
+                cua_home.join("config.toml"),
+                "[telemetry]\nenabled = \"off\"\n",
+            )
+            .unwrap();
+            env.set("CUA_HOME", &cua_home);
+            assert_eq!(effective_enabled(), (false, "shared_config"));
+            // The driver's own switch still wins over the shared file.
+            env.set(ENV_TELEMETRY_ENABLED, "true");
+            assert_eq!(effective_enabled(), (true, "environment"));
         });
     }
 
     #[test]
     fn persisted_install_channel_prevents_first_run_attribution_race() {
-        let _guard = ENV_LOCK.lock().unwrap();
+        let _guard = env_lock();
         with_isolated_home(|root| {
             let home = root.join(HOME_SUBDIRECTORY);
             std::fs::create_dir_all(&home).unwrap();
@@ -2901,13 +2976,10 @@ mod tests {
             .unwrap();
             assert_eq!(install_channel(), "install_script");
 
-            unsafe {
-                std::env::set_var(ENV_INSTALL_CHANNEL, "update_apply");
-            }
+            let mut env = Overrides::new();
+            env.set(ENV_INSTALL_CHANNEL, "update_apply");
             assert_eq!(install_channel(), "update_apply");
-            unsafe {
-                std::env::remove_var(ENV_INSTALL_CHANNEL);
-            }
+            env.unset(ENV_INSTALL_CHANNEL);
 
             std::fs::write(home.join(TELEMETRY_INSTALL_CHANNEL_FILE_NAME), "invalid").unwrap();
             assert_eq!(install_channel(), "first_run");
@@ -2916,16 +2988,15 @@ mod tests {
 
     #[test]
     fn disabled_install_makes_no_request_or_marker_and_keeps_existing_id() {
-        let _guard = ENV_LOCK.lock().unwrap();
+        let _guard = env_lock();
         with_isolated_home(|root| {
             let home = root.join(HOME_SUBDIRECTORY);
             std::fs::create_dir_all(&home).unwrap();
             let id = uuid::Uuid::new_v4().to_string();
             std::fs::write(home.join(TELEMETRY_ID_FILE_NAME), &id).unwrap();
             set_enabled(false).unwrap();
-            unsafe {
-                std::env::set_var(ENV_TELEMETRY_ENABLED, "false");
-            }
+            let mut env = Overrides::new();
+            env.set(ENV_TELEMETRY_ENABLED, "false");
             let mut calls = 0;
             capture_install_with_poster(|_| {
                 calls += 1;
@@ -2935,15 +3006,12 @@ mod tests {
             assert_eq!(read_install_id().as_deref(), Some(id.as_str()));
             assert!(!home.join(INSTALLATION_RECORDED_FILE_NAME).exists());
             assert!(!home.join(TELEMETRY_RETRY_AFTER_FILE_NAME).exists());
-            unsafe {
-                std::env::remove_var(ENV_TELEMETRY_ENABLED);
-            }
         });
     }
 
     #[test]
     fn disabled_permissions_events_do_not_create_an_installation_id() {
-        let _guard = ENV_LOCK.lock().unwrap();
+        let _guard = env_lock();
         with_isolated_home(|_| {
             set_enabled(false).unwrap();
             capture_permissions_gate_started(true, false);
@@ -2971,13 +3039,31 @@ mod tests {
         assert_eq!(permissions_gate_resolution(true, true), "timeout");
     }
 
+    /// A process forked by a parallel test holds a copy of the lifecycle lock
+    /// descriptor until it execs, which makes the non-blocking lock report
+    /// busy. Retry until the poster runs so that window cannot fail the test.
+    fn capture_install_until_posted(mut post: impl FnMut(&Value) -> Result<u16, String>) {
+        for _ in 0..200 {
+            let mut posted = false;
+            capture_install_with_poster(|payload| {
+                posted = true;
+                post(payload)
+            });
+            if posted {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        panic!("lifecycle lock stayed busy");
+    }
+
     #[test]
     fn lifecycle_markers_are_written_only_after_each_2xx() {
-        let _guard = ENV_LOCK.lock().unwrap();
+        let _guard = env_lock();
         with_isolated_home(|root| {
             let home = root.join(HOME_SUBDIRECTORY);
             let mut calls = 0;
-            capture_install_with_poster(|_| {
+            capture_install_until_posted(|_| {
                 calls += 1;
                 if calls == 1 {
                     Ok(200)
@@ -2991,7 +3077,7 @@ mod tests {
                 .exists());
 
             remove_file_if_exists(&home.join(TELEMETRY_RETRY_AFTER_FILE_NAME)).unwrap();
-            capture_install_with_poster(|_| Ok(200));
+            capture_install_until_posted(|_| Ok(200));
             assert!(release_marker_path(current_product_version())
                 .unwrap()
                 .exists());
@@ -3000,11 +3086,11 @@ mod tests {
 
     #[test]
     fn failed_lifecycle_delivery_defers_retries_without_marking_success() {
-        let _guard = ENV_LOCK.lock().unwrap();
+        let _guard = env_lock();
         with_isolated_home(|root| {
             let home = root.join(HOME_SUBDIRECTORY);
             let mut calls = 0;
-            capture_install_with_poster(|_| {
+            capture_install_until_posted(|_| {
                 calls += 1;
                 Ok(503)
             });
@@ -3025,7 +3111,7 @@ mod tests {
 
     #[test]
     fn reset_erases_identity_and_markers_but_preserves_preference() {
-        let _guard = ENV_LOCK.lock().unwrap();
+        let _guard = env_lock();
         with_isolated_home(|root| {
             set_enabled(false).unwrap();
             let home = root.join(HOME_SUBDIRECTORY);
@@ -3045,7 +3131,7 @@ mod tests {
 
     #[test]
     fn reset_erases_legacy_identity_before_migration_can_restore_it() {
-        let _guard = ENV_LOCK.lock().unwrap();
+        let _guard = env_lock();
         let root =
             std::env::temp_dir().join(format!("cua-telemetry-reset-{}", uuid::Uuid::new_v4()));
         let current = root.join(HOME_SUBDIRECTORY);
@@ -3063,8 +3149,8 @@ mod tests {
     }
 
     #[test]
-    fn v3_payload_allows_server_geoip_without_sending_an_ip_or_client_timestamp() {
-        let _guard = ENV_LOCK.lock().unwrap();
+    fn v3_payload_disables_geoip_and_sends_no_ip_or_client_timestamp() {
+        let _guard = env_lock();
         let identity = InstallationIdentity {
             id: "test-id".into(),
             persisted: true,
@@ -3101,7 +3187,7 @@ mod tests {
         }
         assert_eq!(properties["telemetry_schema_version"], 3);
         assert_eq!(properties["is_synthetic"], false);
-        assert!(!properties.contains_key("$geoip_disable"));
+        assert_eq!(properties["$geoip_disable"], true);
         assert!(!properties.contains_key("$ip"));
         let serialized = serde_json::to_string(&payload)
             .unwrap()
@@ -3132,190 +3218,24 @@ mod tests {
 
     #[test]
     fn synthetic_marker_is_explicit_and_common_to_all_events() {
-        let _guard = ENV_LOCK.lock().unwrap();
-        let original = std::env::var_os(ENV_TELEMETRY_SYNTHETIC);
-        unsafe {
-            std::env::set_var(ENV_TELEMETRY_SYNTHETIC, "true");
-        }
+        let _guard = env_lock();
+        let mut env = Overrides::new();
+        env.set(ENV_TELEMETRY_SYNTHETIC, "true");
         let payload = inspect_event(event::MCP_TOOL_COMPLETED).unwrap();
         assert_eq!(payload["properties"]["is_synthetic"], true);
-        unsafe {
-            match original {
-                Some(value) => std::env::set_var(ENV_TELEMETRY_SYNTHETIC, value),
-                None => std::env::remove_var(ENV_TELEMETRY_SYNTHETIC),
-            }
-        }
-    }
-
-    #[test]
-    fn inspect_events_match_the_emitted_bounded_schema() {
-        let session = inspect_event(event::MCP_SESSION_STARTED).unwrap();
-        let session_properties = session["properties"].as_object().unwrap();
-        for field in [
-            "mcp_client",
-            "mcp_client_version_major",
-            "protocol_version",
-            "capability_tools",
-            "capability_roots",
-            "capability_sampling",
-            "capability_experimental",
-            "capability_elicitation_form",
-            "capability_elicitation_url",
-            "reported_provider",
-            "reported_model",
-            "reported_agent",
-            "reported_agent_version_major",
-            "execution_mode",
-        ] {
-            assert!(session_properties.contains_key(field), "missing {field}");
-        }
-
-        let tool = inspect_event(event::MCP_TOOL_COMPLETED).unwrap();
-        assert_eq!(tool["properties"]["duration_bucket"], "lt_10ms");
-        assert_eq!(tool["properties"]["operation"], "not_applicable");
-        assert_eq!(tool["properties"]["refusal_code"], "none");
-        assert_eq!(tool["properties"]["computer_action"], false);
-        assert!(matches!(
-            tool["properties"]["execution_mode"].as_str(),
-            Some("embedded" | "standalone")
-        ));
-        let mcp_start = inspect_event(event::MCP_STARTUP_COMPLETED).unwrap();
-        assert_eq!(mcp_start["properties"]["transport"], "mcp_stdio");
-        assert_eq!(mcp_start["properties"]["path"], "daemon_proxy");
-        assert_eq!(
-            mcp_start["properties"]["execution_mode"],
-            tool["properties"]["execution_mode"]
-        );
-        let permissions_started = inspect_event(event::PERMISSIONS_GATE_STARTED).unwrap();
-        assert_eq!(permissions_started["properties"]["transport"], "daemon");
-        assert_eq!(
-            permissions_started["properties"]["missing_accessibility"],
-            true
-        );
-        assert_eq!(
-            permissions_started["properties"]["missing_screen_recording"],
-            true
-        );
-        assert!(permissions_started["properties"]
-            .get("duration_bucket")
-            .is_none());
-        let permissions_dismissed = inspect_event(event::PERMISSIONS_GATE_DISMISSED).unwrap();
-        assert_eq!(permissions_dismissed["properties"]["transport"], "daemon");
-        assert_eq!(
-            permissions_dismissed["properties"]["duration_bucket"],
-            "2s_9_999ms"
-        );
-        let permissions = inspect_event(event::PERMISSIONS_GATE_COMPLETED).unwrap();
-        assert_eq!(permissions["properties"]["resolution"], "granted");
-        for payload in [permissions_started, permissions_dismissed, permissions] {
-            assert_eq!(payload["properties"]["telemetry_schema_version"], 3);
-            assert!(payload.get("timestamp").is_none());
-            let serialized = serde_json::to_string(&payload)
-                .unwrap()
-                .to_ascii_lowercase();
-            for forbidden in [
-                "prompt",
-                "arguments",
-                "result_text",
-                "typed_text",
-                "screenshot",
-                "accessibility_tree",
-                "window_title",
-                "application_name",
-                "file_path",
-                "socket",
-                "raw_error",
-                "stack_trace",
-                "$ip",
-            ] {
-                assert!(
-                    !serialized.contains(forbidden),
-                    "permissions payload contains {forbidden}: {serialized}"
-                );
-            }
-        }
-        let serve_start = inspect_event(event::SERVE_START_LEGACY).unwrap();
-        assert_eq!(serve_start["properties"]["transport"], "daemon");
-    }
-
-    #[test]
-    fn update_events_expose_only_bounded_funnel_properties() {
-        let checked = inspect_event(event::UPDATE_CHECKED).unwrap();
-        assert_eq!(checked["properties"]["source"], "cli");
-        assert_eq!(checked["properties"]["outcome"], "available");
-        assert_eq!(checked["properties"]["target_version"], "1.2.3");
-        assert_eq!(checked["properties"]["cache_hit"], false);
-
-        let started = inspect_event(event::UPDATE_APPLY_STARTED).unwrap();
-        assert_eq!(started["properties"]["target_version"], "1.2.3");
-        assert_eq!(started["properties"]["daemon_was_running"], false);
-
-        let completed = inspect_event(event::UPDATE_APPLY_COMPLETED).unwrap();
-        assert_eq!(completed["properties"]["outcome"], "installed");
-        assert_eq!(completed["properties"]["failure_class"], "none");
-        assert_eq!(completed["properties"]["duration_bucket"], "2s_9_999ms");
-
-        for payload in [checked, started, completed] {
-            let serialized = serde_json::to_string(&payload)
-                .unwrap()
-                .to_ascii_lowercase();
-            for forbidden in [
-                "raw_error",
-                "exit_code",
-                "install_command",
-                "release_notes_url",
-                "file_path",
-                "arguments",
-                "prompt",
-                "$ip",
-            ] {
-                assert!(
-                    !serialized.contains(forbidden),
-                    "update payload contains {forbidden}: {serialized}"
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn session_observation_keys_are_bounded_by_transport_and_client_category() {
-        assert_eq!(
-            mcp_session_observation_key(Transport::McpStdio, "claude_code"),
-            "mcp_stdio"
-        );
-        assert_eq!(
-            mcp_session_observation_key(Transport::McpHttp, "claude_code"),
-            "mcp_http:claude_code"
-        );
-        assert_eq!(
-            mcp_session_observation_key(Transport::McpHttp, "other"),
-            "mcp_http:other"
-        );
     }
 
     #[test]
     fn execution_mode_requires_the_exact_embedded_sentinel() {
-        let _guard = ENV_LOCK.lock().unwrap();
+        let _guard = env_lock();
         let name = cua_driver_core::EMBEDDED_ENV;
-        let original = std::env::var_os(name);
-        unsafe {
-            std::env::remove_var(name);
-        }
+        let mut env = Overrides::new();
+        env.unset(name);
         assert_eq!(execution_mode(), "standalone");
-        unsafe {
-            std::env::set_var(name, "1");
-        }
+        env.set(name, "1");
         assert_eq!(execution_mode(), "embedded");
-        unsafe {
-            std::env::set_var(name, "true");
-        }
+        env.set(name, "true");
         assert_eq!(execution_mode(), "standalone");
-        unsafe {
-            match original {
-                Some(value) => std::env::set_var(name, value),
-                None => std::env::remove_var(name),
-            }
-        }
     }
 
     #[test]
@@ -3327,14 +3247,12 @@ mod tests {
         let mut state = AgentSessionState::new(
             Transport::McpStdio,
             cua_driver_core::session::SessionClientKind::PythonSdk,
-            cua_driver_core::CaptureScope::Auto,
         );
         state.started = std::time::Instant::now() - Duration::from_secs(75);
         state.observe(
             Transport::McpHttp,
             true,
             Some(cua_driver_core::session::CaptureModality::Window),
-            None,
             &ToolCompletionObservation {
                 tool_name: "click".into(),
                 operation: cua_driver_core::server::ToolOperation::NotApplicable,
@@ -3350,25 +3268,7 @@ mod tests {
         state.observe(
             Transport::McpHttp,
             false,
-            None,
-            Some(cua_driver_core::EscalationReason::NoWindowTarget),
-            &ToolCompletionObservation {
-                tool_name: "escalate_session".into(),
-                operation: cua_driver_core::server::ToolOperation::NotApplicable,
-                computer_action: false,
-                success: true,
-                error_class: ToolErrorClass::None,
-                refusal_code: cua_driver_core::server::ToolRefusalCode::None,
-                duration_bucket: DurationBucket::Under10Ms,
-                output_type: OutputType::Text,
-                output_size_bucket: OutputSizeBucket::Under1KiB,
-            },
-        );
-        state.observe(
-            Transport::McpHttp,
-            false,
             Some(cua_driver_core::session::CaptureModality::Desktop),
-            None,
             &ToolCompletionObservation {
                 tool_name: "page".into(),
                 operation: cua_driver_core::server::ToolOperation::QueryDom,
@@ -3408,9 +3308,6 @@ mod tests {
         assert_eq!(properties["client_kind"], "python_sdk");
         assert_eq!(properties["used_window_modality"], true);
         assert_eq!(properties["used_desktop_modality"], true);
-        assert_eq!(properties["capture_scope"], "auto");
-        assert_eq!(properties["auto_escalated_to_desktop"], true);
-        assert_eq!(properties["escalation_reason"], "no_window_target");
 
         let serialized = serde_json::to_string(&properties)
             .unwrap()
@@ -3430,98 +3327,6 @@ mod tests {
                 "aggregate contains {forbidden}: {serialized}"
             );
         }
-    }
-
-    #[test]
-    fn history_reads_do_not_change_tool_or_agent_session_telemetry() {
-        use cua_driver_core::server::{
-            DurationBucket, OutputSizeBucket, OutputType, ToolCompletionObservation, ToolErrorClass,
-        };
-        let mut state = AgentSessionState::new(
-            Transport::McpStdio,
-            cua_driver_core::session::SessionClientKind::PythonSdk,
-            cua_driver_core::CaptureScope::Auto,
-        );
-        for tool_name in ["history_status", "history_query"] {
-            assert!(is_history_tool(tool_name));
-            state.observe(
-                Transport::McpHttp,
-                false,
-                Some(cua_driver_core::session::CaptureModality::Desktop),
-                None,
-                &ToolCompletionObservation {
-                    tool_name: tool_name.into(),
-                    operation: cua_driver_core::server::ToolOperation::NotApplicable,
-                    computer_action: false,
-                    success: true,
-                    error_class: ToolErrorClass::None,
-                    refusal_code: cua_driver_core::server::ToolRefusalCode::None,
-                    duration_bucket: DurationBucket::Under10Ms,
-                    output_type: OutputType::Text,
-                    output_size_bucket: OutputSizeBucket::Under1KiB,
-                },
-            );
-        }
-        assert_eq!(state.tool_count, 0);
-        assert_eq!(state.transport_bits, transport_bit(Transport::McpStdio));
-        assert!(!state.used_desktop_modality);
-        assert!(!state.had_successful_tool);
-    }
-
-    #[test]
-    fn failed_or_non_auto_escalation_is_not_counted() {
-        use cua_driver_core::server::{
-            DurationBucket, OutputSizeBucket, OutputType, ToolCompletionObservation,
-            ToolErrorClass, ToolOperation, ToolRefusalCode,
-        };
-
-        let failed = ToolCompletionObservation {
-            tool_name: "escalate_session".into(),
-            operation: ToolOperation::NotApplicable,
-            computer_action: false,
-            success: false,
-            error_class: ToolErrorClass::InvalidParams,
-            refusal_code: ToolRefusalCode::None,
-            duration_bucket: DurationBucket::Under10Ms,
-            output_type: OutputType::Text,
-            output_size_bucket: OutputSizeBucket::Under1KiB,
-        };
-        let mut auto = AgentSessionState::new(
-            Transport::Daemon,
-            cua_driver_core::session::SessionClientKind::TypescriptSdk,
-            cua_driver_core::CaptureScope::Auto,
-        );
-        auto.observe(
-            Transport::Daemon,
-            false,
-            None,
-            Some(cua_driver_core::EscalationReason::Other),
-            &failed,
-        );
-        let properties =
-            auto.ended_properties(cua_driver_core::session::SessionEndReason::Explicit, None);
-        assert_eq!(properties["auto_escalated_to_desktop"], false);
-        assert_eq!(properties["escalation_reason"], "not_applicable");
-
-        let mut desktop = AgentSessionState::new(
-            Transport::Daemon,
-            cua_driver_core::session::SessionClientKind::PythonSdk,
-            cua_driver_core::CaptureScope::Desktop,
-        );
-        let mut successful = failed;
-        successful.success = true;
-        successful.error_class = ToolErrorClass::None;
-        desktop.observe(
-            Transport::Daemon,
-            false,
-            None,
-            Some(cua_driver_core::EscalationReason::Other),
-            &successful,
-        );
-        let properties =
-            desktop.ended_properties(cua_driver_core::session::SessionEndReason::Explicit, None);
-        assert_eq!(properties["auto_escalated_to_desktop"], false);
-        assert_eq!(properties["escalation_reason"], "not_applicable");
     }
 
     #[test]
@@ -3554,9 +3359,8 @@ mod tests {
         let mut state = AgentSessionState::new(
             Transport::McpStdio,
             cua_driver_core::session::SessionClientKind::Mcp,
-            cua_driver_core::CaptureScope::Window,
         );
-        state.observe(Transport::McpStdio, true, None, None, &outcome);
+        state.observe(Transport::McpStdio, true, None, &outcome);
         let session_properties =
             state.ended_properties(cua_driver_core::session::SessionEndReason::Explicit, None);
         assert_eq!(session_properties["computer_action_count_bucket"], "0");
@@ -3575,6 +3379,7 @@ mod tests {
         };
 
         for (tool_name, operation) in [
+            ("browser_motion_policy", ToolOperation::NotApplicable),
             ("browser_dialog", ToolOperation::BrowserDialogAccept),
             (
                 "browser_set_input_files",
@@ -3589,12 +3394,10 @@ mod tests {
             let mut state = AgentSessionState::new(
                 Transport::McpStdio,
                 cua_driver_core::session::SessionClientKind::Mcp,
-                cua_driver_core::CaptureScope::Window,
             );
             state.observe(
                 Transport::McpStdio,
                 true,
-                None,
                 None,
                 &ToolCompletionObservation {
                     tool_name: tool_name.into(),
@@ -3642,34 +3445,6 @@ mod tests {
     }
 
     #[test]
-    fn agent_session_inspect_samples_expose_only_the_contract() {
-        for event_name in [event::AGENT_SESSION_STARTED, event::AGENT_SESSION_ENDED] {
-            let payload = inspect_event(event_name).unwrap();
-            assert_eq!(payload["properties"]["telemetry_schema_version"], 3);
-            let properties = payload["properties"].as_object().unwrap();
-            for forbidden_key in ["session", "session_id", "agent_session_id", "cursor_id"] {
-                assert!(!properties.contains_key(forbidden_key));
-            }
-            let serialized = serde_json::to_string(&payload)
-                .unwrap()
-                .to_ascii_lowercase();
-            for forbidden in [
-                "arguments",
-                "result_text",
-                "file_path",
-                "socket",
-                "raw_error",
-                "$ip",
-            ] {
-                assert!(
-                    !serialized.contains(forbidden),
-                    "inspect payload contains {forbidden}: {serialized}"
-                );
-            }
-        }
-    }
-
-    #[test]
     fn disabled_agent_session_observation_creates_no_state_or_identity() {
         use cua_driver_core::server::{
             DurationBucket, OutputSizeBucket, OutputType, ToolCompletionObservation,
@@ -3679,7 +3454,7 @@ mod tests {
             SessionDeclaration, SessionObserver, SessionStartObservation, SessionTransport,
         };
 
-        let _guard = ENV_LOCK.lock().unwrap();
+        let _guard = env_lock();
         with_isolated_home(|_| {
             set_enabled(false).unwrap();
             let session_id = "private-disabled-session-telemetry-test";
@@ -3690,7 +3465,6 @@ mod tests {
                     revived: false,
                     transport: SessionTransport::McpStdio,
                     client_kind: cua_driver_core::session::SessionClientKind::Mcp,
-                    capture_scope: cua_driver_core::CaptureScope::Auto,
                 },
             );
             capture_tool_completed(
@@ -3771,8 +3545,8 @@ mod tests {
             ToolErrorClass, ToolOperation,
         };
         let properties = tool_completion_properties(ToolCompletionObservation {
-            tool_name: "page".into(),
-            operation: ToolOperation::InsertText,
+            tool_name: "browser_type".into(),
+            operation: ToolOperation::BrowserTypeInsertText,
             computer_action: true,
             success: true,
             error_class: ToolErrorClass::None,
@@ -3781,7 +3555,7 @@ mod tests {
             output_type: OutputType::Text,
             output_size_bucket: OutputSizeBucket::Under1KiB,
         });
-        assert_eq!(properties["operation"], "insert_text");
+        assert_eq!(properties["operation"], "browser_type_insert_text");
         assert_eq!(properties["computer_action"], true);
         let serialized = serde_json::to_string(&properties).unwrap();
         for forbidden in ["selector", "private typed text", "script"] {
@@ -3792,7 +3566,6 @@ mod tests {
     #[test]
     fn cli_tool_names_are_fixed_and_content_free() {
         assert_eq!(fixed_tool_name("click"), "click");
-        assert_eq!(fixed_tool_name("type_text_chars"), "type_text");
         assert_eq!(fixed_tool_name("../../private/secret"), "other");
         assert_eq!(fixed_tool_name("https://example.com/private"), "other");
     }
@@ -3801,13 +3574,14 @@ mod tests {
     fn cli_operations_and_client_kinds_are_revalidated_in_the_worker() {
         assert_eq!(fixed_cli_operation("recording", "start"), "start");
         assert_eq!(fixed_cli_operation("recording", "/private/path"), "other");
-        assert_eq!(fixed_cli_command("history"), "history");
-        assert_eq!(fixed_cli_operation("history", "query-secret"), "other");
-        assert_eq!(fixed_cli_operation("history", "show"), "show");
         assert_eq!(fixed_cli_operation("doctor", "start"), "not_applicable");
         assert_eq!(
             fixed_cli_client_kind("mcp_config", "claude_code"),
             "claude_code"
+        );
+        assert_eq!(
+            fixed_cli_client_kind("mcp_config", "deepseek_harness"),
+            "deepseek_harness"
         );
         assert_eq!(
             fixed_cli_client_kind("mcp_config", "/private/client"),
@@ -3821,7 +3595,7 @@ mod tests {
 
     #[test]
     fn process_session_id_is_stable_and_not_written_to_disk() {
-        let _guard = ENV_LOCK.lock().unwrap();
+        let _guard = env_lock();
         with_isolated_home(|root| {
             assert_eq!(process_session_id(), process_session_id());
             let on_disk = std::fs::read_dir(root.join(HOME_SUBDIRECTORY))
@@ -3836,22 +3610,14 @@ mod tests {
 
     #[test]
     fn release_version_is_bounded_and_safe_for_payloads_and_marker_paths() {
-        let _guard = ENV_LOCK.lock().unwrap();
-        let previous = std::env::var_os(ENV_RELEASE_VERSION);
-        unsafe {
-            std::env::set_var(
-                ENV_RELEASE_VERSION,
-                "v1.2.3/../../private path?token=secret-and-more",
-            );
-        }
+        let _guard = env_lock();
+        let mut env = Overrides::new();
+        env.set(
+            ENV_RELEASE_VERSION,
+            "v1.2.3/../../private path?token=secret-and-more",
+        );
         assert_eq!(release_version(), current_product_version());
         assert!(!release_version().contains("secret"));
-        unsafe {
-            match previous {
-                Some(value) => std::env::set_var(ENV_RELEASE_VERSION, value),
-                None => std::env::remove_var(ENV_RELEASE_VERSION),
-            }
-        }
     }
 
     #[test]
@@ -3884,7 +3650,7 @@ mod tests {
 
     #[test]
     fn pending_send_flush_waits_for_bounded_delivery() {
-        let _guard = ENV_LOCK.lock().unwrap();
+        let _guard = env_lock();
         assert_eq!(PENDING_SENDS.load(Ordering::SeqCst), 0);
         PENDING_SENDS.fetch_add(1, Ordering::SeqCst);
         std::thread::spawn(|| {
@@ -3899,5 +3665,215 @@ mod tests {
     fn cli_command_values_are_fixed() {
         assert_eq!(fixed_cli_command("call"), "call");
         assert_eq!(fixed_cli_command("private-customer-command"), "other");
+    }
+
+    #[cfg(windows)]
+    const TEST_DETACHED_PARENT_MARKER: &str = "CUA_TELEMETRY_DETACHED_PARENT_MARKER";
+    #[cfg(windows)]
+    const TEST_DETACHED_UNICODE_MARKER: &str = "CUA_TELEMETRY_DETACHED_UNICODE_MARKER";
+
+    #[cfg(windows)]
+    #[test]
+    fn detached_telemetry_worker_grandchild() {
+        if std::env::var(ENV_CLI_COMPLETION_WORKER).ok().as_deref() != Some("1") {
+            return;
+        }
+        let Some(root) = std::env::var_os(TEST_CHILD_ROOT).map(PathBuf::from) else {
+            return;
+        };
+        let observed = [
+            std::env::var(ENV_CLI_COMPLETION_COMMAND).unwrap_or_default(),
+            std::env::var(ENV_CLI_COMPLETION_TOOL).unwrap_or_default(),
+            std::env::var(ENV_CLI_COMPLETION_EXIT_CODE).unwrap_or_default(),
+            std::env::var(TEST_DETACHED_PARENT_MARKER).unwrap_or_default(),
+            std::env::var(TEST_DETACHED_UNICODE_MARKER).unwrap_or_default(),
+        ]
+        .join("|");
+        std::fs::write(root.join("grandchild-env.txt"), observed).expect("write grandchild env");
+        std::fs::write(
+            root.join("grandchild-ready"),
+            std::process::id().to_string(),
+        )
+        .expect("signal grandchild ready");
+        let _ = wait_for_path(&root.join("grandchild-release"), Duration::from_secs(20));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn detached_telemetry_worker_middle() {
+        if std::env::var(TEST_CHILD_KIND).ok().as_deref() != Some("detached-worker-middle") {
+            return;
+        }
+        let root = PathBuf::from(std::env::var_os(TEST_CHILD_ROOT).expect("middle root"));
+        let exe = std::env::current_exe().expect("current test exe");
+        if let Some(pid) = spawn_cli_completion_worker_with_args(
+            &exe,
+            [
+                "telemetry::tests::detached_telemetry_worker_grandchild",
+                "--exact",
+                "--nocapture",
+            ],
+            "call",
+            Some("get_config"),
+            false,
+            "read",
+            "cli",
+            7,
+            Duration::from_millis(190),
+        ) {
+            std::fs::write(root.join("grandchild-pid"), pid.to_string())
+                .expect("write grandchild pid");
+            assert!(
+                wait_for_path(&root.join("grandchild-ready"), Duration::from_secs(15)),
+                "detached telemetry grandchild never became ready"
+            );
+        }
+        println!("TELEMETRY_MIDDLE_STDOUT");
+        eprintln!("TELEMETRY_MIDDLE_STDERR");
+        std::process::exit(7);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn detached_telemetry_worker_releases_caller_pipes_while_worker_is_alive() {
+        use std::io::Read as _;
+        use std::process::Stdio;
+        use windows::Win32::Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT};
+        use windows::Win32::System::Threading::{
+            OpenProcess, WaitForSingleObject, PROCESS_SYNCHRONIZE,
+        };
+
+        struct Cleanup {
+            root: PathBuf,
+            middle: Option<Child>,
+            worker_handle: Option<HANDLE>,
+        }
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                if let Some(mut middle) = self.middle.take() {
+                    let _ = middle.kill();
+                    let _ = middle.wait();
+                }
+                let _ = std::fs::write(self.root.join("grandchild-release"), "1");
+                if let Some(handle) = self.worker_handle.take() {
+                    let _ = unsafe { WaitForSingleObject(handle, 5_000) };
+                    let _ = unsafe { CloseHandle(handle) };
+                }
+            }
+        }
+
+        fn run_middle(
+            root: &Path,
+            cleanup: &mut Cleanup,
+        ) -> (std::process::ExitStatus, String, String) {
+            let mut cmd = Command::new(std::env::current_exe().expect("current test exe"));
+            Overrides::apply(&mut cmd);
+            cmd.args([
+                "telemetry::tests::detached_telemetry_worker_middle",
+                "--exact",
+                "--nocapture",
+            ])
+            .env(TEST_CHILD_KIND, "detached-worker-middle")
+            .env(TEST_CHILD_ROOT, root)
+            .env(TEST_DETACHED_PARENT_MARKER, "parent-kept")
+            .env(TEST_DETACHED_UNICODE_MARKER, "한글-부모값")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+
+            let mut middle = cmd.spawn().expect("spawn telemetry middle helper");
+            let mut out_pipe = middle.stdout.take().expect("piped stdout");
+            let mut err_pipe = middle.stderr.take().expect("piped stderr");
+            let out_t = std::thread::spawn(move || {
+                let mut s = String::new();
+                out_pipe.read_to_string(&mut s).expect("read stdout");
+                s
+            });
+            let err_t = std::thread::spawn(move || {
+                let mut s = String::new();
+                err_pipe.read_to_string(&mut s).expect("read stderr");
+                s
+            });
+            let (tx, rx) = std::sync::mpsc::channel();
+            let drain = std::thread::spawn(move || {
+                let _ = tx.send((
+                    out_t.join().expect("join stdout"),
+                    err_t.join().expect("join stderr"),
+                ));
+            });
+
+            cleanup.middle = Some(middle);
+            let status = wait_for_child(
+                cleanup.middle.as_mut().expect("middle"),
+                Duration::from_secs(15),
+            )
+            .expect("middle process timed out");
+            cleanup.middle = None;
+
+            let (stdout, stderr) = rx
+                .recv_timeout(Duration::from_secs(5))
+                .expect("caller pipes hung while detached telemetry worker was still alive");
+            drain.join().expect("join drain");
+            (status, stdout, stderr)
+        }
+
+        let _guard = env_lock();
+        with_isolated_home(|root| {
+            let mut cleanup = Cleanup {
+                root: root.to_path_buf(),
+                middle: None,
+                worker_handle: None,
+            };
+            let (status, stdout, stderr) = run_middle(root, &mut cleanup);
+            assert_eq!(status.code(), Some(7));
+            assert!(stdout.contains("TELEMETRY_MIDDLE_STDOUT"));
+            assert!(stderr.contains("TELEMETRY_MIDDLE_STDERR"));
+
+            let pid: u32 = std::fs::read_to_string(root.join("grandchild-pid"))
+                .expect("grandchild never became ready")
+                .trim()
+                .parse()
+                .expect("parse grandchild pid");
+            let ready_pid: u32 = std::fs::read_to_string(root.join("grandchild-ready"))
+                .expect("grandchild never became ready")
+                .trim()
+                .parse()
+                .expect("parse ready pid");
+            assert_eq!(ready_pid, pid);
+
+            let handle = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, false, pid) }
+                .expect("open detached grandchild");
+            cleanup.worker_handle = Some(handle);
+            assert_eq!(
+                unsafe { WaitForSingleObject(handle, 0) },
+                WAIT_TIMEOUT,
+                "grandchild must still be alive when caller observes EOF"
+            );
+            assert_eq!(
+                std::fs::read_to_string(root.join("grandchild-env.txt")).unwrap(),
+                "call|get_config|7|parent-kept|한글-부모값"
+            );
+            let _ = std::fs::write(root.join("grandchild-release"), "1");
+            assert_eq!(unsafe { WaitForSingleObject(handle, 5_000) }, WAIT_OBJECT_0);
+        });
+
+        with_isolated_home(|root| {
+            let mut opt_out = Overrides::new();
+            opt_out.set("DO_NOT_TRACK", "1");
+            let mut cleanup = Cleanup {
+                root: root.to_path_buf(),
+                middle: None,
+                worker_handle: None,
+            };
+            let (status, stdout, stderr) = run_middle(root, &mut cleanup);
+            assert_eq!(status.code(), Some(7));
+            assert!(stdout.contains("TELEMETRY_MIDDLE_STDOUT"));
+            assert!(stderr.contains("TELEMETRY_MIDDLE_STDERR"));
+            assert!(
+                !root.join("grandchild-pid").exists() && !root.join("grandchild-ready").exists(),
+                "opted-out run must not spawn detached worker"
+            );
+            drop(opt_out);
+        });
     }
 }

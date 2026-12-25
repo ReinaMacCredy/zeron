@@ -148,7 +148,11 @@ async fn a_review_allows_once() {
 async fn agents_and_other_devices_cannot_review_allow_or_sign() {
     let f = fixture();
     let hash = waiting(&f.plugins, "evil").await;
-    for caller in [Caller::Agent { chat: Some("chat-1".into()) }, Caller::Peer { device: None }] {
+    for caller in [
+        Caller::Agent { chat: Some("chat-1".into()) },
+        Caller::Peer { device: None },
+        Caller::Peer { device: Some(format!("{}runner-1", zeron_proto::CLOUD_DEVICE_PREFIX)) },
+    ] {
         let minted = with_caller(
             caller.clone(),
             call(&f.plugins, methods::REVIEW_PLUGIN, json!({ "id": "evil", "hash": hash })),
@@ -184,6 +188,26 @@ async fn agents_and_other_devices_cannot_review_allow_or_sign() {
         assert_eq!(status(&f.plugins, "evil").await, Status::Pending);
         assert!(!f.plugins.entry("evil").unwrap().item.own, "not made yours");
     }
+
+    let unproven = with_caller(
+        Caller::Peer { device: None },
+        call(&f.plugins, methods::REVIEW_PLUGIN, json!({ "id": "evil", "hash": hash })),
+    )
+    .await;
+    assert_eq!(unproven, Err(format!("capability error: {}", zeron_rpc::DEVICE_UNPROVEN)), "told to confirm the phone");
+
+    let phone = Caller::Peer { device: Some("ios-phone-1".into()) };
+    let review = with_caller(phone.clone(), call(&f.plugins, methods::REVIEW_PLUGIN, json!({ "id": "evil", "hash": hash })))
+        .await
+        .unwrap()["review"]
+        .clone();
+    let allowed = with_caller(
+        phone,
+        call(&f.plugins, methods::DECIDE_PLUGIN, json!({ "id": "evil", "allow": true, "hash": hash, "review": review })),
+    )
+    .await
+    .unwrap();
+    assert_eq!(allowed["status"], "on", "a proven phone allows it: {allowed}");
 }
 
 #[tokio::test]

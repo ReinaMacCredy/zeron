@@ -4,6 +4,8 @@ use std::path::Path;
 use zeron_sync::DocsStore;
 
 const PAGE: u64 = 4096;
+/// Damage a statement meets counts for every store the process has open.
+static DAMAGE: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 fn store_with_data(dir: &Path) {
     let store = DocsStore::open(dir).unwrap();
@@ -84,6 +86,33 @@ fn a_damaged_page_is_found_and_the_rest_is_kept() {
 }
 
 #[test]
+fn a_store_cut_off_in_the_middle_of_a_write_is_found_and_rebuilt() {
+    let _damage = DAMAGE.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = tempfile::tempdir().unwrap();
+    store_with_data(dir.path());
+    let path = dir.path().join("docs.sqlite3");
+    let before = std::fs::read(&path).unwrap();
+    let sealed = std::fs::read(dir.path().join("docs.sqlite3.sealed")).unwrap();
+    {
+        let store = DocsStore::open(dir.path()).unwrap();
+        for i in 0..40 {
+            store.save_snapshot(&format!("later-{i}"), &[9u8; 6000]).unwrap();
+        }
+    }
+    let after = std::fs::read(&path).unwrap();
+    assert!(after.len() > before.len());
+    let cut = before.len() / 2 / PAGE as usize * PAGE as usize;
+    std::fs::write(&path, [&after[..cut], &before[cut..]].concat()).unwrap();
+    std::fs::write(dir.path().join("docs.sqlite3.sealed"), sealed).unwrap();
+
+    let store = DocsStore::open(dir.path()).unwrap();
+    assert!(store.recovery().is_some(), "the cut was found");
+    drop(store);
+    let again = DocsStore::open(dir.path()).unwrap();
+    assert!(again.recovery().is_none(), "the rebuilt store checks clean");
+}
+
+#[test]
 fn a_file_that_isnt_a_database_any_more_starts_fresh() {
     let dir = tempfile::tempdir().unwrap();
     store_with_data(dir.path());
@@ -100,6 +129,7 @@ fn a_file_that_isnt_a_database_any_more_starts_fresh() {
 
 #[test]
 fn a_marker_from_a_running_engine_asks_for_a_full_check_and_goes_once_clean() {
+    let _damage = DAMAGE.lock().unwrap_or_else(|e| e.into_inner());
     let dir = tempfile::tempdir().unwrap();
     store_with_data(dir.path());
     let path = dir.path().join("docs.sqlite3");
@@ -127,6 +157,7 @@ fn only_the_newest_damaged_copies_are_kept() {
 
 #[test]
 fn a_read_that_hits_damage_while_running_is_noticed() {
+    let _damage = DAMAGE.lock().unwrap_or_else(|e| e.into_inner());
     let dir = tempfile::tempdir().unwrap();
     store_with_data(dir.path());
     let path = dir.path().join("docs.sqlite3");

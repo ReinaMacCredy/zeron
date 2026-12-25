@@ -6,6 +6,7 @@ use zeron_engine::{EngineCore, HarnessRegistry};
 use zeron_proto::HarnessId;
 
 const CHAT: &str = "chat-salvage";
+const CURRENT: &str = "chat-current";
 
 fn assemble(dir: &std::path::Path) -> EngineCore {
     EngineCore::assemble(dir, Arc::new(HarnessRegistry::new()), HarnessId::Mock, None)
@@ -44,28 +45,32 @@ async fn blank_journaled_chat_recovers_entries_from_fat_rollback() {
     {
         let core = assemble(&dir);
         let client = zeron_rpc::memory_client(core.rpc_service());
-        client
-            .call(
-                zeron_rpc::methods::MUTATE,
-                serde_json::json!({
-                    "op": "createChat",
-                    "chatId": CHAT,
-                    "deviceId": core.device_id,
-                }),
-            )
-            .await
-            .expect("createChat");
+        for chat in [CHAT, CURRENT] {
+            client
+                .call(
+                    zeron_rpc::methods::MUTATE,
+                    serde_json::json!({
+                        "op": "createChat",
+                        "chatId": chat,
+                        "deviceId": core.device_id,
+                    }),
+                )
+                .await
+                .expect("createChat");
+        }
         core.shutdown().await;
     }
 
     let org_dir = dir.join("orgs").join("dev-org").join("dev-user");
     let journals = org_dir.join("journals");
     std::fs::create_dir_all(&journals).unwrap();
-    std::fs::write(
-        journals.join(format!("{CHAT}.jsonl")),
-        "{\"seq\":1,\"event\":{\"type\":\"sessionStarted\"}}\n",
-    )
-    .unwrap();
+    for chat in [CHAT, CURRENT] {
+        std::fs::write(
+            journals.join(format!("{chat}.jsonl")),
+            "{\"seq\":1,\"event\":{\"type\":\"sessionStarted\"}}\n",
+        )
+        .unwrap();
+    }
     let fat = SessionDoc::init(CHAT).unwrap();
     fat.push_message(&entry(
         "u-1",
@@ -86,6 +91,10 @@ async fn blank_journaled_chat_recovers_entries_from_fat_rollback() {
         let store = zeron_sync::DocsStore::open(&org_dir).unwrap();
         store
             .save_snapshot(&format!("{CHAT}.pre-chat2"), &fat_bytes)
+            .unwrap();
+        // Decoding this one fails and owes a retry, so a salvage that reads it shows.
+        store
+            .save_verified_snapshot_with_cursor(CURRENT, b"not a document", 1, 2)
             .unwrap();
     }
 
@@ -126,6 +135,14 @@ async fn blank_journaled_chat_recovers_entries_from_fat_rollback() {
         after.len(),
         2,
         "salvage duplicated entries on reboot: {after:?}"
+    );
+    assert_eq!(
+        core.doc_host
+            .store()
+            .sync_job_version(CURRENT, "recovery")
+            .unwrap(),
+        None,
+        "a chat in the current form was loaded and decoded"
     );
     core.shutdown().await;
 }

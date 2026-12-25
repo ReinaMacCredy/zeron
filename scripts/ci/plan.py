@@ -23,7 +23,8 @@ SUITE_JOBS: dict[str, list[tuple[str, str]]] = {
     "macos": [("macos-native", "macos")],
     "ios": [("ios-core", "linux"), ("ios-tests", "macos")],
     "android": [("apk", "linux")],
-    "zgx": [("zgx-macos", "macos"), ("zgx-linux", "linux")],
+    "zgx": [("zgx-macos", "macos"), ("zgx-macos-engine", "macos"), ("zgx-macos-ui", "macos"),
+            ("zgx-linux", "linux"), ("zgx-linux-ui", "linux")],
 }
 NIGHTLY_SUITES = ("voice",)
 NIGHTLY_FLAGS: tuple[tuple[str, str], ...] = ()

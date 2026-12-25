@@ -6,6 +6,7 @@ use anyhow::Context;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use zeron_doc::{SessionCommandPayload, TranscriptWindow};
+use zeron_proto::threads::ThreadRecord;
 use zeron_proto::{
     AccessMode, Chat, ChatConfig, HarnessId, ReasoningLevel, RunRequest, SandboxLevel, Session, SessionStatus,
     Space, UserInputAnswer,
@@ -1950,6 +1951,10 @@ impl Tools {
         };
 
         let chat_id = uuid::Uuid::new_v4().to_string();
+        let child_kind = match kind {
+            ChatKind::Side => zeron_proto::ChildKind::Side,
+            _ => zeron_proto::ChildKind::Subagent,
+        };
         let mut mutate = json!({
             "op": "createChat",
             "chatId": chat_id,
@@ -1961,10 +1966,7 @@ impl Tools {
         }
         if let Some(parent) = &parent_chat_id {
             mutate["parentChatId"] = json!(parent);
-            mutate["childKind"] = json!(match kind {
-                ChatKind::Side => zeron_proto::ChildKind::Side,
-                _ => zeron_proto::ChildKind::Subagent,
-            });
+            mutate["childKind"] = json!(child_kind);
         }
         if let Some(branch) = args
             .branch
@@ -2051,46 +2053,17 @@ impl Tools {
             ));
         }
         if let Some(prompt) = args.prompt.filter(|p| !p.trim().is_empty()) {
-            let chat = Chat {
-                id: chat_id.clone(),
-                device_id: device_id.clone(),
+            let mut chat = Chat {
                 title: args.title.clone(),
-                archived: false,
                 cwd: cwd.clone(),
                 branch: args.branch.clone(),
-                checkout_id: None,
-                source_context: None,
                 config: Some(config),
-                last_message_preview: None,
-                last_message_at: None,
-                created_at: chrono::Utc::now(),
-                harness_session_id: None,
-                harness_session_cwd: None,
-                harness_session_harness: None,
-                created_by_chat_id: parent_chat_id.clone(),
-                child_kind: match kind {
-                    ChatKind::Side => Some(zeron_proto::ChildKind::Side),
-                    ChatKind::Subagent => Some(zeron_proto::ChildKind::Subagent),
-                    ChatKind::Chat => None,
-                },
                 space_id: space.as_ref().map(|s| s.id.clone()),
-                last_seen_at: None,
-                room_gen: None,
-                sleep: None,
-                last_reply_preview: None,
-                thread: None,
-                sidechat_source_chat_id: None,
-                watching: Vec::new(),
-                forked_from_chat_id: None,
-                previous_harnesses: Vec::new(),
-                delegation: None,
-                settle: None,
-                unsettled_at: None,
-                work_tree: None,
-                plan: None,
-                plan_pending: false,
-                moved: None,
+                ..Chat::blank(chat_id.clone(), device_id.clone(), chrono::Utc::now())
             };
+            if let Some(parent) = &parent_chat_id {
+                ThreadRecord::made_by(parent, Some(child_kind)).mirror(&mut chat);
+            }
             let wait = args.wait || args.mode == Some(delegation::Mode::Wait);
             let message_id = uuid::Uuid::new_v4().to_string();
             let task =

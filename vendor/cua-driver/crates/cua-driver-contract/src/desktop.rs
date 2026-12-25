@@ -147,6 +147,7 @@ fn contract<I: ToolInput, O: ToolOutput>(
         cursor_semantics: Some(CursorSemantics::new(cursor_action)),
         input_schema: I::input_schema(),
         success_output_schema: Some(O::output_schema()),
+        error_output_schema: None,
         output_validator: crate::validate_typed_output::<O>,
     }
 }
@@ -229,8 +230,12 @@ fn set_window_frame() -> ToolContract {
 fn invoke_menu() -> ToolContract {
     contract::<InvokeMenuInput, ActionResult>(
         "invoke_menu",
-        "Resolve an exact application-menu path one live native level at a time and invoke its final item through accessibility APIs. Pass window_id to validate one exact window's focus-sensitive menu state first; omit it to resolve from the application-level menu bar without targeting, focusing or raising any window (this is the path for an application that has no windows). Missing, ambiguous, disabled, or structurally mismatched segments fail closed; this tool never falls back to pixels.",
-        &["menu.path.invoke", "accessibility.menu.native"],
+        "Resolve an exact application-menu path one live native level at a time and invoke its final item through accessibility APIs. Pass window_id to validate one exact window's focus-sensitive menu state first; omit it to resolve from the application-level menu bar without targeting, focusing or raising any window (this is the path for an application that has no windows). Missing, ambiguous, structurally mismatched, and other disabled segments fail closed; this tool never falls back to pixels. On macOS, a disabled Save (⌘S) in a background document window with a known document path is saved through the app’s scripting interface using Apple Events instead, without activating the app. This requires per-app Automation consent and may show macOS’s first-use consent prompt; denied permission refuses the save.",
+        &[
+            "menu.path.invoke",
+            "accessibility.menu.native",
+            "input.delivery_mode",
+        ],
         ToolAnnotations {
             read_only: false,
             destructive: true,
@@ -280,7 +285,11 @@ fn scroll() -> ToolContract {
     contract::<ScrollInput, ActionResult>(
         "scroll",
         "Scroll at an absolute point in get_desktop_state coordinates.",
-        &["input.pointer.scroll", "accessibility.element_tokens"],
+        &[
+            "input.pointer.scroll",
+            "accessibility.element_tokens",
+            "input.delivery_mode",
+        ],
         ToolAnnotations {
             read_only: false,
             destructive: false,

@@ -18,7 +18,21 @@ pub struct DeviceStats {
     pub uptime_seconds: Option<u64>,
     pub load_average: Option<LoadAverage>,
     pub battery: Option<BatteryStats>,
+    /// `None`: this platform, or an engine before this field, cannot say.
+    #[serde(default)]
+    pub full_screen: Option<FullScreen>,
     pub zeron: ZeronStats,
+}
+
+/// What covers the person's screen on this device.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum FullScreen {
+    None,
+    /// A borderless game, or a video or slides: the system does not tell them apart.
+    App,
+    /// A game that has the screen to itself.
+    Game,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -134,6 +148,59 @@ fn zeron(build: Option<String>) -> ZeronStats {
     }
 }
 
+/// The bytes this device can still give a new program.
+pub fn available_memory() -> Option<u64> {
+    use sysinfo::{MemoryRefreshKind, RefreshKind, System};
+    memory(&System::new_with_specifics(
+        RefreshKind::new().with_memory(MemoryRefreshKind::new().with_ram()),
+    ))
+    .available_bytes
+}
+
+fn memory(system: &sysinfo::System) -> MemoryStats {
+    let supported = sysinfo::IS_SUPPORTED_SYSTEM;
+    #[cfg(target_os = "macos")]
+    let available = mac_memory::available_bytes();
+    #[cfg(not(target_os = "macos"))]
+    let available = Some(system.available_memory());
+    MemoryStats {
+        total_bytes: Some(system.total_memory()).filter(|n| supported && *n > 0),
+        available_bytes: available
+            .filter(|n| supported && *n > 0 && system.total_memory() > 0)
+            .map(|n| n.min(system.total_memory())),
+    }
+}
+
+/// Microsoft names only an exclusive Direct3D app a full-screen game. A
+/// borderless game reads as busy, as a full-screen video does. Presentation
+/// settings and quiet time only hold notifications back.
+#[cfg(windows)]
+pub fn full_screen() -> Option<FullScreen> {
+    use windows_sys::Win32::UI::Shell::{
+        QUNS_ACCEPTS_NOTIFICATIONS, QUNS_BUSY, QUNS_NOT_PRESENT, QUNS_PRESENTATION_MODE,
+        QUNS_QUIET_TIME, QUNS_RUNNING_D3D_FULL_SCREEN, SHQueryUserNotificationState,
+    };
+    let mut state = 0;
+    if unsafe { SHQueryUserNotificationState(&mut state) } != 0 {
+        return None;
+    }
+    match state {
+        QUNS_RUNNING_D3D_FULL_SCREEN => Some(FullScreen::Game),
+        QUNS_BUSY => Some(FullScreen::App),
+        QUNS_NOT_PRESENT
+        | QUNS_PRESENTATION_MODE
+        | QUNS_ACCEPTS_NOTIFICATIONS
+        | QUNS_QUIET_TIME => Some(FullScreen::None),
+        _ => None,
+    }
+}
+
+/// macOS keeps Game Mode to itself, and no call on Linux covers every desktop.
+#[cfg(not(windows))]
+pub fn full_screen() -> Option<FullScreen> {
+    None
+}
+
 pub fn collect(places: &Places) -> DeviceStats {
     use sysinfo::{CpuRefreshKind, Disks, MemoryRefreshKind, RefreshKind, System};
 
@@ -155,16 +222,7 @@ pub fn collect(places: &Places) -> DeviceStats {
         logical_cores: logical
             .or_else(|| std::thread::available_parallelism().ok().map(|n| n.get())),
     };
-    #[cfg(target_os = "macos")]
-    let available = mac_memory::available_bytes();
-    #[cfg(not(target_os = "macos"))]
-    let available = Some(system.available_memory());
-    let memory = MemoryStats {
-        total_bytes: Some(system.total_memory()).filter(|n| supported && *n > 0),
-        available_bytes: available
-            .filter(|n| supported && *n > 0 && system.total_memory() > 0)
-            .map(|n| n.min(system.total_memory())),
-    };
+    let memory = memory(&system);
     let tidy = |s: Option<String>| s.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
     let os = OsStats {
         name: tidy(System::name()),
@@ -215,6 +273,7 @@ pub fn collect(places: &Places) -> DeviceStats {
         uptime_seconds,
         load_average,
         battery: battery(),
+        full_screen: full_screen(),
         zeron: zeron(places.build.clone()),
     }
 }
@@ -615,6 +674,7 @@ mod tests {
         }))
         .unwrap();
         assert_eq!(back.zeron.engine_version, "0.1.0");
+        assert_eq!(back.full_screen, None);
     }
 
     #[test]

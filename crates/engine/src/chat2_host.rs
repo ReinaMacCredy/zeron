@@ -262,9 +262,6 @@ impl ChatDocSink for EngineChatSink {
         if vv.includes_vv(&doc.doc().oplog_vv()) {
             return Some(Vec::new());
         }
-        if vv.is_empty() {
-            return doc.export_snapshot().ok();
-        }
         doc.export(loro::ExportMode::updates(&vv)).ok()
     }
 

@@ -11,9 +11,10 @@ Tap a session on the iPhone to open its transcript. It shows the same rows as th
 - While the agent waits on compaction, the working row says so, even on an idle chat.
 - Pages an agent renders with `html_render` show inline in the transcript; their links open outside the app. A page reads **Loading page** until it arrives; if it cannot load, it reads **Couldn't load this page.** with **Retry**.
 - On iPhone, tapping one of a page's options puts it in the composer: the chip above the field lists each group with its options, **Skip this page** closes the page for the agent, and your picks go with your next message and show as chips on it. A page the agent closed reads **Closed** and takes no picks. Select text in a page and choose **Quote in reply** to quote it.
+- A page that reads **From** and a thread's name belongs to that thread. Tap the name to open the thread at the page. When you pick one of its options on iPhone, the composer reads **Goes to** and the thread's name, and your message goes there.
 - Charts, tables, diagrams and quizzes an agent writes into its reply are drawn in place as the reply arrives, and take touches once they are complete. An app older than 0.3.35 shows their code.
 - A skill's name shows in violet; tap it to read its SKILL.md.
-- Tap a file in the transcript to open it. A Markdown file opens rendered, with a switch to its source; other text files open highlighted, with line numbers. Pictures, HTML, SVG and other files open in Quick Look. Android opens files the same way.
+- Tap a file in the transcript to open it. A Markdown file opens rendered, with a switch to its source; other text files open highlighted, with line numbers. A picture opens over the chat: pinch or double-tap to zoom, and swipe down to close it. HTML, SVG, GIF and other files open in Quick Look. Android opens text files and pictures the same way.
 - Messages carrying a pull request's context, or review comments, show a pill such as **PR context**; tap it to read what was attached.
 - When you scroll up, **Jump to latest** takes you back to the bottom.
 
@@ -22,7 +23,7 @@ Tap a session on the iPhone to open its transcript. It shows the same rows as th
 - A `delegate_task` call in an older chat shows as a chip with the agent's brand mark, its role and model, and whether it was **routed**, **fell back**, or **chosen by agent**. Tap the badge for how it was routed; tap the arrow to open the child thread. See [Delegation](zeron://docs/delegation).
 - Subagent rows carry the model maker's mark, or else the chat's agent mark, or else a bot.
 - **Started thread** rows name a thread the agent created, with **Open**.
-- Messages from another thread show who sent them, and tapping the name opens that thread. Handback quotes from finished steps fold under their message, and a queued message from another thread names its sender.
+- Messages from another thread show who sent them and whether that thread is still working or done, and tapping the name opens it. Handback quotes from finished steps fold under their message, and a queued message from another thread names its sender.
 - **Activity** in the session's **…** menu lists the threads of this chat, and the subagents and background shells still running (see [The composer on iPhone](zeron://docs/mobile-composer)).
 
 ## Copy, fork and rewind
@@ -51,4 +52,4 @@ A turn that stopped or failed can be resumed: with an empty composer, the send b
 
 ## The session's … menu
 
-The menu opens with the session's title and where it runs. From top to bottom: **Stop Computer Use** while the agent is using apps; **Pin** or **Unpin**; **Session Info**; **Terminal** and **Project Actions** (see [Devices and computer use on iPhone](zeron://docs/mobile-devices)); **Copy Transcript**; **Agents**, **New thread from this chat**, **Hand off thread** and **Compact Context**; **Archive**.
+The menu opens with the session's title and where it runs. From top to bottom: **Pin** or **Unpin**; **Session Info**; **Terminal** and **Project Actions** (see [Devices and computer use on iPhone](zeron://docs/mobile-devices)); **Copy Transcript**; **Agents**, **New thread from this chat**, **Hand off thread** and **Compact Context**; **Archive**.
