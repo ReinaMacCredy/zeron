@@ -1,0 +1,31 @@
+name: flake-hunt
+on:
+  push:
+    branches: [test-purge]
+    paths: [.github/workflows/flake-hunt.yml]
+permissions:
+  contents: read
+jobs:
+  final-proof:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: ./.github/actions/linux-ci
+        with:
+          rust-cache: core
+          apt-cache: core
+          apt-packages: libasound2-dev libfontconfig1-dev libfreetype-dev pkg-config cmake
+      - shell: bash {0}
+        run: |
+          t() { cargo test --locked "$@" 2>&1 | grep -aE 'panicked|assertion|left|right|timed out|test result|^error'; }
+          sed -i 's|^    let detected = inner.repos.is_repo(path).await;|    tokio::time::sleep(Duration::from_secs(2)).await;\n&|' crates/engine/src/spaces.rs
+          sed -i 's|^    queue_interrupt(&rig.core, &kid);|    tokio::time::sleep(Duration::from_millis(1000)).await;\n&|' crates/engine/tests/thread_tools.rs
+          git diff --stat
+          for i in 1 2 3 4 5; do
+            echo "== spaces $i"; t -p zeron-engine --lib -- only_changed_git_inputs_run_git
+            echo "== retry $i"; t -p zeron-engine --test thread_tools -- a_failed_compare_child
+            echo "== stall $i"; t -p zeron-harness --features native-fixture --test acp_stall
+          done
+          git checkout -q -- crates
+          echo "== as is"; t -p zeron-engine --lib -- only_changed_git_inputs_run_git; t -p zeron-engine --test thread_tools -- a_failed_compare_child
