@@ -429,6 +429,10 @@ pub const IMAGES: &[(&str, &[u8])] = &[
         include_bytes!("../../../assets/whats_new/ios-task-sheet.jpg"),
     ),
     (
+        "ios-control-card.jpg",
+        include_bytes!("../../../assets/whats_new/ios-control-card.jpg"),
+    ),
+    (
         "ios-devices-stop.jpg",
         include_bytes!("../../../assets/whats_new/ios-devices-stop.jpg"),
     ),
