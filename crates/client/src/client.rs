@@ -1688,11 +1688,18 @@ impl Client {
     }
 
     fn pin_change(&self, change: SidebarPinChange) -> Result<()> {
+        self.pin_changes(&[change])
+    }
+
+    fn pin_changes(&self, changes: &[SidebarPinChange]) -> Result<()> {
         if !self.workspace().pins_ready {
             return Err(ClientError::Unsupported("pins are not synced yet".into()));
         }
-        self.inner
-            .registry_write(|doc| doc.change_sidebar_pin(&change))
+        self.inner.registry_write(|doc| {
+            changes
+                .iter()
+                .try_for_each(|change| doc.change_sidebar_pin(change))
+        })
     }
 
     pub fn pin_session(&self, chat_id: &str) -> Result<()> {
@@ -1716,11 +1723,26 @@ impl Client {
         after: Option<String>,
         before: Option<String>,
     ) -> Result<()> {
-        self.pin_change(SidebarPinChange::Pin {
+        let pin = SidebarPinChange::Pin {
             session_id: chat_id.to_owned(),
             after,
             before,
-        })
+        };
+        let grouped = self
+            .workspace()
+            .session(chat_id)
+            .is_some_and(|row| row.section_id.is_some());
+        if !grouped {
+            return self.pin_change(pin);
+        }
+        // A pin on a member pins its whole group, so one dropped among the pins leaves the group first.
+        let leave = SidebarSectionChange::Assign {
+            session_id: chat_id.to_owned(),
+            section_id: None,
+            after: None,
+            before: None,
+        };
+        self.pin_changes(&[SidebarPinChange::Section { change: leave }, pin])
     }
 
     pub fn unpin_session(&self, chat_id: &str) -> Result<()> {
