@@ -60,6 +60,7 @@ local Schedules = ui.component(function(props: { bot: () -> store.Bot }): Node
 	local prompt = ui.use_state("")
 	local time = ui.use_state("9:00")
 	local days = ui.use_state({} :: { string })
+	local making = ui.use_state(false)
 	local said = ui.use_state(nil :: string?)
 	local away = ui.use_state(nil :: string?)
 	local function load()
@@ -78,11 +79,17 @@ local Schedules = ui.component(function(props: { bot: () -> store.Bot }): Node
 			end)
 		end
 	end
-	local function act(args: { [string]: any })
+	local function act(args: { [string]: any }, back: (() -> ())?)
 		args.botId = id
 		local p = store.host.schedule(args)
 		if p then
-			p:after(load, load)
+			p:after(load, function(err: any)
+				ds.toast.show { title = locale.s("bots.schedule.failed"), body = sessions.work_words(err), tone = "danger" }
+				if back then
+					back()
+				end
+				load()
+			end)
 		end
 	end
 	ui.effect(function()
@@ -103,7 +110,9 @@ local Schedules = ui.component(function(props: { bot: () -> store.Bot }): Node
 				value = on,
 				label = ui.t("bots.schedule.on"),
 				on_change = function(v: boolean)
-					act { action = if v then "resume" else "pause", id = s.id }
+					act({ action = if v then "resume" else "pause", id = s.id }, function()
+						on:set(not v)
+					end)
 				end,
 			},
 			ds.IconButton {
@@ -157,18 +166,33 @@ local Schedules = ui.component(function(props: { bot: () -> store.Bot }): Node
 		local t = string.match(time:peek(), "^%s*(%d%d?:%d%d)%s*$")
 		local words = string.match(prompt:peek(), "^%s*(.-)%s*$") or ""
 		if not t or words == "" then
-			said:set(if words == "" then "bots.schedule.need_prompt" else "bots.schedule.need_time")
+			said:set(locale.s(if words == "" then "bots.schedule.need_prompt" else "bots.schedule.need_time"))
 			return
 		end
 		if #t == 4 then
 			t = "0" .. t
 		end
-		said:set(nil)
-		adding:set(false)
-		act { action = "create", prompt = words, time = t, days = days:peek() }
+		local p = store.host.schedule { botId = id, action = "create", prompt = words, time = t, days = days:peek() }
+		if not p then
+			return
+		end
 		ui.batch(function()
-			prompt:set("")
-			days:set({})
+			said:set(nil)
+			making:set(true)
+		end)
+		p:after(function()
+			ui.batch(function()
+				making:set(false)
+				adding:set(false)
+				prompt:set("")
+				days:set({})
+			end)
+			load()
+		end, function(err: any)
+			ui.batch(function()
+				making:set(false)
+				said:set(locale.s("bots.schedule.add_failed", { reason = sessions.work_words(err) }))
+			end)
 		end)
 	end
 	return ui.column(card {
@@ -220,7 +244,17 @@ local Schedules = ui.component(function(props: { bot: () -> store.Bot }): Node
 			open = adding,
 			title = ui.t("bots.schedule.add") :: any,
 			size = "sm",
-			confirm = { label = ui.t("bots.schedule.save") :: any, on_click = add, keep_open = true },
+			hold = function(): boolean
+				return making:get()
+			end,
+			confirm = {
+				label = ui.t("bots.schedule.save") :: any,
+				on_click = add,
+				keep_open = true,
+				busy = function(): boolean
+					return making:get()
+				end,
+			},
 			ui.column {
 				w_full = true,
 				gap = "$space.3",
@@ -237,8 +271,10 @@ local Schedules = ui.component(function(props: { bot: () -> store.Bot }): Node
 					return said:get() ~= nil
 				end, ui.text {
 					function(): string
-						return locale.s(said:get() or "bots.schedule.need_prompt")
+						return said:get() or ""
 					end,
+					literal = true,
+					wrap = true,
 					id = "bot-schedule-said",
 					role = "alert",
 					text_size = "$font.size.xs",
@@ -296,7 +332,7 @@ local Memory = ui.component(function(props: { bot: () -> store.Bot }): Node
 				end
 			end, function(err: any)
 				if asked == mine then
-					said:set(sessions.work_words(err))
+					said:set(locale.s("bots.memory_read_failed", { reason = sessions.work_words(err) }))
 				end
 			end)
 		end
@@ -317,7 +353,7 @@ local Memory = ui.component(function(props: { bot: () -> store.Bot }): Node
 			end, function(err: any)
 				ui.batch(function()
 					saving:set(false)
-					said:set(sessions.work_words(err))
+					said:set(locale.s("bots.editor.save_failed", { reason = sessions.work_words(err) }))
 				end)
 			end)
 		end

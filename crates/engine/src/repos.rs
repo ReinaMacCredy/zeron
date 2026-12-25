@@ -717,7 +717,6 @@ impl Repos {
                 current: current.as_deref() == Some(name.as_str()),
                 worktree_path: worktrees.get(&name).cloned(),
                 name,
-                ..Default::default()
             })
             .collect())
     }

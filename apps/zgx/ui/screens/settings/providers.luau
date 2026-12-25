@@ -781,13 +781,14 @@ local function settings_dialog(): Node
 	local env_error = ui.state("settings_agent_env_error", "")
 	local kept = ""
 	local typed = 0
-	local function registry_id(): string?
+	-- (Computed, so a change to the agents list that keeps the agent doesn't fetch over what is typed.)
+	local registry_id = ui.computed(function(): string?
 		local a = agent()
 		local l = if a and (a :: any).registry then registry.of_harness(a.id) else nil
 		return if l then l.id else nil
-	end
+	end)
 	ui.effect(function()
-		local id = registry_id()
+		local id = registry_id:get()
 		if not id or not dialog_open:get() then
 			return
 		end
@@ -801,7 +802,7 @@ local function settings_dialog(): Node
 	end)
 	ui.effect(function()
 		local text = env:get()
-		local id = registry_id()
+		local id = registry_id:get()
 		if not id or text == kept then
 			return
 		end
