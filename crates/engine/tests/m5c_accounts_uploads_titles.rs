@@ -1292,6 +1292,8 @@ exit 0
         std::fs::set_permissions(&shim, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
     unsafe { std::env::set_var("CURSOR_SDK_SHIM_EXECUTABLE", &shim) };
+    // On a machine without Cursor the sign-in would install it first.
+    accounts.override_cli(HarnessId::Cursor, &shim);
 
     let start = accounts
         .start_login(HarnessId::Cursor)
