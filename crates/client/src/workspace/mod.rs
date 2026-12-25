@@ -260,7 +260,6 @@ impl WorkspaceStore {
         device_id: &str,
         runs: Option<TodayRuns>,
         accounts: Option<AgentAccountsSnapshot>,
-        prs: Option<Vec<ChangeRequestListItem>>,
     ) {
         if let Some(runs) = runs {
             Arc::make_mut(&mut lock(&self.today_runs)).insert(device_id.to_owned(), runs);
@@ -268,9 +267,21 @@ impl WorkspaceStore {
         if let Some(accounts) = accounts {
             Arc::make_mut(&mut lock(&self.accounts)).insert(device_id.to_owned(), accounts);
         }
-        if let Some(prs) = prs {
-            Arc::make_mut(&mut lock(&self.today_prs)).insert(device_id.to_owned(), prs);
+    }
+
+    pub(crate) fn put_today_pull_requests(
+        &self,
+        device_id: &str,
+        items: Vec<ChangeRequestListItem>,
+    ) -> bool {
+        let mut hosts = lock(&self.today_prs);
+        let changed = hosts
+            .get(device_id)
+            .map_or(!items.is_empty(), |before| *before != items);
+        if changed {
+            Arc::make_mut(&mut hosts).insert(device_id.to_owned(), items);
         }
+        changed
     }
 
     pub(crate) fn set_sidebar_view(&self, view: SidebarView) {

@@ -1598,11 +1598,11 @@ fn computer_tools_take_the_desktop_label_and_never_repeat_arguments_in_detail() 
     assert!(!d.text.contains(secret), "neither the label nor the detail rows carry it: {}", d.text);
 }
 
-fn browser_part(id: &str) -> MessagePart {
+pub(super) fn browser_part(id: &str) -> MessagePart {
     computer_part(id, "browser", Some(serde_json::json!({ "action": "open", "url": "https://shop.example/" })), false, None)
 }
 
-fn browser_run(state: zeron_proto::control::ControlState, finished: u32, version: u64) -> zeron_proto::control::ControlSession {
+pub(super) fn browser_run(state: zeron_proto::control::ControlState, finished: u32, version: u64) -> zeron_proto::control::ControlSession {
     use zeron_proto::control::{ControlPlace, ControlSession, ControlStep, StepOutcome};
     let over = state.over();
     ControlSession {
@@ -1821,6 +1821,12 @@ fn visual_rows_take_the_height_their_worker_measures() {
     let widget = display.widgets.iter().find(|w| matches!(&w.kind, display::WidgetKind::Visual { id } if id == "v1")).expect("a visual widget");
     assert!((widget.y + widget.h - row.height).abs() < 0.5, "the widget fills the row below its gap");
     assert!(view.visual("v1".into()).is_some());
+    let rows::Content::Visual(slot) = &frame.rows[0].core.content else { panic!("not a visual") };
+    let measured = slot.snapshot().0;
+    let next_view = crate::visual::VisualHub::new(text_system(), Arc::new(|_| {}));
+    next_view.set_fetch(Arc::new(|_: &str| None), 2.0);
+    next_view.ensure(slot, row.key, 390.0, 1.0);
+    assert_ne!(slot.snapshot().0, measured, "a row that knows its height is drawn again once the next view has its visual");
     let fenced = loop {
         let frame = view.frame();
         if let Some(row) = frame.placement(1).filter(|p| p.kind == RowKind::Visual && p.height > 200.0) {
@@ -2716,10 +2722,10 @@ fn mention_titles_match_whole_words_and_take_their_quotes() {
 fn files_a_reply_names_are_cards_once_their_folder_lists_them() {
     use files::{Ask, FileScope};
     let asked: Arc<Mutex<Vec<String>>> = Arc::default();
-    let scope = || {
+    let scope = |cwd: &str| {
         let asked = asked.clone();
         Some(Arc::new(FileScope {
-            cwd: "/work/atlas".into(),
+            cwd: cwd.into(),
             ask: Box::new(move |ask| {
                 asked.lock().unwrap().push(match ask {
                     Ask::Folder(dir) => format!("folder:{dir}"),
@@ -2741,7 +2747,7 @@ fn files_a_reply_names_are_cards_once_their_folder_lists_them() {
     ]
     .join("\n\n");
     let input = |streaming: bool| TranscriptInput {
-        files: scope(),
+        files: scope("/work/atlas"),
         ..debug_input(vec![DebugEntry { id: "a".into(), user: false, text: reply.clone(), streaming }], streaming)
     };
     let shown = |f: &LayoutFrame| {
@@ -2767,11 +2773,14 @@ fn files_a_reply_names_are_cards_once_their_folder_lists_them() {
     );
 
     let listed = |names: &[(&str, u64)]| Some((names.iter().map(|(n, s)| ((*n).to_owned(), Some(*s))).collect(), true));
-    w.builder.known.folder("".into(), listed(&[("checkout-latency-report.md", 4100), ("checkout-latency.csv", 5200), ("notes.txt", 8)]));
-    w.builder.known.folder("shots".into(), listed(&[("shots/chart.png", 81_000)]));
-    w.builder.known.outside("/tmp/scratch/My Notes/plan.md".into(), Some(12));
-    w.builder.known.outside("/tmp/scratch/page.html".into(), Some(54_000));
-    w.builder.known.outside("/tmp/scratch/gone.css".into(), None);
+    let answer = |w: &mut Worker| {
+        w.builder.known.folder("".into(), listed(&[("checkout-latency-report.md", 4100), ("checkout-latency.csv", 5200), ("notes.txt", 8)]));
+        w.builder.known.folder("shots".into(), listed(&[("shots/chart.png", 81_000)]));
+        w.builder.known.outside("/tmp/scratch/My Notes/plan.md".into(), Some(12));
+        w.builder.known.outside("/tmp/scratch/page.html".into(), Some(54_000));
+        w.builder.known.outside("/tmp/scratch/gone.css".into(), None);
+    };
+    answer(&mut w);
     let frame = w.pass();
     let (text, links) = shown(&frame);
     let paths: Vec<&str> = links.iter().map(|l| l.split_once("path=").unwrap().1).collect();
@@ -2793,6 +2802,21 @@ fn files_a_reply_names_are_cards_once_their_folder_lists_them() {
     assert!(text.iter().any(|t| t.starts_with("The mockup is in two files:") && t.contains("gone.css")), "one missing file keeps the whole paragraph words");
     assert!(text.iter().any(|t| t.starts_with("Both pages:") && t.contains("HTML · 53 KB") && !t.contains("/tmp")), "{text:?}");
     assert_eq!(asked.lock().unwrap().len(), 5, "nothing is asked twice while its answer is fresh");
+    w.builder.put_away();
+    w.input = input(false);
+    assert_eq!(shown(&w.pass()), (text, links), "the next view of the chat has the cards at once");
+    let mut again = asked.lock().unwrap().split_off(5);
+    again.sort();
+    assert_eq!(again, asks, "and asks for all of it again");
+    w.set_scale(1.2);
+    w.pass();
+    assert_eq!(asked.lock().unwrap().len(), 5, "another text size asks for nothing");
+    w.input = TranscriptInput { files: scope("/work/atlas-2"), ..input(false) };
+    let (_, links) = shown(&w.pass());
+    assert!(links.is_empty(), "a chat moved to another folder knows none of its files: {links:?}");
+    answer(&mut w);
+    let (text, _) = shown(&w.pass());
+    assert!(text.iter().any(|t| t.starts_with("atlas-22 files")), "a whole path into the old folder names none of the new one's: {text:?}");
 
     let r = |target: &str| files::resolve(target, "/work/atlas").map(|p| (p.path, p.outside));
     assert_eq!(r("src/a.rs:12:3"), Some(("src/a.rs".into(), false)));

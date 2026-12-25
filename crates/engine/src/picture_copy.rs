@@ -11,6 +11,14 @@ use image::codecs::png::PngDecoder;
 use image::codecs::webp::{WebPDecoder, WebPEncoder};
 use image::imageops::FilterType;
 use image::{DynamicImage, ImageDecoder, ImageEncoder, ImageFormat, ImageReader, Limits, Rgba};
+use moxcms::{
+    Chromaticity, CicpProfile, ColorPrimaries, ColorProfile, MatrixCoefficients, curve_from_gamma,
+};
+use png::ScaledFloat;
+use zune_jpeg::JpegDecoder;
+use zune_jpeg::zune_core::bytestream::ZCursor;
+use zune_jpeg::zune_core::colorspace::ColorSpace;
+use zune_jpeg::zune_core::options::DecoderOptions;
 
 /// One piece on its way: nothing to gain below it.
 const SMALL_BYTES: usize = 48 * 1024;
@@ -79,6 +87,76 @@ fn moves(bytes: &[u8], format: ImageFormat, limits: &Limits) -> bool {
     }
 }
 
+/// Whether it is in CMYK, of which the decoder makes RGB without a look at the profile.
+fn is_in_inks(jpeg: &[u8]) -> bool {
+    let options = DecoderOptions::default()
+        .set_max_width(usize::MAX)
+        .set_max_height(usize::MAX);
+    let mut jpeg = JpegDecoder::new_with_options(ZCursor::new(jpeg), options);
+    jpeg.decode_headers().is_ok()
+        && matches!(
+            jpeg.input_colorspace(),
+            Some(ColorSpace::CMYK | ColorSpace::YCCK)
+        )
+}
+
+/// What a PNG says about its colors in chunks that no other format has, as a profile, or nothing if they are plain
+/// sRGB. The outer `None`: only the file itself can show them.
+fn colors_told(png: &[u8]) -> Option<Option<Vec<u8>>> {
+    let png = png::Decoder::new(Cursor::new(png)).read_info().ok()?;
+    let info = png.info();
+    let gray = [png::ColorType::Grayscale, png::ColorType::GrayscaleAlpha];
+    let code = info.coding_independent_code_points;
+    let code = code.filter(|_| !gray.contains(&info.color_type));
+    let code = match code.map(|code| (code.color_primaries, code.transfer_function)) {
+        // HDR
+        Some((_, 16 | 18)) => return None,
+        Some((1, 13)) => return Some(None),
+        Some(code @ ((1, 1 | 8) | (9, 8 | 13..=15) | (12, 8 | 13))) => Some(code),
+        // Apple's decoder passes over any other in a PNG, but not in a profile.
+        _ => None,
+    };
+    let mut told = ColorProfile::new_srgb();
+    let srgb = told.colorant_matrix();
+    let mut plain = true;
+    if let (Some(gamma), None) = (info.gama_chunk, info.srgb) {
+        if let Some(chroma) = info.chrm_chunk {
+            let at = |(x, y): (ScaledFloat, ScaledFloat)| {
+                Chromaticity::new(x.into_value(), y.into_value())
+            };
+            let primaries = ColorPrimaries {
+                red: at(chroma.red),
+                green: at(chroma.green),
+                blue: at(chroma.blue),
+            };
+            told.update_rgb_colorimetry(at(chroma.white).to_xyyb(), primaries);
+            // They have to be three colors.
+            let volume = told.colorant_matrix().determinant();
+            volume.filter(|volume| volume.abs() > 0.01)?;
+        }
+        let curve = curve_from_gamma(1.0 / gamma.into_value());
+        told.red_trc = Some(curve.clone());
+        told.green_trc = Some(curve.clone());
+        told.blue_trc = Some(curve);
+        plain =
+            gamma.into_scaled().abs_diff(45_455) < 10 && told.colorant_matrix().test_equality(srgb);
+    }
+    if plain && code.is_none() {
+        return Some(None);
+    }
+    // Who does not know the code goes by the rest, as in the file.
+    told.cicp = match code {
+        Some((primaries, transfer)) => Some(CicpProfile {
+            color_primaries: primaries.try_into().ok()?,
+            transfer_characteristics: transfer.try_into().ok()?,
+            matrix_coefficients: MatrixCoefficients::Identity,
+            full_range: true,
+        }),
+        None => None,
+    };
+    told.encode().ok().map(Some)
+}
+
 /// Each color counts by how solid its pixel is, or a shape on nothing gets a rim of the color that the nothing has,
 /// mostly black.
 fn smaller(image: DynamicImage, [width, height]: [u32; 2]) -> DynamicImage {
@@ -111,7 +189,8 @@ fn make(bytes: &[u8], [width, height]: [u32; 2]) -> Option<PictureCopy> {
         .ok()?;
     let mut limits = Limits::default();
     limits.max_alloc = Some(MAX_DECODED_BYTES);
-    if moves(bytes, reader.format()?, &limits) {
+    let format = reader.format()?;
+    if moves(bytes, format, &limits) || format == ImageFormat::Jpeg && is_in_inks(bytes) {
         return None;
     }
     reader.limits(limits);
@@ -121,18 +200,28 @@ fn make(bytes: &[u8], [width, height]: [u32; 2]) -> Option<PictureCopy> {
         return None;
     }
     let orientation = decoder.orientation().ok()?;
-    let profile = decoder.icc_profile().ok().flatten();
+    let mut profile = decoder.icc_profile().ok().flatten();
+    if format == ImageFormat::Png {
+        let told = colors_told(bytes)?;
+        profile = profile.or(told);
+    }
+    let kind = profile.as_ref().and_then(|icc| icc.get(16..20));
+    let gray = kind == Some(b"GRAY") && !decoder.color_type().has_color();
+    // A profile of another kind than its picture says nothing.
+    let profile = profile.filter(|icc| gray || icc.get(16..20) == Some(b"RGB "));
     let mut image = DynamicImage::from_decoder(decoder).ok()?;
     image.apply_orientation(orientation);
     if image.width() > width || image.height() > height {
         image = smaller(image, [width, height]);
     }
-    // The copy is in RGB: a profile of another kind says nothing about it.
-    let profile = profile.filter(|icc| icc.get(16..20) == Some(b"RGB "));
     let rgba = image.has_alpha().then(|| image.to_rgba8());
     let rgba = rgba.filter(|rgba| rgba.pixels().any(|pixel| pixel.0[3] != u8::MAX));
     let mut out = Vec::new();
     let mime = if let Some(rgba) = rgba {
+        // WebP has no gray for its profile.
+        if gray {
+            return None;
+        }
         let mut encoder = WebPEncoder::new_lossless(&mut out);
         if let Some(icc) = profile {
             let _ = encoder.set_icc_profile(icc);
@@ -144,7 +233,12 @@ fn make(bytes: &[u8], [width, height]: [u32; 2]) -> Option<PictureCopy> {
         if let Some(icc) = profile {
             let _ = encoder.set_icc_profile(icc);
         }
-        image.into_rgb8().write_with_encoder(encoder).ok()?;
+        let image: DynamicImage = if gray {
+            image.into_luma8().into()
+        } else {
+            image.into_rgb8().into()
+        };
+        image.write_with_encoder(encoder).ok()?;
         "image/jpeg"
     };
     (out.len() < bytes.len() / 4 * 3).then_some(PictureCopy { bytes: out, mime })

@@ -314,6 +314,8 @@ pub(crate) struct RowBuilder {
     pub expanded: HashSet<u64>,
     pub collapsed: HashSet<u64>,
     pub detail_open: HashMap<u64, bool>,
+    /// The rows a person opened or closed something in.
+    pub folded: HashSet<u64>,
     pub visual_slots: HashMap<String, Arc<crate::visual::VisualSlot>>,
     pub(crate) harness: Option<HarnessId>,
     in_fold: bool,
@@ -333,7 +335,7 @@ pub(crate) struct RowBuilder {
     kept_before: HashMap<String, Kept>,
     chip_room: f32,
     pub(crate) known: super::files::Known,
-    file_scope: Option<Arc<super::files::FileScope>>,
+    pub(crate) file_scope: Option<Arc<super::files::FileScope>>,
     file_entries: HashSet<String>,
     pub(crate) document: Option<(u64, Vec<Placed>)>,
 }
@@ -388,6 +390,12 @@ impl RowBuilder {
             self.chat_id = input.chat_id.clone();
             self.blobs.clear();
             self.blob_rows.clear();
+        }
+        if let Some(scope) = &input.files
+            && !self.known.enter(&scope.cwd)
+            && self.file_scope.is_none()
+        {
+            self.known.ask_again(scope);
         }
         self.file_scope = input.files.clone();
         let mut out: Vec<Placed> = Vec::with_capacity(self.entries.len() * 2 + 4);
@@ -560,7 +568,31 @@ impl RowBuilder {
         }
     }
 
+    /// As a view opened anew has it: no row stands open and no result is held. What the view held of its client, its
+    /// channel and the chat list stays behind.
+    pub fn put_away(&mut self) {
+        self.detail_open.clear();
+        let mut other = std::mem::take(&mut self.folded);
+        other.extend(self.expanded.drain().chain(self.collapsed.drain()));
+        other.extend(self.runs.put_away());
+        for key in other {
+            self.lay_again(key);
+        }
+        self.blobs.clear();
+        self.blob_rows.clear();
+        self.wants.clear();
+        self.html_slots.values().for_each(|slot| slot.uncap());
+        self.file_scope = None;
+        self.outside = Outside { rev: self.outside.rev, ..Default::default() };
+    }
+
+    /// A row opened or closed.
     pub fn invalidate(&mut self, key: u64) {
+        self.folded.insert(key);
+        self.lay_again(key);
+    }
+
+    fn lay_again(&mut self, key: u64) {
         for state in self.entries.values_mut() {
             state.stale |= state.rows.iter().any(|p| p.core.key == key);
         }
@@ -600,6 +632,7 @@ impl RowBuilder {
         self.entries.clear();
         self.pending.clear();
         self.working = None;
+        self.runs.restyle();
         self.facts = Default::default();
         self.outside = Default::default();
         self.parts.retain(|key, _| key.split('#').next() == Some(writing));
@@ -637,7 +670,7 @@ impl RowBuilder {
                     .flat_map(|p| super::tools::blob_refs(own, p))
                     .flatten()
                     .filter_map(|r| self.blobs.get(&r))
-                    .fold(0, |sig: u64, (blob, order)| sig.rotate_left(7) ^ blob.tag() ^ order << 2)
+                    .fold(0, |sig: u64, (blob, order)| sig.rotate_left(7) ^ blob.tag() ^ order << 3)
             });
             if held == 0 { sig } else { sig.rotate_left(7) ^ held }
         };
@@ -1260,7 +1293,7 @@ impl RowBuilder {
                 .get(bi)
                 .filter(|(b, core)| same && (Arc::ptr_eq(b, block) || b.block == block.block) && core.copy_text == copy)
                 .filter(|(_, core)| match (plan, &core.content) {
-                    (FilePlan::Card(lead, files), Content::Files(card)) => card.sig == super::files::sig(lead.is_some(), files),
+                    (FilePlan::Card(lead, files), Content::Files(card)) => card.sig == super::files::sig(lead.is_some(), files, &self.known.cwd),
                     (FilePlan::Merged, Content::Merged) => true,
                     (FilePlan::Words, content) => !matches!(content, Content::Files(_) | Content::Merged),
                     _ => false,

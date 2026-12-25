@@ -32,6 +32,11 @@ impl FileLoad {
     pub fn cancel(&self) {
         self.0.close();
     }
+
+    /// The same file for a screen of another size.
+    pub fn fitting(&self, fit: PictureFit) -> Arc<FileLoad> {
+        Arc::new(FileLoad(Arc::new(self.0.fitting([fit.width, fit.height]))))
+    }
 }
 
 /// The largest a picture is shown, in pixels: a copy that fits comes much sooner than the file.

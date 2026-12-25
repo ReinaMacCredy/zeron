@@ -4,7 +4,7 @@
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
 
-use zeron_client::SessionHandle;
+use zeron_client::{ClientError, SessionHandle};
 use zeron_doc::workspace::WorkspaceState;
 use zeron_proto::HarnessId;
 
@@ -42,9 +42,9 @@ impl Source {
         Self {
             seat,
             client,
+            snap: Some(handle.snapshot()),
             handle,
             tx,
-            snap: None,
             around: None,
         }
     }
@@ -145,17 +145,20 @@ impl Source {
         let chat = self.handle.chat_id().to_owned();
         let cwd = self.client.client().chat(&chat)?.cwd?;
         let (client, tx) = (self.client.client().clone(), Mutex::new(self.tx.clone()));
+        let asked = cwd.clone();
         let ask = move |ask: files::Ask| {
             let (client, chat, tx) = (client.clone(), chat.clone(), tx.lock().unwrap().clone());
+            let asked = asked.clone();
             zeron_client::runtime::handle().spawn(async move {
                 let _ = tx.send(match ask {
                     files::Ask::Folder(dir) => {
-                        let listed = client
-                            .chat_folder(&chat, &dir)
-                            .await
-                            .ok()
-                            .map(|f| (f.files, f.whole));
-                        Msg::Folder(dir, listed)
+                        let listed = match client.chat_folder(&chat, &dir).await {
+                            Ok(folder) => Some((folder.files, folder.whole)),
+                            // An answer too: the folder is gone.
+                            Err(ClientError::HostError(_)) => Some((Vec::new(), true)),
+                            Err(_) => None,
+                        };
+                        Msg::Folder(asked, dir, listed)
                     }
                     files::Ask::Outside(path) => {
                         let size = client.chat_file_size(&chat, &path).await.ok();

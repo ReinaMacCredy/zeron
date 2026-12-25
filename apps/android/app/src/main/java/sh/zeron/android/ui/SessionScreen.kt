@@ -61,6 +61,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -184,7 +185,7 @@ fun SessionScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var sheet by remember { mutableStateOf<TextSheet?>(null) }
-    var opening by remember { mutableStateOf<OpenFile?>(null) }
+    var opening by rememberSaveable { mutableStateOf<OpenFile?>(null) }
     var claudeConfig by remember(chatId) { mutableStateOf<ConfigRequest?>(null) }
     var reviewOptions by remember(chatId) { mutableStateOf(false) }
     var findings by remember(chatId) { mutableStateOf<FindingsRequest?>(null) }
@@ -244,9 +245,7 @@ fun SessionScreen(
             val load = core.openAttachment(handle.composer().host.deviceId, ref, false, fit)
             while (true) decodePicture(load.next() ?: break)?.let(show)
         }
-        val open: (String) -> Unit = { ref ->
-            opening = OpenFile(ref.substringAfterLast('/'), ref, core.openAttachment(handle.composer().host.deviceId, ref, true, fit))
-        }
+        val open: (String) -> Unit = { ref -> opening = OpenFile(ref.substringAfterLast('/'), ref, handle.composer().host.deviceId) }
         TranscriptActions(
             openUrl = { url ->
                 val uri = Uri.parse(url)
@@ -259,8 +258,7 @@ fun SessionScreen(
                     "zeron-skill" -> uri.getQueryParameter("name")?.let { name -> openSkill(name, uri.getQueryParameter("path")) }
                     "zeron-blob" -> uri.getQueryParameter("ref")?.let { runCatching { transcript.engine.fetchBlob(it) } }
                     "zeron-file-card" -> {
-                        val path = uri.getQueryParameter("path").orEmpty()
-                        opening = OpenFile(uri.getQueryParameter("name").orEmpty(), path, core.openChatFile(chatId, path, fit))
+                        opening = OpenFile(uri.getQueryParameter("name").orEmpty(), uri.getQueryParameter("path").orEmpty())
                     }
                     else -> {
                         val pr = uniffi.zeron_core.pullRequestLink(url)
@@ -572,7 +570,13 @@ fun SessionScreen(
         }
     }
 
-    opening?.let { file -> OpenFileViewer(file, actions.openUrl) { opening = null } }
+    opening?.let { file ->
+        val load = remember(file) {
+            val fit = screenFit(context)
+            file.device?.let { core.openAttachment(it, file.path, true, fit) } ?: core.openChatFile(chatId, file.path, fit)
+        }
+        OpenFileViewer(file, load, actions.openUrl) { opening = null }
+    }
 
     claudeConfig?.let { c -> sh.zeron.android.ui.session.ClaudeConfigSheet(model, chatId, extras, c.tab, c.query, onOpenUsage = { onOpenRoute(usageRoute(handle)) }) { claudeConfig = null } }
     sh.zeron.android.ui.session.SwitchPromptDialog(extras)
