@@ -106,9 +106,11 @@ from the main checkout; `scripts/heavy uninstall` turns all of it off.
 - When the PC is off, the command runs in the Mac's turn by itself. Exit 75
   from the PC means its D: drive is short of space: tell Reina.
 - One simulator at a time: booting a second waits until the first is shut down
-  or unused for 10 min, and then it is shut down for you. Name it by id in
-  `-destination` (`id=<udid>`), and shut yours down when done:
-  `xcrun simctl shutdown <udid>`.
+  or unused for 10 min, and then it is shut down for you. One exception: a job
+  that holds this Mac's turn boots beside one simulator whose
+  `xcodebuild test` waits in line for that turn, since neither could move
+  otherwise. Name it by id in `-destination` (`id=<udid>`), and shut yours
+  down when done: `xcrun simctl shutdown <udid>`.
 - `run_on_device` (device `REINAMACCREDYPC`) stays for other commands on the
   PC. It syncs the chat's own folder, not a worktree, and the PC scripts it
   runs (`./scripts/pc-cargo.ps1`, `./scripts/pc-zgx-ui.ps1`) take the same turn.
