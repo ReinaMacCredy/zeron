@@ -646,6 +646,8 @@ struct HostService {
     prs_held: std::sync::atomic::AtomicBool,
     /// Set, a project's folder does not say which repository it has.
     folders_refuse: std::sync::atomic::AtomicBool,
+    /// Set, it takes its time to say so.
+    folders_held: std::sync::atomic::AtomicBool,
 }
 
 impl HostService {
@@ -719,7 +721,12 @@ impl zeron_rpc::RpcService for HostService {
             m::GET_CHANGE_REQUEST_REPOSITORY if self.folders_refuse.load(std::sync::atomic::Ordering::Relaxed) => {
                 return Err(zeron_rpc::RpcError::Failed("git did not answer".into()));
             }
-            m::GET_CHANGE_REQUEST_REPOSITORY => json!(params["cwd"].as_str().map(|cwd| cwd.trim_start_matches('/'))),
+            m::GET_CHANGE_REQUEST_REPOSITORY => {
+                while self.folders_held.load(std::sync::atomic::Ordering::Relaxed) {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+                json!(params["cwd"].as_str().map(|cwd| cwd.trim_start_matches('/')))
+            }
             m::LIST_CHANGE_REQUEST_PAGE => {
                 while self.prs_held.load(std::sync::atomic::Ordering::Relaxed) {
                     tokio::time::sleep(Duration::from_millis(20)).await;
@@ -991,6 +998,29 @@ async fn a_host_is_asked_for_today_once_however_often_the_list_wants_it() {
     service.prs_held.store(false, std::sync::atomic::Ordering::Relaxed);
     first.await.unwrap().unwrap();
     second.await.unwrap().unwrap();
+
+    {
+        let mut space = host_rows(Utc::now()).1;
+        (space.id, space.path) = ("/dev/new".into(), "/dev/new".into());
+        host.doc.lock().unwrap().upsert_space(&space).unwrap();
+    }
+    host.client.nudge();
+    until("the new project", 10, || client.workspace().projects.len() == 4).await;
+    service.folders_refuse.store(false, std::sync::atomic::Ordering::Relaxed);
+    service.folders_held.store(true, std::sync::atomic::Ordering::Relaxed);
+    let before = service.today.lock().unwrap().len();
+    let slow = tokio::spawn(pull());
+    until("every folder is asked", 5, || {
+        of(&service.today.lock().unwrap()[before..], m::GET_CHANGE_REQUEST_REPOSITORY) == 4
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    service.folders_refuse.store(true, std::sync::atomic::Ordering::Relaxed);
+    pull().await.unwrap();
+    service.folders_held.store(false, std::sync::atomic::Ordering::Relaxed);
+    slow.await.unwrap().unwrap();
+    let needs = client.workspace().today.pull_requests.clone();
+    assert_eq!(needs.map(|prs| prs.count), Some(3), "a refusal later drops no answer to an earlier question");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

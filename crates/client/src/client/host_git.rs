@@ -34,8 +34,9 @@ type Project = (String, String);
 #[derive(Default)]
 struct Folder {
     repository: Option<String>,
-    /// The question it last answered, when, and how long that will do.
+    /// The last question it answered well.
     answered: u64,
+    /// When it was last heard of, and how long that will do.
     read: (i64, i64),
 }
 
@@ -175,11 +176,10 @@ impl Client {
             if question < folder.answered {
                 continue;
             }
-            folder.answered = question;
-            // One that fails once still has what it had.
+            // One that fails once still has what it had, or what an earlier question is yet to bring.
             folder.read = match reply {
                 Ok(repository) => {
-                    folder.repository = repository;
+                    (folder.answered, folder.repository) = (question, repository);
                     (now, CHECKOUTS_FRESH_MS)
                 }
                 Err(ClientError::HostError(_)) if folder.repository.is_some() => {
