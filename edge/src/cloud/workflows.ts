@@ -47,6 +47,11 @@ const STOP_STEP = {
   timeout: "2 minutes"
 } as const satisfies StepConfig;
 
+const FAILED_STOP_STEP = {
+  retries: { limit: 3, delay: "5 seconds", backoff: "exponential" },
+  timeout: "30 seconds"
+} as const satisfies StepConfig;
+
 const providerCall = async <T>(doing: string, run: () => Promise<T>): Promise<T> => {
   try {
     return await run();
@@ -185,6 +190,23 @@ const requireProvider = (env: Env, name: string): SandboxProvider => {
   return provider;
 };
 
+const stopAfterFailure = async (step: WorkflowStep, env: Env, provider: string, sandboxId: string, doing: "start" | "wake") => {
+  const warn = (e: unknown) => console.warn(`cloud ${doing}: stopping after a failed ${doing} failed`, String(e));
+  try {
+    await step.do("stop-after-failure", FAILED_STOP_STEP, async () => {
+      try {
+        await requireProvider(env, provider).stop(sandboxId);
+      } catch (e) {
+        if (stopRetryable(e)) throw e;
+        warn(e);
+      }
+      return true;
+    });
+  } catch (e) {
+    warn(e);
+  }
+};
+
 const ttlFor = (env: Env, provider: SandboxProvider) =>
   effectiveTtl(provider.capabilities, parseTtlSeconds(env.CLOUD_TTL_SECONDS));
 
@@ -204,13 +226,13 @@ export class ProvisionWorkflow extends WorkflowEntrypoint<Env, ProvisionParams> 
   async run(event: WorkflowEvent<ProvisionParams>, step: WorkflowStep): Promise<void> {
     const p = event.payload;
     const account = accountStub(this.env, p);
+    let sandboxId = p.sandboxId;
     try {
       const provider = requireProvider(this.env, p.provider);
       const ttlSeconds = ttlFor(this.env, provider);
       const machine = p.machine ?? parseMachine(this.env.CLOUD_MACHINE);
       const template = parseTemplate(this.env.CLOUD_TEMPLATE);
       const env = sessionEnv(p);
-      let sandboxId = p.sandboxId;
       if (!sandboxId) {
         const created = await step.do("create-sandbox", { ...PROVIDER_STEP, sensitive: "output" }, async () => {
           const sandbox = await providerCall("create the Cloud sandbox", () =>
@@ -269,6 +291,7 @@ export class ProvisionWorkflow extends WorkflowEntrypoint<Env, ProvisionParams> 
       }
       await step.do("mark-ready", DO_STEP, () => account.wfReady(p.chatId, p.generation));
     } catch (e) {
+      if (sandboxId) await stopAfterFailure(step, this.env, p.provider, sandboxId, "start");
       await step.do("mark-error", DO_STEP, () => account.wfFailed(p.chatId, p.generation, failureMessage(e)));
     }
   }
@@ -386,14 +409,7 @@ export class WakeWorkflow extends WorkflowEntrypoint<Env, LifecycleParams> {
         await step.do("mark-refused", DO_STEP, () => account.wfWakeRefused(p.chatId, p.generation, refused));
         return;
       }
-      await step.do("stop-after-failure", PROVIDER_STEP, async () => {
-        try {
-          await requireProvider(this.env, p.provider).stop(p.sandboxId);
-        } catch (stop) {
-          console.warn("cloud wake: stopping after a failed wake failed", String(stop));
-        }
-        return true;
-      });
+      await stopAfterFailure(step, this.env, p.provider, p.sandboxId, "wake");
       await step.do("mark-error", DO_STEP, () => account.wfFailed(p.chatId, p.generation, failureMessage(e)));
     }
   }

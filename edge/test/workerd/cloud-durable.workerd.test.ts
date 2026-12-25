@@ -136,6 +136,19 @@ describe("a send recovers a session in error", () => {
     expect(stops.length).toBe(stopsBefore + 1);
   });
 
+  it("doesn't leave a machine billing behind a first start that failed, though Boat refuses the stop once", async () => {
+    const u = newUser();
+    const { spaceId } = await enableCloud(u);
+    await boatControl("__fail", { op: "commands", status: 400, code: "install_broken" });
+    await boatControl("__fail", { op: "stop", status: 503, code: "boat_down" });
+    const view = (await (await createSession(u, "never-started", spaceId)).json()) as SessionView;
+    await waitForSession(u, "never-started", "error", 25_000);
+    const box = await sandboxFor(view.deviceId);
+    const stops = (await boatState()).calls.filter((c) => c.sandboxId === box.id && c.path.endsWith("/stop"));
+    expect(stops.length).toBe(2);
+    expect(["archiving", "archived"]).toContain(box.state);
+  });
+
   it("leaves a failure a retry can't fix alone", async () => {
     const u = newUser();
     const s = await blockedSession(u);
