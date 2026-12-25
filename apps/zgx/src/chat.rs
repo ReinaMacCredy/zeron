@@ -590,7 +590,7 @@ struct SubagentOff {
 }
 
 /// `pills::subagent_row`'s words, `ref` first.
-const SUBAGENT_WORDS: [&str; 9] = ["ref", "call", "title", "status", "model", "kind", "agent", "reasoning", "background"];
+const SUBAGENT_WORDS: [&str; 10] = ["ref", "call", "title", "status", "model", "label", "kind", "agent", "reasoning", "background"];
 
 impl SubagentOff {
     fn of(sub: &Value) -> Option<Self> {
@@ -9801,7 +9801,12 @@ fn spawn_tag(call: &Json) -> Option<String> {
     match subagent_model(call) {
         Some(model) => {
             let maker = zeron_proto::HarnessId::brand_of(None, Some(model)).map_or("claude-code", |h| h.as_str());
-            Some(CHATS.with(|chats| chats.label_of(maker, Some(model))).unwrap_or_else(|| model.to_owned()))
+            Some(
+                CHATS
+                    .with(|chats| chats.label_of(maker, Some(model)))
+                    .or_else(|| zeron_proto::model_catalog::claude::label_from_id(model))
+                    .unwrap_or_else(|| model.to_owned()),
+            )
         }
         None => subagent_kind(call).map(Into::into),
     }
@@ -10472,6 +10477,7 @@ fn tool_row(part: &Json, live: bool) -> Option<Value> {
                 ("status", part["subagentStatus"].as_str().map_or(Value::Nil, Value::from)),
                 ("title", Value::from(subagent_title(&part["call"]).as_str())),
                 ("model", subagent_model(&part["call"]).map_or(Value::Nil, Value::from)),
+                ("label", spawn_tag(&part["call"]).map_or(Value::Nil, |label| Value::from(label.as_str()))),
                 ("kind", subagent_kind(&part["call"]).map_or(Value::Nil, Value::from)),
                 ("agent", subagent_mark(&part["call"]).map_or(Value::Nil, |mark| Value::from(mark.as_str()))),
                 ("reasoning", subagent_reasoning(&part["call"]).map_or(Value::Nil, |level| Value::from(level.as_str()))),
@@ -14136,6 +14142,10 @@ mod tests {
         let plain = serde_json::json!({ "kind": "unknown", "name": "Agent: x", "input": { "model": "opus" } });
         assert_eq!(super::subagent_mark(&plain), None);
         assert_eq!(super::subagent_kind(&plain), None);
+        for (model, label) in [("claude-sonnet-5-6", "Sonnet 5.6"), ("sonnet", "Sonnet"), ("gpt-5.5", "gpt-5.5")] {
+            let call = serde_json::json!({ "kind": "unknown", "name": "Agent: x", "input": { "model": model } });
+            assert_eq!(super::spawn_tag(&call).as_deref(), Some(label));
+        }
     }
 
     #[test]
@@ -14688,7 +14698,7 @@ mod tests {
         assert_eq!(agents.iter().map(|t| text_of(t, "kind")).collect::<Vec<_>>(), ["delegate", "agent"], "a delegate and a spawn share a group");
         assert_eq!(text_of(agents[0].field("delegate").unwrap(), "ref"), "dg-1");
         assert_eq!(text_of(agents[0].field("delegate").unwrap(), "title"), "Port the parser Carefully");
-        assert_eq!(text_of(&agents[1], "tag"), "opus", "the model the spawn named, labelled when the catalog has it");
+        assert_eq!(text_of(&agents[1], "tag"), "Opus", "the model the spawn named; an alias names no version");
         // Unbound (the engine hasn't stamped its chat yet): no chat to name.
         let unbound = json!({ "kind": "tool", "id": "t4", "call": { "kind": "mcp", "server": "zeron", "tool": "delegate_task", "input": { "task": "x" } } });
         let row = super::tool(&unbound).unwrap();

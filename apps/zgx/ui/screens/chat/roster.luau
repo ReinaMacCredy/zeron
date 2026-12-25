@@ -59,7 +59,7 @@ local function spawn_row(sub: any, depth: number, input: any): Row?
 		chat = input.chat,
 		doc = sub.ref,
 		title = sub.title or locale.s("chat.lanes.subagent"),
-		tag = sub.model or sub.kind or name_of(input.harness),
+		tag = sub.label or sub.model or sub.kind or name_of(input.harness),
 		mark = mark,
 		provider = mark or input.harness or "agent",
 		icon = if sub.agent then nil else input.icon,
