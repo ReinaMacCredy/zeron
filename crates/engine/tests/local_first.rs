@@ -321,6 +321,12 @@ async fn local_runtime_checks_public_releases_without_starting_edge_links() {
     let dir = tempfile::tempdir().unwrap();
     let (edge_url, requests, edge_task) = rejecting_edge().await;
     let config = config(dir.path(), edge_url, Some("client_test"), None);
+    // The public list of CLI releases known to break also lives on the edge and is asked for soon after the start.
+    let no_catalogs = zeron_engine::privacy::PrivacySettings {
+        catalogs: false,
+        ..Default::default()
+    };
+    zeron_engine::privacy::save(dir.path(), &no_catalogs).unwrap();
     let auth = Engine::build_auth(&config).await;
     let scope = Engine::initial_workspace_scope(&auth);
     let profile = Engine::resolve_profile(&config, &auth, scope)
