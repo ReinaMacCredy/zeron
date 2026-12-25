@@ -4246,6 +4246,20 @@ ui.command {
 	end,
 }
 ui.command {
+	id = "turn_searches",
+	title = "The turn goes on to a search",
+	run = function()
+		store.messages:set_key({ store.messages:len(), "blocks", 1, "tools", 1 }, { id = "th-s", kind = "search", verb = "Searched", pending = true })
+	end,
+}
+ui.command {
+	id = "turn_writes",
+	title = "The turn goes on to its reply",
+	run = function()
+		store.messages:set_key({ store.messages:len(), "blocks", 2 }, { id = "th-t", kind = "text", text = "Done." })
+	end,
+}
+ui.command {
 	id = "thought_streams",
 	title = "More of the thought arrives",
 	run = function()

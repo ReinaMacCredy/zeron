@@ -4,6 +4,7 @@ local Icon = require("@self/icon")
 local Mark = require("@self/mark")
 local AgentMark = require("@self/agent_mark")
 local status = require("@self/status")
+local Orb = require("@self/orb")
 local FadeText = require("@self/fade_text")
 local Surface = require("@self/surface")
 local Tile = require("@self/tile")
@@ -286,9 +287,29 @@ function M.Monogram(props: { name: () -> string, seed: string, size: number, lit
 	}
 end
 
--- A state, small: its glyph alone, in its hue (a state with no glyph, its
--- dot), its name a tooltip.
-function M.state(kind: status.Kind): Node
+local UNDER_WAY: { [string]: boolean } = { working = true, connecting = true, waiting = true }
+-- How a chat stands, in one glyph: under way, its own figure (grey and slow
+-- while it only waits on chats of its own); stopped, a tick, a question or a
+-- cross in one stroke. `draws`: the mark drawing itself, as the turn ends.
+function M.glyph(kind: status.Kind, chat: { id: string, harness: string? }?, draws: boolean?): Node
+	local mark = status.KIND_MARK[kind]
+	if chat and UNDER_WAY[kind] then
+		local held = kind == "waiting"
+		return Orb.Orb {
+			variant = Orb.of(chat.harness, chat.id),
+			ink = if held then "$text.tertiary" else `$zeron.status.{kind}`,
+			held = held,
+		}
+	elseif mark then
+		return status.Mark { mark = mark, ink = `$zeron.status.{kind}`, size = 14, draws = draws }
+	elseif status.KINDS[kind].glyph then
+		return status.StatusIcon { kind = kind, size = 14 }
+	end
+	return status.StatusDot { kind = kind, size = 6 }
+end
+
+-- A state, small: its glyph alone, in its hue, its name a tooltip.
+function M.state(kind: status.Kind, chat: { id: string, harness: string? }?): Node
 	local k = status.KINDS[kind]
 	return ui.div {
 		shrink = 0,
@@ -299,7 +320,7 @@ function M.state(kind: status.Kind): Node
 		color = `$zeron.status.{kind}`,
 		tooltip = k.long,
 		label = k.long,
-		if k.glyph then status.StatusIcon { kind = kind, size = 14 } else status.StatusDot { kind = kind, size = 6 },
+		M.glyph(kind, chat),
 	}
 end
 
@@ -320,7 +341,7 @@ function M.standing(cur: () -> Session): Node
 				return M.when(cur())
 			end)
 		end
-		return M.state(kind :: status.Kind)
+		return M.state(kind :: status.Kind, cur())
 	end)
 end
 

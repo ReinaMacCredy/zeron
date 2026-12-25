@@ -98,22 +98,19 @@ impl Client {
     /// Every offered harness with the model a handoff lands on: its catalog
     /// default, the first row.
     pub async fn handoff_targets(&self, device_id: &str) -> Vec<HandoffTarget> {
-        let mut targets = Vec::new();
-        for harness in self.list_harnesses(device_id).await {
-            if !harness.offered() {
-                continue;
-            }
+        let mut offered = self.list_harnesses(device_id).await;
+        offered.retain(|harness| harness.offered());
+        let targets = futures::future::join_all(offered.into_iter().map(|harness| async move {
             let models = self.list_models(device_id, &harness.id).await;
-            if let Some(model) = models.into_iter().next() {
-                targets.push(HandoffTarget {
-                    harness: harness.id,
-                    name: harness.label,
-                    model: model.id,
-                    model_label: model.label,
-                });
-            }
-        }
-        targets
+            models.into_iter().next().map(|model| HandoffTarget {
+                harness: harness.id,
+                name: harness.label,
+                model: model.id,
+                model_label: model.label,
+            })
+        }))
+        .await;
+        targets.into_iter().flatten().collect()
     }
 
     /// Returns the new chat's id. `target` is a `(harness, model)` pick;

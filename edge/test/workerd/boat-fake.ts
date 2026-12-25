@@ -32,6 +32,7 @@ interface Call {
 
 interface Failure {
   sandboxId?: string;
+  chatId?: string;
   op: string;
   status: number;
   code: string;
@@ -77,7 +78,8 @@ export const createBoatFake = () => {
     hydrated: s.hydrated ?? true
   });
   const injected = (op: string, sandboxId?: string) => {
-    const i = failures.findIndex((f) => f.op === op && (!f.sandboxId || f.sandboxId === sandboxId));
+    const chatId = sandboxes.get(sandboxId ?? "")?.env.ZERON_CLOUD_CHAT;
+    const i = failures.findIndex((f) => f.op === op && (!f.sandboxId || f.sandboxId === sandboxId) && (!f.chatId || f.chatId === chatId));
     if (i < 0) return undefined;
     const f = failures[i]!;
     if (--f.times <= 0) failures.splice(i, 1);

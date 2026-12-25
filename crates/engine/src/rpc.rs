@@ -5794,8 +5794,8 @@ impl EngineRpc {
             }
             methods::LIST_DELEGATED_TASKS => {
                 let p: StopWaitingParams = parse_params(params)?;
-                let sessions = self.workspace.merged_sessions(&self.sessions.watch_sessions());
-                RpcReply::value(&self.sessions.delegations().views(&p.chat_id, &sessions))
+                let sessions = || self.workspace.merged_sessions(&self.sessions.watch_sessions());
+                RpcReply::value(&self.sessions.delegations().views(&p.chat_id, sessions))
             }
             methods::GET_ASYNC_DELEGATION => RpcReply::value(&serde_json::json!({
                 "enabled": true,

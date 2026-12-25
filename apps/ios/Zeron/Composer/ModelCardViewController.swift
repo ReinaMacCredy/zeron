@@ -179,6 +179,7 @@ final class ModelCardViewController: ComposerCard, UITextFieldDelegate, UITableV
     }
 
     override var sheetHeight: CGFloat? { 690 }
+    private lazy var clearsKeyboard = table.bottomAnchor.constraint(lessThanOrEqualTo: view.keyboardLayoutGuide.topAnchor)
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -693,8 +694,18 @@ final class ModelCardViewController: ComposerCard, UITextFieldDelegate, UITableV
             table.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             table.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             rest,
-            table.bottomAnchor.constraint(lessThanOrEqualTo: view.keyboardLayoutGuide.topAnchor),
         ])
+    }
+
+    override func viewWillAppear(_ animated: Bool) {
+        super.viewWillAppear(animated)
+        clearsKeyboard.isActive = true
+    }
+
+    override func viewWillDisappear(_ animated: Bool) {
+        super.viewWillDisappear(animated)
+        // (The guide runs up the sheet as it leaves the screen, and would fold the list away.)
+        clearsKeyboard.isActive = false
     }
 
     func textFieldShouldReturn(_ textField: UITextField) -> Bool {

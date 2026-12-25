@@ -86,6 +86,9 @@ text = "On iPhone, Search finds what was said in a thread, not only its name: ta
 text = "On iPhone, a tile on More grows into its page and the page shrinks back into the tile, by the back button or a swipe from anywhere on it. Pages that wait for a computer show their shape first."
 
 [[entry.improvements]]
+text = "On iPhone, More has Plugins: the plugins, skills and MCP servers of any of your computers, in three tabs. Turn them on and off, allow a plugin, install one from a link, connect a service and sign in to it, read a skill, try it in a new chat or uninstall it, all from the phone. The first time, a computer may ask you to sign in once more, so that it knows the phone."
+
+[[entry.improvements]]
 text = "On iPhone and iPad, a picture you copied pastes straight into the message, from the Paste menu or from the suggestion above the keyboard."
 
 [[entry.improvements]]
@@ -135,6 +138,13 @@ text = "Tandem shows where the pair is. The row over the draft says whether the 
 
 [[entry.improvements]]
 text = "In a long code block or diagram, Copy and the buttons beside it stay in view at the top of the chat while you scroll through it."
+
+[[entry.improvements]]
+text = "A chat at work has a figure of its own in the sidebar and on its tab, one kind of figure for each agent. It turns into a check mark when the chat is done, a question mark when it asks you something and a cross when it fails. Under the reply being written, a small drawing and a word say what the agent is doing, such as Reading, Editing or Running."
+visual = "working-figures"
+
+[[entry.improvements]]
+text = "Many chats at work cost less. The window no longer redraws for them while no chat is open or while you read further up in one, and the clock under a reply redraws it less often."
 
 [[entry]]
 version = "0.3.34"

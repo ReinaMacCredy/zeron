@@ -66,3 +66,78 @@ async fn authenticated_coordinator_pairs_devices_for_large_http_preview() {
         server.await.unwrap(); stop.cancel(); host_signal.await.unwrap(); viewer_signal.await.unwrap(); for listener in listeners { listener.await.unwrap(); }
     }).await.expect("coordinated P2P preview did not complete");
 }
+
+struct Dials(tokio::sync::mpsc::UnboundedSender<tokio::time::Instant>);
+#[async_trait::async_trait]
+impl TokenSource for Dials {
+    async fn token(&self) -> anyhow::Result<String> {
+        self.0.send(tokio::time::Instant::now())?;
+        Ok("token".into())
+    }
+}
+
+// Paused time jumps whenever the runtime idles, socket reads included, unless a blocking task runs.
+fn hold_time() -> std::sync::mpsc::Sender<()> {
+    let (hold, held) = std::sync::mpsc::channel();
+    tokio::task::spawn_blocking(move || held.recv());
+    hold
+}
+
+#[tokio::test(start_paused = true)]
+async fn only_an_old_socket_the_room_recycled_redials_at_once() {
+    use futures::{SinkExt, StreamExt};
+    use tokio_tungstenite::tungstenite::{
+        Message,
+        protocol::{CloseFrame, frame::coding::CloseCode},
+    };
+    let recycle = "Refresh device presence";
+    let closes = [
+        (90, CloseCode::Normal, recycle, 0),
+        (0, CloseCode::Normal, recycle, 3),
+        (0, CloseCode::Normal, recycle, 3),
+        (90, CloseCode::Normal, "Device reconnected", 3),
+        (90, CloseCode::Away, recycle, 3),
+        (90, CloseCode::Normal, recycle, 0),
+    ];
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let temp = tempfile::tempdir().unwrap();
+    let (dials, mut dialed) = tokio::sync::mpsc::unbounded_channel();
+    let config = Config {
+        edge_url: format!("http://{}", listener.local_addr().unwrap()),
+        org_id: "org".into(),
+        tokens: Arc::new(Dials(dials)),
+    };
+    let _viewer = zeron_preview::viewer::ViewerPeers::start(
+        &tokio::runtime::Handle::current(),
+        "viewer".into(),
+        "Viewer".into(),
+        temp.path().join("viewer.json"),
+        config,
+    )
+    .unwrap();
+    dialed.recv().await.unwrap();
+    let mut waits = Vec::new();
+    for (beats, code, reason, _) in closes {
+        let hold = hold_time();
+        let (socket, _) = listener.accept().await.unwrap();
+        let mut socket = tokio_tungstenite::accept_async(socket).await.unwrap();
+        socket.next().await.unwrap().unwrap();
+        for _ in 0..beats {
+            tokio::time::advance(Duration::from_millis(10_001)).await;
+            socket.next().await.unwrap().unwrap();
+            socket.send(Message::Text("pong".into())).await.unwrap();
+        }
+        socket
+            .close(Some(CloseFrame {
+                code,
+                reason: reason.into(),
+            }))
+            .await
+            .unwrap();
+        let closed = dialed.recv().await.unwrap();
+        drop(hold);
+        waits.push((dialed.recv().await.unwrap() - closed).as_secs());
+    }
+    println!("seconds from each close to the next dial: {waits:?}");
+    assert_eq!(waits, closes.map(|(.., wait)| wait));
+}

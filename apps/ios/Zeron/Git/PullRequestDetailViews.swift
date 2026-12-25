@@ -331,6 +331,8 @@ final class PrWriteSheet: UIViewController, UITextViewDelegate {
     private lazy var picker = UISegmentedControl(items: choices.map(\.title))
     private lazy var sendItem = UIBarButtonItem(title: "Send", primaryAction: UIAction { [weak self] _ in self?.submit() })
     private var sending = false
+    private var clearsKeyboard: NSLayoutConstraint?
+    private var held: NSLayoutConstraint?
 
     init(title: String, placeholder: String, choices: [Choice], send: @escaping (Int, String) async throws -> Void) {
         placeholderText = placeholder
@@ -370,16 +372,31 @@ final class PrWriteSheet: UIViewController, UITextViewDelegate {
             v.translatesAutoresizingMaskIntoConstraints = false
             view.addSubview(v)
         }
+        clearsKeyboard = stack.bottomAnchor.constraint(equalTo: view.keyboardLayoutGuide.topAnchor, constant: -12)
+        held = stack.heightAnchor.constraint(equalToConstant: 0)
         NSLayoutConstraint.activate([
             stack.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 8),
             stack.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 16),
             stack.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -16),
-            stack.bottomAnchor.constraint(equalTo: view.keyboardLayoutGuide.topAnchor, constant: -12),
             placeholder.leadingAnchor.constraint(equalTo: input.leadingAnchor, constant: 14),
             placeholder.topAnchor.constraint(equalTo: input.topAnchor, constant: 12),
         ])
         paint()
         input.becomeFirstResponder()
+    }
+
+    override func viewWillAppear(_ animated: Bool) {
+        super.viewWillAppear(animated)
+        held?.isActive = false
+        clearsKeyboard?.isActive = true
+    }
+
+    override func viewWillDisappear(_ animated: Bool) {
+        super.viewWillDisappear(animated)
+        // (The guide runs up the sheet as it leaves the screen, and would fold the field away.)
+        clearsKeyboard?.isActive = false
+        if let stack = input.superview { held?.constant = stack.bounds.height }
+        held?.isActive = true
     }
 
     func textViewDidChange(_ textView: UITextView) { paint() }

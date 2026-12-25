@@ -157,6 +157,17 @@
       "waking_cloud": "Waking the Cloud machine",
       "consulting": "Consulting advisor",
       "rate": "· {n} tok/s",
+      "doing": {
+        "running": "Running",
+        "reading": "Reading",
+        "searching": "Searching",
+        "editing": "Editing",
+        "delegating": "Delegating",
+        "writing": "Writing",
+        "calling": "Calling a tool",
+        "planning": "Planning",
+        "waiting": "Waiting"
+      },
       "words": {
         "zeroning": "Zeroning",
         "thinking": "Thinking",

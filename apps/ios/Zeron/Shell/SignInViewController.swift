@@ -113,11 +113,50 @@ final class WorkOSSignIn: NSObject, ASWebAuthenticationPresentationContextProvid
     private var session: ASWebAuthenticationSession?
     private weak var host: UIViewController?
 
+    enum Outcome {
+        case done
+        case cancelled
+        case failed(String)
+    }
+
     func run(app: AppModel, from host: UIViewController) async -> String? {
+        switch await code(from: host, Endpoints.authorizeURL) {
+        case .none: return nil
+        case let .failure(problem): return problem.text
+        case let .success(code):
+            do {
+                try await app.signIn(code: code) { [weak self] orgs in await self?.pickOrg(orgs) }
+                return nil
+            } catch {
+                return Self.message(for: error)
+            }
+        }
+    }
+
+    /// A sign-in of the same account once more, so the computers know this phone from then on.
+    func confirm(app: AppModel, from host: UIViewController) async -> Outcome {
+        guard let client = app.client else { return .cancelled }
+        switch await code(from: host, { URL(string: deviceConfirmUrl(state: $0))! }) {
+        case .none: return .cancelled
+        case let .failure(problem): return .failed(problem.text)
+        case let .success(code):
+            do {
+                return try await client.confirmDevice(code: code) == .confirmed ? .done : .failed("That sign-in didn't confirm this phone. Try again.")
+            } catch {
+                return .failed(Self.message(for: error))
+            }
+        }
+    }
+
+    private struct Problem: Error { let text: String }
+
+    /// The page's code, or nil when it was closed.
+    private func code(from host: UIViewController, _ page: (String) -> URL) async -> Result<String, Problem>? {
         self.host = host
         let state = UUID().uuidString
+        let address = page(state)
         let url: URL? = await withCheckedContinuation { cont in
-            let s = ASWebAuthenticationSession(url: Endpoints.authorizeURL(state: state), callback: .customScheme(Endpoints.callbackScheme)) { url, error in
+            let s = ASWebAuthenticationSession(url: address, callback: .customScheme(Endpoints.callbackScheme)) { url, error in
                 if let error = error as? ASWebAuthenticationSessionError, error.code == .canceledLogin {
                     return cont.resume(returning: nil)
                 }
@@ -135,13 +174,8 @@ final class WorkOSSignIn: NSObject, ASWebAuthenticationPresentationContextProvid
         guard let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems,
               let code = items.first(where: { $0.name == "code" })?.value,
               items.first(where: { $0.name == "state" })?.value == state
-        else { return "Sign-in didn't complete. Try again." }
-        do {
-            try await app.signIn(code: code) { [weak self] orgs in await self?.pickOrg(orgs) }
-            return nil
-        } catch {
-            return Self.message(for: error)
-        }
+        else { return .failure(Problem(text: "Sign-in didn't complete. Try again.")) }
+        return .success(code)
     }
 
     private static func message(for error: Error) -> String {
