@@ -9567,15 +9567,13 @@ mod tests {
     fn a_sign_in_into_its_own_home_reads_that_homes_method() {
         let live = Path::new("/live/.gemini");
         assert_eq!(signs_in_to(&[], Some(live)).as_deref(), Some(live));
+        let own = std::env::temp_dir().join(".login-1");
         let env = vec![
             ("GEMINI_HOME".to_string(), "/tmp/first".into()),
             ("AGY_ACP_FORCE_FILE_STORAGE".to_string(), "1".into()),
-            ("GEMINI_HOME".to_string(), "/tmp/.login-1".into()),
+            ("GEMINI_HOME".to_string(), own.clone().into_os_string()),
         ];
-        assert_eq!(
-            signs_in_to(&env, Some(live)).as_deref(),
-            Some(Path::new("/tmp/.login-1"))
-        );
+        assert_eq!(signs_in_to(&env, Some(live)), Some(own));
         assert_eq!(signs_in_to(&[], None), None);
     }
 
