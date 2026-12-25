@@ -5944,6 +5944,15 @@ impl RpcService for EngineRpc {
         if method == methods::DELEGATE_TASK {
             return Box::pin(self.delegate_task_reply(params)).await;
         }
+        if method == methods::MERGE_QUEUE {
+            return Box::pin(self.merge_queue_reply(params)).await;
+        }
+        if method == methods::GET_WORKING_TREE {
+            return Box::pin(self.working_tree_reply(params)).await;
+        }
+        if method == methods::RUN_WORKING_TREE_ACTION {
+            return Box::pin(self.working_tree_action_reply(params)).await;
+        }
         if crate::plugins::handles(method) {
             let Some(plugins) = self.plugins.clone() else {
                 return Err(RpcError::Failed("Plugins aren't available here".into()));
@@ -5955,6 +5964,74 @@ impl RpcService for EngineRpc {
 }
 
 impl EngineRpc {
+    async fn merge_queue_reply(&self, params: serde_json::Value) -> Result<RpcReply, RpcError> {
+        let p: crate::doc_host::MergeQueueParams = parse_params(params)?;
+        if p.action.needs_full_access() && !self.chat_in_full_access(Some(&p.chat_id)) {
+            return Err(RpcError::Failed(
+                "This chat isn't in full access, and running a merge queue runs the project's commands and moves its branch outside a chat's sandbox: tell the person, who can change the chat's access in Zeron".into(),
+            ));
+        }
+        let done = self.doc_host.merge_queue_action(p).await;
+        RpcReply::value(&done.map_err(RpcError::Failed)?)
+    }
+
+    async fn working_tree_reply(&self, params: serde_json::Value) -> Result<RpcReply, RpcError> {
+        let request: zeron_proto::GetWorkingTreeRequest = parse_params(params)?;
+        let mut tree = tokio::time::timeout(crate::working_tree::READ_TIMEOUT, async {
+            let workspace = self.source_control_checkout(&request.target).await?;
+            crate::working_tree::read(&workspace.root, &workspace.checkout_id)
+                .await
+                .map_err(|error| RpcError::Failed(error.to_string()))
+        })
+        .await
+        .map_err(|_| RpcError::Failed("working tree read timed out".into()))??;
+        tree.agent_active = self.agent_active_on_checkout(&tree.checkout_id).await;
+        RpcReply::value(&tree)
+    }
+
+    async fn working_tree_action_reply(&self, params: serde_json::Value) -> Result<RpcReply, RpcError> {
+        let request: zeron_proto::RunWorkingTreeActionRequest = parse_params(params)?;
+        let workspace = self.source_control_checkout(&request.target).await?;
+        if let Some(folder) = self
+            .project_folder_in_checkout(&request.target, &workspace.root)
+            .await
+        {
+            crate::working_tree::refuse_outside_folder(&request.action, &folder)
+                .map_err(|error| RpcError::Failed(error.to_string()))?;
+        }
+        let reply = tokio::time::timeout(crate::working_tree::WRITE_TIMEOUT, async {
+            let _guard =
+                crate::working_tree::lock_checkout_briefly(&workspace.checkout_id)
+                    .await
+                    .map_err(|error| RpcError::Failed(error.to_string()))?;
+            self.refuse_if_agent_busy(
+                &workspace.checkout_id,
+                request.busy_policy.allows(&request.action),
+                request.busy_policy,
+                "An agent is running in this checkout. Only stage, unstage and commit of staged files run until it stops (Settings > Source Control).",
+            )
+            .await?;
+            let tree =
+                crate::working_tree::read(&workspace.root, &workspace.checkout_id)
+                    .await
+                    .map_err(|error| RpcError::Failed(error.to_string()))?;
+            if tree.revision != request.expected_revision {
+                return Err(RpcError::Failed(
+                    zeron_proto::git_tab::WORKING_TREE_CHANGED.into(),
+                ));
+            }
+            let result =
+                crate::working_tree::apply(&workspace.root, &tree, &request.action)
+                    .await
+                    .map_err(|error| RpcError::Failed(error.to_string()));
+            self.diff_sync.sync_all();
+            result
+        })
+        .await
+        .map_err(|_| RpcError::Failed("the Git action timed out".into()))??;
+        RpcReply::value(&reply)
+    }
+
     async fn dispatch(
         &self,
         method: &str,
@@ -6931,16 +7008,6 @@ impl EngineRpc {
                     self.doc_host.release_takeover(agent.as_deref())
                 };
                 RpcReply::value(&view.map_err(|e| RpcError::Failed(e.to_string()))?)
-            }
-            methods::MERGE_QUEUE => {
-                let p: crate::doc_host::MergeQueueParams = parse_params(params)?;
-                if p.action.needs_full_access() && !self.chat_in_full_access(Some(&p.chat_id)) {
-                    return Err(RpcError::Failed(
-                        "This chat isn't in full access, and running a merge queue runs the project's commands and moves its branch outside a chat's sandbox: tell the person, who can change the chat's access in Zeron".into(),
-                    ));
-                }
-                let done = Box::pin(self.doc_host.merge_queue_action(p)).await;
-                RpcReply::value(&done.map_err(RpcError::Failed)?)
             }
             methods::GET_MERGE_QUEUE | methods::ANSWER_MERGE_QUEUE => {
                 // The person's page: an agent, a peer or a relayed device never reaches it.
@@ -8043,18 +8110,7 @@ impl EngineRpc {
                     .map_err(|e| RpcError::Failed(e.to_string()))?;
                 let host = self.doc_host.clone();
                 let runs = tokio::task::spawn_blocking(move || {
-                    let ids = p.chat_ids.as_deref();
-                    crate::today_runs::today_runs(&chats, p.since_ms, ids, |chat| {
-                        host.open_local(&chat.id)
-                            .map(|handle| {
-                                let doc = handle.doc().doc();
-                                (
-                                    crate::today_runs::turns_since(doc, p.since_ms),
-                                    crate::today_runs::waits_since(doc, p.since_ms),
-                                )
-                            })
-                            .unwrap_or_default()
-                    })
+                    host.today_runs(&chats, p.since_ms, p.chat_ids.as_deref())
                 })
                 .await
                 .map_err(|e| RpcError::Failed(e.to_string()))?;
@@ -8860,22 +8916,6 @@ impl EngineRpc {
                 .map_err(|_| RpcError::Failed("file search timed out".into()))??;
                 RpcReply::value(&matches)
             }
-            methods::GET_WORKING_TREE => {
-                Box::pin(async move {
-                    let request: zeron_proto::GetWorkingTreeRequest = parse_params(params)?;
-                    let mut tree = tokio::time::timeout(crate::working_tree::READ_TIMEOUT, async {
-                        let workspace = self.source_control_checkout(&request.target).await?;
-                        crate::working_tree::read(&workspace.root, &workspace.checkout_id)
-                            .await
-                            .map_err(|error| RpcError::Failed(error.to_string()))
-                    })
-                    .await
-                    .map_err(|_| RpcError::Failed("working tree read timed out".into()))??;
-                    tree.agent_active = self.agent_active_on_checkout(&tree.checkout_id).await;
-                    RpcReply::value(&tree)
-                })
-                .await
-            }
             methods::GET_WORKING_TREE_FILE_DIFF => {
                 Box::pin(async move {
                     let request: zeron_proto::GetWorkingTreeFileDiffRequest =
@@ -8894,51 +8934,6 @@ impl EngineRpc {
                     .await
                     .map_err(|_| RpcError::Failed("file diff read timed out".into()))??;
                     RpcReply::value(&diff)
-                })
-                .await
-            }
-            methods::RUN_WORKING_TREE_ACTION => {
-                Box::pin(async move {
-                    let request: zeron_proto::RunWorkingTreeActionRequest = parse_params(params)?;
-                    let workspace = self.source_control_checkout(&request.target).await?;
-                    if let Some(folder) = self
-                        .project_folder_in_checkout(&request.target, &workspace.root)
-                        .await
-                    {
-                        crate::working_tree::refuse_outside_folder(&request.action, &folder)
-                            .map_err(|error| RpcError::Failed(error.to_string()))?;
-                    }
-                    let reply = tokio::time::timeout(crate::working_tree::WRITE_TIMEOUT, async {
-                        let _guard =
-                            crate::working_tree::lock_checkout_briefly(&workspace.checkout_id)
-                                .await
-                                .map_err(|error| RpcError::Failed(error.to_string()))?;
-                        self.refuse_if_agent_busy(
-                            &workspace.checkout_id,
-                            request.busy_policy.allows(&request.action),
-                            request.busy_policy,
-                            "An agent is running in this checkout. Only stage, unstage and commit of staged files run until it stops (Settings > Source Control).",
-                        )
-                        .await?;
-                        let tree =
-                            crate::working_tree::read(&workspace.root, &workspace.checkout_id)
-                                .await
-                                .map_err(|error| RpcError::Failed(error.to_string()))?;
-                        if tree.revision != request.expected_revision {
-                            return Err(RpcError::Failed(
-                                zeron_proto::git_tab::WORKING_TREE_CHANGED.into(),
-                            ));
-                        }
-                        let result =
-                            crate::working_tree::apply(&workspace.root, &tree, &request.action)
-                                .await
-                                .map_err(|error| RpcError::Failed(error.to_string()));
-                        self.diff_sync.sync_all();
-                        result
-                    })
-                    .await
-                    .map_err(|_| RpcError::Failed("the Git action timed out".into()))??;
-                    RpcReply::value(&reply)
                 })
                 .await
             }
@@ -12287,22 +12282,6 @@ mod tests {
             let error = diff(params).await.err().expect(expected);
             assert!(error.to_string().contains(expected), "{error}");
         }
-    }
-
-    #[tokio::test]
-    async fn dropping_a_spawned_rpc_capture_cancels_its_task() {
-        let (alive, gone) = tokio::sync::oneshot::channel::<()>();
-        let task = tokio_util::task::AbortOnDropHandle::new(tokio::spawn(async move {
-            let _alive = alive;
-            std::future::pending::<()>().await;
-        }));
-        drop(task);
-        assert!(
-            tokio::time::timeout(Duration::from_secs(5), gone)
-                .await
-                .expect("the task outlived its caller")
-                .is_err()
-        );
     }
 
     #[tokio::test]

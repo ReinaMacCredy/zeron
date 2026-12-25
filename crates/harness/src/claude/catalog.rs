@@ -9,6 +9,7 @@
 //! slash commands and is cached by credential and binary context.
 
 pub use zeron_proto::model_catalog::claude::static_models;
+use zeron_proto::model_catalog::claude::{FAMILIES, family_and_version, family_label};
 pub(crate) use zeron_proto::model_catalog::claude::{FULL_LADDER, context_window};
 use zeron_proto::{Model, ReasoningLevel};
 
@@ -224,44 +225,6 @@ fn is_alias(id: &str) -> bool {
         id.strip_suffix("[1m]").unwrap_or(id),
         "default" | "opus" | "sonnet" | "haiku" | "fable"
     )
-}
-
-const FAMILIES: &[&str] = &["fable", "opus", "sonnet", "haiku"];
-
-fn family_and_version(id: &str) -> (usize, Vec<u32>) {
-    let id = id.strip_suffix("[1m]").unwrap_or(id);
-    let mut family = FAMILIES.len();
-    let mut version = Vec::new();
-    for token in id.split('-') {
-        if let Some(rank) = FAMILIES.iter().position(|f| *f == token) {
-            family = family.min(rank);
-        } else if token.len() < 8
-            && let Ok(part) = token.parse::<u32>()
-        {
-            version.push(part);
-        }
-    }
-    if family == FAMILIES.len() {
-        version.clear();
-    }
-    (family, version)
-}
-
-/// "claude-opus-5-6" reads "Opus 5.6".
-fn family_label(id: &str) -> Option<String> {
-    let (family, version) = family_and_version(id);
-    let name = FAMILIES.get(family)?;
-    if version.is_empty() {
-        return None;
-    }
-    let version: Vec<String> = version.iter().map(u32::to_string).collect();
-    let one_m = if id.ends_with("[1m]") { " (1M)" } else { "" };
-    Some(format!(
-        "{}{} {}{one_m}",
-        name[..1].to_ascii_uppercase(),
-        &name[1..],
-        version.join(".")
-    ))
 }
 
 /// A model the curated list does not know yet takes its family's newest

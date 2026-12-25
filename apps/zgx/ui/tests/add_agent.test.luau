@@ -145,7 +145,6 @@ test("Add an agent: an added agent offers the registry's newer version, and is r
 	expect(shows(app, "Version 0.66.0; the registry has 0.67.0.")).to_be(true)
 	app:click(`{PAGE} >> role:button "Update to 0.67.0"`)
 	app:frames(40)
-	expect(calls(app):find("registry.add:gemini,registry.load", 1, true) ~= nil or calls(app):find("registry.add:gemini", 1, true) ~= nil).to_be(true)
 	app:click(`{PAGE} >> "Add an agent"`)
 	app:frames(40)
 	open(app, "Gemini CLI")
@@ -213,6 +212,8 @@ test("Add an agent: an added agent's environment, in its settings, kept on the d
 	expect(app:has(`role:dialog >> "Remove from this computer"`)).to_be(true)
 	expect(app:has(`role:dialog >> "Updates"`)).to_be(true)
 	app:fill(`role:dialog >> role:textbox "Environment"`, "GEMINI_API_KEY=sk-1")
+	app:frames(2)
+	app:command("registry_stub.list_again")
 	local kept = false
 	for _ = 1, 40 do
 		kept = calls(app):find("registry.env_set:gemini:GEMINI_API_KEY=sk-1", 1, true) ~= nil
@@ -221,7 +222,7 @@ test("Add an agent: an added agent's environment, in its settings, kept on the d
 		end
 		app:wait('"never shown, only waited past"', { timeout_ms = 50 })
 	end
-	expect(kept).to_be(true)
+	expect(`{kept} {select(2, calls(app):gsub("env_get", ""))}`).to_be("true 1")
 	app:fill(`role:dialog >> role:textbox "Environment"`, "not a pair")
 	local said = false
 	for _ = 1, 40 do

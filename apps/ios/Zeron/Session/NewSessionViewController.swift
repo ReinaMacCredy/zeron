@@ -953,7 +953,7 @@ final class NewSessionViewController: UIViewController, UIGestureRecognizerDeleg
 
     private var modelCardState: ModelCardViewController.State {
         let access = draftAccess
-        return .init(harness: draft.harness, modelId: draftModel?.id, model: draftModelLabel, efforts: draftModel?.efforts ?? [], effort: draftEffort, fast: draftFast, access: CoreSessionSource.accessRow(access.current, plan: access.plan), extend: draftModel.flatMap { ContextExtend(model: $0.info, config: draft.config) }, profiles: profiles)
+        return .init(harness: draft.harness, modelId: draftModel?.id, model: draftModelLabel, efforts: draftModel?.efforts ?? [], effort: draftEffort, fast: draftFast, access: CoreSessionSource.accessRow(access.current, offered: access.offered, plan: access.plan), extend: draftModel.flatMap { ContextExtend(model: $0.info, config: draft.config) }, profiles: profiles)
     }
 
     private func modelGroups() -> [ModelCardViewController.Group] {

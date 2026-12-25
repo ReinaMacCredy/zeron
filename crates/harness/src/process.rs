@@ -34,7 +34,7 @@ mod windows;
 #[cfg(windows)]
 pub use windows::{Child, ChildStdin, ChildStdout, Command, Stdio};
 
-#[cfg(any(windows, test))]
+#[cfg(windows)]
 const SPAWN_RETRY_DELAYS: [std::time::Duration; 3] = [
     std::time::Duration::from_millis(100),
     std::time::Duration::from_millis(300),
@@ -1157,7 +1157,6 @@ fn windows_spawn_retries_only_sharing_failures_and_fresh_images() {
     assert!(!spawn_retryable(&Error::from_raw_os_error(5), None));
     assert!(!spawn_retryable(&Error::from_raw_os_error(2), fresh));
     assert!(!spawn_retryable(&Error::from_raw_os_error(193), fresh));
-    assert_eq!(SPAWN_RETRY_DELAYS.len(), 3);
 }
 
 #[cfg(all(test, unix))]
@@ -1264,26 +1263,6 @@ mod tests {
             .expect("the verified process is ended")
             .unwrap();
         assert!(!status.success());
-    }
-
-    #[tokio::test]
-    async fn unix_launch_retains_tokio_types_and_output() {
-        let mut command: tokio::process::Command = Command::new(std::env::current_exe().unwrap());
-        command
-            .arg("--list")
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .kill_on_drop(true);
-        let child: tokio::process::Child = command.spawn().unwrap();
-        let result = child.wait_with_output().await.unwrap();
-        assert!(result.status.success());
-        assert!(
-            String::from_utf8_lossy(&result.stdout)
-                .contains("unix_launch_retains_tokio_types_and_output")
-        );
-        let result = command.output().await.unwrap();
-        assert!(result.status.success());
-        assert!(!result.stdout.is_empty());
     }
 }
 

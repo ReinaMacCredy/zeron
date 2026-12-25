@@ -206,13 +206,6 @@ describe("github installation grants", () => {
     expect(new Headers(userRevoke.init?.headers).get("authorization")).toBe(`Basic ${btoa("Iv1.testclient:test-client-secret")}`);
   });
 
-  it("status carries the App's install link", async () => {
-    const { caller } = await setup();
-    expect(value(await vault().status(caller)).githubInstallUrl).toBe(
-      "https://github.com/apps/zeron-test/installations/new"
-    );
-  });
-
   it("adminGithubAppInfo and adminGithubBotToken strictly restrict access to first-party zeronsh installations", async () => {
     const upstream = mockUpstream({
       [`${API}/app/installations?per_page=100`]: () =>

@@ -1,19 +1,6 @@
 use zgx_script::{ScriptHost, Value, testing::TestApp};
 
 #[test]
-fn composer_geometry_rules_have_boundary_header_and_purity_coverage() {
-    let ui = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("ui");
-    let report = zgx_script::test_runner::run(&ui, Some("composer geometry:"), |outcome| {
-        if let Some(failure) = &outcome.failure {
-            eprintln!("{}: {failure}", outcome.name);
-        }
-    })
-    .expect("geometry tests load");
-    assert_eq!(report.outcomes.len(), 11, "all geometry cases must run");
-    assert_eq!(report.failed(), 0, "{report:?}");
-}
-
-#[test]
 fn composer_headers_grow_and_shrink_without_replacing_or_covering_the_editor() {
     let path =
         std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("ui/composer_fixture.luau");

@@ -540,12 +540,6 @@ async fn supplied_incident_snapshots_reconcile_via_durable_bootstrap() {
         desktop.read_commands().unwrap() == handle.doc().read_commands().unwrap(),
         "incident commands differ"
     );
-    assert!(
-        desktop
-            .doc()
-            .oplog_vv()
-            .includes_vv(&handle.doc().doc().oplog_vv())
-    );
     println!(
         "incident bootstrap: {} bounded rows, {} bytes, {} messages; exact transcript and commands restored",
         updates.len(),

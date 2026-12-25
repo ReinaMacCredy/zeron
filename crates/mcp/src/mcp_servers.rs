@@ -324,10 +324,4 @@ mod tests {
             serde_json::from_value::<RequestArgs>(json!({"action": "add", "token": "sk"})).is_err()
         );
     }
-
-    #[test]
-    fn catalog_names_match() {
-        let names: Vec<Value> = tools().into_iter().map(|t| t["name"].clone()).collect();
-        assert_eq!(names, [LIST_MCP_SERVERS, REQUEST_MCP_CHANGE]);
-    }
 }

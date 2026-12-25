@@ -567,6 +567,73 @@ async fn a_steer_with_a_picture_and_a_send_now_go_with_the_chat_while_no_call_re
     .unwrap();
 }
 
+/// All three are neither queued nor in the chat: only what took them out tells them apart.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_send_taken_back_on_another_device_is_over_and_a_lost_one_says_so_until_discarded() {
+    let edge = MockEdge::start().await;
+    let _host = HostRegistry::start(&edge).await;
+    let host = SessionDoc::init(CHAT).unwrap();
+    for id in ["rewound", "removed", "lost"] {
+        host.queue_command(&zeron_doc::SessionCommandEntry {
+            id: format!("cmd-{id}"),
+            payload: SessionCommandPayload::Steer {
+                prompt: id.into(),
+                message_id: Some(id.into()),
+            },
+            issued_by: "ios-live".into(),
+            issued_at: zeron_client_now() - 600_000,
+            based_on: None,
+            expires_at: None,
+            status: SessionCommandStatus::Applied,
+            resolution: None,
+            computer_generation: None,
+        })
+        .unwrap();
+        host.push_queued(&zeron_doc::QueuedMessage::new(id, id, "ios-live")).unwrap();
+    }
+    host.take_queued("rewound").unwrap();
+    host.push_message(&SessionMessageEntry {
+        id: "rewound".into(),
+        role: MessageRole::User,
+        parts: vec![MessagePart::Text { id: "t0".into(), text: "rewound".into() }],
+        created_at: zeron_client_now(),
+        device_id: "ios-live".into(),
+        status: Some(zeron_doc::MessageStatus::Complete),
+        continuation_of: None,
+        duration_ms: None,
+        from_chat_id: None,
+        fork_import: false,
+        answers_request_id: None,
+    })
+    .unwrap();
+    let sync = |from: &loro::VersionVector| {
+        edge.inject(CHAT, HOST, host.doc().export(ExportMode::updates(from)).unwrap());
+        host.doc().oplog_vv()
+    };
+    let queued = sync(&Default::default());
+    let dir = tempfile::tempdir().unwrap();
+    let client = phone(&edge, dir.path());
+    until("chat row", 10, || client.workspace().session(CHAT).is_some()).await;
+    let session = client.open_session(CHAT).unwrap();
+    session.set_view_attached(true);
+    until("the queue", 10, || session.composer().queue.len() == 2).await;
+    assert!(session.snapshot().pending.is_empty());
+
+    assert_eq!(host.truncate_from("rewound").unwrap(), 1);
+    assert!(host.remove_queued("removed").unwrap());
+    assert!(host.take_queued("lost").unwrap().is_some());
+    sync(&queued);
+    until("an empty queue", 10, || session.composer().queue.is_empty()).await;
+    let shown = || session.snapshot().entries.iter().map(|e| e.id.clone()).collect::<Vec<_>>();
+    assert_eq!(shown(), ["lost"], "a pick page counts what is shown as sent");
+    let pending: Vec<_> = session.snapshot().pending.iter().map(|p| (p.message_id.clone(), p.state, p.lost)).collect();
+    assert_eq!(pending, [("lost".to_owned(), zeron_client::SendState::Failed, true)]);
+
+    assert!(session.remove_send("lost").unwrap());
+    until("the lost one to go", 10, || shown().is_empty()).await;
+    client.shutdown();
+}
+
 fn b64(bytes: &[u8]) -> String {
     const A: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::new();
@@ -644,6 +711,10 @@ struct HostService {
     today: Mutex<Vec<String>>,
     /// Set, pull requests are not answered.
     prs_held: std::sync::atomic::AtomicBool,
+    /// Set, a project's folder does not say which repository it has.
+    folders_refuse: std::sync::atomic::AtomicBool,
+    /// Set, it takes its time to say so.
+    folders_held: std::sync::atomic::AtomicBool,
 }
 
 impl HostService {
@@ -714,7 +785,15 @@ impl zeron_rpc::RpcService for HostService {
                 json!({ "runs": runs, "waits": [] })
             }
             m::LIST_AGENT_ACCOUNTS => json!({ "accounts": [], "warnings": [] }),
-            m::GET_CHANGE_REQUEST_REPOSITORY => json!(params["cwd"].as_str().map(|cwd| cwd.trim_start_matches('/'))),
+            m::GET_CHANGE_REQUEST_REPOSITORY if self.folders_refuse.load(std::sync::atomic::Ordering::Relaxed) => {
+                return Err(zeron_rpc::RpcError::Failed("git did not answer".into()));
+            }
+            m::GET_CHANGE_REQUEST_REPOSITORY => {
+                while self.folders_held.load(std::sync::atomic::Ordering::Relaxed) {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+                json!(params["cwd"].as_str().map(|cwd| cwd.trim_start_matches('/')))
+            }
             m::LIST_CHANGE_REQUEST_PAGE => {
                 while self.prs_held.load(std::sync::atomic::Ordering::Relaxed) {
                     tokio::time::sleep(Duration::from_millis(20)).await;
@@ -972,15 +1051,43 @@ async fn a_host_is_asked_for_today_once_however_often_the_list_wants_it() {
     }
     assert_eq!(of(&pulled, "\"refresh\":true"), of(&asked, m::LIST_CHANGE_REQUEST_PAGE), "and GitHub, not what is kept");
 
+    service.folders_refuse.store(true, std::sync::atomic::Ordering::Relaxed);
+    pull().await.unwrap();
+    let needs = client.workspace().today.pull_requests.clone();
+    assert_eq!(needs.map(|prs| prs.count), Some(2), "a folder that fails once keeps its pull requests");
+
     service.prs_held.store(true, std::sync::atomic::Ordering::Relaxed);
     let first = tokio::spawn(pull());
-    until("the figures, before any pull request", 5, || client.workspace().today.prompts == 3).await;
+    until("the figures, before any pull request", 5, || client.workspace().today.prompts == 4).await;
     let second = tokio::spawn(pull());
-    until("the second pull's, while the first still waits", 5, || client.workspace().today.prompts == 4).await;
+    until("the second pull's, while the first still waits", 5, || client.workspace().today.prompts == 5).await;
     assert!(!first.is_finished() && !second.is_finished());
     service.prs_held.store(false, std::sync::atomic::Ordering::Relaxed);
     first.await.unwrap().unwrap();
     second.await.unwrap().unwrap();
+
+    {
+        let mut space = host_rows(Utc::now()).1;
+        (space.id, space.path) = ("/dev/new".into(), "/dev/new".into());
+        host.doc.lock().unwrap().upsert_space(&space).unwrap();
+    }
+    host.client.nudge();
+    until("the new project", 10, || client.workspace().projects.len() == 4).await;
+    service.folders_refuse.store(false, std::sync::atomic::Ordering::Relaxed);
+    service.folders_held.store(true, std::sync::atomic::Ordering::Relaxed);
+    let before = service.today.lock().unwrap().len();
+    let slow = tokio::spawn(pull());
+    until("every folder is asked", 5, || {
+        of(&service.today.lock().unwrap()[before..], m::GET_CHANGE_REQUEST_REPOSITORY) == 4
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    service.folders_refuse.store(true, std::sync::atomic::Ordering::Relaxed);
+    pull().await.unwrap();
+    service.folders_held.store(false, std::sync::atomic::Ordering::Relaxed);
+    slow.await.unwrap().unwrap();
+    let needs = client.workspace().today.pull_requests.clone();
+    assert_eq!(needs.map(|prs| prs.count), Some(3), "a refusal later drops no answer to an earlier question");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1738,7 +1845,7 @@ async fn a_silent_host_leaves_what_the_phone_last_knew_of_its_models() {
     let known = shows(&menu);
     let shown = asked.elapsed();
     assert!(opus(&known), "{known:?}");
-    assert!(shown < Duration::from_millis(100), "the known list took {shown:?}");
+    assert!(shown < gave_up / 2, "the known list took {shown:?}, as if it waited for the host");
     let ask = tokio::time::timeout(Duration::from_secs(2), client.list_models(HOST, "claude-code"));
     assert!(ask.await.is_err(), "the host answered");
     answers(Models::Refuses);
@@ -1787,15 +1894,16 @@ async fn an_online_launch_dials_as_soon_as_the_network_is_reported() {
 
     let edge = MockEdge::start().await;
     let dir = tempfile::tempdir().unwrap();
-    let start = Instant::now();
     let client = phone(&edge, dir.path());
+    let built = Instant::now();
     while edge.connections() == 0 {
-        assert!(start.elapsed() < Duration::from_secs(2), "never dialed without a report");
+        assert!(built.elapsed() < Duration::from_secs(10), "never dialed without a report");
         tokio::time::sleep(Duration::from_millis(2)).await;
     }
-    let unreported = start.elapsed();
+    let unreported = built.elapsed();
+    // One second of patience, and room for a machine busy with the other tests.
     assert!(
-        unreported < Duration::from_millis(1400),
+        unreported < Duration::from_millis(2500),
         "a platform that never reports waited {unreported:?}"
     );
     eprintln!("first dial: reported online {reported:?}, never reported {unreported:?}");

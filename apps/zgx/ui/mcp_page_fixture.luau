@@ -32,6 +32,20 @@ ui.command {
 		})
 	end,
 }
+local mcp_stub = mcp :: any
+mcp_stub.upsert = function(req: any): any
+	ui.state("mcp_page_sent", {} :: any):set({ args = req.args, name = req.name })
+	return pending
+end
+ui.command {
+	id = "mcp_page.own",
+	title = "mcp_page.own",
+	run = function()
+		show({
+			{ id = "own", name = "Own", transport = "stdio", command = "tool", args = { '{"a":1}', "O'Brien", "", "two words", "C:\\x", 'C:\\my "dir"\\' }, envKeys = {}, authKind = "none", headerKeys = {}, enabled = true, storage = "local", status = "ready", scopes = {}, agentName = "own", updatedAt = 1 },
+		}, {})
+	end,
+}
 ui.command {
 	id = "mcp_page.none",
 	title = "mcp_page.none",

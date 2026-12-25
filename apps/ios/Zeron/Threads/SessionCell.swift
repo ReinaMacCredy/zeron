@@ -53,6 +53,35 @@ struct SessionRowVM: Hashable {
     var lastActivity = Date(timeIntervalSince1970: 0)
 }
 
+extension SessionRowVM {
+    /// With what only `other`'s own cell draws. What a list, a count or a cell's height goes by stays.
+    func worded(like other: SessionRowVM) -> SessionRowVM {
+        var row = self
+        row.title = other.title
+        row.projectName = other.projectName
+        row.hasProject = other.hasProject
+        row.colorIndex = other.colorIndex
+        row.harness = other.harness
+        row.marks = other.marks
+        row.instanceId = other.instanceId
+        row.branch = other.branch
+        row.timeLabel = other.timeLabel
+        row.backgroundRing = other.backgroundRing
+        row.background = other.background
+        row.canStopWaiting = other.canStopWaiting
+        row.waitingOn = other.waitingOn
+        row.waitingMore = other.waitingMore
+        return row
+    }
+
+    /// A cell shows both the same: when it was last at work only orders lists.
+    func draws(like other: SessionRowVM) -> Bool {
+        var row = self
+        row.lastActivity = other.lastActivity
+        return row == other
+    }
+}
+
 struct FolderRowVM: Hashable {
     let id: String
     var name: String
@@ -82,7 +111,7 @@ final class SessionCell: UICollectionViewListCell {
     private let rail = UIView()
     private let tree = TreeLineView()
     private let chip = CountChip()
-    private var vm: SessionRowVM?
+    private(set) var vm: SessionRowVM?
     private var instanceIcon: UIImage?
     private var draft = false
     private(set) var rowActions: RowActionsView?

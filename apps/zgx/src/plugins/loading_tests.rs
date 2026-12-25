@@ -505,8 +505,7 @@ end }
     ])]));
     a.frames(4);
     let heard = heard.borrow();
-    let (key, said) = heard.iter().find(|(k, _)| k == "plugin.words.result").expect("answered");
-    assert_eq!(key, "plugin.words.result");
+    let (_, said) = heard.iter().find(|(k, _)| k == "plugin.words.result").expect("answered");
     let said: serde_json::Value = serde_json::from_str(said).unwrap();
     assert_eq!(said["id"], "c1");
     assert_eq!(said["ok"], true);

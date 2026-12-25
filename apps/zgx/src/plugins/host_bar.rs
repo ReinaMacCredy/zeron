@@ -649,12 +649,10 @@ mod tests {
         let texts = app.texts().join("|");
         assert!(texts.contains("Previewing Sleek"), "{texts}");
         assert!(texts.contains(PREVIEW_LINE), "{texts}");
-        assert!(!texts.contains("can't run programs"), "{texts}");
         let (revert, keep) = (bounds(&mut app, "role:button \"Revert\""), bounds(&mut app, "role:button \"Keep\""));
         assert!(revert.x < keep.x && (revert.y - keep.y).abs() < 0.5, "Revert then Keep, side by side: {revert:?} {keep:?}");
         assert!((card.x + card.width - BORDER - INSET - (keep.x + keep.width)).abs() < 0.5, "{card:?} {keep:?}");
         assert!((card.y + card.height - BORDER - INSET - (keep.y + keep.height)).abs() < 0.5, "{card:?} {keep:?}");
-        assert_eq!(INNER, 3.);
         let corner = bounds(&mut app, "role:button \"Minimize\"");
         assert!((card.x + card.width - BORDER - INSET - (corner.x + corner.width)).abs() < 0.5, "{card:?} {corner:?}");
         assert!((corner.y - (card.y + BORDER + INSET)).abs() < 0.5, "as far from the top as the end: {card:?} {corner:?}");

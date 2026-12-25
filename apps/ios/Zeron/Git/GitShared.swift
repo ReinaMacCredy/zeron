@@ -120,7 +120,6 @@ final class DiffLineCell: UITableViewCell {
     static let id = "diff-line"
     private let gutter = UILabel()
     private let text = UILabel()
-    private let bar = UIView()
     private var gutterWidth: NSLayoutConstraint!
 
     override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
@@ -133,17 +132,13 @@ final class DiffLineCell: UITableViewCell {
         text.font = Fonts.ui(.mono, 12)
         text.numberOfLines = 0
         text.lineBreakMode = .byCharWrapping
-        for v in [gutter, text, bar] {
+        for v in [gutter, text] {
             v.translatesAutoresizingMaskIntoConstraints = false
             contentView.addSubview(v)
         }
         gutterWidth = gutter.widthAnchor.constraint(equalToConstant: 56)
         NSLayoutConstraint.activate([
             gutterWidth,
-            bar.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
-            bar.topAnchor.constraint(equalTo: contentView.topAnchor),
-            bar.bottomAnchor.constraint(equalTo: contentView.bottomAnchor),
-            bar.widthAnchor.constraint(equalToConstant: 2),
             gutter.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 4),
             gutter.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 1),
             text.leadingAnchor.constraint(equalTo: gutter.trailingAnchor, constant: 8),
@@ -163,7 +158,6 @@ final class DiffLineCell: UITableViewCell {
         gutter.font = Fonts.ui(.mono, page ? 12.5 : 11)
         gutterWidth.constant = page ? 32 : 56
         text.font = Fonts.ui(.mono, page ? 12.5 : 12)
-        bar.isHidden = page
         let sign = switch line.kind {
         case .add: "+"
         case .del: "\u{2212}"
@@ -171,16 +165,10 @@ final class DiffLineCell: UITableViewCell {
         }
         text.text = line.kind == .meta ? line.text : sign + " " + line.text
         text.textColor = line.kind == .meta ? Palette.tertiary : Palette.color(.codeText)
-        switch line.kind {
-        case .add:
-            contentView.backgroundColor = page ? Palette.success.withAlphaComponent(0.12) : Palette.color(.diffAddWash)
-            bar.backgroundColor = Palette.color(.diffAddBar)
-        case .del:
-            contentView.backgroundColor = page ? Palette.danger.withAlphaComponent(0.12) : Palette.color(.diffDelWash)
-            bar.backgroundColor = Palette.color(.diffDelBar)
-        default:
-            contentView.backgroundColor = .clear
-            bar.backgroundColor = .clear
+        contentView.backgroundColor = switch line.kind {
+        case .add: Palette.color(.diffAddWash)
+        case .del: Palette.color(.diffDelWash)
+        default: .clear
         }
         accessibilityLabel = "\(sign == " " ? "" : sign == "+" ? "Added " : "Removed ")\(line.text)"
     }

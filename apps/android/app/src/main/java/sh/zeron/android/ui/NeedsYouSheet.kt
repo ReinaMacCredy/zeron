@@ -26,9 +26,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.ListItemDefaults
@@ -165,7 +163,7 @@ fun NeedsYouSheet(model: AppModel, excluding: String?, onDismiss: () -> Unit, on
                         Spacer(Modifier.width(12.dp))
                         Text(row.title, style = MaterialTheme.typography.titleLarge, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
                     }
-                    Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(bottom = 24.dp)) {
+                    AskScroll(input.destructive, Modifier.fillMaxWidth()) { asked ->
                         Text(
                             listOfNotNull(QUESTION, row.deviceName).joinToString(" · "),
                             style = MaterialTheme.typography.labelLarge,
@@ -177,7 +175,7 @@ fun NeedsYouSheet(model: AppModel, excluding: String?, onDismiss: () -> Unit, on
                             for (q in input.questions) {
                                 Column(Modifier.padding(horizontal = 24.dp, vertical = 6.dp)) {
                                     if (q.header.isNotEmpty()) Text(q.header, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                    Text(q.question, style = MaterialTheme.typography.titleMedium)
+                                    Asked(q, input.isApproval, MaterialTheme.typography.titleMedium, asked)
                                 }
                             }
                             Text(
@@ -190,9 +188,10 @@ fun NeedsYouSheet(model: AppModel, excluding: String?, onDismiss: () -> Unit, on
                             QuestionPanel(input) { answer(row, input, it) }
                         }
                         TextButton(onClick = { hideThen { onOpenChat(row.id) } }, modifier = Modifier.padding(horizontal = 12.dp).testTag("needs-you-open-thread")) { Text("Open thread") }
+                        Spacer(Modifier.height(24.dp))
                     }
                 } else {
-                    WaitingList(waiting, inputs, ::open)
+                    WaitingList(waiting, inputs) { open(it) }
                 }
             }
         }

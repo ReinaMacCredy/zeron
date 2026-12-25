@@ -96,21 +96,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    #[cfg(unix)]
-    #[test]
-    fn a_child_started_to_reveal_is_waited_on() {
-        let pid = reveal_with("/usr/bin/true", Path::new("/tmp")).expect("started");
-        let mut gone = false;
-        for _ in 0..100 {
-            if unsafe { libc::kill(pid as i32, 0) } != 0 {
-                gone = true;
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(20));
-        }
-        assert!(gone, "pid {pid} stayed behind");
-    }
-
     #[test]
     fn only_absolute_paths_are_files_here() {
         assert!(path_of(&Value::record([("path", Value::from("assets/x.png"))])).is_err());

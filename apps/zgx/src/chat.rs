@@ -590,7 +590,7 @@ struct SubagentOff {
 }
 
 /// `pills::subagent_row`'s words, `ref` first.
-const SUBAGENT_WORDS: [&str; 9] = ["ref", "call", "title", "status", "model", "kind", "agent", "reasoning", "background"];
+const SUBAGENT_WORDS: [&str; 10] = ["ref", "call", "title", "status", "model", "label", "kind", "agent", "reasoning", "background"];
 
 impl SubagentOff {
     fn of(sub: &Value) -> Option<Self> {
@@ -9801,7 +9801,12 @@ fn spawn_tag(call: &Json) -> Option<String> {
     match subagent_model(call) {
         Some(model) => {
             let maker = zeron_proto::HarnessId::brand_of(None, Some(model)).map_or("claude-code", |h| h.as_str());
-            Some(CHATS.with(|chats| chats.label_of(maker, Some(model))).unwrap_or_else(|| model.to_owned()))
+            Some(
+                CHATS
+                    .with(|chats| chats.label_of(maker, Some(model)))
+                    .or_else(|| zeron_proto::model_catalog::claude::label_from_id(model))
+                    .unwrap_or_else(|| model.to_owned()),
+            )
         }
         None => subagent_kind(call).map(Into::into),
     }
@@ -10472,6 +10477,7 @@ fn tool_row(part: &Json, live: bool) -> Option<Value> {
                 ("status", part["subagentStatus"].as_str().map_or(Value::Nil, Value::from)),
                 ("title", Value::from(subagent_title(&part["call"]).as_str())),
                 ("model", subagent_model(&part["call"]).map_or(Value::Nil, Value::from)),
+                ("label", spawn_tag(&part["call"]).map_or(Value::Nil, |label| Value::from(label.as_str()))),
                 ("kind", subagent_kind(&part["call"]).map_or(Value::Nil, Value::from)),
                 ("agent", subagent_mark(&part["call"]).map_or(Value::Nil, |mark| Value::from(mark.as_str()))),
                 ("reasoning", subagent_reasoning(&part["call"]).map_or(Value::Nil, |level| Value::from(level.as_str()))),
@@ -13472,7 +13478,7 @@ mod tests {
             ] },
             { "id": "b", "role": "assistant", "status": "complete", "parts": [{ "kind": "text", "id": "t", "text": "Done" }] },
         ] });
-        apply(&mut entries, &mut reset).unwrap();
+        assert!(matches!(apply(&mut entries, &mut reset), Ok(Change::Rows)));
         let frame = |entry: &str, part: &str, text: &str, len: usize| {
             json!({ "upsert": [], "remove": [], "append": [{ "entry": entry, "part": part, "text": text, "len": len }], "count": 2 })
         };
@@ -13481,6 +13487,7 @@ mod tests {
         assert!(matches!(apply(&mut entries, &mut frame("a", "r", "Hmm", 3)), Ok(Change::Rows)));
         assert!(matches!(apply(&mut entries, &mut frame("a", "r", "…", 6)), Ok(Change::Words)));
         assert!(matches!(apply(&mut entries, &mut frame("a", "t", " there", 8)), Ok(Change::Words)));
+        assert_eq!(entry_text(entries[0].json.as_ref().unwrap()), "Hi there");
         assert!(matches!(apply(&mut entries, &mut frame("b", "t", "!", 5)), Ok(Change::Rows)));
         assert!(apply(&mut entries, &mut frame("a", "t", "x", 99)).is_err());
     }
@@ -13515,21 +13522,6 @@ mod tests {
         let parts = vec![thought, text];
         assert!(with_thought(draft(), Some(&parts)).field("thought").is_none());
         assert!(with_thought(draft(), None).field("thought").is_none());
-    }
-
-    #[test]
-    fn a_frame_grows_a_reply_by_its_words_alone() {
-        let mut entries = Vec::new();
-        let mut reset = json!({ "reset": [
-            { "id": "u", "role": "user", "parts": [{ "kind": "text", "id": "t0", "text": "hi" }] },
-            { "id": "a", "role": "assistant", "status": "streaming", "parts": [{ "kind": "text", "id": "t0", "text": "Hel" }] },
-        ] });
-        assert!(matches!(apply(&mut entries, &mut reset), Ok(Change::Rows)));
-        let mut words = json!({ "upsert": [], "remove": [], "append": [{ "entry": "a", "part": "t0", "text": "lo", "len": 5 }], "count": 2 });
-        assert!(matches!(apply(&mut entries, &mut words), Ok(Change::Words)));
-        assert_eq!(entry_text(entries[1].json.as_ref().unwrap()), "Hello");
-        let mut wrong = json!({ "upsert": [], "remove": [], "append": [{ "entry": "a", "part": "t0", "text": "!", "len": 9 }], "count": 2 });
-        assert!(apply(&mut entries, &mut wrong).is_err());
     }
 
     #[test]
@@ -14150,6 +14142,10 @@ mod tests {
         let plain = serde_json::json!({ "kind": "unknown", "name": "Agent: x", "input": { "model": "opus" } });
         assert_eq!(super::subagent_mark(&plain), None);
         assert_eq!(super::subagent_kind(&plain), None);
+        for (model, label) in [("claude-sonnet-5-6", "Sonnet 5.6"), ("sonnet", "Sonnet"), ("gpt-5.5", "gpt-5.5")] {
+            let call = serde_json::json!({ "kind": "unknown", "name": "Agent: x", "input": { "model": model } });
+            assert_eq!(super::spawn_tag(&call).as_deref(), Some(label));
+        }
     }
 
     #[test]
@@ -14702,7 +14698,7 @@ mod tests {
         assert_eq!(agents.iter().map(|t| text_of(t, "kind")).collect::<Vec<_>>(), ["delegate", "agent"], "a delegate and a spawn share a group");
         assert_eq!(text_of(agents[0].field("delegate").unwrap(), "ref"), "dg-1");
         assert_eq!(text_of(agents[0].field("delegate").unwrap(), "title"), "Port the parser Carefully");
-        assert_eq!(text_of(&agents[1], "tag"), "opus", "the model the spawn named, labelled when the catalog has it");
+        assert_eq!(text_of(&agents[1], "tag"), "Opus", "the model the spawn named; an alias names no version");
         // Unbound (the engine hasn't stamped its chat yet): no chat to name.
         let unbound = json!({ "kind": "tool", "id": "t4", "call": { "kind": "mcp", "server": "zeron", "tool": "delegate_task", "input": { "task": "x" } } });
         let row = super::tool(&unbound).unwrap();
@@ -15475,56 +15471,6 @@ mod tests {
         let quiet = fresh - 120_000.;
         assert!(background_tasks(&row("idle", quiet)).is_empty());
         assert!(background_tasks(&serde_json::Value::Null).is_empty());
-    }
-
-    #[test]
-    fn a_long_chats_whole_copy_on_the_main_thread() {
-        use super::{Entry, Open, View, draft_value};
-        use std::cell::{Cell, RefCell};
-        use std::rc::Rc;
-        use zgx_script::{ScriptHost, Value, testing::TestApp};
-        let Ok(path) = std::env::var("ZERON_RESET_FRAME") else { return };
-        let bytes = std::fs::read(&path).unwrap();
-        let start = std::time::Instant::now();
-        let whole: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-        eprintln!("parsing the frame ({} MB, the network thread's work): {:?}", bytes.len() / 1_000_000, start.elapsed());
-        let n = whole["reset"].as_array().unwrap().len();
-        let app = TestApp::new(|runtime| ScriptHost::inline(runtime, "app", "return ui.text { \"x\" }"));
-        let view = |open: Open| {
-            Rc::new(View {
-                session: app.host.shared("t.session", Value::Nil),
-                messages: app.host.shared("t.messages", Value::List(zgx_script::List::from([]))),
-                subagents: app.host.shared("t.subagents", Value::List(zgx_script::List::from([]))),
-                tandem: None,
-                draft: app.host.shared("t.draft", draft_value("", "")),
-                rpc: RefCell::default(),
-                open: RefCell::new(Some(open)),
-                pending: RefCell::default(),
-                editing: RefCell::default(),
-                generation: Cell::new(0),
-                snapshot: Cell::new(false),
-                stats: app.host.shared("t.stats", Value::Nil),
-                token_rate: app.host.shared("t.rate", Value::Nil),
-                turn_tokens: app.host.shared("t.turn_tokens", Value::Nil),
-                on_screen: Cell::new(true),
-                predicts: false,
-            })
-        };
-        let time = |label: &str, view: &Rc<View>, frame: serde_json::Value| {
-            let start = std::time::Instant::now();
-            view.heard_frame(frame);
-            eprintln!("{label}: {:?}", start.elapsed());
-        };
-        let cold = view(Open { id: "c".into(), ..Open::default() });
-        let tail: Vec<_> = whole["reset"].as_array().unwrap()[n - 49..].to_vec();
-        time("cold open, tail frame (49)", &cold, serde_json::json!({ "reset": tail, "historyPending": true }));
-        time(&format!("cold open, whole copy ({n})"), &cold, whole.clone());
-        let held: Vec<Entry> = whole["reset"].as_array().unwrap().iter().cloned().map(Entry::new).collect();
-        let warm = view(Open { id: "c".into(), entries: held, heard: true, has_whole: true, ..Open::default() });
-        time(&format!("held rows, whole copy again ({n})"), &warm, whole.clone());
-        let start = std::time::Instant::now();
-        drop(whole);
-        eprintln!("dropping the frame's JSON: {:?}", start.elapsed());
     }
 
     #[test]

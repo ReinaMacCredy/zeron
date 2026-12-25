@@ -2212,6 +2212,11 @@ async fn a_send_issued_before_the_running_turn_started_is_the_next_turn_not_a_st
         "the second to wait for the first turn",
     )
     .await;
+    wait_for(
+        || prompts.lock().unwrap().len() > 1,
+        "the first to reach the agent",
+    )
+    .await;
     assert_eq!(
         *prompts.lock().unwrap(),
         vec!["opening", "first, sent while away"],

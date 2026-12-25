@@ -28,8 +28,10 @@ import sh.zeron.android.design.ZIcons
 import sh.zeron.android.transcript.LoadStatus
 import uniffi.zeron_core.CoreException
 import uniffi.zeron_core.FileLoad
+import java.io.Serializable
 
-class OpenFile(val name: String, val path: String, val load: FileLoad)
+/** A chat's file, or with a [device] one named by its whole path there. Saved, so its viewer stays open when the phone turns. */
+data class OpenFile(val name: String, val path: String, val device: String? = null) : Serializable
 
 private sealed interface Content {
     class Picture(val image: ImageBitmap) : Content
@@ -39,16 +41,16 @@ private sealed interface Content {
 /** Opens at once and shows a file as it comes. Closed, it takes the download along. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun OpenFileViewer(file: OpenFile, openUrl: (String) -> Unit, onDismiss: () -> Unit) {
+fun OpenFileViewer(file: OpenFile, load: FileLoad, openUrl: (String) -> Unit, onDismiss: () -> Unit) {
     val context = LocalContext.current
-    var attempt by remember(file) { mutableIntStateOf(0) }
-    var content by remember(file) { mutableStateOf<Content?>(null) }
-    var failure by remember(file) { mutableStateOf<String?>(null) }
-    LaunchedEffect(file, attempt) {
+    var attempt by remember(load) { mutableIntStateOf(0) }
+    var content by remember(load) { mutableStateOf<Content?>(null) }
+    var failure by remember(load) { mutableStateOf<String?>(null) }
+    LaunchedEffect(load, attempt) {
         failure = null
         try {
             while (true) {
-                val bytes = file.load.next() ?: break
+                val bytes = load.next() ?: break
                 content = decodePicture(bytes)?.let { Content.Picture(it) } ?: Content.Text(bytes.toString(Charsets.UTF_8))
             }
         } catch (e: CancellationException) {
@@ -62,10 +64,10 @@ fun OpenFileViewer(file: OpenFile, openUrl: (String) -> Unit, onDismiss: () -> U
             }
         }
     }
-    DisposableEffect(file) { onDispose { file.load.cancel() } }
+    DisposableEffect(load) { onDispose { load.cancel() } }
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
         when (val shown = content) {
-            is Content.Picture -> Picture(shown.image, onDismiss, file.path, file.load::original)
+            is Content.Picture -> Picture(shown.image, onDismiss, file.path, load::original)
             is Content.Text -> TextFile(file.name, file.path, shown.text, openUrl, onDismiss)
             null -> {
                 DialogSystemBars()
@@ -78,7 +80,7 @@ fun OpenFileViewer(file: OpenFile, openUrl: (String) -> Unit, onDismiss: () -> U
                     },
                 ) { padding ->
                     Box(Modifier.fillMaxSize().padding(padding)) {
-                        LoadStatus("file", failure, onRetry = { attempt++ }, progress = file.load::progress)
+                        LoadStatus("file", failure, onRetry = { attempt++ }, progress = load::progress)
                     }
                 }
             }

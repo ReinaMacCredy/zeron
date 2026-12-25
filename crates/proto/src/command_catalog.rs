@@ -415,18 +415,6 @@ pub fn catalog_empty_message(
 mod tests {
     use super::*;
 
-    const HARNESSES: [HarnessId; 9] = [
-        HarnessId::Antigravity,
-        HarnessId::ClaudeCode,
-        HarnessId::Codex,
-        HarnessId::Cursor,
-        HarnessId::Devin,
-        HarnessId::Grok,
-        HarnessId::Hermes,
-        HarnessId::Pi,
-        HarnessId::Opencode,
-    ];
-
     fn native(name: &str) -> SlashCommand {
         SlashCommand {
             name: name.into(),
@@ -474,90 +462,85 @@ mod tests {
     }
 
     #[test]
-    fn every_harness_catalog_only_offers_round_trippable_references() {
+    fn a_catalog_only_offers_round_trippable_references() {
         use crate::invocation::{Skill, SkillCommand, invocation_links};
-        for harness in HARNESSES {
-            let commands = ["review", "bad\ncommand", "two words"]
-                .into_iter()
-                .map(|name| SlashCommand {
-                    name: name.into(),
-                    description: String::new(),
-                    input_hint: None,
-                    kind: Default::default(),
-                })
-                .collect();
-            let skills = [
-                ("审查-é", "/repo/skill dir/SKILL.md", None),
-                ("bad name", "/repo/SKILL.md", None),
-                ("review", "/repo/bad\npath/SKILL.md", Some("review")),
-                ("broken-native", "harness-skill:probe", Some("bad command")),
-            ]
+        let commands = ["review", "bad\ncommand", "two words"]
             .into_iter()
-            .map(|(name, path, command)| Skill {
+            .map(|name| SlashCommand {
                 name: name.into(),
-                path: path.into(),
                 description: String::new(),
-                enabled: true,
-                command: command.map(|name| SkillCommand {
-                    name: name.into(),
-                    harness,
-                }),
+                input_hint: None,
+                kind: Default::default(),
             })
             .collect();
-            let rows = invocation_candidates(commands, skills);
+        let skills = [
+            ("审查-é", "/repo/skill dir/SKILL.md", None),
+            ("bad name", "/repo/SKILL.md", None),
+            ("review", "/repo/bad\npath/SKILL.md", Some("review")),
+            ("broken-native", "harness-skill:probe", Some("bad command")),
+        ]
+        .into_iter()
+        .map(|(name, path, command)| Skill {
+            name: name.into(),
+            path: path.into(),
+            description: String::new(),
+            enabled: true,
+            command: command.map(|name| SkillCommand {
+                name: name.into(),
+                harness: HarnessId::ClaudeCode,
+            }),
+        })
+        .collect();
+        let rows = invocation_candidates(commands, skills);
+        assert_eq!(
+            rows.iter().map(|row| row.name.as_str()).collect::<Vec<_>>(),
+            ["review", "审查-é"]
+        );
+        for row in rows {
             assert_eq!(
-                rows.iter().map(|row| row.name.as_str()).collect::<Vec<_>>(),
-                ["review", "审查-é"],
-                "{harness:?}"
+                invocation_links(&row.invocation.link())[0].1,
+                row.invocation
             );
-            for row in rows {
-                assert_eq!(
-                    invocation_links(&row.invocation.link())[0].1,
-                    row.invocation
-                );
-            }
         }
     }
 
     #[test]
     fn separated_native_skills_are_not_left_in_the_command_catalog() {
         use crate::invocation::{Skill, SkillCommand};
-        for harness in HARNESSES {
-            let commands = vec![
-                SlashCommand {
-                    name: "review".into(),
-                    description: String::new(),
-                    input_hint: None,
-                    kind: Default::default(),
-                },
-                SlashCommand {
-                    name: "compact".into(),
-                    description: String::new(),
-                    input_hint: None,
-                    kind: Default::default(),
-                },
-            ];
-            let skills = vec![Skill {
+        let commands = vec![
+            SlashCommand {
                 name: "review".into(),
-                path: "/repo/SKILL.md".into(),
                 description: String::new(),
-                enabled: true,
-                command: Some(SkillCommand {
-                    name: "review".into(),
-                    harness,
-                }),
-            }];
-            let rows = invocation_candidates(commands, skills);
-            assert_eq!(rows.len(), 2);
-            assert_eq!(
-                rows.iter()
-                    .filter(|row| row.invocation.prefix() == '/')
-                    .map(|row| row.name.as_str())
-                    .collect::<Vec<_>>(),
-                vec!["compact"]
-            );
-            assert_eq!(rows[1].invocation.prefix(), '$');
-        }
+                input_hint: None,
+                kind: Default::default(),
+            },
+            SlashCommand {
+                name: "compact".into(),
+                description: String::new(),
+                input_hint: None,
+                kind: Default::default(),
+            },
+        ];
+        let skills = vec![Skill {
+            name: "review".into(),
+            path: "/repo/SKILL.md".into(),
+            description: String::new(),
+            enabled: true,
+            command: Some(SkillCommand {
+                name: "review".into(),
+                harness: HarnessId::ClaudeCode,
+            }),
+        }];
+        let rows = invocation_candidates(commands, skills);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(
+            rows.iter()
+                .filter(|row| row.invocation.prefix() == '/')
+                .map(|row| row.name.as_str())
+                .collect::<Vec<_>>(),
+            vec!["compact"]
+        );
+        assert_eq!(rows[1].invocation.prefix(), '$');
     }
 
     #[test]

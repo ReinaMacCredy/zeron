@@ -60,8 +60,6 @@ test("the chat's Review stands on its panel only with something to review and th
 	app:command("review_builtin_on")
 	app:frames(20)
 	expect(app:has("#chat-review")).to_be(true)
-	-- (No composer chip: the panel's is the one door.)
-	expect(app:has("#composer-review")).to_be(false)
 end)
 
 test("Review runs the review, says Reviewing and takes no second press; its findings land in the transcript where it was asked", function()

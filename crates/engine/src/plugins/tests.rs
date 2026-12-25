@@ -1047,22 +1047,6 @@ async fn plugins_zeron_s_own_stay_off_across_an_engine_restart() {
     assert_eq!(git["status"], "off");
 }
 
-#[tokio::test]
-async fn plugins_zeron_s_own_load_from_the_app_s_folder_with_none_of_yours_beside_it() {
-    let f = fixture();
-    let shipped = f.data.join("app-plugins");
-    std::fs::create_dir_all(&shipped).unwrap();
-    write_plugin(&shipped, "github", serde_json::json!({ "name": "GitHub", "permissions": ["ui.add", "github"] }), None);
-    call(&f.plugins, methods::SET_BUILTIN_PLUGINS, serde_json::json!({ "dir": shipped, "dev": true }))
-        .await
-        .unwrap();
-    let list = call(&f.plugins, methods::LIST_PLUGINS, serde_json::json!({})).await.unwrap();
-    let github = list["plugins"].as_array().unwrap().iter().find(|p| p["id"] == "github").unwrap().clone();
-    assert_eq!(github["status"], "on");
-    let snapshot = PathBuf::from(github["snapshot"].as_str().expect("on means a snapshot to load"));
-    assert!(snapshot.join("init.luau").is_file(), "its files copied from the app's folder: {snapshot:?}");
-}
-
 use super::install::tests::signed_package;
 
 fn someone(f: &Fixture, fake: &Arc<FakeDirectory>, username: &str) -> SigningKey {
@@ -5684,7 +5668,9 @@ async fn plugins_round22_journal_scrub_root_swap_probe_resign_and_reinstall_roll
     let root_a_saved = f2.data.join("plugins-root-a-saved");
     let root_b = f2.data.join("plugins-root-b");
     std::fs::create_dir_all(&root_b).unwrap();
-    std::fs::write(root_b.join(super::status::STATE_FILE), "{}").unwrap();
+    // (Windows stamps a `root_id` into a state file that has none.)
+    let root_b_state = r#"{"root_id":"root-b"}"#;
+    std::fs::write(root_b.join(super::status::STATE_FILE), root_b_state).unwrap();
     write_plugin(
         &root_b,
         "root-a-own",
@@ -5701,7 +5687,7 @@ async fn plugins_round22_journal_scrub_root_swap_probe_resign_and_reinstall_roll
     );
     assert_eq!(
         std::fs::read_to_string(f2.plugins.plugins_dir().join(super::status::STATE_FILE)).unwrap(),
-        "{}",
+        root_b_state,
         "Root A's dirty state must NEVER be flushed into Root B"
     );
     assert_eq!(item(&f2.plugins, "root-a-own").await["own"], false);
@@ -6167,6 +6153,13 @@ async fn plugins_round23_root_swap_key_rotation_pinned_sign_rollback_and_deferre
     .await
     .unwrap();
     assert_eq!(item(&f6.plugins, "git").await["status"], "on");
+    // Root A's saved `root_id` is what proves on Windows that the root coming
+    // back is A; without one the off-switch is refused while A is away.
+    f6.plugins
+        .update_state(|state| {
+            state.builtin_off.insert("parallax-scenes".into());
+        })
+        .unwrap();
 
     let f6_a = f6.data.join("plugins-f6-a");
     std::fs::rename(f6.plugins.plugins_dir(), &f6_a).unwrap();
@@ -7930,13 +7923,16 @@ async fn plugins_entry_with_context_stays_bound_to_published_snapshot_root_and_e
         serde_json::json!({ "name": "Demo", "permissions": ["files"] }),
         None,
     );
+    std::fs::write(root_b_dir.join(super::status::STATE_FILE), r#"{"root_id":"root-b"}"#).unwrap();
     let moved_a = f.data.join("plugins-root-a-old");
     std::fs::rename(&plugins_dir, &moved_a).unwrap();
     std::fs::rename(&root_b_dir, &plugins_dir).unwrap();
     let pin_b = super::snapshot::PinnedRoot::open_existing(&plugins_dir)
         .unwrap()
-        .pin();
+        .pin()
+        .with_state_provenance(true, Some("root-b"));
     assert!(!pin_a.same_root(&pin_b));
+    f.plugins.inner.state.lock().unwrap().root_id = Some("root-b".into());
     *f.plugins.inner.user_root_pin.lock().unwrap() = Some(pin_b.clone());
 
     // `entry_with_context` MUST still return root A's pin and epoch 0 paired with

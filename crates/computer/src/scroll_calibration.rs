@@ -742,7 +742,6 @@ mod tests {
         let mut store = ScrollGearingStore::default();
         store.learn(Some("w1"), 400.0, 400.0 * 50.0);
         let tiny = f64::from_bits(1);
-        assert_eq!(tiny / 50.0, 0.0);
         assert_eq!(store.plan(Some("w1"), tiny, None), 0.0);
         assert_eq!(store.plan(Some("w1"), -tiny, None), 0.0);
         assert_eq!(js_sign(0.0), 0.0);

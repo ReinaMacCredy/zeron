@@ -99,7 +99,10 @@ impl Harness for RecordingHarness {
                 }
             }
         });
-        let delay = self.step_delay;
+        // Both agents of a compare hold; a retry, asked third, runs.
+        let holds = request.prompt.contains("HOLD UNTIL STOPPED")
+            && self.prompts.lock().unwrap().iter().filter(|p| p.contains("HOLD UNTIL STOPPED")).count() <= 2;
+        let delay = if holds { Duration::from_secs(600) } else { self.step_delay };
         let limited = self.id == HarnessId::Codex
             && (request.prompt.contains("LIMIT ME") || request.prompt.contains("LIMIT SOON"));
         let resets_in = if request.prompt.contains("LIMIT SOON") {
@@ -2827,7 +2830,7 @@ async fn a_compare_runs_never_waking_children_and_the_next_turn_learns_the_kept_
 #[tokio::test]
 async fn a_failed_compare_child_runs_its_request_again_on_retry() {
     use zeron_proto::compare::methods::{RETRY_COMPARE, START_COMPARE};
-    let rig = rig(Duration::from_millis(150));
+    let rig = rig(Duration::from_millis(5));
     let client = zeron_rpc::memory_client(rig.core.rpc_service());
     queue_run(&rig.core, "lead", "run-0", "msg-0", "Fix calc.py and USE TOOLS");
     wait_for(
@@ -2838,12 +2841,17 @@ async fn a_failed_compare_child_runs_its_request_again_on_retry() {
     let started = client
         .call(
             START_COMPARE,
-            serde_json::json!({ "ownerChatId": "lead", "text": "Draft the hero", "agents": compare_agents() }),
+            serde_json::json!({ "ownerChatId": "lead", "text": "Draft the hero. HOLD UNTIL STOPPED", "agents": compare_agents() }),
         )
         .await
         .expect("start");
     let kid = compare_children(&started).remove(0);
     wait_for(|| working(&rig.core, &kid), "the child to start").await;
+    wait_for(
+        || compare_prompts(&rig, "HOLD UNTIL STOPPED").len() == 2,
+        "both agents to be asked",
+    )
+    .await;
     queue_interrupt(&rig.core, &kid);
     wait_for(
         || !delegation(&rig.core, &kid).is_running(),
@@ -4994,6 +5002,12 @@ fn asking_rig(approval: bool) -> Rig {
     Rig { prompts, ..rig }
 }
 
+/// Watched threads that end wake their watchers after 2 s here, not the 30 s they gather for in the app.
+fn short_fold(rig: &Rig) {
+    let watches = rig.core.doc_host.thread_watches().expect("thread watches");
+    watches.set_fold(chrono::Duration::seconds(2));
+}
+
 fn pending_request(core: &EngineCore, chat_id: &str) -> Option<String> {
     entries(core, chat_id).iter().rev().find_map(|entry| {
         entry.parts.iter().find_map(|part| match part {
@@ -5083,6 +5097,7 @@ async fn a_child_blocked_on_a_tool_approval_wakes_its_owner_with_the_request() {
 #[tokio::test]
 async fn a_watched_peer_that_asks_wakes_its_watcher_and_an_unwatched_one_does_not() {
     let rig = asking_rig(false);
+    short_fold(&rig);
     for peer in ["watched", "unwatched"] {
         rig.core
             .workspace
@@ -5186,6 +5201,7 @@ async fn a_watched_peer_that_asks_wakes_its_watcher_and_an_unwatched_one_does_no
 #[tokio::test]
 async fn a_wake_turn_never_wakes_the_thread_whose_end_started_it_but_passes_on() {
     let rig = asking_rig(false);
+    short_fold(&rig);
     for peer in ["left", "right", "outer"] {
         rig.core
             .workspace
@@ -5220,8 +5236,8 @@ async fn a_wake_turn_never_wakes_the_thread_whose_end_started_it_but_passes_on()
         );
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
-    // A wake back into right would fold for 30 s after left's turn ended.
-    tokio::time::sleep(Duration::from_secs(35)).await;
+    // A wake back into right would fold for 2 s after left's turn ended.
+    tokio::time::sleep(Duration::from_secs(6)).await;
     assert_eq!(woken("left"), 1);
     assert_eq!(woken("outer"), 1);
     assert_eq!(woken("right"), 0, "left's wake turn woke right back");

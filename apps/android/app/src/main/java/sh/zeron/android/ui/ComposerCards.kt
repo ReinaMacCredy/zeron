@@ -285,7 +285,7 @@ private fun ModelMain(
         Row(Modifier.fillMaxWidth().heightIn(min = 52.dp).padding(horizontal = 10.dp), verticalAlignment = Alignment.CenterVertically) {
             Text("Access", style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
             var open by remember { mutableStateOf(false) }
-            val info = uniffi.zeron_core.accessModes(null).firstOrNull { it.mode == state.access }
+            val info = uniffi.zeron_core.accessModes(state.offered, state.access).firstOrNull { it.mode == state.access }
             val full = state.access == AccessMode.FULL_ACCESS
             ContextChip(
                 listOfNotNull(info?.label, if (state.plan == true) "Plan" else null).joinToString(" · "),

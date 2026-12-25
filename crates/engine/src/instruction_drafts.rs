@@ -411,11 +411,16 @@ mod tests {
             ("deno.json", "a".repeat(FILE_LIMIT + 9).as_bytes()),
             (".env", b"TOKEN=1\n"),
         ]);
-        #[cfg(unix)]
-        {
-            std::os::unix::fs::symlink("/etc/hosts", dir.path().join("README.old")).unwrap();
-            std::os::unix::fs::symlink("docs/README.md", dir.path().join("pom.xml")).unwrap();
-            std::os::unix::fs::symlink(".env", dir.path().join("justfile")).unwrap();
+        let outside = folder(&[("README.md", b"outside")]);
+        for (target, link) in [
+            (outside.path().join("README.md"), "README.old"),
+            (Path::new("docs").join("README.md"), "pom.xml"),
+            (".env".into(), "justfile"),
+        ] {
+            #[cfg(unix)]
+            std::os::unix::fs::symlink(target, dir.path().join(link)).unwrap();
+            #[cfg(windows)]
+            std::os::windows::fs::symlink_file(target, dir.path().join(link)).unwrap();
         }
 
         let claude = gather(dir.path(), "CLAUDE.md").await;

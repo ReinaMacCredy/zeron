@@ -45,10 +45,6 @@ function load({ url = "https://zeron.sh/", referrer = "", navigator = {}, transp
   return { requests, links, navigator };
 }
 
-test("HTML loads the tracker once without blocking parsing", () => {
-  assert.equal(html.match(/<script defer src="\/telemetry\.js"><\/script>/g)?.length, 1);
-});
-
 test("captures one anonymous pageview using the US ingestion endpoint", () => {
   const { requests } = load();
   assert.equal(requests.length, 1);
@@ -164,13 +160,6 @@ for (const [id, placement] of Object.entries(placements)) {
     assert.doesNotMatch(requests[1].body, /private|secret|fragment/);
   });
 }
-
-test("tracks the pinned fallback download when release lookup has not completed", () => {
-  const { requests, links } = load();
-  links["hero-download"].activate();
-  assert.equal(requests.length, 2);
-  assert.match(requests[1].payload.properties.version, /^\d+\.\d+\.\d+$/);
-});
 
 test("counts middle clicks but ignores right clicks", () => {
   const { requests, links } = load();

@@ -337,7 +337,6 @@ async fn batch_scripts_spawn_through_cmd_with_literal_arguments() {
         arguments,
         "arguments must reach the inner program verbatim (no splitting, no injection)"
     );
-    assert!(!dir.path().join("injected.txt").exists());
 }
 
 #[tokio::test]

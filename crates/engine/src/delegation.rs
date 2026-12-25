@@ -106,7 +106,7 @@ struct Store {
     asked: Mutex<HashMap<String, tokio::time::Instant>>,
     watch_woken: Arc<Mutex<HashSet<(String, String)>>>,
     seen_access: Mutex<HashMap<String, zeron_proto::AccessMode>>,
-    work_back: std::sync::OnceLock<WorkBack>,
+    work_back: Mutex<Option<WorkBack>>,
     last_live: Mutex<HashMap<String, DateTime<Utc>>>,
 }
 
@@ -145,7 +145,7 @@ impl Delegations {
                 asked: Mutex::default(),
                 watch_woken: Arc::default(),
                 seen_access: Mutex::default(),
-                work_back: std::sync::OnceLock::new(),
+                work_back: Mutex::default(),
                 last_live: Mutex::default(),
             }),
         }
@@ -158,7 +158,12 @@ impl Delegations {
     }
 
     pub(crate) fn set_work_back(&self, fetch: WorkBack) {
-        let _ = self.inner.work_back.set(fetch);
+        lock(&self.inner.work_back).get_or_insert(fetch);
+    }
+
+    /// The fetch holds the engine, which holds these tasks: kept past its shutdown, it is never freed.
+    pub(crate) fn drop_work_back(&self) {
+        lock(&self.inner.work_back).take();
     }
 
     fn timing(&self) -> Timing {
@@ -907,7 +912,8 @@ impl Supervisor {
                 tokio::time::sleep(pause).await;
                 pause = (pause * 2).min(Duration::from_secs(15));
             };
-            let work = match this.tasks.inner.work_back.get() {
+            let fetch = lock(&this.tasks.inner.work_back).clone();
+            let work = match fetch {
                 Some(fetch) if !local => fetch(task.child_chat_id.clone()).await,
                 _ => None,
             };

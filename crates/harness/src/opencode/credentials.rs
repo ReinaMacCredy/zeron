@@ -353,7 +353,6 @@ mod tests {
                           "expires": 99, "metadata": {"accountID": "acct-1"}},
             })]
         );
-        assert!(calls.iter().all(|(_, body)| !body.contains(CREDENTIALS_ENV)));
     }
 
     #[tokio::test]

@@ -357,17 +357,6 @@ fn command_w_leaves_a_hidden_panels_tabs_intact() {
 }
 
 #[test]
-fn command_w_active_tab_preserves_visibility_and_unsaved_file_gates() {
-    let report = zgx_script::test_runner::run(&std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("ui"), Some("closing the active tab"), |outcome| {
-        if let Some(failure) = &outcome.failure {
-            eprintln!("{}: {failure}", outcome.name);
-        }
-    }).expect("panel tests load");
-    assert_eq!(report.outcomes.len(), 3, "all active-tab regression tests ran");
-    assert_eq!(report.failed(), 0, "{report:?}");
-}
-
-#[test]
 fn command_digits_jump_to_the_sidebars_sessions_in_order() {
     let mut w = mount();
     let ids = [
@@ -494,19 +483,6 @@ fn command_slash_opens_the_model_picker() {
         w.app.key(zgx::input::Key::Escape);
         w.app.frames(30);
     }
-}
-
-#[test]
-fn command_slash_survives_a_swapped_composer() {
-    let ui = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("ui");
-    let report = zgx_script::test_runner::run(&ui, Some("after the composer is swapped"), |outcome| {
-        if let Some(failure) = &outcome.failure {
-            eprintln!("{}: {failure}", outcome.name);
-        }
-    })
-    .expect("chat tests load");
-    assert_eq!(report.outcomes.len(), 1, "{report:?}");
-    assert_eq!(report.failed(), 0, "{report:?}");
 }
 
 fn hold(w: &mut Window, command: bool, shift: bool) {

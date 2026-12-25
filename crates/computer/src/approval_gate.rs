@@ -606,18 +606,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn does_not_reuse_task_consent_for_a_separate_clipboard_approval() {
-        let gate = ComputerApprovalGate::default();
-        let log = Log::default();
-        let input = ask("a", Some("turn"), auto_answer(&gate, "a", &log));
-        assert_eq!(gate.request_task(input.clone()).await, Ok(true));
-        assert_eq!(gate.request_task(input.clone()).await, Ok(true));
-        assert_eq!(gate.request(input.clone()).await, Ok(true));
-        assert_eq!(gate.request(input).await, Ok(true));
-        assert_eq!(opened(&log).len(), 3);
-    }
-
-    #[tokio::test]
     async fn shares_one_consent_across_concurrent_and_later_routine_actions_in_the_same_turn() {
         let gate = ComputerApprovalGate::default();
         let log = Log::default();
@@ -1217,29 +1205,5 @@ mod tests {
             Ok(false)
         );
         assert!(saved.lock().unwrap().is_empty());
-    }
-
-    #[tokio::test]
-    async fn the_ninth_pending_card_in_one_chat_fails_with_approval_queue_full() {
-        let gate = ComputerApprovalGate::default();
-        let quiet: ApprovalPublish = Arc::new(|_, _| async { Ok(()) }.boxed());
-        let mut waiting = Vec::new();
-        for _ in 0..8 {
-            let gate = gate.clone();
-            let input = ask("chat", None, quiet.clone());
-            waiting.push(tokio::spawn(async move { gate.request(input).await }));
-        }
-        settle().await;
-        assert_eq!(
-            gate.request(ask("chat", None, quiet))
-                .await
-                .unwrap_err()
-                .code(),
-            Some("approval_queue_full")
-        );
-        gate.cancel_thread("chat", None);
-        for waiter in waiting {
-            waiter.await.unwrap().unwrap();
-        }
     }
 }

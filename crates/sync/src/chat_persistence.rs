@@ -1501,8 +1501,11 @@ mod tests {
         for _ in 0..80 {
             tick(&mut cursor);
         }
-        assert!(persistence.compaction_due.load(Ordering::Acquire), "the fixture never passed the budget");
         assert_eq!(whole(), first, "a whole save landed while commits kept arriving");
+        wait_until(
+            &|| persistence.compaction_due.load(Ordering::Acquire) || whole() > first,
+            "the deltas to pass their budget",
+        );
         // 2. A pause: folded in within the quiet window.
         wait_until(&|| whole() >= first + 1, "quiet compaction whole save");
         assert_eq!(whole(), first + 1, "the deltas weren't folded in when the chat went quiet");

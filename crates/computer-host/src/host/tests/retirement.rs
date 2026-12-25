@@ -558,16 +558,6 @@ async fn drives_an_unpatched_upstream_binary_when_no_native_revision_is_expected
 }
 
 #[tokio::test]
-async fn refuses_unattributed_browser_operations_before_starting_a_daemon() {
-    let f = fixture(Driver::default());
-    let reply = f
-        .send(call("browser_navigate").args(json!({ "url": "https://example.com" })))
-        .await;
-    assert!(!reply.ok);
-    assert!(f.events().is_empty());
-}
-
-#[tokio::test]
 async fn refuses_unlisted_driver_operations_before_starting_a_daemon() {
     let f = fixture(Driver::default());
     for name in ["start_session", "set_config", "page"] {

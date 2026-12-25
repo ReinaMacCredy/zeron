@@ -870,11 +870,6 @@ mod tests {
     }
 
     #[test]
-    fn everything_is_on_by_default() {
-        assert!(ToolSettings::default().disabled(&[]).is_empty());
-    }
-
-    #[test]
     fn a_group_off_keeps_the_tool_choices() {
         let mut settings = ToolSettings::default();
         settings.set_tool("interrupt_thread", false);

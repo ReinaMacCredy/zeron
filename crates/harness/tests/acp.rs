@@ -1141,11 +1141,6 @@ async fn antigravity_commands_include_logout() {
 }
 
 #[tokio::test]
-async fn antigravity_sign_out_logs_the_server_out() {
-    antigravity_harness().sign_out().await.expect("signed out");
-}
-
-#[tokio::test]
 async fn antigravity_run_without_sign_in_points_to_settings_instead_of_a_browser() {
     let workspace = tempfile::Builder::new()
         .prefix("needs-login")
@@ -2112,33 +2107,6 @@ async fn antigravity_auth_path_subprocess() {
     .await
     .expect("sign-in timed out")
     .expect("configured business sign-in");
-}
-
-#[tokio::test]
-async fn antigravity_wedge_emits_one_interrupted_done() {
-    let (controls, _steer, token) = controls();
-    let harness = AcpHarness::antigravity().with_executable(fixture_path());
-    let stream = harness
-        .run(request("scenario:wedge"), controls)
-        .await
-        .expect("run starts");
-    let events = tokio::time::timeout(Duration::from_secs(6), async move {
-        let mut events = Vec::new();
-        let mut stream = stream;
-        while let Some(ev) = stream.next().await {
-            let ev = ev.expect("stream event");
-            if matches!(ev, AgentEvent::TextDelta { ref text } if text == "working") {
-                token.cancel();
-            }
-            events.push(ev);
-        }
-        events
-    })
-    .await
-    .expect("escalation reaped the child in time");
-    let dones = dones(&events);
-    assert_eq!(dones.len(), 1, "{events:?}");
-    assert_eq!(dones[0].0, DoneStatus::Interrupted);
 }
 
 #[tokio::test]

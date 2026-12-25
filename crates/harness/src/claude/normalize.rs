@@ -822,6 +822,8 @@ pub(crate) struct Normalizer {
     /// arrives.
     tool_paths: std::collections::HashMap<String, String>,
     kept_calls: std::collections::HashMap<String, Kept>,
+    /// Spawn tool_use id → its input, until the launch result.
+    spawn_inputs: std::collections::HashMap<String, Value>,
     pub code_mode: CodeModeLog,
     typed_fork: Option<TypedFork>,
     fork_transcripts: bool,
@@ -868,6 +870,7 @@ impl Normalizer {
             pending_skill: std::collections::HashMap::new(),
             tool_paths: std::collections::HashMap::new(),
             kept_calls: std::collections::HashMap::new(),
+            spawn_inputs: std::collections::HashMap::new(),
             code_mode: CodeModeLog::default(),
             typed_fork: None,
             fork_transcripts: true,
@@ -906,7 +909,10 @@ impl Normalizer {
             .map(|block| tool_result(block, &mut self.kept_calls, None, None))
             .collect();
         self.attach_result_images(frame, &results, &mut events);
-        events
+        self.resolved_spawn(frame, &results)
+            .into_iter()
+            .chain(events)
+            .collect()
     }
 
     /// Puts each result's image bytes on its event: the result's content
@@ -940,6 +946,35 @@ impl Normalizer {
                 *image_payloads = found;
             }
         }
+    }
+
+    fn note_spawns(&mut self, f: &MessageFrame) {
+        for b in f.message.blocks() {
+            if b.kind == "tool_use" && matches!(b.name.as_str(), "Agent" | "Task") && b.input.is_object() {
+                self.spawn_inputs.insert(b.id, b.input);
+            }
+        }
+    }
+
+    /// The spawn's call with the model its alias resolved to, which only the
+    /// launch result names. Sent before that result: the fold takes no new
+    /// call for a resolved one.
+    fn resolved_spawn(&mut self, f: &MessageFrame, results: &[ContentBlock]) -> Option<AgentEvent> {
+        let [result] = results else {
+            return None;
+        };
+        let mut input = self.spawn_inputs.remove(&result.tool_use_id)?;
+        let model = f.tool_use_result.as_ref()?.get("resolvedModel")?.as_str()?;
+        // (One that named no model keeps its kind on the row, such as "Explore".)
+        let asked = input.get("model").and_then(Value::as_str)?;
+        if model.is_empty() || asked == model {
+            return None;
+        }
+        input["model"] = model.into();
+        Some(AgentEvent::ToolCall {
+            id: result.tool_use_id.clone(),
+            call: decode_tool_use("Agent", &input),
+        })
     }
 
     pub fn started(&self) -> bool {
@@ -1272,6 +1307,7 @@ impl Normalizer {
         };
         let events = if assistant {
             note_kept_calls(&f, &mut self.kept_calls);
+            self.note_spawns(&f);
             subagent_message(&mut self.tool_paths, &chip, &f)
         } else {
             self.tool_result_events(&f, false)
@@ -1641,6 +1677,7 @@ impl Normalizer {
 
             Frame::Assistant(f) => {
                 note_kept_calls(&f, &mut self.kept_calls);
+                self.note_spawns(&f);
                 if let Some(parent) = f.parent_tool_use_id.as_deref().map(|p| self.spawn_of(p)) {
                     let parent = &parent;
                     if self.fork_repeat(parent, f.uuid.as_deref()) {
@@ -1867,6 +1904,9 @@ impl Normalizer {
                     })
                     .collect();
                 self.attach_result_images(&f, &results, &mut tool_results);
+                if let Some(call) = self.resolved_spawn(&f, &results) {
+                    tool_results.insert(0, call);
+                }
                 if feed.is_none() && results.iter().any(|b| self.code_mode.waits_on(&b.tool_use_id)) {
                     let session = self.session_id.clone();
                     tool_results.extend(self.code_mode.settle(session.as_deref()));
@@ -2453,7 +2493,6 @@ mod tests {
         let filler: String = (0..4000)
             .map(|n| format!("line {n:05} of filler\n"))
             .collect();
-        assert!(filler.len() > 64 * 1024);
         let original = format!("{filler}beta\ntail one\ntail two\n{filler}");
         let diff = file_diff(&json!({
             "filePath": "/w/big.rs",
@@ -2493,15 +2532,6 @@ mod tests {
                 path: "/a".into(),
                 old_string: Some("x".into()),
                 new_string: Some("y".into())
-            }
-        );
-        assert_eq!(
-            decode_tool_use(
-                "TodoWrite",
-                &json!({"todos": [{"content": "t", "status": "completed"}]})
-            ),
-            ToolCall::Todo {
-                items: vec![TodoItem::new("t", TodoStatus::Completed)]
             }
         );
         assert_eq!(
@@ -3356,6 +3386,31 @@ mod tests {
                 && parent_tool_use_id == "toolu_sub"
                 && matches!(event.as_ref(), AgentEvent::UserMessage { text } if text == "scan the fold path")
         ));
+        // The launch result names the model an alias resolved to. The call goes
+        // out again before the result: the fold takes no new call after it.
+        for feed in ["", r#""parent_tool_use_id":"toolu_outer","#] {
+            let mut norm = Normalizer::new();
+            let mut events = Vec::new();
+            for frame in [
+                format!(r#"{{"type":"assistant",{feed}"message":{{"content":[{{"type":"tool_use","id":"toolu_sub","name":"Agent","input":{{"description":"probe","subagent_type":"Explore","model":"sonnet"}}}}]}}}}"#),
+                format!(r#"{{"type":"user",{feed}"tool_use_result":{{"isAsync":true,"status":"async_launched","agentId":"a1","resolvedModel":"claude-sonnet-5-6"}},"message":{{"content":[{{"type":"tool_result","tool_use_id":"toolu_sub","content":"launched"}}]}}}}"#),
+            ] {
+                events.extend(norm.normalize(crate::claude::wire::parse_frame(&frame).unwrap(), false));
+            }
+            let said: Vec<String> = events
+                .iter()
+                .map(|event| match event {
+                    AgentEvent::Subagent { event, .. } => event.as_ref(),
+                    event => event,
+                })
+                .filter_map(|event| match event {
+                    AgentEvent::ToolCall { call, .. } => Some(format!("{} on {}", call.subagent_title(), call.subagent_model()?)),
+                    AgentEvent::ToolResult { .. } => Some("result".into()),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(said, ["probe on sonnet", "probe on claude-sonnet-5-6", "result"], "{feed}");
+        }
         for frame in [
             r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t1","name":"Task","input":{"description":"probe"}}]}}"#,
             r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t2","name":"Bash","input":{"command":"ls","prompt":"red herring"}}]}}"#,

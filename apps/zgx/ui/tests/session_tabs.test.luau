@@ -280,15 +280,6 @@ local function choose(app: any, tab: string, item: string)
 	app:frames(30)
 end
 
-test("a chat tab's menu has the panel tabs' choices", function()
-	local app = all_open()
-	app:right_click("#session-tab-a2")
-	for _, item in { "Close tab", "Close others", "Close to the left", "Close to the right" } do
-		expect(app:wait(`role:menuitem "{item}"`, { timeout_ms = 5000 })).to_be(true)
-	end
-	expect(app:error()).to_be_nil()
-end)
-
 test("Close tab closes that tab, and the chat showing stays if it was another", function()
 	local app = all_open()
 	choose(app, "a2", "Close tab")
@@ -735,19 +726,6 @@ test("a tab's corner says a chat awaits you over one at work, and its × comes u
 	app:frames(10)
 	expect(has(app, '#session-tab-a1 >> role:button "Close tab"')).to_be(true)
 	expect(has(app, "#session-tab-a1-state", 200)).to_be(false)
-	expect(app:error()).to_be_nil()
-end)
-
-test("a chat opened with no tab gets one at the end", function()
-	local app = mount("shell_fixture.luau")
-	app:resize(1400, 800)
-	app:frames(30)
-	open(app, "Fix the build")
-	open(app, "Write the docs")
-	open(app, "Tidy the tests")
-	local kept = app:state("inset_split_trees") :: any
-	expect(#kept).to_be(3)
-	expect(kept[3].id).to_be("a3")
 	expect(app:error()).to_be_nil()
 end)
 

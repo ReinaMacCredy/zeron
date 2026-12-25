@@ -122,17 +122,18 @@ ui.effect(function()
 		seen[c.id] = c.status or ""
 		local before = was and was[c.id]
 		if before and under_way(before) and (c.status == nil or c.status == "done") and not sessions.goal_waits(c) then
-			local id = c.id
-			flash:set({ id = id })
-			ui.after(FLASH_MS, function()
-				local f = flash:peek()
-				if f and f.id == id then
-					flash:set(nil)
-				end
-			end)
+			-- (A time, so each finish is a new value: writing an equal one notifies nobody.)
+			flash:set(os.clock())
 		end
 	end
 	was = seen
+end)
+ui.effect(function()
+	if flash:get() then
+		ui.after(FLASH_MS, function()
+			flash:set(nil)
+		end)
+	end
 end)
 
 local function mark_of(c: any, size: number): Node

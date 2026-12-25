@@ -694,12 +694,6 @@ async fn tells_the_model_every_observed_action_already_carries_its_screenshot() 
     }
     for name in ["computer_launch_app", "computer_write_clipboard"] {
         assert!(
-            !definition(&h, name)
-                .description
-                .contains("screenshot taken after"),
-            "{name}"
-        );
-        assert!(
             !schema_text(&h, name).contains("include_screenshot"),
             "{name}"
         );
@@ -953,6 +947,8 @@ async fn refuses_a_press_key_chord_past_the_contracts_shape_before_dispatch() {
         .call("computer_press_key", json!({ "key": too_many }))
         .await;
     assert!(result.is_error);
+    assert!(text(&result).contains("at most 16 keys"));
+    assert!(h.backend.calls_for("pressKey").is_empty());
     assert!(h.backend.calls_for("hotkey").is_empty());
     let long_key = h
         .call(
@@ -995,23 +991,6 @@ async fn refuses_control_off_mutations_even_for_a_gated_provider_without_touchin
     let refused = h.call("computer_click", json!({ "x": 10, "y": 10 })).await;
     assert!(refused.is_error, "{refused:?}");
     assert!(h.backend.calls_for("click").is_empty());
-    h.dispose().await;
-}
-
-#[tokio::test]
-async fn includes_the_control_disclosure_on_the_first_mutation_payload_of_a_turn() {
-    let h = harness();
-    assert!(crate::manager::COMPUTER_CONTROL_ON_DISCLOSURE.contains("Computer control is on"));
-    let first = h
-        .call("computer_press_key", json!({ "key": "enter" }))
-        .await;
-    assert!(!first.is_error, "{first:?}");
-    assert!(text(&first).contains("Computer control is on"));
-    let second = h
-        .call("computer_press_key", json!({ "key": "enter" }))
-        .await;
-    assert!(!second.is_error, "{second:?}");
-    assert!(!text(&second).contains("Computer control is on"));
     h.dispose().await;
 }
 

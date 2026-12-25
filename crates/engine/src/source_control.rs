@@ -28,6 +28,8 @@ use zeron_proto::{
 
 const GIT_TIMEOUT: Duration = Duration::from_secs(10);
 const GITHUB_TIMEOUT: Duration = Duration::from_secs(20);
+/// Each is a program of its own, and a phone asks for the pull requests of every project together.
+const GITHUB_SEARCHES_AT_ONCE: usize = 8;
 const GIT_OUTPUT_LIMIT: usize = 64 * 1024;
 const REMOTE_REFS_LIMIT: usize = 4 * 1024 * 1024;
 const SSH_CONFIG_TIMEOUT: Duration = Duration::from_secs(3);
@@ -331,6 +333,7 @@ pub struct GitHubCli {
     pr_cache: Arc<tokio::sync::Mutex<PrRequestCache>>,
     store: Option<crate::change_request_store::ChangeRequestStore>,
     account: Arc<tokio::sync::Mutex<Option<(Instant, Option<String>)>>>,
+    searches: Arc<tokio::sync::Semaphore>,
 }
 
 impl GitHubCli {
@@ -836,6 +839,7 @@ impl GitHubCli {
             pr_cache: Default::default(),
             store: None,
             account: Default::default(),
+            searches: Arc::new(tokio::sync::Semaphore::new(GITHUB_SEARCHES_AT_ONCE)),
         }
     }
 
@@ -935,8 +939,14 @@ impl GitHubCli {
         let key = format!("list:{repository}:{filter:?}:{}", after.unwrap_or_default());
         let github = self.clone();
         let after = after.map(str::to_owned);
+        // A page opened on this computer does not wait behind a phone's many.
+        let waits = matches!(zeron_rpc::caller(), zeron_rpc::Caller::Peer { .. });
         let result = self
             .cached_pr_request(key, refresh, async move {
+                let _turn = match waits {
+                    true => github.searches.acquire().await.ok(),
+                    false => None,
+                };
                 let page = github
                     .fetch_filtered_page(&repository, filter, after.as_deref())
                     .await?;

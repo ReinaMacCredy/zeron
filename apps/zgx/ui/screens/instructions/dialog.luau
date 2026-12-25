@@ -879,7 +879,7 @@ M.Dialog = ui.component(function(): Node
 					return 0.97 + 0.03 * phase:get()
 				end,
 				on_key = function(e: any): boolean
-					if e.key == "s" and e.cmd and not (e.shift or e.alt or e.ctrl) then
+					if e.key == "s" and e.cmd and not (e.shift or e.alt) then
 						M.save(id_now())
 						return true
 					end

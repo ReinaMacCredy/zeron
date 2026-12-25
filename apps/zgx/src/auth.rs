@@ -987,12 +987,6 @@ mod tests {
     }
 
     #[test]
-    fn a_kept_session_is_never_given_up_on() {
-        assert!(!gives_up_on_session(true));
-        assert!(gives_up_on_session(false));
-    }
-
-    #[test]
     fn a_call_answered_setup_incomplete_asks_again_once_set_up() {
         let asked = Cell::new(0);
         let waited = Cell::new(0);

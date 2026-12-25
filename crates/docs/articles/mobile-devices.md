@@ -4,6 +4,8 @@ When an agent uses the browser or an app on a Mac, or runs commands in a project
 
 What the agent does in the browser and in apps in one turn is one row, **Browser** or **Mac app**, with a card under it. The card shows the picture from the newest step, and the bar under it says what the agent is doing, such as "Clicking “Add to cart”".
 
+![The card of a Mac app in a session, and one step full screen](ios-control-card.jpg)
+
 - Tap the picture to see it full screen. Swipe, or slide a finger along the marks at the bottom, to go through the steps; "3 of 6" says where you are. Pinch to zoom.
 - Tap the row to hide the card. The row then shows the current step, how many steps are done, and a stop button. The phone remembers this for that chat, so later work there stays one line until you tap the row again.
 - When the agent is done, the card folds by itself after about two seconds and the row reads, for example, **Used shop.example** with its steps and time. Tap the row to look back.

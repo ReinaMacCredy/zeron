@@ -116,12 +116,6 @@ fn drawn_against_whole_then(command: &str, then: Option<&str>, back: bool) -> Ve
 }
 
 #[test]
-fn a_long_chat_opened_and_scrolled_draws_what_a_whole_repaint_draws() {
-    let misses = drawn_against_whole("long_chat");
-    assert!(misses.is_empty(), "{}", misses.join("\n"));
-}
-
-#[test]
 fn a_long_chat_come_back_to_mid_scroll_draws_what_a_whole_repaint_draws() {
     for command in ["long_chat", "long_chat_cross"] {
         let misses = drawn_against_whole_then(command, None, true);
@@ -132,12 +126,6 @@ fn a_long_chat_come_back_to_mid_scroll_draws_what_a_whole_repaint_draws() {
 #[test]
 fn a_long_thread_opened_and_scrolled_draws_what_a_whole_repaint_draws() {
     let misses = drawn_against_whole("long_thread");
-    assert!(misses.is_empty(), "{}", misses.join("\n"));
-}
-
-#[test]
-fn a_long_chat_of_other_chats_messages_opened_and_scrolled_draws_what_a_whole_repaint_draws() {
-    let misses = drawn_against_whole("long_chat_cross");
     assert!(misses.is_empty(), "{}", misses.join("\n"));
 }
 

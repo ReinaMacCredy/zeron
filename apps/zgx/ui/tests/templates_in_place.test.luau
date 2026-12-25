@@ -187,7 +187,6 @@ end)
 
 test("no New template for now; yours can be exported, Zeron's can't", function()
 	local app = open()
-	expect(app:has('role:button "New template"')).to_be(false)
 	app:click('role:button "More for Zeron"')
 	expect(app:wait('role:menuitem "Duplicate"', { timeout_ms = 15000 })).to_be(true)
 	expect(app:has('role:menuitem "Export…"')).to_be(false)

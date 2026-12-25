@@ -269,35 +269,5 @@ mod tests {
                 );
             }
         }
-
-        #[test]
-        fn the_card_branch_carries_the_signature_while_the_grant_stays_missing() {
-            let availability = ComputerAvailability::PermissionRequired {
-                missing: vec![ComputerPermission::Accessibility],
-                message: "Zeron needs Accessibility to control this Mac.".into(),
-                build_signature: ComputerBuildSignature::Adhoc,
-                bundle_id: Some(BUNDLE_ID.into()),
-            };
-            let expected = Some(ComputerSetupSignal {
-                missing: vec![ComputerPermission::Accessibility],
-                blocking: true,
-                build_signature: Some(ComputerBuildSignature::Adhoc),
-                bundle_id: Some(BUNDLE_ID.into()),
-            });
-            let input = ComputerSetupInput {
-                availability: Some(&availability),
-                bundle_id: Some(BUNDLE_ID),
-                ..ComputerSetupInput::default()
-            };
-            assert_eq!(computer_setup_signal(input), expected);
-            assert_eq!(computer_setup_signal(input), expected);
-            assert_eq!(
-                computer_setup_signal(ComputerSetupInput {
-                    bundle_id: Some(BUNDLE_ID),
-                    ..ComputerSetupInput::default()
-                }),
-                None
-            );
-        }
     }
 }

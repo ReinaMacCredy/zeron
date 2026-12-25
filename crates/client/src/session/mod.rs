@@ -22,6 +22,7 @@ mod tests;
 pub(crate) mod transcript;
 mod host_watch;
 
+use std::any::Any;
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock, Weak};
@@ -229,6 +230,8 @@ pub(crate) struct SessionCore {
     pages_watch: Mutex<Option<tokio_util::sync::CancellationToken>>,
     /// Last open/attach/detach (warm-set eviction order).
     touched_ms: std::sync::atomic::AtomicI64,
+    /// What the last view of this chat laid out, for the next one. The type is the view's own.
+    layout: Mutex<Option<Box<dyn Any + Send>>>,
 }
 
 impl SessionCore {
@@ -322,6 +325,7 @@ impl SessionCore {
             freshness_watch: Mutex::new(None),
             pages_watch: Mutex::new(None),
             touched_ms: std::sync::atomic::AtomicI64::new(now_ms()),
+            layout: Mutex::new(None),
         });
         let weak = Arc::downgrade(&core);
         crate::runtime::shared().spawn(async move {
@@ -967,6 +971,14 @@ impl SessionCore {
         self.touched_ms.load(Ordering::Acquire)
     }
 
+    pub(crate) fn has_layout(&self) -> bool {
+        lock(&self.layout).is_some()
+    }
+
+    pub(crate) fn take_layout(&self) -> Option<Box<dyn Any + Send>> {
+        lock(&self.layout).take()
+    }
+
     pub(crate) fn set_token_rate(&self, rate: Option<u32>) {
         let changed = std::mem::replace(&mut lock(&self.state).token_rate, rate) != rate;
         if changed {
@@ -1179,7 +1191,7 @@ fn held_reasons(commands: &[SessionCommandEntry]) -> HashMap<&str, &str> {
     commands
         .iter()
         .filter(|c| c.status == SessionCommandStatus::Applied)
-        .filter_map(|c| Some((command_message(&c.payload)?, c.resolution.as_deref()?)))
+        .filter_map(|c| Some((c.payload.message_id()?, c.resolution.as_deref()?)))
         .collect()
 }
 
@@ -1199,14 +1211,6 @@ fn follow_wishes(st: &mut CoreState) {
         }
         None => false,
     });
-}
-
-fn command_message(payload: &SessionCommandPayload) -> Option<&str> {
-    match payload {
-        SessionCommandPayload::Run { message_id, .. } => Some(message_id),
-        SessionCommandPayload::Steer { message_id, .. } => message_id.as_deref(),
-        _ => None,
-    }
 }
 
 fn upload_label(item: &QueuedMessage) -> String {
@@ -1329,6 +1333,8 @@ fn derive_pending(
         first_issued: i64,
         live: bool,
         dead: bool,
+        taken: bool,
+        asked: bool,
     }
     let mut order: Vec<String> = Vec::new();
     let mut attempts: HashMap<String, Attempt> = HashMap::new();
@@ -1368,10 +1374,14 @@ fn derive_pending(
                 first_issued: command.issued_at,
                 live: false,
                 dead: false,
+                taken: false,
+                asked: false,
             }
         });
         attempt.live |= live;
         attempt.dead |= dead;
+        attempt.taken |= command.status == SessionCommandStatus::Applied;
+        attempt.asked |= live && command.status == SessionCommandStatus::Pending;
     }
     let mut next = Vec::with_capacity(order.len() + st.held.len());
     for message_id in order {
@@ -1393,6 +1403,7 @@ fn derive_pending(
         }
         next.push(PendingSend {
             state,
+            lost: state == SendState::Failed && attempt.taken && !attempt.asked,
             message_id,
             text: attempt.text.clone(),
             visible_text: parsed.text,
@@ -1428,6 +1439,7 @@ fn derive_pending(
             },
             sent_at_ms: send.created_at,
             removable: true,
+            lost: false,
         });
     }
     let live_ids: HashSet<&str> = next.iter().map(|p| p.message_id.as_str()).collect();
@@ -1777,6 +1789,18 @@ impl SessionHandle {
         SnapshotWatch { cancel }
     }
 
+    /// What a view leaves for the next one of this chat. It must not hold the chat or the client, which hold it.
+    pub fn keep_layout(&self, layout: Box<dyn Any + Send>) {
+        let _before = lock(&self.core.layout).replace(layout);
+        if let Ok(client) = self.core.client() {
+            client.trim_layouts();
+        }
+    }
+
+    pub fn take_layout(&self) -> Option<Box<dyn Any + Send>> {
+        self.core.take_layout()
+    }
+
     pub fn composer(&self) -> Arc<ComposerState> {
         self.core.composer()
     }
@@ -2096,13 +2120,19 @@ impl SessionHandle {
             self.core.reload_held();
             return Ok(removed);
         }
+        // One the host took is out of our hands, unless it never came to the chat.
+        let lost = self
+            .snapshot()
+            .pending
+            .iter()
+            .any(|p| p.message_id == message_id && p.state == SendState::Failed);
         let mut removed = false;
         for command in self.core.doc.read_commands().unwrap_or_default() {
             if command.issued_by != client.config.device_id
-                || matches!(
-                    command.status,
-                    SessionCommandStatus::Applied | SessionCommandStatus::Cancelled
-                )
+                || match command.status {
+                    SessionCommandStatus::Applied => !lost,
+                    status => status == SessionCommandStatus::Cancelled,
+                }
             {
                 continue;
             }
@@ -2518,7 +2548,11 @@ impl SessionHandle {
         let outcome = match result {
             Ok(value) if value.get(key).and_then(|v| v.as_bool()) == Some(true) => {
                 if !send_now {
-                    let _ = self.core.write(|doc| doc.remove_queued(id));
+                    // An older host takes only the row out, and its word may be here before ours.
+                    let _ = self.core.write(|doc| {
+                        doc.remove_queued(id)?;
+                        doc.cancel_sends(&[id])
+                    });
                 }
                 Ok(true)
             }
@@ -2856,6 +2890,7 @@ mod setup_placeholder_tests {
             sent_at_ms: 1_000,
             state: crate::connectivity::SendState::Sending,
             removable: false,
+            lost: false,
         };
         st.echoes.insert(
             "m1".into(),
@@ -2972,17 +3007,23 @@ mod setup_placeholder_tests {
         st.commands[0].status = SessionCommandStatus::Rejected;
         derive_pending(&mut st, "phone", false, true, late);
         assert_eq!(st.pending[0].state, SendState::Failed);
+        assert!(!st.pending[0].lost, "never taken: a retry sends it again");
 
         // Taken by the host and held there: the queue shows it and says why, not "Not delivered".
         st.commands[0].status = SessionCommandStatus::Applied;
         st.commands[0].resolution = Some("held until the turn ends".into());
-        let message = command_message(&st.commands[0].payload).unwrap().to_owned();
+        let message = st.commands[0].payload.message_id().unwrap().to_owned();
         st.queue = vec![QueuedMessage::new(message.clone(), "Hello", "mac")];
         derive_pending(&mut st, "phone", false, false, late);
         assert!(st.pending.is_empty());
         let held = held_reasons(&st.commands).get(message.as_str()).copied();
         let row = queue_item(&st.queue[0], "phone", &HashSet::new(), &HostCapabilities::default(), held);
         assert_eq!(row.waits_label.as_deref(), Some("Held until the turn ends"));
+        let queue = std::mem::take(&mut st.queue);
+        derive_pending(&mut st, "phone", false, false, late);
+        assert_eq!(st.pending[0].state, SendState::Failed, "out of the queue and in no chat: lost");
+        assert!(st.pending[0].lost, "it may have run: only the person sends it again");
+        st.queue = queue;
 
         let wished = |st: &mut CoreState, mark, edited_at| {
             st.queue[0].send_now = mark;

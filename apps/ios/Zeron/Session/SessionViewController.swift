@@ -54,9 +54,20 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
         self.chatId = chatId
         self.embedded = embedded
         super.init(nibName: nil, bundle: nil)
+        Self.dropLayoutsWhenMemoryIsShort(app)
     }
 
     required init?(coder: NSCoder) { fatalError() }
+
+    private static var memoryObserver: NSObjectProtocol?
+
+    /// The core keeps what a chat's rows look like after its screen is gone, so no one screen can listen for this.
+    private static func dropLayoutsWhenMemoryIsShort(_ app: AppModel) {
+        guard memoryObserver == nil else { return }
+        memoryObserver = NotificationCenter.default.addObserver(forName: UIApplication.didReceiveMemoryWarningNotification, object: nil, queue: .main) { [weak app] _ in
+            if let client = app?.client { dropKeptLayouts(client: client) }
+        }
+    }
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -332,7 +343,7 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
             guard let self else { return }
             if self.editingQueueId != nil { self.endEdit(commit: nil) }
             guard !self.notice.credits else { return }
-            if case .notDelivered = self.shown.banner { self.source.retryDelivery() }
+            if case .notDelivered = self.shown.banner { self.retry() }
             if case .limit = self.shown.banner { self.limitActions() }
             if case let .offer(title, body) = self.shown.banner { self.offerCompaction(title: title, body: body) }
         }
@@ -1314,6 +1325,36 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
         Drafts.save(chatId, stashed ? stashedDraft : composer.text, images: stashed ? stashedImages : composer.images)
     }
 
+    private var takingBack = false
+
+    /// A message the host took and lost may have run there, so it comes back to the composer
+    /// and only the person sends it again. The rest go out again by themselves.
+    private func retry() {
+        let lost = source.lostSends
+        guard !lost.isEmpty else { return source.retryDelivery() }
+        guard !takingBack else { return }
+        takingBack = true
+        Task { @MainActor [weak self] in
+            defer { self?.takingBack = false }
+            for send in lost {
+                guard let files = try? await self?.source.files(of: send) else {
+                    Toast.show("Couldn't get this message's files back. Try again when the host is online.", in: self?.view.window, above: self?.bottom)
+                    return
+                }
+                guard let self, self.view.window != nil, self.editingQueueId == nil else { return }
+                guard files.count <= self.composer.room else {
+                    Toast.show("This message's files don't fit next to the ones in your draft.", in: self.view.window, above: self.bottom)
+                    return
+                }
+                guard self.source.takeBack(send) else { continue }
+                if !send.visibleText.isEmpty { self.appendToComposer(send.visibleText) }
+                self.composer.addImages(files)
+                self.composer.becomeFirstResponder()
+            }
+            self?.source.retryDelivery()
+        }
+    }
+
     private var editPending = false
 
     private func beginEdit(_ id: String) {
@@ -1369,6 +1410,8 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
         Task { await source.finishEdit(text: text) }
         render(animated: true)
     }
+
+    func showLatest() { list.scrollToBottom(animated: false) }
 
     /// Opens on a message a search found, once the transcript has it.
     func seek(_ place: MessagePlace) {

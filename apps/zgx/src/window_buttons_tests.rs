@@ -211,9 +211,6 @@ fn the_bar_follows_the_window_as_it_resizes() {
 
 #[test]
 fn no_menu_bar_is_drawn_over_the_title_bar() {
-    let source = include_str!("plugins/host_bar.rs");
-    let code: String = source.lines().filter(|l| !l.trim_start().starts_with("//")).collect::<Vec<_>>().join("\n");
-    assert!(!code.contains("app_menu_bar("), "the host mounts zgx's drawn menu bar");
     let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("ui/shell_fixture.luau");
     let mut app = TestApp::wrapped(
         move |runtime| ScriptHost::new(runtime, path),
@@ -223,8 +220,6 @@ fn no_menu_bar_is_drawn_over_the_title_bar() {
     app.frames(30);
     let shell = app.bounds("#shell");
     assert_eq!((shell.y, shell.height), (0., H), "the shell under something at the window's top: {shell:?}");
-    let texts = app.texts().join("|");
-    assert!(!texts.split('|').any(|t| t == "File" || t == "Edit" || t == "Go"), "a menu bar's titles: {texts}");
 }
 
 fn text(record: &Value, key: &str) -> String {

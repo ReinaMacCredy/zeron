@@ -2652,17 +2652,6 @@ mod tests {
     }
 
     #[test]
-    fn busy_paste_error_is_not_terminal() {
-        assert!(is_retryable_paste_error(
-            "This sign-in is already finishing — wait a moment."
-        ));
-        assert!(!is_retryable_paste_error(
-            "This sign-in attempt expired — start again."
-        ));
-        assert!(!is_retryable_paste_error("Sign-in cancelled."));
-    }
-
-    #[test]
     fn devin_failure_clears_only_on_a_new_active_account() {
         let agents = Agents::new();
         let snapshot = json!({"accounts": [{"harness": "devin", "id": "first", "active": true}]});

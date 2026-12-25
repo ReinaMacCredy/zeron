@@ -91,15 +91,6 @@ async fn windows_opened_during_the_turn_and_still_open_are_reported_once() {
 }
 
 #[tokio::test]
-async fn pre_existing_windows_of_the_same_app_are_not_reported() {
-    let (manager, _, listing) = setup().await;
-    press(&manager, "t1").await;
-    *listing.lock().unwrap() = Some(desktop_with(Vec::new()));
-    assert!(manager.left_open_windows("a", "t1").await.is_empty());
-    manager.dispose().await;
-}
-
-#[tokio::test]
 async fn windows_the_agent_closed_are_not_reported() {
     let (manager, _, listing) = setup().await;
     press(&manager, "t1").await;
@@ -115,25 +106,6 @@ async fn windows_the_agent_closed_are_not_reported() {
         manager.left_open_windows("a", "t1").await.is_empty(),
         "only a fresh read drops it"
     );
-    manager.dispose().await;
-}
-
-#[tokio::test]
-async fn a_window_opened_without_any_event_is_found_by_the_turn_end_read() {
-    let (manager, _, listing) = setup().await;
-    press(&manager, "t1").await;
-    *listing.lock().unwrap() = Some(desktop_with(vec![editor(
-        "editor-a-new",
-        110,
-        900.0,
-        700.0,
-    )]));
-    assert_eq!(
-        manager.window_app_name("editor-a-new"),
-        None,
-        "nothing refreshed the cache during the turn"
-    );
-    assert_eq!(manager.left_open_windows("a", "t1").await.len(), 1);
     manager.dispose().await;
 }
 

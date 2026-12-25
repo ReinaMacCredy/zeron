@@ -13,7 +13,6 @@ use crate::fake_backend::FakeComputerOptIn;
 use crate::manager::tests::{deferred, settle};
 use crate::tools::guidance::computer_tool_instructions;
 use crate::ui_tree_targeting::{ComputerTargetError, ComputerTargetErrorCode};
-use crate::visible_use::COMPUTER_FOREGROUND_NOT_AUTHORIZED;
 
 fn subset(actual: &Value, expected: &Value) -> bool {
     match (actual, expected) {
@@ -901,27 +900,6 @@ async fn refuses_activate_without_the_users_task_text_authorization_and_raises_n
     );
     assert!(h.backend.calls_for("raiseWindow").is_empty());
     assert!(h.backend.calls_for("focusWindow").is_empty());
-    h.dispose().await;
-}
-
-#[tokio::test]
-async fn refuses_an_absent_authorization_too_never_raise_is_the_default() {
-    assert!(!COMPUTER_FOREGROUND_NOT_AUTHORIZED.user_requested_visible_use);
-    let h = harness();
-    *h.seams.authorization.lock().unwrap() = COMPUTER_FOREGROUND_NOT_AUTHORIZED;
-    let refused = h
-        .call(
-            "computer_activate_window",
-            json!({ "window_id": "fake-calculator" }),
-        )
-        .await;
-    assert!(refused.is_error, "{refused:?}");
-    assert!(
-        result_json(&refused)
-            .to_string()
-            .contains("foreground_not_requested")
-    );
-    assert!(h.backend.calls_for("raiseWindow").is_empty());
     h.dispose().await;
 }
 

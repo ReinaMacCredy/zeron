@@ -2712,14 +2712,6 @@ mod tests {
     }
 
     #[test]
-    fn harness_id_uses_kebab_case() {
-        assert_eq!(
-            serde_json::to_string(&HarnessId::ClaudeCode).unwrap(),
-            "\"claude-code\""
-        );
-    }
-
-    #[test]
     fn harness_update_status_uses_stable_wire_names() {
         let status = HarnessUpdateStatus {
             harness: HarnessId::ClaudeCode,

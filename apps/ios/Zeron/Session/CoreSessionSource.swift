@@ -36,7 +36,7 @@ final class CoreSessionSource: SessionSource {
         self.handle = handle
         self.chatId = chatId
         token = app.observeSession(chatId) { [weak self] in self?.refresh() }
-        appToken = app.observe { [weak self] in self?.refresh() }
+        appToken = app.observeList { [weak self] in $0 == nil ? self?.refresh() : self?.listChanged() }
         refresh()
     }
 
@@ -65,11 +65,45 @@ final class CoreSessionSource: SessionSource {
         app?.setAttached(handle, true)
     }
 
+    /// What a reload reads and no event of this chat tells of.
+    private struct Around: Equatable {
+        let row: SessionRow?
+        let config: ChatConfig?
+        let network: ConnectivityState?
+    }
+
+    private var around: Around?
+    private var aroundNow: Around { Around(row: app?.row(chatId), config: client.sessionConfig(chatId: chatId), network: app?.connectivity?.state) }
+
+    /// Most changes of the list are other threads'. A countdown, a limit's reset, a queued message that names a thread, an agent's own agents
+    /// and an open sheet have no event and move with those too.
+    private func listChanged() {
+        if case .reconnecting = chrome.banner { return refresh() }
+        guard chrome.limitPill == nil, chrome.queue.isEmpty, shownContext == nil, shownContextCard == nil, shownModel == nil, reviewSheets.allObjects.isEmpty, around == aroundNow else { return refresh() }
+        var background = SessionChrome.Background(roster: handle.backgroundRoster(nowMs: nowMs()), review: nil)
+        background.review = chrome.background.review
+        if background != chrome.background { refresh() }
+    }
+
     private func refresh() { TranscriptPerf.time(.refresh) { reload() } }
+
+    #if DEBUG
+    /// What the chat shows otherwise than a reload does, for `ListCheck`.
+    func stale() -> [String] {
+        let stood = (chrome, around, onChange)
+        onChange = nil
+        reload()
+        let anew = chrome
+        (chrome, around, onChange) = stood
+        return zip(Mirror(reflecting: chrome).children, Mirror(reflecting: anew).children).compactMap { "\($0.value)" == "\($1.value)" ? nil : $0.label }
+    }
+    #endif
 
     private func reload() {
         let c = TranscriptPerf.time(.composer) { handle.composer() }
-        let row = app?.row(chatId)
+        let around = aroundNow
+        self.around = around
+        let row = around.row
         hostDevice = c.host.deviceId
         var next = SessionChrome()
         next.title = c.title
@@ -85,7 +119,7 @@ final class CoreSessionSource: SessionSource {
         next.move = row?.moveBanner
         next.moveChatId = row?.moveChatId
         var controls = ComposerControls(harness: row?.harness ?? "claude-code")
-        let config = client.sessionConfig(chatId: chatId)
+        let config = around.config
         if let model = row?.modelLabel ?? row.flatMap({ defaultModel(for: $0)?.label }) ?? row?.harnessLabel {
             controls.model = model
         }
@@ -413,6 +447,21 @@ final class CoreSessionSource: SessionSource {
         try? handle.retryDelivery()
     }
 
+    var lostSends: [PendingSend] { handle.composer().pendingSends.filter(\.lost) }
+
+    func files(of send: PendingSend) async throws -> [StagedImage] {
+        var files: [StagedImage] = []
+        for path in send.images {
+            let data = try await client.readAttachment(deviceId: hostDevice, path: path)
+            files.append(.returned(data, name: (path as NSString).lastPathComponent))
+        }
+        return files
+    }
+
+    func takeBack(_ send: PendingSend) -> Bool {
+        (try? handle.removeSend(messageId: send.messageId)) ?? false
+    }
+
     func discardPending() {
         for send in handle.composer().pendingSends { _ = try? handle.removeSend(messageId: send.messageId) }
     }
@@ -474,7 +523,7 @@ final class CoreSessionSource: SessionSource {
         state.fast = model.flatMap { m in config.flatMap { speedToggle(model: m, config: $0) } }
         state.extend = model.flatMap { m in config.flatMap { ContextExtend(model: m, config: $0) } }
         let plan = capabilities.supportsPlan == true ? config?.plan ?? false : nil
-        state.access = Self.accessRow(resolveAccess(wanted: config?.access ?? .fullAccess, offered: capabilities.accessModes), plan: plan)
+        state.access = Self.accessRow(resolveAccess(wanted: config?.access ?? .fullAccess, offered: capabilities.accessModes), offered: capabilities.accessModes, plan: plan)
         return state
     }
 
@@ -545,36 +594,39 @@ final class CoreSessionSource: SessionSource {
     static func accessTag(_ mode: AccessMode, plan: Bool?) -> ComposerControls.Access? {
         let full = mode == .fullAccess
         guard full || plan == true else { return nil }
-        let label = accessModes(offered: nil).first(where: { $0.mode == mode })?.label ?? "Full access"
+        let label = accessModes(offered: nil, chosen: nil).first(where: { $0.mode == mode })?.label ?? "Full access"
         return ComposerControls.Access(title: full ? (plan == true ? "\(label) · Plan" : label) : "Plan", warning: full)
     }
 
-    static func accessRow(_ mode: AccessMode, plan: Bool?) -> ModelCardViewController.Access {
-        let label = accessModes(offered: nil).first { $0.mode == mode }?.label ?? "Access"
+    static func accessRow(_ mode: AccessMode, offered: [AccessMode]?, plan: Bool?) -> ModelCardViewController.Access {
+        let label = accessModes(offered: offered, chosen: mode).first { $0.mode == mode }?.label ?? "Access"
         let short = switch mode {
         case .supervised: "Ask"
         case .autoAcceptEdits: "Edits"
+        case .autoReview: label
         case .fullAccess: "Full"
         }
         return .init(title: plan == true ? "\(label) · Plan" : label, short: plan == true ? "Plan" : short, warning: mode == .fullAccess)
     }
 
     static func accessMenu(current: AccessMode, offered: [AccessMode]?, plan: Bool?, onPlan: @escaping (Bool) -> Void, onPick: @escaping (AccessMode) -> Void) -> UIMenu {
-        var items: [UIMenuElement] = accessModes(offered: offered).map { m in
-            UIAction(title: m.label, subtitle: m.description, image: UIImage(systemName: accessSymbol(m.mode)), state: m.mode == current ? .on : .off) { _ in onPick(m.mode) }
+        let modes = accessModes(offered: offered, chosen: current)
+        var items: [UIMenuElement] = modes.map { m in
+            UIAction(title: m.label, subtitle: m.description, image: UIImage(systemName: accessSymbol(m.mode)), attributes: m.available ? [] : .disabled, state: m.mode == current ? .on : .off) { _ in onPick(m.mode) }
         }
         if let plan {
             items.append(UIMenu(options: .displayInline, children: [
                 UIAction(title: "Plan mode", subtitle: "Explore and propose a plan before changing anything.", state: plan ? .on : .off) { _ in onPlan(!plan) },
             ]))
         }
-        return UIMenu(title: "Access", subtitle: accessModes(offered: nil).first { $0.mode == current }?.label, image: UIImage(systemName: accessSymbol(current)), children: items)
+        return UIMenu(title: "Access", subtitle: modes.first { $0.mode == current }?.label, image: UIImage(systemName: accessSymbol(current)), children: items)
     }
 
     static func accessSymbol(_ mode: AccessMode) -> String {
         switch mode {
         case .supervised: "checklist"
         case .autoAcceptEdits: "wand.and.sparkles"
+        case .autoReview: "checkmark.shield"
         case .fullAccess: "exclamationmark.triangle"
         }
     }

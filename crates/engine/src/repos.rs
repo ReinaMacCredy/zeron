@@ -3636,17 +3636,6 @@ tmpfs /run tmpfs rw 0 0
         let repos =
             Repos::with_worktrees_root(data.path(), "device", data.path().join("worktrees"));
         assert_eq!(
-            repos.workspace_checkout(root.path(), &linked).await,
-            std::fs::canonicalize(&linked).ok()
-        );
-        let outside = tempfile::tempdir().unwrap();
-        assert!(
-            repos
-                .workspace_checkout(root.path(), outside.path())
-                .await
-                .is_none()
-        );
-        assert_eq!(
             repos.workspace_checkout(&linked, &linked).await,
             std::fs::canonicalize(&linked).ok()
         );

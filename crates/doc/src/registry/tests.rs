@@ -619,6 +619,7 @@ fn a_child_kind_syncs_and_survives_updates_and_restart() {
     let mut side = chat("side", "dev-a");
     side.created_by_chat_id = Some("main".into());
     side.child_kind = Some(zeron_proto::ChildKind::Side);
+    side.room_gen = Some(2);
     a.upsert_chat(&side).unwrap();
     let mut thread = chat("thread", "dev-a");
     thread.created_by_chat_id = Some("main".into());
@@ -630,15 +631,13 @@ fn a_child_kind_syncs_and_survives_updates_and_restart() {
     assert_eq!(b.chat("thread").unwrap().unwrap().child_kind, None);
     b.rename_chat("side", "Ask about the parser").unwrap();
     server_round(&mut server, &mut seq, &mut [&mut a, &mut b]);
-    assert_eq!(
-        a.chat("side").unwrap().unwrap().child_kind,
-        Some(zeron_proto::ChildKind::Side)
-    );
+    let renamed = a.chat("side").unwrap().unwrap();
+    assert_eq!(renamed.child_kind, Some(zeron_proto::ChildKind::Side));
+    assert_eq!(renamed.created_by_chat_id.as_deref(), Some("main"));
     let restored = RegistryDoc::from_bytes(&a.to_bytes().unwrap(), "dev-a").unwrap();
-    assert_eq!(
-        restored.chat("side").unwrap().unwrap().child_kind,
-        Some(zeron_proto::ChildKind::Side)
-    );
+    let restored = restored.chat("side").unwrap().unwrap();
+    assert_eq!(restored.child_kind, Some(zeron_proto::ChildKind::Side));
+    assert_eq!(restored.created_by_chat_id.as_deref(), Some("main"));
 }
 
 #[test]
@@ -2089,41 +2088,6 @@ fn sidebar_sections_honor_pin_toggles_from_older_clients() {
     assert_eq!(
         doc.sidebar_preferences().unwrap().sections[0].session_ids,
         ["session"]
-    );
-}
-
-#[test]
-fn side_chat_origin_syncs_and_survives_updates_and_restart() {
-    let mut a = RegistryDoc::new("dev-a");
-    let mut b = RegistryDoc::new("dev-b");
-    let mut side = chat("side", "dev-a");
-    side.created_by_chat_id = Some("main".into());
-    side.room_gen = Some(2);
-    a.upsert_chat(&side).unwrap();
-    let mut server = HashMap::new();
-    let mut seq = 0;
-    server_round(&mut server, &mut seq, &mut [&mut a, &mut b]);
-    assert_eq!(b.chat("side").unwrap(), Some(side.clone()));
-    b.rename_chat("side", "Investigate caching").unwrap();
-    server_round(&mut server, &mut seq, &mut [&mut a, &mut b]);
-    assert_eq!(
-        a.chat("side")
-            .unwrap()
-            .unwrap()
-            .created_by_chat_id
-            .as_deref(),
-        Some("main")
-    );
-    let persisted = a.to_bytes().unwrap();
-    let restored = RegistryDoc::from_bytes(&persisted, "dev-a").unwrap();
-    assert_eq!(
-        restored
-            .chat("side")
-            .unwrap()
-            .unwrap()
-            .created_by_chat_id
-            .as_deref(),
-        Some("main")
     );
 }
 
@@ -4516,22 +4480,6 @@ fn a_short_waiting_label_syncs_as_is() {
             started_at: Some(ts(3_100)),
         }],
     });
-    doc.upsert_session(&row).unwrap();
-    assert_eq!(doc.read_sessions().unwrap(), vec![row]);
-}
-
-#[test]
-fn a_description_is_kept_when_it_says_something_else() {
-    let mut doc = RegistryDoc::new("dev-a");
-    let mut row = session("chat-1", "dev-a", SessionStatus::Working);
-    row.background_tasks = vec![zeron_proto::BackgroundTask {
-        id: "bgsh".into(),
-        command: "npm run dev".into(),
-        description: Some("Start the dev server".into()),
-        started_at: ts(3_100),
-        kind: zeron_proto::BackgroundTaskKind::Shell,
-        output_path: None,
-    }];
     doc.upsert_session(&row).unwrap();
     assert_eq!(doc.read_sessions().unwrap(), vec![row]);
 }

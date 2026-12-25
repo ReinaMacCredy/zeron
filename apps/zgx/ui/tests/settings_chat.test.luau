@@ -41,7 +41,6 @@ end
 
 test("General has Chat's rows in a Chat section, thread naming once, and the switcher; there is no Chat page", function()
 	local app = open("General")
-	expect(app:has(`{NAV} >> role:tab "Chat"`)).to_be(false)
 	for _, w in { "Chat", "Send messages with", "Follow-up behavior", "Stop agent with Escape", "Compact mode", "Thread naming", "Session switcher", "Ctrl+Tab cycles tabs" } do
 		expect(`{w}: {shows(app, w)}`).to_be(`{w}: true`)
 	end

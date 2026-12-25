@@ -292,6 +292,13 @@ impl Runs {
         self.made.retain(|_, (_, core)| core.key != key);
     }
 
+    /// No finished card waits to fold, and a run that goes on was not seen before. Returns the rows that differ then.
+    pub fn put_away(&mut self) -> Vec<u64> {
+        self.pictures.clear();
+        let live = self.live.drain().map(|(turn, _)| row_key(&format!("control:{turn}")));
+        live.chain(self.fold.take().map(|(key, _)| key)).collect()
+    }
+
     /// Other fonts or another text size.
     pub fn restyle(&mut self) {
         self.made.clear();

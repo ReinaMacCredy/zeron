@@ -247,8 +247,16 @@ pub(crate) struct VisualSlot {
     caption: Option<String>,
     kind: Kind,
     written: Mutex<Option<Written>>,
-    measured: Mutex<Option<(f32, f32)>>,
+    measured: Mutex<Measured>,
     epoch: AtomicU64,
+}
+
+/// A chat visited again shows its visuals in the slots of the visit before, whose sessions may still be reading.
+#[derive(Default)]
+struct Measured {
+    /// The session whose measure counts.
+    writer: u64,
+    size: Option<(f32, f32)>,
 }
 
 impl VisualSlot {
@@ -282,7 +290,7 @@ impl VisualSlot {
             caption: caption.map(str::to_owned),
             kind,
             written: Mutex::new(None),
-            measured: Mutex::new(None),
+            measured: Mutex::default(),
             epoch: AtomicU64::new(0),
         })
     }
@@ -316,16 +324,41 @@ impl VisualSlot {
 
     pub fn snapshot(&self) -> (u64, Option<f32>) {
         let measured = self.measured.lock().unwrap();
-        (self.epoch.load(Ordering::Relaxed), measured.map(|(_, h)| h))
+        (
+            self.epoch.load(Ordering::Relaxed),
+            measured.size.map(|(_, h)| h),
+        )
     }
 
-    fn set(&self, width: f32, height: f32) -> bool {
+    fn measured_at(&self, width: f32) -> bool {
+        let measured = self.measured.lock().unwrap();
+        measured.size.is_some_and(|(w, _)| w == width)
+    }
+
+    /// From here on only who holds this number may set the height.
+    fn hand_over(&self) -> u64 {
         let mut measured = self.measured.lock().unwrap();
-        if measured.is_some_and(|(w, h)| w == width && (h - height).abs() < 0.01) {
+        measured.writer += 1;
+        measured.writer
+    }
+
+    fn retire(&self, writer: u64) {
+        let mut measured = self.measured.lock().unwrap();
+        if measured.writer == writer {
+            measured.writer += 1;
+        }
+    }
+
+    fn set(&self, writer: u64, width: f32, height: f32) -> bool {
+        let mut measured = self.measured.lock().unwrap();
+        let same = |(w, h): (f32, f32)| w == width && (h - height).abs() < 0.01;
+        if measured.writer != writer || measured.size.is_some_and(same) {
             return false;
         }
-        let changed = measured.is_none_or(|(_, h)| (h - height).abs() >= 0.01);
-        *measured = Some((width, height));
+        let changed = measured
+            .size
+            .is_none_or(|(_, h)| (h - height).abs() >= 0.01);
+        measured.size = Some((width, height));
         if changed {
             self.epoch.fetch_add(1, Ordering::Relaxed);
         }
@@ -407,6 +440,8 @@ impl VisualHub {
             .unwrap()
             .entry(slot.id.clone())
             .or_insert_with(|| {
+                // The next view of a chat knows the height already: without this the row stays as it was drawn before it had a visual.
+                slot.epoch.fetch_add(1, Ordering::Relaxed);
                 VisualSession::spawn(
                     &self.text,
                     slot.clone(),
@@ -433,6 +468,7 @@ impl VisualHub {
     pub fn shutdown(&self) {
         self.closed.store(true, Ordering::Release);
         for (_, session) in self.sessions.lock().unwrap().drain() {
+            session.slot.retire(session.writer);
             session.send(Cmd::Shutdown);
         }
     }
@@ -494,7 +530,8 @@ enum Cmd {
 #[derive(uniffi::Object)]
 pub struct VisualSession {
     tx: Mutex<Sender<Cmd>>,
-    title: String,
+    slot: Arc<VisualSlot>,
+    writer: u64,
 }
 
 impl VisualSession {
@@ -507,19 +544,21 @@ impl VisualSession {
         menus: bool,
     ) -> Arc<Self> {
         let (tx, rx) = mpsc::channel();
-        let title = slot.title.clone();
-        let text = text.clone();
+        let writer = slot.hand_over();
+        let (text, shown) = (text.clone(), slot.clone());
         std::thread::Builder::new()
             .name("zeron-visual".into())
             .spawn(move || {
-                let mut worker = Worker::new(&text, rx, slot, row_key, source, changed);
+                let mut worker = Worker::new(&text, rx, shown, row_key, source, changed);
+                worker.writer = writer;
                 worker.held.menus = menus;
                 worker.run()
             })
             .expect("spawn visual thread");
         Arc::new(Self {
             tx: Mutex::new(tx),
-            title,
+            slot,
+            writer,
         })
     }
 
@@ -586,7 +625,7 @@ impl VisualSession {
     }
 
     pub fn title(&self) -> String {
-        self.title.clone()
+        self.slot.title.clone()
     }
 }
 
@@ -677,6 +716,7 @@ impl SurfaceState {
 struct Worker {
     rx: Receiver<Cmd>,
     slot: Arc<VisualSlot>,
+    writer: u64,
     row_key: u64,
     changed: Arc<dyn Fn(u64) + Send + Sync>,
     source: Source,
@@ -724,6 +764,7 @@ impl Worker {
         Self {
             rx,
             slot,
+            writer: 0,
             row_key,
             changed,
             source,
@@ -1177,7 +1218,11 @@ impl Worker {
         let height = laid.height.ceil();
         self.laid = laid;
         self.display_dirty = true;
-        if self.slot.set(self.width, height) {
+        // A visual seen before keeps its height while it is read again: the text below stays where it is.
+        if !building && matches!(self.load, Load::Loading) && self.slot.measured_at(self.width) {
+            return;
+        }
+        if self.slot.set(self.writer, self.width, height) {
             (self.changed)(self.row_key);
         }
     }
