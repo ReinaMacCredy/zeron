@@ -57,6 +57,10 @@ regex = "1"
 pulldown-cmark.workspace = true
 miniz_oxide = "0.8"
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp", "tiff", "ico"] }
+# Already in the tree, under `image`, for what that does not tell of a picture's colors (picture_copy.rs).
+moxcms = { version = "0.8", default-features = false }
+png = "0.18"
+zune-jpeg = { version = "0.5", default-features = false }
 usvg = { version = "0.46", default-features = false }
 fff-search.workspace = true
 

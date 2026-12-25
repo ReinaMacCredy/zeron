@@ -8747,7 +8747,9 @@ dependencies = [
  "libc",
  "loro",
  "miniz_oxide",
+ "moxcms",
  "notify 7.0.0",
+ "png 0.18.1",
  "portable-pty",
  "pulldown-cmark",
  "regex",
@@ -8790,6 +8792,7 @@ dependencies = [
  "zeron-visual",
  "zgx-mlua",
  "zip",
+ "zune-jpeg",
 ]
 
 [[package]]
