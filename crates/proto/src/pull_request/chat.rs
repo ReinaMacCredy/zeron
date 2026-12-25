@@ -6,6 +6,7 @@ use super::handoff;
 use crate::ChangeRequestDetail;
 use crate::badges::PR_CONTEXT_HEADER as CONTEXT_HEADER;
 use crate::change_request_assessment::{check_failed, check_status};
+use crate::names::invisible;
 
 const PATCH_LIMIT: usize = 32 * 1024;
 const BODY_LIMIT: usize = 4000;
@@ -326,7 +327,7 @@ fn bounded(text: &str) -> String {
         .collect::<Vec<_>>()
         .join(" ")
         .chars()
-        .filter(|c| !c.is_control() && !handoff::invisible(*c))
+        .filter(|c| !c.is_control() && !invisible(*c))
         .collect();
     if collapsed.chars().count() > 1000 {
         format!("{}...", collapsed.chars().take(997).collect::<String>())

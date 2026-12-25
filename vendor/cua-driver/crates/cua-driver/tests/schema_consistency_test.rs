@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Cua AI, Inc.
+
 //! Cross-platform tool-contract consistency gate.
 //!
 //! Spawns the active backend, asks it for `tools/list`, and runs every tool's
@@ -6,7 +9,7 @@
 //! Because this test compiles+runs against whichever platform crate is active,
 //! the SAME file guards macOS, Linux, and Windows in their respective CI lanes:
 //! the moment one platform's hand-written schema drifts from the shared canon
-//! (a stale `capture_mode` enum, a `session` param with the wrong shape, a
+//! (a stale `button` enum, a `session` param with the wrong shape, a
 //! `required` set that diverges), or registers an unclassified tool, this fails.
 //!
 //! This is the codified form of the manual macOS↔Windows diff that surfaced the
@@ -51,6 +54,17 @@ fn registered_tool_contracts_match_on_active_backend() {
     let mut violations: Vec<String> = Vec::new();
     for tool in tools {
         let name = tool["name"].as_str().unwrap_or("<unnamed>");
+        // Consumers route by capability token and read annotations, so every
+        // entry carries both, even when the capability list is empty.
+        if !tool["capabilities"].is_array() {
+            violations.push(format!("{name}: capabilities array is missing"));
+        }
+        if !tool["annotations"].is_object() {
+            violations.push(format!("{name}: annotations object is missing"));
+        }
+        if !tool["description"].is_string() {
+            violations.push(format!("{name}: description is missing"));
+        }
         match tool.pointer("/risk/class").and_then(|value| value.as_str()) {
             Some("unclassified") => {
                 violations.push(format!("{name}: risk class is unclassified"));

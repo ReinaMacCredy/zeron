@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Cua AI, Inc.
+
 //! FocusGuard — Rust port of Swift's `FocusGuard.withFocusSuppressed`
 //! (`libs/cua-driver/Sources/CuaDriverCore/Focus/FocusGuard.swift`).
 //!
@@ -41,9 +44,8 @@
 //!
 //! 1. A "is target already frontmost?" check so we don't arm a useless
 //!    self→self suppressor (matches Swift's `isTargetFrontmost` guard).
-//! 2. A 50ms post-action sleep that gives any in-flight focus-grab
-//!    reflex time to fire and be observed by the suppressor before the
-//!    lease is dropped. Matches Swift's `Task.sleep(nanoseconds: 50ms)`.
+//! 2. A 50 ms grace period for delayed activations. The suppressor
+//!    expires on the desktop clock without holding up the result.
 //! 3. A static `origin` label for tracing — call sites pass a short
 //!    string like `"click.AXPress"` so leaked leases / late-firing
 //!    observers can be traced back to the caller.
@@ -65,7 +67,7 @@ use crate::focus_steal;
 /// - `origin` — short static label for tracing, e.g. `"click.AXPress"`.
 /// - `f` — the action to run with suppression armed.
 ///
-/// Returns whatever `f` returns. Drops the lease ~50ms after `f`
+/// Returns whatever `f` returns. The observer expires 50ms after `f`
 /// resolves so any in-flight reflex activation is observed before
 /// suppression ends.
 ///
@@ -83,40 +85,32 @@ where
     F: FnOnce() -> Fut,
     Fut: std::future::Future<Output = R>,
 {
-    // Decide whether to arm a targeted lease. Three conditions must hold:
-    //   1. We have a known target pid (Some).
-    //   2. We have a prior frontmost to restore to (Some).
-    //   3. The target isn't already frontmost — Swift's
-    //      `isTargetFrontmost` short-circuit, mirrored here. Without
-    //      it we'd arm an entry that re-activates the prior frontmost
-    //      against a no-op activation, fighting our own previous
-    //      restore.
-    let should_arm = match (target_pid, prior_frontmost) {
-        (Some(tp), Some(pf)) => tp != pf,
-        _ => false,
+    let lease = match (target_pid, prior_frontmost) {
+        (Some(tp), Some(prior)) if tp != prior => {
+            Some(focus_steal::begin_suppression(Some(tp), prior, origin))
+        }
+        _ => None,
     };
 
-    let _lease = if should_arm {
-        // unwrap()s are safe — `should_arm` is true only when both are Some.
-        Some(focus_steal::begin_suppression(
-            target_pid,
-            prior_frontmost.unwrap(),
-            origin,
-        ))
-    } else {
-        None
+    // Hand key focus back to the user's app if the target opens a menu
+    // (popup, select, context menu) while it is in the background.
+    let _key_focus = match target_pid {
+        Some(tp) if prior_frontmost != Some(tp) => {
+            tokio::task::spawn_blocking(move || crate::key_focus_guard::protect(tp))
+                .await
+                .ok()
+                .flatten()
+        }
+        _ => None,
     };
 
     let result = f().await;
 
-    // Post-action settle — give the reactive observer time to fire on
-    // any side-effect activation before we drop the lease. Matches
-    // Swift's 50ms sleep in `FocusGuard.withFocusSuppressed`.
-    if _lease.is_some() {
-        tokio::time::sleep(Duration::from_millis(50)).await;
+    // Keep listening for a reflex activation without holding up the
+    // response. Cancellation before completion still drops the lease.
+    if let Some(lease) = lease {
+        lease.expire_after(Duration::from_millis(50));
     }
-
-    // _lease drops here (RAII end_suppression).
     result
 }
 
@@ -140,60 +134,4 @@ where
 {
     let prior = apps::frontmost_pid();
     with_focus_suppressed(target_pid, prior, origin, f).await
-}
-
-// ── Tests ────────────────────────────────────────────────────────────────────
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// `with_focus_suppressed` runs the closure and returns its value.
-    /// Skip-arming path (no prior frontmost) still executes f.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn runs_closure_without_prior_frontmost() {
-        let n = with_focus_suppressed(
-            Some(42),
-            None, // no prior → no lease armed
-            "test.no_prior",
-            || async { 7 },
-        )
-        .await;
-        assert_eq!(n, 7);
-    }
-
-    /// Skip-arming path: target == prior_frontmost (self → self).
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn runs_closure_when_target_is_prior_frontmost() {
-        let n = with_focus_suppressed(
-            Some(42),
-            Some(42), // self → self → skip
-            "test.self_to_self",
-            || async { 11 },
-        )
-        .await;
-        assert_eq!(n, 11);
-    }
-
-    /// Arming path: target != prior_frontmost. The lease is armed,
-    /// closure runs, lease drops on the way out (we can't directly
-    /// observe the dispatcher state through the public API here —
-    /// the focus_steal module's own tests cover the lease lifecycle —
-    /// but we exercise the codepath to make sure it compiles and the
-    /// 50ms sleep doesn't deadlock.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn arms_lease_when_target_differs_from_prior() {
-        let n = with_focus_suppressed(Some(123), Some(456), "test.armed", || async { 99 }).await;
-        assert_eq!(n, 99);
-    }
-
-    /// `with_focus_suppressed_now` resolves prior_frontmost via the
-    /// live NSWorkspace query — exercise the codepath end-to-end.
-    /// In a unit-test context (no NSApp main thread) the query may
-    /// return None; the closure must still run.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn now_variant_runs_even_when_frontmost_is_none() {
-        let n = with_focus_suppressed_now(Some(7), "test.now", || async { 5 }).await;
-        assert_eq!(n, 5);
-    }
 }

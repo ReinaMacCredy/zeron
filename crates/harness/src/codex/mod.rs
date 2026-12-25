@@ -3380,8 +3380,7 @@ fn handle_server_request(
     };
     if method == "mcpServer/elicitation/request" {
         let tool = zeron_tool_approval(params);
-        // The engine's consent card is the only prompt a Zeron computer call gets.
-        if computer_control && tool.is_some_and(crate::is_computer_tool_name) {
+        if tool.is_some_and(|tool| crate::zeron_asks_itself(tool, computer_control)) {
             client.respond(&id, json!({ "action": "accept" }));
             return;
         }
@@ -4103,7 +4102,7 @@ mod tests {
     }
 
     fn is_zeron_computer_tool_approval(params: &Value) -> bool {
-        zeron_tool_approval(params).is_some_and(crate::is_computer_tool_name)
+        zeron_tool_approval(params).is_some_and(|tool| crate::zeron_asks_itself(tool, true))
     }
 
     #[test]
@@ -4126,6 +4125,7 @@ mod tests {
             "computer_click",
             "computer_browser_navigate",
             "computer_spaces",
+            "browser",
         ] {
             assert!(
                 is_zeron_computer_tool_approval(&elicitation(

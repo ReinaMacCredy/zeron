@@ -7,7 +7,8 @@ use crate::ax::bindings::{
     AXUIElementCreateApplication, AXUIElementGetTypeID, AXUIElementRef,
     AXUIElementSetMessagingTimeout,
 };
-use crate::ax::cache::RetainedElement;
+use crate::ax::exact_target::AxWindowId;
+use crate::ax::snapshot::RetainedElement;
 use core_foundation::array::CFArray;
 use core_foundation::base::{CFEqual, CFGetTypeID, CFRelease, CFTypeRef, TCFType};
 use core_foundation::string::CFString;
@@ -209,7 +210,7 @@ impl ModalTarget {
                             AXUIElementSetMessagingTimeout(parent, MODAL_TIMEOUT_SECONDS);
                             let id = crate::ax::exact_target::element_window_id(parent);
                             CFRelease(parent as CFTypeRef);
-                            id
+                            id.map(|window| window.own)
                         });
                     // Sheets commonly share their parent's window identity. In
                     // that case only exact descendants may be changed; accepting
@@ -258,7 +259,7 @@ impl ModalTarget {
 // Gathered before the input gate locks: AX IPC under that lock stalls every app's input.
 pub(crate) struct ElementFacts {
     ancestors: Vec<RetainedElement>,
-    window_id: Option<u32>,
+    window_id: Option<AxWindowId>,
 }
 
 impl ElementFacts {
@@ -287,8 +288,8 @@ impl ElementFacts {
         }
     }
 
-    pub(crate) fn window_id(&self) -> Option<u32> {
-        self.window_id
+    pub(crate) fn is_in_window(&self, window_id: u32) -> bool {
+        self.window_id.is_some_and(|window| window.is(window_id))
     }
 
     fn has_ancestor(&self, modal: &RetainedElement) -> bool {
@@ -391,11 +392,11 @@ mod tests {
         };
         let inside = ElementFacts {
             ancestors: vec![app_element(424_241), app_element(424_242)],
-            window_id: Some(7),
+            window_id: Some(AxWindowId::window(7)),
         };
         let outside = ElementFacts {
             ancestors: vec![app_element(424_241)],
-            window_id: Some(7),
+            window_id: Some(AxWindowId::window(7)),
         };
         assert!(modal.verify(424_242, 7, true, Some(&inside)).is_ok());
         assert!(modal.verify(424_242, 7, true, Some(&outside)).is_err());

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Cua AI, Inc.
+
 //! ElectronJS: detect Electron apps and evaluate JS via CDP inspector.
 
 use std::collections::HashSet;
@@ -10,7 +13,27 @@ pub struct ElectronJs;
 impl ElectronJs {
     /// Returns true if the process at `pid` is an Electron app.
     pub fn is_electron(pid: i32) -> bool {
-        // Look up the bundle path from list_running_apps.
+        // The executable check below is cheap and decides most apps, so it
+        // runs first; the answer is the same either way round.
+        if exe_has_electron_framework(pid) {
+            return true;
+        }
+
+        // Look up the bundle path from list_running_apps. Listing every
+        // running app costs tens of milliseconds, so first ask whether this
+        // pid's listed name, if it is listed at all, could lead to an Electron
+        // bundle; nearly every non-Electron app is decided here.
+        let could_be_electron = crate::apps::bundle_name_for_pid(pid)
+            .and_then(|name| find_bundle_path_for_app(&name))
+            .is_some_and(|bp| {
+                std::path::Path::new(&format!(
+                    "{bp}/Contents/Frameworks/Electron Framework.framework"
+                ))
+                .exists()
+            });
+        if !could_be_electron {
+            return false;
+        }
         let apps = crate::apps::list_running_apps();
         let app = apps.iter().find(|a| a.pid == pid);
 
@@ -25,23 +48,28 @@ impl ElectronJs {
             }
         }
 
-        // Fallback: check executable via lsof or ps.
-        // Check if the executable itself links Electron.
-        if let Ok(exe) = get_exe_path(pid) {
-            // Check parent dir for Electron Framework.
-            let exe_path = std::path::Path::new(&exe);
-            if let Some(parent) = exe_path.parent() {
-                // e.g. /Applications/Slack.app/Contents/MacOS/Slack → look for Frameworks sibling
-                if let Some(macos_dir) = parent.parent() {
-                    let electron_fw = macos_dir.join("Frameworks/Electron Framework.framework");
-                    if electron_fw.exists() {
-                        return true;
-                    }
-                }
+        false
+    }
+
+    /// The port of the Node inspector the Electron app at `pid` already has
+    /// open. Never opens one: SIGUSR1 leaves a debug port in the user's app,
+    /// where any local process can run code, until that app quits.
+    pub async fn main_inspector_port(pid: i32) -> Option<u16> {
+        for port in listening_ports(pid).await {
+            if CdpClient::is_node_inspector(port).await {
+                return Some(port);
             }
         }
+        None
+    }
 
-        false
+    /// Evaluate JavaScript in the Electron app's main (Node.js) process at
+    /// `pid` through the inspector it already has open.
+    pub async fn execute_main(javascript: &str, pid: i32) -> anyhow::Result<String> {
+        match Self::main_inspector_port(pid).await {
+            Some(port) => CdpClient::evaluate_node(javascript, port).await,
+            None => anyhow::bail!("Electron pid {pid} has no Node inspector open"),
+        }
     }
 
     /// Evaluate JavaScript in the Electron app at `pid` via CDP.
@@ -55,12 +83,12 @@ impl ElectronJs {
             }
         }
 
-        // Snapshot current ports, then send SIGUSR1 to open the inspector.
+        // Snapshot current ports, then ask the app to open the inspector.
         let before_ports: HashSet<u16> = existing_ports.iter().cloned().collect();
 
-        unsafe {
-            libc::kill(pid, libc::SIGUSR1);
-        }
+        request_inspector(pid).map_err(|error| {
+            anyhow::anyhow!("{error}. Try launching with --remote-debugging-port.")
+        })?;
 
         // Poll for a new process-owned port.
         let mut new_port: Option<u16> = None;
@@ -89,16 +117,66 @@ impl ElectronJs {
     }
 }
 
-/// Get the executable path of a process using `ps`.
-fn get_exe_path(pid: i32) -> anyhow::Result<String> {
-    let out = std::process::Command::new("ps")
-        .args(["-p", &pid.to_string(), "-o", "comm="])
-        .output()?;
-    let s = String::from_utf8_lossy(&out.stdout).trim().to_owned();
-    if s.is_empty() {
-        anyhow::bail!("No exe for pid {pid}");
+/// Ask `pid` to open its Node inspector with SIGUSR1. Electron installs no
+/// handler when the app's inspector fuse is off, and the signal's default
+/// action would then end the app, so it is sent only to a process that
+/// catches it.
+fn request_inspector(pid: i32) -> anyhow::Result<()> {
+    if !catches_signal(pid, libc::SIGUSR1) {
+        anyhow::bail!("Electron pid {pid} does not open a Node inspector (the app may disable it)");
     }
-    Ok(s)
+    // SAFETY: kill takes no pointers.
+    unsafe {
+        libc::kill(pid, libc::SIGUSR1);
+    }
+    Ok(())
+}
+
+/// Whether `pid` has a handler for `signal`, from `kp_proc.p_sigcatch` in the
+/// `kinfo_proc` that `KERN_PROC_PID` returns. False when it cannot be read.
+fn catches_signal(pid: i32, signal: libc::c_int) -> bool {
+    // sizeof(struct kinfo_proc) and offsetof(kp_proc.p_sigcatch) in
+    // <sys/sysctl.h>, the same on arm64 and x86_64. libc does not define it.
+    const KINFO_PROC_SIZE: usize = 648;
+    const P_SIGCATCH: usize = 236;
+
+    let mut mib = [libc::CTL_KERN, libc::KERN_PROC, libc::KERN_PROC_PID, pid];
+    let mut info = [0_u8; KINFO_PROC_SIZE];
+    let mut size = KINFO_PROC_SIZE;
+    // SAFETY: `info` holds `size` writable bytes, on a stack MIB of length 4.
+    let status = unsafe {
+        libc::sysctl(
+            mib.as_mut_ptr(),
+            4,
+            info.as_mut_ptr().cast(),
+            &mut size,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if status != 0 || size != KINFO_PROC_SIZE {
+        return false;
+    }
+    let caught = info[P_SIGCATCH..P_SIGCATCH + 4]
+        .try_into()
+        .map_or(0, u32::from_ne_bytes);
+    caught & (1 << (signal - 1)) != 0
+}
+
+/// Whether the executable itself sits in a bundle that links Electron.
+fn exe_has_electron_framework(pid: i32) -> bool {
+    let Some(exe) = crate::apps::process_command(pid) else {
+        return false;
+    };
+    // e.g. /Applications/Slack.app/Contents/MacOS/Slack → look for Frameworks sibling
+    std::path::Path::new(&exe)
+        .parent()
+        .and_then(std::path::Path::parent)
+        .is_some_and(|contents| {
+            contents
+                .join("Frameworks/Electron Framework.framework")
+                .exists()
+        })
 }
 
 /// Find the .app bundle path for an app by name (searches common locations).
@@ -122,4 +200,63 @@ fn find_bundle_path_for_app(name: &str) -> Option<String> {
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::{BufRead, BufReader};
+    use std::process::{Child, Command, ExitStatus, Stdio};
+
+    use super::*;
+
+    /// A shell that runs `setup`, then waits about 10 s to be signalled.
+    /// Returns once `setup` has taken effect.
+    fn waiting_shell(setup: &str) -> Child {
+        let script = format!("{setup} echo ready; for _ in $(seq 100); do sleep 0.1; done");
+        let mut child = Command::new("/bin/sh")
+            .args(["-c", &script])
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut line = String::new();
+        BufReader::new(child.stdout.as_mut().unwrap())
+            .read_line(&mut line)
+            .unwrap();
+        assert_eq!(line, "ready\n");
+        child
+    }
+
+    /// How a `waiting_shell` had ended, if it had, after the main-process and
+    /// the page route ran against it. Neither can succeed: a shell opens no
+    /// inspector.
+    async fn exits_after_each_route(setup: &str) -> [Option<ExitStatus>; 2] {
+        let mut exits = [None; 2];
+        for (exit, main_process) in exits.iter_mut().zip([true, false]) {
+            let mut app = waiting_shell(setup);
+            let pid = app.id() as i32;
+            let reply = if main_process {
+                ElectronJs::execute_main("1", pid).await
+            } else {
+                ElectronJs::execute("1", pid).await
+            };
+            *exit = app.try_wait().unwrap();
+            let _ = app.kill();
+            let _ = app.wait();
+            assert!(reply.is_err());
+        }
+        exits
+    }
+
+    #[tokio::test]
+    async fn a_process_without_a_sigusr1_handler_survives_both_inspector_routes() {
+        assert_eq!(exits_after_each_route("").await, [None, None]);
+    }
+
+    #[tokio::test]
+    async fn only_the_page_route_signals_a_process_that_handles_sigusr1() {
+        let codes = exits_after_each_route("trap 'exit 7' USR1;")
+            .await
+            .map(|exit| exit.and_then(|status| status.code()));
+        assert_eq!(codes, [None, Some(7)]);
+    }
 }

@@ -121,7 +121,7 @@ Text selected in a Markdown file's rendered view, in the [right pane](zeron://do
 
 ## The agent's work
 
-The agent's tool calls fold into groups. Each group's title sums up what happened, such as **Ran 3 commands · edited 2 files**, **Read 1 file · searched 2 times**, **Thought 2 times**, or **Used Safari · 1 action**. A group stays open while the agent is still working in it, then folds to its title. Click the title to open or close it. Subagent chips and **Started thread** rows stay outside the groups.
+The agent's tool calls fold into groups. Each group's title sums up what happened, such as **Ran 3 commands · edited 2 files**, **Read 1 file · searched 2 times**, or **Thought 2 times**. A group stays open while the agent is still working in it, then folds to its title. Click the title to open or close it. Subagent chips and **Started thread** rows stay outside the groups. So does what the agent does in the browser or in an app on your Mac: it has a card of its own, live while it works. See [Browser](zeron://docs/browser) and [Computer use](zeron://docs/computer-use).
 
 ![The agent's tool calls grouped under one summary](conversation-tools.jpg)
 

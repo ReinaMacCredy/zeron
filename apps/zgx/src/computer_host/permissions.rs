@@ -196,6 +196,11 @@ pub fn start_permission_setup() -> Result<Option<ComputerGrant>, String> {
     let Some(grant) = next_missing_grant(&preflight_permissions()) else {
         return Ok(None);
     };
+    crate::appshots::request_permission(match grant {
+        ComputerGrant::Accessibility => "text",
+        ComputerGrant::InputMonitoring => "input",
+        ComputerGrant::ScreenRecording => "capture",
+    });
     open_settings_pane(grant)?;
     Ok(Some(grant))
 }

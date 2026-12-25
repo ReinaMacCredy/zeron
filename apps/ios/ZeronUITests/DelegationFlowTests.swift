@@ -37,6 +37,18 @@ final class DelegationFlowTests: XCTestCase {
         XCTAssertTrue(audit.exists)
     }
 
+    func testACommandThatPushesIsAnsweredInItsThread() {
+        let app = launch("chat-agents")
+        let list = app.collectionViews["companions"]
+        let push = threadRow(list, "chat-tag")
+        XCTAssertTrue(push.staticTexts["git push origin v0.3.21"].waitForExistence(timeout: 10))
+        XCTAssertFalse(push.buttons["delegated-allow"].exists)
+        XCTAssertFalse(push.buttons["delegated-deny"].exists)
+        push.buttons["delegated-open"].tap()
+        XCTAssertTrue(app.buttons["question-option-0"].waitForExistence(timeout: 10), "its thread takes the answer")
+        XCTAssertFalse(list.exists)
+    }
+
     func testQuestionOptionAnswersIt() {
         let app = launch()
         let list = app.collectionViews["companions"]
@@ -66,9 +78,9 @@ final class DelegationFlowTests: XCTestCase {
         XCTAssertFalse(list.exists)
     }
 
-    private func launch() -> XCUIApplication {
+    private func launch(_ chat: String = "chat-release") -> XCUIApplication {
         let app = XCUIApplication()
-        app.launchArguments = ["-demo", "-fast", "-route", "chat:chat-release", "-companions"]
+        app.launchArguments = ["-demo", "-fast", "-route", "chat:\(chat)", "-companions"]
         app.launchFresh()
         XCTAssertTrue(app.collectionViews["companions"].waitForExistence(timeout: 10))
         return app

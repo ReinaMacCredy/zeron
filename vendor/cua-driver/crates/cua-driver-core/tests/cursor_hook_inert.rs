@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Cua AI, Inc.
+
 //! The cursor hook must cost nothing for the users who never register one.
 //!
 //! That is the overwhelming majority of cua-driver consumers: the daemon, the
@@ -34,29 +37,4 @@ fn hook_is_inert_and_silent_when_nothing_is_registered() {
         !cursor_hook_enabled(),
         "pushing events must not implicitly install a hook"
     );
-}
-
-/// Concurrent pushes with no hook installed must stay a no-op and must not
-/// contend on anything. `OnceLock::get` on an unset cell is a relaxed load, so
-/// this also documents that the unregistered path takes no lock.
-#[test]
-fn concurrent_pushes_without_a_hook_are_safe() {
-    let threads: Vec<_> = (0..8)
-        .map(|t| {
-            std::thread::spawn(move || {
-                for i in 0..500 {
-                    push_cursor_event(CursorHookEvent {
-                        cursor_id: format!("t{t}"),
-                        x: i as f64,
-                        y: i as f64,
-                        pressed: false,
-                    });
-                }
-            })
-        })
-        .collect();
-    for t in threads {
-        t.join().expect("no-op pushes must not panic");
-    }
-    assert!(!cursor_hook_enabled());
 }

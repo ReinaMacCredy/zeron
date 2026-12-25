@@ -117,6 +117,7 @@ impl SecretRequests {
                     .placeholder
                     .map(|text| text.trim().to_owned())
                     .filter(|text| !text.is_empty()),
+                sign_in: None,
             }),
             prefill: None,
             multiline: false,
@@ -193,6 +194,11 @@ impl SecretRequests {
             return Err("Enter the secret, or decline.".into());
         }
         let answer = sessions.take_secret_input(&p.chat_id, &p.request_id)?;
+        if secret.is_some() && answer.signs_in() {
+            return Err(
+                "A sign-in is filled in on its own card, never saved. Update Zeron.".into(),
+            );
+        }
         let Some(secret) = secret else {
             answer.finish(SecretStatus::DECLINED);
             return Ok(());

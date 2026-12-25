@@ -791,8 +791,8 @@ fn prepare_code(ctx: &mut Ctx, language: Option<&str>, code: &str) -> PCode {
 pub(crate) mod geom {
     pub const PARA_GAP: f32 = 10.0;
     pub const ITEM_GAP: f32 = 5.0;
-    pub const QUOTE_INDENT: f32 = 15.0;
-    pub const QUOTE_BAR: f32 = 3.0;
+    pub const QUOTE_INDENT: f32 = 22.0;
+    pub const QUOTE_MARK: f32 = 13.0;
     pub const CODE_HEADER: f32 = 32.0;
     pub const CODE_PAD_X: f32 = 14.0;
     pub const CODE_PAD_BOTTOM: f32 = 12.0;
@@ -963,7 +963,9 @@ pub(crate) fn place(block: &PBlock, px: Px, x: f32, y: f32, width: f32, out: Opt
             let mut out = out;
             let h = place_stack(children, px, x + indent, y, (width - indent).max(1.0), PARA_GAP, out.as_deref_mut());
             if let Some(out) = out {
-                out.fill(x, y, px.v(QUOTE_BAR), h, px.v(QUOTE_BAR) / 2.0, ColorRole::QuoteBar);
+                let mark = px.v(QUOTE_MARK);
+                let top = y + first_line_above(children, (width - indent).max(1.0)) + (px.v(TYPE.body.1) - mark) / 2.0;
+                out.widget(WidgetKind::Icon { name: "tool-quote".into(), color: ColorRole::TextTertiary }, (x, top, mark, mark), None);
             }
             h
         }

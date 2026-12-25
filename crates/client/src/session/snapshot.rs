@@ -68,6 +68,7 @@ pub struct SessionSnapshot {
     pub catching_up: bool,
     pub working_since_ms: Option<i64>,
     pub token_rate: Option<u32>,
+    pub controls: Arc<super::ControlSessions>,
     pub limits_rev: u64,
     pub compaction: Option<(zeron_proto::transcript::CompactionWait, i64)>,
     /// This device's unadopted sends, oldest first. Their echo entries are

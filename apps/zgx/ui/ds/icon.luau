@@ -78,6 +78,7 @@ export type Name =
 	| "checklist"
 	| "tasks"
 	| "chat-round-line"
+	| "quote"
 	| "side-chat"
 	| "folder-with-files"
 	| "widget"

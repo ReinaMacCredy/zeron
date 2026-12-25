@@ -1026,6 +1026,7 @@ impl EngineRpc {
             )
             .await
             .map_err(failed)?;
+            value["tree"] = serde_json::json!(tree);
             work::ledger_update(self.data_dir(), |ledger| {
                 ledger.sent.insert(
                     key.clone(),
@@ -1229,6 +1230,22 @@ impl EngineRpc {
                 }
             }
         });
+    }
+
+    pub(crate) fn connect_merge_queue(&self) {
+        let Ok(queue) = self.doc_host.merge_queue() else {
+            return;
+        };
+        let rpc = self.clone();
+        queue.connect(std::sync::Arc::new(move |method, params| {
+            let rpc = rpc.clone();
+            Box::pin(fresh(async move {
+                match rpc.handle(method, params).await? {
+                    RpcReply::Value(value) => Ok(value),
+                    RpcReply::Stream(_) => Err(failed(format!("{method} answered with a stream"))),
+                }
+            }))
+        }));
     }
 
     pub(super) async fn fetch_work(&self, params: serde_json::Value) -> Result<RpcReply, RpcError> {

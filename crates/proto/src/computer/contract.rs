@@ -6,7 +6,7 @@ use super::driver::CuaEffect;
 
 pub const ZERON_COMPUTER_TOOL_NAMES: &[&str] = &[
     "computer",
-    "computer_zeron_browser",
+    "browser",
     "computer_activate_window",
     "computer_click",
     "computer_drag",

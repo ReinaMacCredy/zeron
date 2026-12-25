@@ -2,6 +2,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::driver::{CuaComputerTask, CuaReply};
+use crate::control::HoldControlParams;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -209,22 +210,6 @@ pub struct ComputerRevokeDesktopParams {
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
-pub enum ComputerPreviewSize {
-    #[default]
-    Compact,
-    Large,
-}
-
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum ComputerPreviewPlacement {
-    Card,
-    #[default]
-    Rail,
-}
-
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
 pub enum AgentCursorColorMode {
     #[default]
     Stock,
@@ -236,12 +221,10 @@ pub enum AgentCursorColorMode {
 pub struct ComputerSettings {
     pub computer_control_enabled: bool,
     pub browser_developer_access: bool,
-    pub auto_open_computer_pane: bool,
-    pub computer_preview_size: ComputerPreviewSize,
-    pub computer_preview_placement: ComputerPreviewPlacement,
     pub agent_cursor_color_mode: AgentCursorColorMode,
     pub agent_cursor_fill_color: String,
     pub agent_cursor_rim_color: String,
+    /// Sites too, each behind `cards::COMPUTER_ALLOWED_SITE_PREFIX`.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub always_allowed_apps: Vec<ComputerAllowedApp>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
@@ -261,9 +244,6 @@ impl Default for ComputerSettings {
         Self {
             computer_control_enabled: false,
             browser_developer_access: false,
-            auto_open_computer_pane: true,
-            computer_preview_size: ComputerPreviewSize::Compact,
-            computer_preview_placement: ComputerPreviewPlacement::Rail,
             agent_cursor_color_mode: AgentCursorColorMode::Stock,
             agent_cursor_fill_color: String::new(),
             agent_cursor_rim_color: String::new(),
@@ -415,9 +395,6 @@ mod tests {
             json!({
                 "computerControlEnabled": false,
                 "browserDeveloperAccess": false,
-                "autoOpenComputerPane": true,
-                "computerPreviewSize": "compact",
-                "computerPreviewPlacement": "rail",
                 "agentCursorColorMode": "stock",
                 "agentCursorFillColor": "",
                 "agentCursorRimColor": "",
@@ -426,39 +403,20 @@ mod tests {
     }
 
     #[test]
-    fn settings_without_placement_read_as_rail() {
-        let old: ComputerSettings = serde_json::from_value(
-            json!({ "computerControlEnabled": true, "computerPreviewSize": "large" }),
-        )
-        .unwrap();
-        assert_eq!(
-            old.computer_preview_placement,
-            ComputerPreviewPlacement::Rail
-        );
-        let card: ComputerSettings =
-            serde_json::from_value(json!({ "computerPreviewPlacement": "card" })).unwrap();
-        assert_eq!(
-            card.computer_preview_placement,
-            ComputerPreviewPlacement::Card
-        );
-        assert_eq!(
-            serde_json::to_value(&card).unwrap()["computerPreviewPlacement"],
-            "card"
-        );
-    }
-
-    #[test]
     fn always_allowed_apps_round_trip_and_old_files_load_without_them() {
-        let old: ComputerSettings =
-            serde_json::from_value(json!({ "computerControlEnabled": true })).unwrap();
+        let old: ComputerSettings = serde_json::from_value(json!({
+            "computerControlEnabled": true,
+            "autoOpenComputerPane": false,
+            "computerPreviewSize": "large",
+            "computerPreviewPlacement": "card",
+        }))
+        .unwrap();
+        assert!(old.computer_control_enabled);
         assert!(old.always_allowed_apps.is_empty());
         assert!(!old.browser_developer_access);
         let wire = json!({
             "browserDeveloperAccess": true,
             "computerControlEnabled": true,
-            "autoOpenComputerPane": true,
-            "computerPreviewSize": "compact",
-            "computerPreviewPlacement": "rail",
             "agentCursorColorMode": "stock",
             "agentCursorFillColor": "",
             "agentCursorRimColor": "",
@@ -574,6 +532,8 @@ mod tests {
 #[serde(rename_all = "snake_case")]
 pub enum ZeronBrowserHostKind {
     Call,
+    /// Write what the person typed on a sign-in card. Only the engine sends it, never an agent's call.
+    Fill,
     Revoke,
     Release,
 }
@@ -590,6 +550,40 @@ pub struct ZeronBrowserHostRequest {
     pub args: Value,
     #[serde(default)]
     pub grant: ZeronBrowserGrant,
+    /// Epoch milliseconds after which the engine has given the call up: the app must not start it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub not_after_ms: Option<i64>,
+}
+
+/// One item of `WatchZeronBrowserHost`.
+#[derive(Debug, Clone, Serialize)]
+#[serde(untagged)]
+pub enum ZeronBrowserHostItem {
+    Request(Box<ZeronBrowserHostRequest>),
+    /// The person took the chat's tabs somewhere else in the app, or handed them back.
+    Hold(HoldControlParams),
+}
+
+/// The app's refusal of a call on a tab the person has.
+pub const ZERON_BROWSER_TAKEN: &str =
+    "The user took over this tab. Only the user can resume agent control.";
+
+/// What the app does with the page after an action, before it answers.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ZeronBrowserFollow {
+    #[default]
+    Nothing,
+    /// Waits until the page is quiet, so the next step finds it drawn.
+    Quiet,
+    /// Waits, then answers with what changed since the agent last saw the page.
+    Changes,
+}
+
+impl ZeronBrowserFollow {
+    fn is_nothing(&self) -> bool {
+        *self == Self::Nothing
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -598,13 +592,13 @@ pub struct ZeronBrowserGrant {
     #[serde(default)]
     pub origins: Vec<String>,
     #[serde(default)]
-    pub sign_in: Vec<String>,
-    #[serde(default)]
     pub developer: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub upload: Option<ZeronBrowserUpload>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub hosts: Vec<String>,
+    #[serde(default, skip_serializing_if = "ZeronBrowserFollow::is_nothing")]
+    pub follow: ZeronBrowserFollow,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -662,4 +656,8 @@ pub struct RespondZeronBrowserParams {
     pub result: Option<super::driver::CuaToolResult>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// The page once the call was done: a base64 JPEG, long side at most 1000 px, masked as the
+    /// agent's own screenshots are. None from a page that refuses screenshots.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub picture: Option<String>,
 }

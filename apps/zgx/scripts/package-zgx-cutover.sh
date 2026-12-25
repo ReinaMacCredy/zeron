@@ -73,7 +73,7 @@ install -m 755 "$ENGINE_BIN" "$APP/Contents/MacOS/Zeron Engine"
 DRIVER="$APP/Contents/Resources/cua-driver/cua-driver"
 "$ROOT/scripts/build-cua-driver.sh" "$DRIVER" >/dev/null
 mkdir -p "$APP/Contents/Resources/licenses/cua-driver" "$APP/Contents/Resources/licenses/fonts"
-cp "$ROOT/vendor/cua-driver/LICENSE.md" "$ROOT/vendor/cua-driver/NOTICE.md" "$APP/Contents/Resources/licenses/cua-driver/"
+cp "$ROOT/vendor/cua-driver/LICENSE.md" "$ROOT/vendor/cua-driver/NOTICE.md" "$ROOT/vendor/cua-driver/THIRD_PARTY_NOTICES.md" "$APP/Contents/Resources/licenses/cua-driver/"
 TECTONIC="$APP/Contents/Resources/tectonic/tectonic"
 "$ROOT/scripts/fetch-tectonic.sh" "$TECTONIC" "$APP/Contents/Resources/licenses/tectonic/LICENSE" >/dev/null
 

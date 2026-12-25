@@ -1,8 +1,11 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Cua AI, Inc.
+
 //! Private unary carrier, disabled unless CUA_DRIVER_ENVELOPE_HTTP_PORT is set.
 //!
 //! This loopback endpoint is NOT an authentication boundary. A trusted upstream
 //! service must authorize and forward requests inside the guest before any later
-//! Fleet exposure; packaging and exposure require a separate explicit change.
+//! exposure; packaging and exposure require a separate explicit change.
 //! Connection IDs and generations are routing/lifecycle markers, not credentials.
 //! Each connection already has a host-bound root session; independent bound
 //! sessions are unsupported. No request supplies permission options or paths.
@@ -424,6 +427,7 @@ pub async fn start(sdk: Arc<crate::sdk_adapter::SdkAdapter>, port: u16) -> anyho
             tokio::select! {
                 accepted = listener.accept() => {
                     let Ok((mut stream, _)) = accepted else { break };
+                    crate::mcp_http::clear_inherit_flag(&stream);
                     let Ok(permit) = permits.clone().try_acquire_owned() else { continue };
                     let service = service.clone();
                     tasks.spawn(async move {
@@ -555,8 +559,7 @@ mod tests {
                 .env("CUA_DRIVER_PERMISSION_MODE", host)
                 .env("CUA_DRIVER_DANGEROUSLY_BYPASS_APPROVALS", if acknowledged { "1" } else { "0" })
                 .env_remove("CUA_DRIVER_ENVELOPE_PERMISSION_MODE")
-                .env_remove("CUA_DRIVER_CAPABILITY_MANIFEST_FILE")
-                .env_remove("CUA_DRIVER_SESSION_POLICY_FILE");
+                .env_remove("CUA_DRIVER_CAPABILITY_MANIFEST_FILE");
             if manifest {
                 command.env("CUA_DRIVER_CAPABILITY_MANIFEST_FILE", file.path());
             }

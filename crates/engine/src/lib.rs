@@ -50,6 +50,7 @@ mod advisor;
 mod commit_messages;
 mod instruction_drafts;
 pub mod computer;
+pub mod control;
 pub mod device_hub;
 mod cloud_accounts;
 pub mod cloud_client;
@@ -108,6 +109,7 @@ pub mod secret_requests;
 pub mod wake_trace;
 pub mod wake_update;
 pub mod self_schedule;
+pub mod sign_in;
 pub mod sign_in_catalog;
 pub mod sessions;
 pub mod source_control;
@@ -518,7 +520,14 @@ impl EngineCore {
         );
         doc_host.spawn_takeover(workspace.watch_chats(), sessions.watch_sessions());
         doc_host.set_merge_queue(
-            merge_queue::MergeQueue::open(profile.store_root())?,
+            merge_queue::MergeQueue::open(
+                profile.store_root(),
+                merge_queue::Place {
+                    id: device_id.clone(),
+                    name: local_device_name(&device_id),
+                },
+                workspace.watch_devices(),
+            )?,
             commands.clone(),
         );
         let agent_profiles = AgentProfilesStore::open(profile.store_root())?;
@@ -837,6 +846,7 @@ impl EngineCore {
         rpc.resume_chat_moves();
         rpc.publish_work_switch();
         rpc.follow_sent_work();
+        rpc.connect_merge_queue();
         rpc.follow_awaited_commands();
         let mut service: Arc<dyn RpcService> = Arc::new(RelayRpc { inner: rpc });
         // Cloud runner: requests served to remote devices are the heartbeat's
@@ -1059,6 +1069,7 @@ fn relay_refused(method: &str) -> bool {
         method,
         methods::REQUEST_SECRET
             | methods::ANSWER_SECRET
+            | methods::ANSWER_SIGN_IN
             | methods::WATCH_COMPUTER_HOST_REQUESTS
             | methods::RESPOND_COMPUTER_HOST_REQUEST
             | methods::WATCH_ZERON_BROWSER_HOST
@@ -1074,6 +1085,8 @@ fn relay_refused(method: &str) -> bool {
             | methods::COMPUTER_ACTION
             | methods::COMPUTER_EMERGENCY_STOP
             | methods::WATCH_COMPUTER_EVENTS
+            | methods::HOLD_CONTROL
+            | methods::REPORT_CONTROL
             | methods::SET_TAKEOVER
             | methods::GET_TAKEOVER
             | methods::WATCH_TAKEOVER
