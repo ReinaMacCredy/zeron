@@ -56,6 +56,9 @@ pub fn rebuild_thin_doc(source: &SessionDoc) -> Result<ThinRebuild, DocError> {
             commands_copied += 1;
         }
     }
+    for row in source.read_queue()? {
+        thin.push_queued(&row)?;
+    }
     thin.doc().commit();
 
     Ok(ThinRebuild {
@@ -321,9 +324,20 @@ mod tests {
         source
             .queue_command(&command("c2", SessionCommandStatus::Applied))
             .unwrap();
+        let mut waiting = crate::queue::QueuedMessage::new("q1", "after this", "dev-b");
+        waiting.attachments = vec!["/w/a.png".into()];
+        waiting.hold_for_turn_end = true;
+        source.push_queued(&waiting).unwrap();
+        source
+            .push_queued(&crate::queue::QueuedMessage::new("q2", "and this", "dev-b"))
+            .unwrap();
         let fat_size = source.export_snapshot().unwrap().len();
 
         let rebuilt = rebuild_thin_doc(&source).unwrap();
+        assert_eq!(
+            rebuilt.doc.read_queue().unwrap(),
+            source.read_queue().unwrap()
+        );
         assert_eq!(doc_epoch(&rebuilt.doc), THIN_DOC_EPOCH);
         assert_eq!(doc_epoch(&source), 0);
         assert_eq!((rebuilt.entries, rebuilt.commands_copied), (1, 1));

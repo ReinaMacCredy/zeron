@@ -27,9 +27,10 @@ case "$found" in
   *) echo "cua-driver needs rustc $TOOLCHAIN, found: $found" >&2; exit 1 ;;
 esac
 
-# rust-lang/rust#157750: stripping misaligns proc-macro dylibs that macOS 27
-# refuses to load.
-export CARGO_PROFILE_RELEASE_STRIP="${CARGO_PROFILE_RELEASE_STRIP:-none}"
+# `rustup run` only puts the toolchain on PATH, and cargo still takes a rustc it
+# finds there first (Homebrew's), so name the pinned one.
+RUSTC="$(rustup which --toolchain "$TOOLCHAIN" rustc)"
+export RUSTC
 export CUA_DRIVER_RS_TELEMETRY_ENABLED=0
 
 (cd "$SRC" && rustup run "$TOOLCHAIN" cargo build --release --locked \

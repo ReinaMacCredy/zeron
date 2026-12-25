@@ -96,6 +96,49 @@ describe("usage reconciliation", () => {
     expect(rows).toHaveLength(1);
     expect(rows[0]!.seconds).toBe(first[0]!.seconds);
     expect(rows[0]!.reconcileError).toContain("http_503");
+
+    const now = Date.now();
+    const HOUR = 60 * 60_000;
+    const { u: other, sandboxId: asleep } = await meteredUser(now, 10_000);
+    const [awake, unread] = [boatId(), boatId()];
+    await boatControl("__extra", { id: awake, state: "idle", createdAt: new Date(now - 10 * HOUR).toISOString() });
+    await runInDurableObject(deviceStub(other), async (instance, state) => {
+      const self = instance as unknown as DeviceInternals & {
+        sessions: Map<string, object>;
+        balance(now: number): number;
+        readUsage(task: { sandboxId: string }): Promise<unknown>;
+      };
+      const wake = (sandboxId: string, awakeSince: number) =>
+        self.sessions.set(sandboxId, { chatId: sandboxId, provider: "boat", sandboxId, state: "ready", awakeSince, activeRuns: 1, clients: 1 });
+      const read = self.readUsage.bind(self);
+      const reads = new Set<string>();
+      self.readUsage = async (task) => {
+        reads.add(task.sandboxId);
+        if (task.sandboxId !== awake) throw new Error("unreadable");
+        return read(task);
+      };
+      const record = (sandboxId: string) =>
+        recordSandbox(state.storage.sql, { provider: "boat", sandboxId, type: "default", createdAt: now - 10 * HOUR });
+      record(awake);
+      wake(awake, now - 10 * HOUR);
+
+      expect(await self.reconcile(now, true)).toBe(false);
+      expect(self.balance(now)).toBeCloseTo(9_400, 0);
+      expect(self.balance(now + HOUR)).toBeCloseTo(9_340, 0);
+      expect(reads).toContain(asleep);
+      reads.clear();
+      await self.reconcile(now + 1_000);
+      expect([...reads]).toEqual([awake]);
+
+      wake(awake, now + 2 * HOUR);
+      expect(self.balance(now + 3 * HOUR)).toBeCloseTo(9_340, 0);
+
+      wake(awake, now - 10 * HOUR);
+      record(unread);
+      wake(unread, now - 2 * HOUR);
+      await self.reconcile(now + 2_000);
+      expect(self.balance(now + 2_000)).toBeCloseTo(9_280, 0);
+    });
   });
 });
 

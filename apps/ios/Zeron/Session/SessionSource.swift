@@ -19,11 +19,13 @@ struct SessionChrome: Equatable {
         let id: String
         let header: String
         let text: String
+        var command: String? = nil
         let options: [String]
         let multiSelect: Bool
         var prefill: String? = nil
         var multiline: Bool = false
         var secret: Bool = false
+        var secretNote: String? = nil
     }
 
     /// What the agent waits on, by request: the same question asked again is another request.
@@ -143,8 +145,9 @@ protocol SessionSource: AnyObject {
     /// False when it could not be sent; the question stays open.
     func answer(requestId: String, answers: [(questionId: String, labels: [String])]) -> Bool
     func answerConsent(requestId: String, questionId: String, answer: String)
-    func computerStill() async -> (sequence: UInt64, image: UIImage)?
-    func computerStop() async throws -> Bool
+    func controlRun(_ turn: String) -> ControlRun?
+    func controlPicture(_ turn: String, _ seq: UInt32) async -> UIImage?
+    func stopControl() async throws
     func terminals() async throws -> [AgentTerminalTab]
     func terminal(_ id: String, dark: Bool) async throws -> AgentTerminalScreen
     func projectActions() async throws -> ProjectActions?
@@ -234,7 +237,7 @@ extension SessionSource {
 
 extension SessionChrome.Question {
     init(_ q: UserInputQuestion) {
-        self.init(id: q.id, header: q.header, text: q.question, options: q.options, multiSelect: q.multiSelect, prefill: q.prefill, multiline: q.multiline, secret: q.secret)
+        self.init(id: q.id, header: q.header, text: q.question, command: q.command, options: q.options, multiSelect: q.multiSelect, prefill: q.prefill, multiline: q.multiline, secret: q.secret, secretNote: q.secretNote)
     }
 }
 
@@ -352,8 +355,9 @@ final class FixtureSessionSource: SessionSource {
     }
 
     func answerConsent(requestId: String, questionId: String, answer: String) {}
-    func computerStill() async -> (sequence: UInt64, image: UIImage)? { nil }
-    func computerStop() async throws -> Bool { false }
+    func controlRun(_ turn: String) -> ControlRun? { nil }
+    func controlPicture(_ turn: String, _ seq: UInt32) async -> UIImage? { nil }
+    func stopControl() async throws {}
     func terminals() async throws -> [AgentTerminalTab] { [] }
     func terminal(_ id: String, dark: Bool) async throws -> AgentTerminalScreen { throw CancellationError() }
     func projectActions() async throws -> ProjectActions? { nil }

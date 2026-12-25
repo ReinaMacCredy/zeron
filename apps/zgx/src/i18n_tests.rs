@@ -382,6 +382,7 @@ ui.contribute {
         let plugin = Plugin {
             name: "probe-plugin".into(),
             entry: plugin_script,
+            replaces: Vec::new(),
         };
         host.set_plugins(vec![plugin]);
         host

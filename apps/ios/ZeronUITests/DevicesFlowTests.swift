@@ -29,26 +29,16 @@ final class DevicesFlowTests: XCTestCase {
         menu.tap()
     }
 
-    func testStopComputerUseConfirmsThenEndsThePreview() {
-        let app = launch("chat:chat-computer", ["-still"])
-        let still = app.images["computer-still"]
-        XCTAssertTrue(still.waitForExistence(timeout: 10))
-        openMenu(app)
-        let stop = app.buttons["Stop Computer Use"]
-        XCTAssertTrue(stop.waitForExistence(timeout: 5))
+    func testStopOnTheCardEndsTheRunAndNotTheTurn() {
+        let app = launch("chat:chat-computer", ["-still", "-hiddenRuns", "()"])
+        let stop = app.buttons["control-stop"]
+        XCTAssertTrue(stop.waitForExistence(timeout: 10))
         snapshot(app, "stop-before")
         stop.tap()
-        let alert = app.alerts["Stop computer use?"]
-        XCTAssertTrue(alert.waitForExistence(timeout: 5))
-        XCTAssertTrue(alert.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "for this chat")).firstMatch.exists)
-        snapshot(app, "stop-confirm")
-        alert.buttons["Stop"].tap()
-        XCTAssertTrue(still.waitForNonExistence(timeout: 5))
-        XCTAssertTrue(label(app, containing: "Desktop access revoked by you").waitForExistence(timeout: 10))
+        XCTAssertTrue(label(app, containing: "Stopped by you").waitForExistence(timeout: 10))
+        XCTAssertTrue(stop.waitForNonExistence(timeout: 5), "nothing left to stop")
+        XCTAssertTrue(app.buttons["control-picture"].exists, "its pictures stay to look back on")
         snapshot(app, "stop-after")
-        openMenu(app)
-        XCTAssertTrue(app.buttons["Terminal"].waitForExistence(timeout: 5))
-        XCTAssertFalse(app.buttons["Stop Computer Use"].exists, "nothing left to stop")
     }
 
     func testTerminalSheetPaintsTheMacsScreenReadOnly() {

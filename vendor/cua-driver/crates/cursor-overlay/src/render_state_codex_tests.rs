@@ -1,4 +1,5 @@
 use super::*;
+use crate::{paint_cursor, CursorConfig};
 
 fn codex() -> RenderStateCore {
     let mut core = RenderStateCore::new(CursorConfig {
@@ -175,7 +176,7 @@ fn travel_on_a_display_above_the_primary_stays_on_that_display() {
     core.screen_origin = (-44.0, -1080.0);
     core.screen_size = Some((1920.0, 1080.0));
     snap(&mut core, 1700.0, -1000.0);
-    assert!(core.is_placed());
+    assert!(core.placed);
     run(&mut core, 1.0);
     snap(&mut core, 0.0, -60.0);
     assert!(core.compact_motion.is_some());

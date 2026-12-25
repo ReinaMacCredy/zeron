@@ -179,6 +179,8 @@ final class ModelCardViewController: ComposerCard, UITextFieldDelegate, UITableV
     }
 
     override var sheetHeight: CGFloat? { 690 }
+    private lazy var clearsKeyboard = table.bottomAnchor.constraint(lessThanOrEqualTo: view.keyboardLayoutGuide.topAnchor)
+    private lazy var held = table.heightAnchor.constraint(equalToConstant: 0)
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -693,8 +695,26 @@ final class ModelCardViewController: ComposerCard, UITextFieldDelegate, UITableV
             table.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             table.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             rest,
-            table.bottomAnchor.constraint(lessThanOrEqualTo: view.keyboardLayoutGuide.topAnchor),
         ])
+    }
+
+    // (Only for its own search: the composer's keyboard comes back under the sheet as that starts to leave.)
+    func textFieldDidBeginEditing(_ textField: UITextField) { clearsKeyboard.isActive = true }
+
+    func textFieldDidEndEditing(_ textField: UITextField) { clearsKeyboard.isActive = false }
+
+    override func viewWillAppear(_ animated: Bool) {
+        super.viewWillAppear(animated)
+        held.isActive = false
+        clearsKeyboard.isActive = search.isFirstResponder
+    }
+
+    override func viewWillDisappear(_ animated: Bool) {
+        super.viewWillDisappear(animated)
+        // (The guide runs up the sheet as it leaves the screen, and the sheet grows with the keyboard: the list keeps its size.)
+        clearsKeyboard.isActive = false
+        held.constant = table.bounds.height
+        held.isActive = true
     }
 
     func textFieldShouldReturn(_ textField: UITextField) -> Bool {

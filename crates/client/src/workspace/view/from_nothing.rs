@@ -2,7 +2,7 @@
 //! stands too long shows at no line of the code.
 
 use super::*;
-use crate::workspace::{Ask, WorkspaceStore};
+use crate::workspace::{Ask, WorkspaceChange, WorkspaceStore};
 use chrono::Duration;
 use serde_json::json;
 use zeron_doc::{RegistryDoc, RegistryRow, apply_op};
@@ -193,6 +193,135 @@ fn write(doc: &mut RegistryDoc, dice: &mut Dice, now: DateTime<Utc>) {
     let _ = doc.change_sidebar_pin(&pin);
 }
 
+/// A list as an app draws it: what heads it, and its rows by id.
+type Said = Vec<(String, Vec<String>)>;
+
+fn lists(of: &WorkspaceSnapshot) -> [(Said, Vec<&Arc<SessionRow>>); 11] {
+    fn said<'a>(
+        all: impl Iterator<Item = (String, &'a Vec<Arc<SessionRow>>)>,
+    ) -> (Said, Vec<&'a Arc<SessionRow>>) {
+        let all: Vec<_> = all.collect();
+        let ids = |rows: &[Arc<SessionRow>]| rows.iter().map(|row| row.id.clone()).collect();
+        (
+            all.iter()
+                .map(|(head, rows)| (head.clone(), ids(rows)))
+                .collect(),
+            all.iter().flat_map(|(_, rows)| *rows).collect(),
+        )
+    }
+    let one = |rows| said(std::iter::once((String::new(), rows)));
+    let head = |head: String| (vec![(head, vec![])], vec![]);
+    let FrontPage {
+        pinned,
+        sections,
+        recent,
+        groups,
+        settled,
+        nested,
+    } = &of.front;
+    let nested: BTreeMap<_, _> = nested.iter().collect();
+    let mut projects = of.projects.clone();
+    projects
+        .iter_mut()
+        .for_each(|project| project.sessions.clear());
+    [
+        one(pinned),
+        said(
+            sections
+                .iter()
+                .map(|s| (format!("{} {} {}", s.id, s.name, s.collapsed), &s.sessions)),
+        ),
+        one(recent),
+        said(
+            groups
+                .iter()
+                .map(|g| (format!("{} {}", g.id, g.name), &g.sessions)),
+        ),
+        one(settled),
+        said(nested.into_iter().map(|(lead, rows)| (lead.clone(), rows))),
+        one(&of.archived),
+        head(format!("{projects:?}")),
+        head(format!("{:?}", of.devices)),
+        head(format!("{:?}", of.tasks)),
+        head(format!("{:?}", of.today)),
+    ]
+}
+
+/// The list an app keeps, from nothing but what `since` hands it.
+struct AppCopy {
+    revision: u64,
+    rows: HashMap<String, Arc<SessionRow>>,
+    lists: [Said; 11],
+}
+
+impl Default for AppCopy {
+    fn default() -> Self {
+        let empty = WorkspaceSnapshot::default();
+        Self {
+            revision: 0,
+            rows: HashMap::new(),
+            lists: lists(&empty).map(|(said, _)| said),
+        }
+    }
+}
+
+impl AppCopy {
+    fn apply(&mut self, change: &WorkspaceChange) {
+        if change.since == 0 {
+            *self = Self::default();
+        }
+        assert_eq!(change.since, self.revision);
+        self.revision = change.now.revision;
+        self.rows
+            .extend(change.rows.iter().map(|row| (row.id.clone(), row.clone())));
+        for id in &change.gone {
+            assert!(self.rows.remove(id).is_some(), "{id} was not there");
+        }
+        let m = change.moved;
+        let moved = [
+            m.pinned, m.sections, m.recent, m.groups, m.settled, m.nested, m.archived, m.projects,
+            m.devices, m.tasks, m.today,
+        ];
+        for ((said, (now, _)), moved) in self.lists.iter_mut().zip(lists(&change.now)).zip(moved) {
+            assert!(
+                change.since == 0 || !moved || *said != now,
+                "handed over for nothing"
+            );
+            if moved {
+                *said = now;
+            }
+        }
+    }
+
+    fn check(&self, now: &WorkspaceSnapshot, at: &str) {
+        let shown = lists(now);
+        for (i, (said, rows)) in shown.iter().enumerate() {
+            assert_eq!(self.lists[i], *said, "{at}: list {i}");
+            for row in rows {
+                assert_eq!(self.rows.get(&row.id), Some(*row), "{at}");
+            }
+        }
+        let ids: HashSet<&str> = shown
+            .iter()
+            .flat_map(|(_, rows)| rows)
+            .map(|row| row.id.as_str())
+            .collect();
+        assert_eq!(self.rows.len(), ids.len(), "{at}: a row no list holds");
+        let again = &now.pull_requests;
+        for row in [&again.open, &again.merged, &again.closed, &now.projectless]
+            .into_iter()
+            .chain(now.projects.iter().map(|project| &project.sessions))
+            .flatten()
+        {
+            assert!(
+                ids.contains(row.id.as_str()),
+                "{at}: {} is in no list an app keeps",
+                row.id
+            );
+        }
+    }
+}
+
 struct World {
     dice: Dice,
     now: DateTime<Utc>,
@@ -205,6 +334,7 @@ struct World {
     synced: bool,
     /// The state an open chat holds, and what it said when it took it.
     open: Option<(Arc<WorkspaceState>, WorkspaceState)>,
+    app: AppCopy,
 }
 
 impl World {
@@ -226,6 +356,7 @@ impl World {
             asks: HashMap::new(),
             synced: false,
             open: None,
+            app: AppCopy::default(),
         }
     }
 
@@ -408,6 +539,13 @@ impl World {
             );
         } else {
             assert!(after.shows_as(&fresh), "{at}: a change was not shown");
+        }
+
+        // Every step, a few steps late, or dropped because the copy had moved on.
+        let change = phone.since(self.app.revision);
+        if !self.dice.one_in(3) {
+            self.app.apply(&change);
+            self.app.check(&after, at);
         }
 
         if let Some((held, said)) = &self.open {

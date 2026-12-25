@@ -114,8 +114,8 @@ test("pages: a card shows its globe, title and expand over the page, its frame a
 	expect(app:tree(card)).to_contain('"Khung app"')
 	expect(app:has(`#html-card-expand-{FRAME}`)).to_be(true)
 	local page = `#html-page-{FRAME}`
-	-- Before the page says, the agent's height.
-	expect((box_of(app, page, page) :: any).h).to_be(600)
+	-- Before the page says, a small height, so a tall one doesn't throw the transcript off the screen.
+	expect((box_of(app, page, page) :: any).h).to_be(320)
 	post(app, FRAME, { height = 420 })
 	expect((box_of(app, page, page) :: any).h).to_be(420)
 	-- Within the drift it fits; past it, the agent's height for good.

@@ -714,7 +714,10 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
     host.async_action("device.call", |args| {
         let method = args.field("method").map(text).unwrap_or_default();
         let params = args.field("params").map(value_json).unwrap_or(json!({}));
-        call(method, params)
+        // (The hub's settings say whether agents may use devices.)
+        let sets = matches!(method.as_str(), "ConfigureDeviceHub" | "TestDeviceHost");
+        let allowed = if sets { crate::plugins::preview::refuse("settings.engine") } else { Ok(()) };
+        async move { allowed?; call(method, params).await }
     });
     let w = window.clone();
     host.action("device.watch", move |on| {

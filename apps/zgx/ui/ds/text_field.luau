@@ -15,8 +15,8 @@ export type Props = {
 	icon: Icon.Name?,
 	clearable: boolean?,
 	password: boolean?,
-	-- `false`: a password with no reveal (a secret card's, as gpui's masked input).
-	reveal: boolean?,
+	-- `false`: a password with no reveal (a secret card's, as gpui's masked input). `"always"`: shown as it is typed, with no eye (a code, checked against the phone it came to).
+	reveal: (boolean | "always")?,
 	-- Something of the caller's at its end (a Kbd, a unit, a spinner).
 	trailing: Node?,
 	disabled: Props_disabled,
@@ -26,6 +26,8 @@ export type Props = {
 	select_on_focus: boolean?,
 	autofocus: boolean?,
 	on_commit: ((text: string) -> ())?,
+	-- Enter alone: `on_commit` also comes when the field only loses the focus, on the way to a Cancel.
+	on_enter: (() -> ())?,
 	on_key: ((e: any) -> boolean?)?,
 	on_focus_change: ((focused: boolean) -> ())?,
 	role: string?,
@@ -64,6 +66,7 @@ local function inner(icon: () -> Icon.Name, label: Label, size: control.Size, co
 		hover = { bg = "$hover", color = "$text.secondary" },
 		active = { bg = "$pressed", color = "$text.primary" },
 		focus = control.ring,
+		focus_on_press = false,
 		on_click = on_click,
 		dim = false,
 		justify = "center",
@@ -86,7 +89,8 @@ return ui.component(function(props: Props): Node
 		end)
 	end
 	local hovered = ui.use_state(false)
-	local revealed = ui.use_state(false)
+	local revealed = ui.use_state(props.reveal == "always")
+	local eye = props.password and props.reveal ~= false and props.reveal ~= "always"
 	local input_ref = props.input_ref or ui.ref()
 
 	local function focus_input()
@@ -96,13 +100,18 @@ return ui.component(function(props: Props): Node
 		end
 	end
 
-	local function input(secure: boolean): Node
+	local function input(): Node
 		local node = ui.input(field.input({
 			ref = input_ref,
 			value = value,
 			label = props.label or props.name or (if type(props.placeholder) == "string" or type(props.placeholder) == "function" or control.is_message(props.placeholder) then props.placeholder else nil) or "",
-			placeholder = if secure then nil else props.placeholder,
-			secure = secure,
+			placeholder = if props.password then nil else props.placeholder,
+			-- One input, shown or not: a plain one in its place would be any plugin's to read.
+			secure = if props.password and props.reveal ~= false
+				then function(): boolean
+					return not revealed:get()
+				end
+				else props.password,
 			error = props.error,
 			inputmode = props.inputmode,
 			select_on_focus = props.select_on_focus,
@@ -119,6 +128,10 @@ return ui.component(function(props: Props): Node
 				if props.on_key and props.on_key(e) then
 					return true
 				end
+				if e.key == "Enter" and props.on_enter then
+					props.on_enter()
+					return true
+				end
 				if e.key == "Escape" and props.escape_clears and value:peek() ~= "" then
 					value:set("")
 					return true
@@ -126,7 +139,7 @@ return ui.component(function(props: Props): Node
 				return false
 			end,
 		}, size, focused))
-		if not secure or props.placeholder == nil then
+		if not props.password or props.placeholder == nil then
 			return node
 		end
 		return ui.row {
@@ -177,16 +190,7 @@ return ui.component(function(props: Props): Node
 			}
 		)
 	end
-	if props.password then
-		table.insert(
-			children,
-			ui.show(function()
-				return revealed:get()
-			end, input(false), input(true))
-		)
-	else
-		table.insert(children, input(false))
-	end
+	table.insert(children, input())
 	if props.clearable then
 		table.insert(
 			children,
@@ -200,17 +204,13 @@ return ui.component(function(props: Props): Node
 			end))
 		)
 	end
-	if props.password and props.reveal ~= false then
+	if eye then
 		table.insert(
 			children,
 			inner(function()
 				return if revealed:get() then "eye-closed" else "eye"
 			end, locale.t("ds.text_field.show_password"), size, props.rounded or control.RADIUS[size], function()
-				local was = focused:peek()
 				revealed:toggle()
-				if was then
-					focus_input()
-				end
 			end)
 		)
 	end
@@ -232,7 +232,7 @@ return ui.component(function(props: Props): Node
 		pl = if props.pl then ui.raw(props.pl, "the room its holder asked for before the icon") else nil,
 		-- Beside a button inside it, the room over and under that button
 		-- (less the frame's edge), so the button sits evenly in the corner.
-		pr = if props.clearable or (props.password and props.reveal ~= false) or props.trailing then ui.raw(side_room(size) - (if props.quiet then 0 else 1), "even with the button's top and foot") else nil,
+		pr = if props.clearable or eye or props.trailing then ui.raw(side_room(size) - (if props.quiet then 0 else 1), "even with the button's top and foot") else nil,
 		on_click = focus_input,
 		w_full = true,
 		table.unpack(children),

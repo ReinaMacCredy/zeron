@@ -176,7 +176,7 @@ pub(crate) fn plugin(dir: &Path, name: &str, body: &str) -> crate::plugins::Plug
     let d = dir.join(name);
     std::fs::create_dir_all(&d).unwrap();
     std::fs::write(d.join("init.luau"), body).unwrap();
-    crate::plugins::Plugin { name: name.into(), entry: d.join("init.luau") }
+    crate::plugins::Plugin { name: name.into(), entry: d.join("init.luau"), replaces: Vec::new() }
 }
 
 pub(crate) fn scratch(what: &str) -> PathBuf {

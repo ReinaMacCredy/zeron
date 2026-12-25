@@ -359,7 +359,6 @@ function M.setup()
 				sticky = { tint = "alpha({background}, 0.12)", solid = "{popover.bg}", blur = 24 },
 			},
 			dialog = {
-				tint = "{surface.overlay}",
 				solid = "{zeron.menu.solid}",
 				shadow = "{shadow.lg}",
 				stage = "0 0 0 0 #00000000",

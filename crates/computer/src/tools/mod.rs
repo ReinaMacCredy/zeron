@@ -15,7 +15,6 @@ pub mod results;
 mod schemas;
 pub mod spaces;
 pub mod tool_input;
-pub mod tool_permission;
 
 #[cfg(test)]
 mod tests;
@@ -30,6 +29,7 @@ use futures::future::BoxFuture;
 use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 use zeron_proto::computer::{McpToolDefinition, McpToolResult};
+use zeron_proto::control::{ControlPlace, StepOutcome};
 
 pub(crate) use self::ax_tree::action_words;
 use self::elements::ElementState;
@@ -219,9 +219,73 @@ impl ComputerToolEntry {
     }
 }
 
+/// One action of the agent, as a step the person can watch.
+pub struct StepCall<'a> {
+    pub tool: &'a str,
+    pub args: &'a ToolArgs,
+    pub window_id: Option<&'a str>,
+    /// Whether it may wait while the person holds the tab or the app. Not inside the desktop queue,
+    /// where every other chat would wait behind it.
+    pub waits: bool,
+}
+
+/// Whether an error's code means the person or a rule of Zeron's said no, and nothing was done.
+pub fn refusal_code(code: &str) -> bool {
+    matches!(
+        code,
+        "app_consent_denied"
+            | "app_consent_required"
+            | "app_window_required"
+            | "capability_denied"
+            | "computer_controlled_by_other_thread"
+            | "computer_denylist_refused"
+            | "computer_input_paused"
+            | "foreground_declined"
+            | "foreground_not_requested"
+            | "foreground_unanswered"
+            | "foreground_unavailable"
+            | "foreground_user_interaction"
+            | "user_has_control"
+            | "user_revoked"
+            | "user_stopped_app"
+    )
+}
+
+/// Where the picture of what a step left comes from.
+pub enum StepPicture {
+    None,
+    /// Base64, any format.
+    Image(String),
+    Window(String),
+}
+
+/// A step while it runs. Dropped unfinished, it counts as failed.
+pub trait ComputerStep: Send + Sync {
+    /// Whether it waited for the person to hand the tab or the app back.
+    fn waited(&self) -> bool;
+
+    fn set_place(&self, place: ControlPlace);
+
+    fn finish(self: Box<Self>, outcome: StepOutcome, picture: StepPicture);
+}
+
 #[async_trait]
 pub trait ComputerToolSeams: Send + Sync {
     fn assert_turn_active(&self) -> Result<(), ComputerError>;
+
+    /// An error says why the action may not run.
+    async fn begin_step(
+        &self,
+        _call: StepCall<'_>,
+    ) -> Result<Option<Box<dyn ComputerStep>>, ComputerError> {
+        Ok(None)
+    }
+
+    /// The app refused a call because the person has the tab: waits until they hand it back. False
+    /// when nobody keeps track of that.
+    async fn person_has_tab(&self) -> Result<bool, ComputerError> {
+        Ok(false)
+    }
 
     async fn foreground_authorization(
         &self,

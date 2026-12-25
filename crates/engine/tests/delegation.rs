@@ -97,7 +97,7 @@ async fn play(
             kind: prompt.starts_with("consent").then(|| zeron_proto::UserInputKind::Consent {
                 scope: zeron_proto::computer::ComputerConsentScope::Call,
                 app: None,
-                tool: Some("computer_zeron_browser".into()),
+                tool: Some("browser".into()),
                 params: None,
             }),
             action: None,
@@ -884,7 +884,10 @@ async fn a_watched_thread_on_another_device_that_asks_wakes_its_watcher_here_onc
     rig.core.workspace.record_session(&remote_row("far", None, SessionStatus::AwaitingInput));
     tokio::time::sleep(Duration::from_millis(400)).await;
     assert_eq!(woken(&rig), 1, "one wake per question");
-    assert!(rig.stage.prompts.lock().unwrap().iter().any(|p| p.starts_with("Watched thread far (")));
+    rig.until("the wake reaches the agent", |r| {
+        r.stage.prompts.lock().unwrap().iter().any(|p| p.starts_with("Watched thread far ("))
+    })
+    .await;
     rig.core.shutdown().await;
 }
 

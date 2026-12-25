@@ -1070,10 +1070,10 @@ impl McpServer {
     /// The wording Sonnet and Opus were live-probed acting on, for runs that see Zeron's tools over MCP.
     pub const WAIT_ON_BACKGROUND_NOTE: &'static str = "\
 When you start background work you will come back to once it finishes (a test run, a build, a \
-long check) and you end your turn before it finishes, call the Zeron tool wait_on_background \
-with its task id first, so the person sees this chat waiting rather than finished. Never for work \
-you leave running on purpose (a dev server, a watcher). Zeron tools may be deferred: load it \
-with tool search first.";
+long check) and you end your turn before it finishes, call the Zeron tool `wait_on_background` \
+first, with `task_ids`, the list of their ids, so the person sees this chat waiting rather than \
+finished. Never for work you leave running on purpose (a dev server, a watcher). Zeron tools may \
+be deferred: load it with tool search first.";
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1778,7 +1778,33 @@ pub enum UserInputKind {
     Secret {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         placeholder: Option<String>,
+        /// The person signs in to a site: the desktop app fills the page, and no answer holds what they typed.
+        #[serde(default, rename = "signIn", skip_serializing_if = "Option::is_none")]
+        sign_in: Option<SignIn>,
     },
+}
+
+/// What a page asks for, read from the page itself and never from the agent. It is stored in the chat and synced,
+/// so an account name the page shows is not in it: the card reads that from the page.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SignIn {
+    pub origin: String,
+    pub fields: Vec<SignInField>,
+    /// Where the form goes, when that is another site.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub posts_to: Option<String>,
+    /// How long the code is, when the page says.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub digits: Option<u8>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SignInField {
+    Account,
+    Password,
+    Code,
 }
 
 impl UserInputQuestion {
@@ -1796,10 +1822,38 @@ impl UserInputQuestion {
     pub fn is_secret(&self) -> bool {
         matches!(self.kind, Some(UserInputKind::Secret { .. }))
     }
+
+    pub fn sign_in(&self) -> Option<&SignIn> {
+        match &self.kind {
+            Some(UserInputKind::Secret { sign_in, .. }) => sign_in.as_ref(),
+            _ => None,
+        }
+    }
 }
 
 pub fn is_approval(questions: &[UserInputQuestion]) -> bool {
     matches!(questions, [q] if q.options == ["Yes", "No"] && q.header.starts_with("Approve"))
+}
+
+/// What a reviewer's reason follows in an approval's words.
+pub const REVIEW_NOTE: &str = " Auto review flagged this: ";
+
+/// The whole command an approval's `words` ask about. None when it cannot be told from the sentence
+/// around it, as a command may itself hold backticks: the sentence is then what to show.
+/// `note` is the reviewer's reason, where the caller has it.
+pub fn approval_command<'a>(words: &'a str, note: Option<&str>) -> Option<&'a str> {
+    // Muse asks about one step of a command at a time, and names both.
+    const STEP: &str = "` (step ";
+    let asked = words.strip_suffix(" Allow it?")?;
+    let reviewed = note.and_then(|note| asked.strip_suffix(&format!("{REVIEW_NOTE}{note}.")));
+    let (_, wants) = reviewed.unwrap_or(asked).split_once(" wants to ")?;
+    let run = wants.strip_prefix("run `")?;
+    let command = match run.strip_suffix("`).") {
+        Some(steps) => steps.split_once(STEP).filter(|(_, whole)| !whole.contains(STEP))?.0,
+        None => run.strip_suffix("`.")?,
+    };
+    let unsure = reviewed.is_none() && command.contains(&format!("`.{REVIEW_NOTE}"));
+    (!unsure && !command.is_empty()).then_some(command)
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

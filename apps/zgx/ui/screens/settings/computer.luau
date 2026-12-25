@@ -1,34 +1,38 @@
--- Settings → Computer use: the shipping app's (crates/ui/src/settings/
--- computer.rs). The engine keeps the settings (`GetComputerSettings`,
--- `SetComputerSettings` through `settings.engine`); the status line is
--- `settings.computer_status`'s, gpui's own words for what the engine
--- says of its desktop host. As gpui's, only a Mac edits them: elsewhere
--- they show what the engine has. Click sounds and the guide's Got it are
--- this app's own (gpui's ui-settings, carried). Each change shows at once,
--- and goes back with the engine's words when it refuses.
+-- Settings → Browser and computer: what agents may do on real pages and
+-- in this Mac's apps, a card each. The engine keeps the settings
+-- (`GetComputerSettings`, `SetComputerSettings` through `settings.engine`),
+-- the browser's switch with the other tools' (`SetToolSettings`); the status
+-- line is `settings.computer_status`'s, the macOS permissions this app's own
+-- (Appshots asks for the same three). Only a Mac edits them: elsewhere they
+-- show what the engine has. Click sounds and the guide's Got it are this
+-- app's own. Each change shows at once, and goes back with the engine's
+-- words when it refuses.
 
 local host = require("@app/screens/settings/host")
 local ds = require("@ds")
 local search = require("@app/screens/settings/search")
 local visits = require("@app/screens/settings/visits")
+local compaction = require("@app/screens/settings/compaction")
+local Appshots = require("@app/screens/chat/appshots")
 
 local M = {}
 
 M.ID = "computer"
 M.TITLE = "Computer use"
 
-local function t(key: string): Message
-	return ui.t(`settings.computer.{key}`)
+local function t(key: string, args: { [string]: any }?): Message
+	return ui.t(`settings.computer.{key}`, args)
 end
 
 search.index(M.ID, t("title"), t("terms"), {
+	{ key = "browser", title = t("browser.title"), section = t("browser.title"), terms = t("browser.terms") },
+	{ key = "developer", title = t("developer.title"), section = t("browser.title"), terms = t("developer.terms") },
+	{ key = "sites", title = t("sites.title"), section = t("browser.title"), terms = t("sites.terms") },
 	{ key = "control", title = t("control.title"), section = t("control.title"), terms = t("control.terms") },
+	{ key = "permissions", title = t("permissions.title"), section = t("control.title"), terms = t("permissions.terms") },
+	{ key = "allowed", title = t("allowed.title"), section = t("control.title"), terms = t("allowed.terms") },
 	{ key = "cursor", title = t("cursor.label"), section = t("control.title"), terms = t("cursor.terms") },
-	{ key = "preview", title = t("preview.label"), section = t("control.title"), terms = t("preview.terms") },
-	{ key = "placement", title = t("placement.label"), section = t("control.title"), terms = t("placement.terms") },
 	{ key = "sounds", title = t("sounds.label"), section = t("control.title"), terms = t("sounds.terms") },
-	{ key = "developer", title = t("developer.title"), section = t("developer.title"), terms = t("developer.terms") },
-	{ key = "allowed", title = t("allowed.title"), section = t("allowed.title"), terms = t("allowed.terms") },
 	{ key = "guide", title = t("guide.title"), section = t("guide.title"), terms = t("guide.terms") },
 	{ key = "driver", title = t("advanced.driver"), section = t("advanced.title"), terms = t("advanced.terms") },
 })
@@ -45,7 +49,9 @@ local advanced_open = ui.state("settings_computer_advanced", false)
 M.click_sounds = ui.persist("click_sounds", "foreground")
 M.acknowledged = ui.persist("guide_acknowledged", false)
 
-local DEFAULTS = { autoOpenComputerPane = true, computerPreviewSize = "compact", computerPreviewPlacement = "rail" }
+-- The engine's `COMPUTER_ALLOWED_SITE_PREFIX`: a site among the always-allowed apps.
+local SITE = "site:"
+local BROWSER_TOOL = "browser"
 
 local function engine(method: string, params: { [string]: any }?): any
 	return host.call("settings.engine", { method = method, params = params or {} })
@@ -82,15 +88,24 @@ local function load()
 		status:set(v)
 	end, function() end)
 end
+local function load_page()
+	load()
+	ask("settings.engine", { method = "GetToolSettings", params = {} }, function(v: any)
+		compaction.tools:set(v)
+	end, function() end)
+end
 
 M.load = load
 
--- (gpui's `editable`: the settings read, on the Mac that runs the engine.)
-local function editable(): boolean
+local function mac(): boolean
 	local ok, platform = pcall(function(): any
 		return ui.shared("platform", ""):get()
 	end)
-	return settings:get() ~= nil and ok and platform == "macos"
+	return ok and platform == "macos"
+end
+-- (gpui's `editable`: the settings read, on the Mac that runs the engine.)
+local function editable(): boolean
+	return settings:get() ~= nil and mac()
 end
 
 local function save(patch: { [string]: any })
@@ -127,6 +142,39 @@ function M.set_control(on: boolean)
 	save({ computerControlEnabled = on })
 end
 
+local function browser_on(): boolean
+	local tools = compaction.tools:get()
+	return tools ~= nil and tools.settings ~= nil and table.find(tools.settings.disabledTools or {}, BROWSER_TOOL) == nil
+end
+local function set_browser(on: boolean)
+	local before = compaction.tools:peek()
+	if not before or not before.settings or not editable() then
+		return
+	end
+	local next = table.clone(before.settings)
+	next.disabledTools = {}
+	for _, name in before.settings.disabledTools or {} do
+		if name ~= BROWSER_TOOL then
+			table.insert(next.disabledTools, name)
+		end
+	end
+	if not on then
+		table.insert(next.disabledTools, BROWSER_TOOL)
+	end
+	local shown = table.clone(before)
+	shown.settings = next
+	compaction.tools:set(shown)
+	engine("SetToolSettings", next):after(function(v: any)
+		if v ~= nil then
+			compaction.tools:set(v)
+		end
+		refused:set(nil)
+	end, function(err: any)
+		compaction.tools:set(before)
+		refused:set(says(err))
+	end)
+end
+
 -- For the transcript's consent card (gpui's `approved_once`): its first-use words show until one is allowed, and while it isn't known.
 local asked = false
 function M.shows_disclosure(): boolean
@@ -153,11 +201,11 @@ local function field(name: string): any
 end
 
 -- A switch on one of the engine's: it follows the engine, a flip goes to it (and back, where it can't be changed).
-local function engine_switch(label: Message, name: string): Node
+local function engine_switch(label: Message, read: () -> boolean, write: (on: boolean) -> ()): Node
 	return ui.component(function(): Node
-		local on = ui.use_state(field(name) == true)
+		local on = ui.use_state(read())
 		ui.effect(function()
-			local v = field(name) == true
+			local v = read()
 			if v ~= on:peek() then
 				on:set(v)
 			end
@@ -170,7 +218,7 @@ local function engine_switch(label: Message, name: string): Node
 					on:set(not v)
 					return
 				end
-				save({ [name] = v })
+				write(v)
 			end,
 		}
 	end)()
@@ -326,49 +374,116 @@ local function attention(): boolean
 	return v ~= nil and v.attention == true
 end
 
-local function allowed_apps(): Node
-	local apps = ui.computed(function(): { any }
-		return field("alwaysAllowedApps") or {}
+-- What "Always" kept, as rows under their own: the sites, or the apps.
+local function allowed(key: string, sites: boolean): Node
+	local list = ui.computed(function(): { any }
+		local out = {}
+		for _, item in field("alwaysAllowedApps") or {} do
+			if (string.sub(item.bundleId, 1, #SITE) == SITE) == sites then
+				table.insert(out, item)
+			end
+		end
+		return out
 	end)
+	local function named(item: any): string?
+		local name = if type(item.name) == "string" and string.match(item.name, "%S") then item.name else nil
+		return if name and sites then (string.gsub(name, "^https://", "")) else name
+	end
 	return ui.column {
 		w_full = true,
-		gap = "$space.2",
-		ui.show(function(): boolean
-			return #apps:get() == 0
-		end, ui.text { t("allowed.empty"), id = "computer-allowed-empty", wrap = true, color = "$text.secondary", text_size = "$font.size.sm", px = "$space.2" }),
-		ds.Settings.Each(apps, function(app: any): Node
-			local named = type(app.name) == "string" and string.match(app.name, "%S") ~= nil
-			local title = if named then app.name else app.bundleId
-			return ds.Settings.Row {
-				label = title,
-				description = if named then app.bundleId else nil,
-				icon = "monitor",
-				control = ds.Button {
-					ds.Icon { name = "trash-bin-minimalistic", size = 14 },
-					id = `computer-allowed-remove-{app.bundleId}`,
-					label = ui.t("settings.computer.allowed.remove", { app = title }),
-					tone = "ghost",
-					size = "xs",
-					icon = true,
-					disabled = function(): boolean
-						return not editable()
-					end,
-					on_click = function()
-						local kept = {}
-						for _, a in field("alwaysAllowedApps") or {} do
-							if a.bundleId ~= app.bundleId then
-								table.insert(kept, a)
+		row(key, {
+			label = t(`{key}.title`),
+			description = function(): string
+				return t(if #list:get() == 0 then `{key}.empty` else `{key}.description`):get()
+			end,
+		}),
+		ui.each(list, function(item: any): Node
+			local title = named(item) or item.bundleId
+			return ui.column {
+				w_full = true,
+				ds.Settings.Rule(),
+				ds.Settings.Row {
+					label = title,
+					description = if named(item) and not sites then item.bundleId else nil,
+					icon = if sites then "global" else "monitor",
+					control = ds.Button {
+						ds.Icon { name = "trash-bin-minimalistic", size = 14 },
+						id = `computer-allowed-remove-{item.bundleId}`,
+						label = t(`{key}.remove`, { name = title }),
+						tone = "ghost",
+						size = "xs",
+						icon = true,
+						disabled = function(): boolean
+							return not editable()
+						end,
+						on_click = function()
+							local kept = {}
+							for _, a in peek_field("alwaysAllowedApps") or {} do
+								if a.bundleId ~= item.bundleId then
+									table.insert(kept, a)
+								end
 							end
-						end
-						save({ alwaysAllowedApps = kept })
-					end,
+							save({ alwaysAllowedApps = kept })
+						end,
+					},
 				},
 			}
-		end, { key = function(app: any): any
-			return app.bundleId
-		end }),
+		end, { key = function(item: any): any
+			return item.bundleId
+		end, w_full = true }),
 	}
 end
+
+local PERMISSIONS = { "text", "input", "capture" }
+local function granted(which: string): boolean
+	return (Appshots.state:get() or {})[which] == "ready"
+end
+
+local permissions = ui.component(function(_: {}): Node
+	ui.on_mount(Appshots.refresh)
+	-- (macOS says nothing when one changes: the page asks while one is off.)
+	ui.on_cleanup(ui.every(2000, function()
+		for _, which in PERMISSIONS do
+			if (Appshots.state:peek() or {})[which] ~= "ready" then
+				Appshots.refresh()
+				return
+			end
+		end
+	end))
+	local rows: { any } = {}
+	for i, which in PERMISSIONS do
+		local name = ui.t(`settings.appshots.{which}.label`)
+		local settings_row = ds.Settings.Row {
+			label = name,
+			description = t(`permissions.{which}`),
+			control = ui.show(function(): boolean
+				return not granted(which)
+			end, ds.Button {
+				t("permissions.open"),
+				id = `computer-permission-{which}`,
+				label = t("permissions.open_label", { name = function()
+					return name:get()
+				end }),
+				tone = "secondary",
+				size = "sm",
+				on_click = function()
+					Appshots.request(which, true)
+				end,
+			}, ui.row {
+				id = `computer-permission-on-{which}`,
+				gap = "$space.2",
+				items = "center",
+				ds.Dot { size = 6, color = "$zeron.tone.success.ink" },
+				ui.text { t("permissions.on"), text_size = "$font.size.sm", color = "$text.secondary" },
+			}),
+		}
+		if i > 1 then
+			table.insert(rows, ds.Settings.Rule())
+		end
+		table.insert(rows, if i == 1 then search.anchor("permissions", settings_row) else settings_row)
+	end
+	return ui.column { w_full = true, table.unpack(rows) }
+end)
 
 local function guide(): Node
 	local function open(): boolean
@@ -421,7 +536,7 @@ local function guide(): Node
 end
 
 function M.view(): Node
-	visits.once("computer", load)
+	visits.once("computer", load_page)
 	local function ready(): boolean
 		return settings:get() ~= nil
 	end
@@ -430,9 +545,6 @@ function M.view(): Node
 	end
 	local function cursor_dirty(): boolean
 		return (field("agentCursorColorMode") or "stock") ~= "stock" or (field("agentCursorFillColor") or "") ~= "" or (field("agentCursorRimColor") or "") ~= ""
-	end
-	local function preview_dirty(): boolean
-		return (field("autoOpenComputerPane") ~= false) ~= DEFAULTS.autoOpenComputerPane or (field("computerPreviewSize") or "compact") ~= DEFAULTS.computerPreviewSize
 	end
 	return ds.Settings.Page {
 		title = t("title"),
@@ -448,7 +560,7 @@ function M.view(): Node
 			action = {
 				label = ui.t("common.retry") :: any,
 				on_click = function()
-					visits.again("computer", load)
+					visits.again("computer", load_page)
 				end,
 			},
 		}),
@@ -458,29 +570,49 @@ function M.view(): Node
 		ui.show(ready, ui.column {
 			w_full = true,
 			gap = "$space.6",
+			ui.show(function(): boolean
+				return refused:get() ~= nil
+			end, ui.text {
+				function(): string
+					return refused:get() or ""
+				end,
+				id = "computer-refused",
+				role = "alert",
+				wrap = true,
+				px = "$space.4",
+				text_size = "$font.size.sm",
+				color = "$danger",
+			}),
+			ds.Settings.Section {
+				title = t("browser.title"),
+				description = t("browser.description"),
+				trail = search.anchor("browser", engine_switch(t("browser.label"), browser_on, set_browser)),
+				ds.Settings.Group {
+					row("developer", {
+						label = t("developer.title"),
+						description = t("developer.description"),
+						control = engine_switch(t("developer.label"), function(): boolean
+							return field("browserDeveloperAccess") == true
+						end, function(on: boolean)
+							save({ browserDeveloperAccess = on })
+						end),
+					}),
+					allowed("sites", true),
+				},
+			},
 			ds.Settings.Section {
 				title = t("control.title"),
 				description = function(): string
 					return t(if editable() then "control.description" else "control.elsewhere"):get()
 				end :: any,
-				trail = search.anchor("control", engine_switch(t("control.label"), "computerControlEnabled")),
+				trail = search.anchor("control", engine_switch(t("control.label"), function(): boolean
+					return M.control() == true
+				end, M.set_control)),
 				status_line(),
-				ui.show(function(): boolean
-					return refused:get() ~= nil
-				end, ui.text {
-					function(): string
-						return refused:get() or ""
-					end,
-					id = "computer-refused",
-					role = "alert",
-					wrap = true,
-					px = "$space.4",
-					text_size = "$font.size.sm",
-					color = "$danger",
-				}),
 				ds.Settings.Group {
 					ui.column {
 						w_full = true,
+					ui.show(mac, ui.column { w_full = true, permissions {}, ds.Settings.Rule() }),
 					ui.show(attention, ui.column { w_full = true, ds.Settings.Row {
 						label = function(): string
 							return (status:get() or {}).title or ""
@@ -522,47 +654,6 @@ function M.view(): Node
 						cursor_field("computer-cursor-rim", t("cursor.rim"), "agentCursorRimColor"),
 					}),
 					},
-					row("preview", {
-						label = t("preview.label"),
-						description = t("preview.description"),
-						control = ui.row {
-							gap = "$space.3",
-							items = "center",
-							ui.show(function(): boolean
-								return preview_dirty() and editable()
-							end, reset_button("computer-preview-reset", t("preview.reset"), function()
-								save({ autoOpenComputerPane = DEFAULTS.autoOpenComputerPane, computerPreviewSize = DEFAULTS.computerPreviewSize })
-							end)),
-							engine_switch(t("preview.auto"), "autoOpenComputerPane"),
-							engine_choice(t("preview.label"), function(): any
-								return field("computerPreviewSize") or "compact"
-							end, function(): any
-								return peek_field("computerPreviewSize") or "compact"
-							end, function(v: any)
-								save({ computerPreviewSize = v })
-							end, { { value = "compact", label = t("preview.compact") }, { value = "large", label = t("preview.large") } }),
-						},
-					}),
-					row("placement", {
-						label = t("placement.label"),
-						description = t("placement.description"),
-						control = ui.row {
-							gap = "$space.2",
-							items = "center",
-							ui.show(function(): boolean
-								return (field("computerPreviewPlacement") or "rail") ~= DEFAULTS.computerPreviewPlacement and editable()
-							end, reset_button("computer-placement-reset", t("placement.reset"), function()
-								save({ computerPreviewPlacement = DEFAULTS.computerPreviewPlacement })
-							end)),
-							engine_choice(t("placement.label"), function(): any
-								return field("computerPreviewPlacement") or "rail"
-							end, function(): any
-								return peek_field("computerPreviewPlacement") or "rail"
-							end, function(v: any)
-								save({ computerPreviewPlacement = v })
-							end, { { value = "card", label = t("placement.card") }, { value = "rail", label = t("placement.rail") } }),
-						},
-					}),
 					row("sounds", {
 						label = t("sounds.label"),
 						description = t("sounds.description"),
@@ -579,17 +670,8 @@ function M.view(): Node
 							{ value = "off", label = t("sounds.off") },
 						}),
 					}),
+					allowed("allowed", false),
 				},
-			},
-			ds.Settings.Section {
-				title = t("developer.title"),
-				description = t("developer.description"),
-				trail = search.anchor("developer", engine_switch(t("developer.label"), "browserDeveloperAccess")),
-			},
-			ds.Settings.Section {
-				title = t("allowed.title"),
-				description = t("allowed.description"),
-				search.anchor("allowed", allowed_apps()),
 			},
 			guide(),
 			ds.Settings.Section {

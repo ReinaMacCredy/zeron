@@ -863,6 +863,22 @@ async fn undo_holds(lab: &Lab, worktree: &Path) {
         .unwrap_err();
     assert!(refused.contains("has not approved plain (m6)"), "{refused}");
     assert!(!refused.contains("after (m7)"), "{refused}");
+
+    lab.call(
+        "manager",
+        json!({"action": "return", "entryId": "m6", "reason": "once more"}),
+    )
+    .await
+    .unwrap();
+    lab.submit("plain", false).await;
+    let page = lab.page().await;
+    let entries = page["entries"].as_array().unwrap();
+    let back = entries.iter().find(|entry| entry["id"] == "m8").unwrap();
+    assert_eq!(
+        (&back["branch"], &back["undone"]),
+        (&json!("plain"), &json!(true)),
+        "{back}"
+    );
 }
 
 fn picture(path: &Path, w: u32, h: u32) {

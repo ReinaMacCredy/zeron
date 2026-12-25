@@ -100,7 +100,7 @@ deser-hjson = "2.2"
 plist = "1"
 uuid = { version = "1", features = ["v4", "serde"] }
 
-rusqlite = { version = "0.32", features = ["bundled"] }
+rusqlite = { version = "0.32", features = ["bundled", "blob"] }
 
 # Pinned to mimalloc v2: v3.3.2 retains transient streaming/render churn as permanent RSS on macOS.
 mimalloc = { version = "0.1", features = ["v2"] }
@@ -113,7 +113,7 @@ clap = { version = "4", features = ["derive"] }
 chrono = { version = "0.4", features = ["serde"] }
 sha2 = "0.10"
 icu_normalizer = { version = "2.3", default-features = false, features = ["compiled_data"] }
-zip = { version = "7.2", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+zip = { version = "9.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 notify = "7"
 portable-pty = "0.8"
 alacritty_terminal = "0.26"
@@ -145,6 +145,10 @@ debug = true
 
 [profile.dev-debug.package."*"]
 debug = true
+
+# Alone it held up a cold build: 209 s at 2, 122 s at 1.
+[profile.dev.package.fff-search]
+opt-level = 1
 
 [profile.dev.package.zeron-visual]
 opt-level = 3

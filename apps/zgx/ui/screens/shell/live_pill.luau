@@ -1,5 +1,6 @@
 local ds = require("@ds")
 local locale = require("@ds/locale")
+local Ask = require("@ds/composer_ask")
 local Menu = require("@ds/menu")
 local toast = require("@ds/toast")
 local Recorder = require("@ds/shortcut_recorder")
@@ -390,7 +391,26 @@ local function options_of(at: State<any>, expanded: any): Node
 			pick(o.label or o.value, { decision = "answer", values = { o.value } }, i == 1, `live-option-{r.id}-{i}`)
 		end
 	end
-	return ui.row(row)
+	if a.kind ~= "approval" then
+		return ui.row(row)
+	end
+	-- What Allow would allow, whole: the row's one line only asks.
+	local command, detail = a.approval.command, a.approval.detail
+	return ui.column {
+		w_full = true,
+		ui.column {
+			w_full = true,
+			pl = row.pl,
+			pr = row.pr,
+			py = "$space.1",
+			gap = "$space.1",
+			if command then Ask.Command { command = command, small = true } else nil,
+			if detail
+				then ui.text { detail, literal = true, wrap = true, text_size = "$font.size.xs", color = "$text.secondary" }
+				else nil,
+		},
+		ui.row(row),
+	}
 end
 
 local function row(at: State<any>, clock: State<number>, expanded: any, close: () -> ()): Node

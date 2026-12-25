@@ -49,6 +49,7 @@ import uniffi.zeron_core.SessionTarget
 import uniffi.zeron_core.StreamSpeed
 import uniffi.zeron_core.ThreadMention
 import uniffi.zeron_core.TranscriptScale
+import uniffi.zeron_core.WorkspaceChange
 import uniffi.zeron_core.WorkspaceSnapshot
 import uniffi.zeron_core.WorktreeSpec
 import uniffi.zeron_core.authExchangeCode
@@ -100,6 +101,7 @@ class AppModel(private val app: Application) {
     private val _client = MutableStateFlow<CoreClient?>(null)
     val client: StateFlow<CoreClient?> = _client.asStateFlow()
 
+    private var list = ListCopy()
     private val _workspace = MutableStateFlow<WorkspaceSnapshot?>(null)
     val workspace: StateFlow<WorkspaceSnapshot?> = _workspace.asStateFlow()
 
@@ -158,6 +160,7 @@ class AppModel(private val app: Application) {
 
     /** Unsent composer text per chat (and the new-session page), kept across launches. */
     val drafts = Drafts(app)
+    val hiddenRuns = HiddenRuns(app)
 
     private val persistsNewSession get() = !launch.demo
     private var volatileNewSessionText = ""
@@ -285,6 +288,8 @@ class AppModel(private val app: Application) {
             val client = CoreClient(config, credentials, listener)
             if (credentials is Credentials.WorkOs) this.credentials.store(credentials)
             _client.value = client
+            // Another core counts its revisions from the start.
+            list = ListCopy()
             client.setNetworkOnline(networkPath.online)
             refreshWorkspace()
             scope.launch(Dispatchers.IO) { runCatching { client.preloadSessions() } }
@@ -383,6 +388,7 @@ class AppModel(private val app: Application) {
         cloud.reset()
         _client.value?.shutdown()
         _client.value = null
+        list = ListCopy()
         _workspace.value = null
         _connectivity.value = null
         if (!wasDemo) {
@@ -427,13 +433,12 @@ class AppModel(private val app: Application) {
             return
         }
         refreshing = true
+        val since = list.revision
         scope.launch {
-            val list = withContext(Dispatchers.Default) { runCatching { client.workspace() }.getOrNull() }
+            val change = withContext(Dispatchers.Default) { runCatching { client.workspaceSince(since) }.getOrNull() }
             refreshing = false
-            val current = _client.value === client && list != null && list.revision >= (_workspace.value?.revision ?: 0uL)
-            if (current) {
-                _workspace.value = list
-                sweepFreshSideChats()
+            if (_client.value === client && change != null) {
+                if (show(change)) sweepFreshSideChats() else refreshAgain = refreshAgain || change.revision > list.revision
             }
             if (refreshAgain) {
                 refreshAgain = false
@@ -445,9 +450,11 @@ class AppModel(private val app: Application) {
     /** What the person just did shows in the same frame. */
     fun refreshWorkspace() {
         val client = _client.value ?: return
-        _workspace.value = client.workspace()
+        show(client.workspaceSince(list.revision))
         sweepFreshSideChats()
     }
+
+    private fun show(change: WorkspaceChange): Boolean = list.take(change).also { if (it) _workspace.value = list.snapshot }
 
     private var inForeground = true
 

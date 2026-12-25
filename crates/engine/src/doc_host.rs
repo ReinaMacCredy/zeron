@@ -2653,14 +2653,8 @@ impl DocHost {
     pub fn transcript_prose(&self, chat_id: &str) -> Option<Vec<zeron_doc::EntryProse>> {
         let live = lock(&self.inner.handles).get(chat_id).cloned();
         match live {
-            Some(handle) => Some(zeron_doc::transcript_prose(handle.doc().doc())),
-            None => self
-                .inner
-                .store
-                .peek_doc(chat_id)
-                .ok()
-                .flatten()
-                .map(|doc| zeron_doc::transcript_prose(&doc)),
+            Some(handle) => Some(self.inner.store.open_chat_prose(chat_id, handle.doc().doc())),
+            None => self.inner.store.chat_prose(chat_id),
         }
     }
 
@@ -2684,33 +2678,46 @@ impl DocHost {
     }
 
     pub fn peek_thread_summary(&self, chat_id: &str) -> Result<serde_json::Value, EngineError> {
+        let store = &self.inner.store;
         let live = lock(&self.inner.handles).get(chat_id).cloned();
-        let summary = match live {
-            Some(handle) => handle.doc().thread_summary(),
-            None => {
-                let store = &self.inner.store;
-                let saved = store.peek_doc(chat_id)?;
-                // What a crash left out of the snapshot.
-                let mut unsaved = store.pending_chat_inbox(chat_id)?.0;
-                unsaved.extend(
-                    store
-                        .pending_chat_updates(chat_id)?
-                        .into_iter()
-                        .map(|(_, bytes)| bytes),
-                );
-                if saved.is_none() && unsaved.is_empty() {
-                    return Ok(serde_json::json!({"entryCount": 0, "lastRole": null, "lastText": null}));
-                }
-                let doc = saved.unwrap_or_default();
-                for bytes in &unsaved {
-                    if let Err(error) = doc.import(bytes) {
-                        tracing::warn!(chat = %chat_id, %error, "summary skips an unsaved update");
-                    }
-                }
-                zeron_doc::SessionDoc::from_doc(doc).thread_summary()
+        if let Some(handle) = live {
+            return handle
+                .doc()
+                .thread_summary()
+                .map_err(|e| EngineError::Other(e.to_string()));
+        }
+        // What a crash left out of the snapshot.
+        let waiting = store.has_waiting_updates(chat_id)?;
+        if !waiting && let Some(summary) = store.kept_summary(chat_id) {
+            return Ok(summary);
+        }
+        let saved = store.peek_stored(chat_id)?;
+        let mut unsaved = Vec::new();
+        if waiting {
+            unsaved = store.pending_chat_inbox(chat_id)?.0;
+            unsaved.extend(
+                store
+                    .pending_chat_updates(chat_id)?
+                    .into_iter()
+                    .map(|(_, bytes)| bytes),
+            );
+        }
+        if saved.is_none() && unsaved.is_empty() {
+            return Ok(serde_json::json!({"entryCount": 0, "lastRole": null, "lastText": null}));
+        }
+        let (doc, stored) = saved.unwrap_or_default();
+        for bytes in &unsaved {
+            if let Err(error) = doc.import(bytes) {
+                tracing::warn!(chat = %chat_id, %error, "summary skips an unsaved update");
             }
-        };
-        summary.map_err(|e| EngineError::Other(e.to_string()))
+        }
+        let summary = zeron_doc::SessionDoc::from_doc(doc)
+            .thread_summary()
+            .map_err(|e| EngineError::Other(e.to_string()))?;
+        if !waiting && let Some(stored) = stored {
+            store.keep_summary(chat_id, &stored, &summary);
+        }
+        Ok(summary)
     }
 
     pub fn transcript_entries(&self, doc_id: &str) -> Option<Vec<zeron_doc::SessionMessageEntry>> {
@@ -8038,6 +8045,11 @@ impl DocHost {
         let Some(edge) = self.inner.config.edge.clone() else {
             return;
         };
+        // Saved before it is sent, so the edge never holds more of a subagent than this disk.
+        let transcript = lock(&self.inner.handles).get(&payload.part_id).cloned();
+        if let Some(handle) = transcript {
+            self.save_snapshot(&handle);
+        }
         let mut items: Vec<(String, String, &'static str, Vec<u8>)> = Vec::new();
         if let Some(output) = payload.output {
             items.push((
@@ -9672,15 +9684,13 @@ impl DocHost {
         from_chat_id: Option<&str>,
         stamped_generation: Option<u64>,
     ) -> bool {
-        sessions.computer().is_some_and(|computer| {
-            computer.resolve_computer_control(
-                &handle.chat_id,
-                handle.doc.computer_generation(),
-                text,
-                from_chat_id.is_none(),
-                stamped_generation,
-            )
-        })
+        sessions.resolve_computer_control(
+            &handle.chat_id,
+            handle.doc.computer_generation(),
+            text,
+            from_chat_id.is_none(),
+            stamped_generation,
+        )
     }
 
     /// d38: a Computer flag flip waits for the turn boundary, never interrupts.

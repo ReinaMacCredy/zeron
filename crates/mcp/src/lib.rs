@@ -878,7 +878,7 @@ fn thread_tool_list() -> Value {
         },
         {
             "name": "run_on_device",
-            "description": "Run a shell command on another of the person's devices, in the copy of this chat's folder Zeron keeps there. First that copy is synced to this chat's folder as it is now, uncommitted changes included (`sync: false` reuses it as the last command left it); what git ignores there (build output, installed dependencies) survives every sync, so a second build is warm. Then `command` runs in that folder under that device's shell (PowerShell on Windows) and returns `output`, `exitCode`, `timedOut`, `folder` and `changed`: whether it left files different there. `bringBack` fetches those changes as branch `zeron/<device>/<branch>` of this chat's repository, never merged or checked out. `background: true` starts a long command and returns `commandId` at once. With `wake: true` too, end your turn when nothing else is left to do: Zeron wakes this chat once, with the exit code and the end of the output, when the command ends (never for a server or a watcher, which don't). Don't poll it. `commandId` alone reads what it printed since the last read; with `stop: true` it ends that command and every process it started. Needs only Zeron on that device, no agent; this chat needs full access. To have an agent work there instead, use create_chat with `device`.",
+            "description": "Run a shell command on another of the person's devices, in the copy of this chat's folder Zeron keeps there. First that copy is synced to this chat's folder as it is now, uncommitted changes included (`sync: false` reuses it as the last command left it, if there is one); what git ignores there (build output, installed dependencies) survives every sync, so a second build is warm. Then `command` runs in that folder under that device's shell (PowerShell on Windows) and returns `output`, `exitCode`, `timedOut`, `folder` and `changed`: whether it left files different there. `bringBack` fetches those changes as branch `zeron/<device>/<branch>` of this chat's repository, never merged or checked out. `background: true` starts a long command and returns `commandId` at once. With `wake: true` too, end your turn when nothing else is left to do: Zeron wakes this chat once, with the exit code and the end of the output, when the command ends (never for a server or a watcher, which don't). Don't poll it. `commandId` alone reads what it printed since the last read; with `stop: true` it ends that command and every process it started. Needs only Zeron on that device, no agent; this chat needs full access. To have an agent work there instead, use create_chat with `device`.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -1105,7 +1105,7 @@ fn thread_tool_list() -> Value {
                     "thread": { "type": "string", "description": "Another thread's id, to show here a page it showed, instead of one of yours; `title` names the page (left out: its newest one still open)." },
                     "inOpener": { "type": "boolean", "description": "True when another chat opened this thread (your first message came from a peer chat) and the person asked for the work there: the page shows in that chat too, where they are, and they answer it there. False when they asked you here. Default: true in a chat another delegated, else false." },
                     "title": { "type": "string", "maxLength": html_render::MAX_TITLE_CHARS },
-                    "height": { "type": "integer", "minimum": html_render::MIN_HEIGHT, "maximum": html_render::MAX_HEIGHT, "description": "CSS pixels." },
+                    "height": { "type": "integer", "minimum": html_render::MIN_HEIGHT, "maximum": html_render::MAX_HEIGHT, "description": "CSS pixels. Needed with `url`; left out for `html` or `path`, the frame takes the page's height." },
                     "close": { "type": "array", "items": { "type": "string", "maxLength": html_render::MAX_TITLE_CHARS }, "description": "Titles of pages shown earlier in this chat to close; alone it shows nothing. The result lists the pages still open." }
                 },
                 "required": [],
@@ -1630,9 +1630,10 @@ impl ThreadTools {
         }
         self.ensure_bound().await;
         if let Some(secret) = self.secret()
-            && ZERON_COMPUTER_TOOL_NAMES.contains(&name)
+            && let tool = zeron_proto::tools::renamed(name)
+            && ZERON_COMPUTER_TOOL_NAMES.contains(&tool)
         {
-            return Some(self.computer_action(&secret, name, args, request_id).await);
+            return Some(self.computer_action(&secret, tool, args, request_id).await);
         }
         let disabled = self.tool_settings().await;
         let switch = zeron_proto::tools::action_label(name, &args).unwrap_or(name);
@@ -4726,10 +4727,14 @@ impl ThreadTools {
             .as_str()
             .ok_or("title must be a string")?
             .into();
-        params["height"] = args["height"]
-            .as_f64()
-            .ok_or("height must be a number")?
-            .into();
+        params["height"] = match (&args["height"], &input) {
+            (Value::Null, html_render::RenderInput::Url(_)) => {
+                return Err("a url page needs height: the frame can't measure a live page".into());
+            }
+            // The height only caps the frame, which fits the page it measures.
+            (Value::Null, _) => html_render::MAX_HEIGHT.into(),
+            (height, _) => height.as_f64().ok_or("height must be a number")?.into(),
+        };
         match input {
             html_render::RenderInput::Html(html) => params["html"] = html.into(),
             html_render::RenderInput::Path(_) => params["path"] = args["path"].clone(),
@@ -7271,7 +7276,7 @@ pub(crate) fn unknown_tool(name: &str) -> String {
 
 fn turned_off(name: &str) -> Value {
     let text = if matches!(name, "terminal" | "run_on_device")
-        || ZERON_COMPUTER_TOOL_NAMES.contains(&name)
+        || (name != zeron_proto::tools::BROWSER_TOOL && ZERON_COMPUTER_TOOL_NAMES.contains(&name))
     {
         format!(
             "{name} is off for this chat: it needs full access, and its switch on in Zeron's Settings > Tools."
@@ -9900,6 +9905,10 @@ mod tests {
                 json!({ "url": "https://example.com/", "title": "T", "height": 400 }),
                 "only a local dev server",
             ),
+            (
+                json!({ "url": "http://localhost:5391/", "title": "T" }),
+                "a url page needs height",
+            ),
         ] {
             let error = rig.tools.call("html_render", &args).await.unwrap_err();
             assert!(error.contains(refused), "{error}");
@@ -9918,12 +9927,13 @@ mod tests {
         rig.tools
             .call(
                 "html_render",
-                &json!({ "path": "out/tray.html", "title": "Tray", "height": 600 }),
+                &json!({ "path": "out/tray.html", "title": "Tray" }),
             )
             .await
             .unwrap();
         let sent = logged(&rig.calls, methods::PUBLISH_HTML_RENDER);
         assert_eq!(sent[2]["path"], "out/tray.html");
+        assert_eq!(sent[2]["height"], html_render::MAX_HEIGHT);
         assert!(sent[2].get("html").is_none() && sent[2].get("url").is_none());
         let stale = rig
             .tools
@@ -11061,7 +11071,10 @@ mod tests {
     fn settings_groups_cover_the_catalog() {
         let mut grouped: Vec<&str> = zeron_proto::tools::TOOL_GROUPS
             .iter()
-            .filter(|info| info.group != zeron_proto::tools::ToolGroup::Computer)
+            .filter(|info| {
+                use zeron_proto::tools::ToolGroup;
+                !matches!(info.group, ToolGroup::Browser | ToolGroup::Computer)
+            })
             .flat_map(|info| info.tools())
             .map(|tool| {
                 zeron_proto::tools::ACTION_TOOLS
@@ -11084,7 +11097,9 @@ mod tests {
                 .iter()
                 .map(|tool| tool.name)
                 .collect();
-        assert_eq!(computer, ZERON_COMPUTER_TOOL_NAMES);
+        let mut expected = ZERON_COMPUTER_TOOL_NAMES.to_vec();
+        expected.retain(|tool| *tool != zeron_proto::tools::BROWSER_TOOL);
+        assert_eq!(computer, expected);
     }
 
     #[tokio::test]
@@ -11164,6 +11179,8 @@ mod tests {
             .call(json!("call-7"), "computer_spaces", json!({}))
             .await;
         assert_eq!(reply["id"], "call-7");
+        pipe.call(json!(8), "computer_zeron_browser", json!({ "action": "list" }))
+            .await;
         assert_eq!(
             logged(&rig.calls, methods::COMPUTER_ACTION),
             [
@@ -11174,6 +11191,10 @@ mod tests {
                 json!({
                     "chatId": "a", "runSecret": "live", "tool": "computer_spaces",
                     "arguments": {}, "requestId": "call-7"
+                }),
+                json!({
+                    "chatId": "a", "runSecret": "live", "tool": "browser",
+                    "arguments": { "action": "list" }, "requestId": 8
                 }),
             ]
         );

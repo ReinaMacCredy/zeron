@@ -44,6 +44,7 @@
 -- only what comes after fading in.
 local opened_at = 0
 local Icon = require("@self/icon")
+local Figure = require("@self/figure")
 local Markdown = require("@self/markdown")
 local UserMessage = require("@self/user_message")
 local AskCard = require("@self/ask_card")
@@ -74,6 +75,7 @@ local Mentions = require("@self/chat_mentions")
 local Pills = require("@self/pills")
 local HtmlCard = require("@self/html_card")
 local Rows = require("@self/transcript_rows")
+local ControlCard = require("@self/control_card")
 local MessageEdit = require("@self/message_edit")
 local toast = require("@self/toast")
 
@@ -200,11 +202,7 @@ export type Props = {
 	pages: HtmlCard.Pages?,
 	-- A secret card's answer: the secret, or nil to decline (a promise).
 	on_secret: ((request: string, secret: string?) -> any)?,
-	ask_card: { asked: (request: string) -> boolean, answer: (request: string, answer: any) -> any }?,
-	-- A computer card's answer (a promise); whether its first-use words show, and that one was allowed.
-	on_computer: ((request: string, question: string, answer: string) -> any)?,
-	computer_disclosure: (() -> boolean)?,
-	on_computer_approved: (() -> ())?,
+	ask_card: { asked: (request: string) -> boolean, answer: (request: string, answer: any) -> any, signs_in: ((request: string) -> boolean)? }?,
 	-- A "Computer is off" card's Use for this request.
 	on_computer_enable: (() -> ())?,
 	-- A Claude Code command card's Retry.
@@ -255,7 +253,7 @@ export type TranscriptFind = {
 export type Draft = { id: string, text: string, part: string?, part_text: string?, thought: string?, thought_text: string? }
 export type Block = {
 	id: string,
-	kind: "text" | "tools" | "work" | "visual" | "display_failed" | "images" | "line" | "html" | "delegated",
+	kind: "text" | "tools" | "work" | "visual" | "display_failed" | "images" | "line" | "html" | "delegated" | "control",
 	text: string?,
 	line: string?,
 	-- Pictures an agent showed (`show_image`, a generated image), one after
@@ -300,26 +298,22 @@ local PEER_ROOM_MS = 240
 ui.theme.tokens {
 	zeron = { transcript = { latest = { bg = "over({zeron.window}, {zeron.inset.bg})" } } },
 }
-local LATEST_DOT = 4
-local RIPPLE_MS, RIPPLE_STEP_MS, RIPPLE_RISE, RIPPLE_SHIFT_MS = 1000, 220, 1.5, 150
-local function latest_dot(i: number): Node
-	return status.looping({
-		w = LATEST_DOT,
-		h = LATEST_DOT,
-		shrink = 0,
-		rounded = "$radius.full",
-		bg = "$text.tertiary",
-	}, function(el)
-		return anime.animate(el, {
-			y = {
-				{ to = -RIPPLE_RISE, duration = RIPPLE_STEP_MS, ease = "inOut(2)" },
-				{ to = 0, duration = RIPPLE_STEP_MS, ease = "inOut(2)" },
-			},
-			loop = true,
-			loopDelay = RIPPLE_MS - 2 * RIPPLE_STEP_MS,
-		})
-	end, RIPPLE_MS, -i * RIPPLE_SHIFT_MS)
-end
+-- (A figure, as three moving dots redrew the whole window for as long as a chat at work was read further up.)
+local RIPPLE: Figure.Loop = { cycle = 1, frames = 30, fps = 30, still = { { 0.74, 1 } }, rest = 0.9 }
+local RIPPLE_DOTS = ui.shader([[
+fn fill(input:FillInput)->vec4<f32> {
+ let ink=input.params[0];
+ let q=input.p-input.size*.5;
+ var a=0.;
+ for (var i=0;i<3;i++) {
+  let up=1.-min(abs(fract(input.time-f32(i)*.15)/.22-1.),1.);
+  let rise=select(2.*up*up,1.-2.*(1.-up)*(1.-up),up>.5);
+  let d=length(q-vec2(f32(i-1)*8.,-1.5*rise));
+  a=max(a,clamp(.5-(d-2.)*input.scale,0.,1.));
+ }
+ return vec4(ink.rgb,ink.a*a);
+}
+]])
 
 local TRACING = ui.shared("trace.transcript", false):peek() == true
 local function trace(what: string, ...: any)
@@ -749,6 +743,32 @@ local function seed_of(id: string): number
 	return n
 end
 
+-- What a reply under way is at (ds/working's `doing`): its last block's words, or the last of its calls still running.
+local NEWEST = 8
+local function doing_of(m: Message): string?
+	local blocks = m.blocks
+	local last = if blocks then blocks[#blocks] else nil
+	if last and last.kind == "text" then
+		return "text"
+	end
+	local tools: { Tool }? = if last then last.tools else m.tools
+	if not tools then
+		return nil
+	end
+	for i = #tools, math.max(1, #tools - NEWEST), -1 do
+		local tool = tools[i]
+		if tool.pending then
+			return tool.kind
+		end
+		for _, call in tool.tools or {} do
+			if call.pending then
+				return call.kind
+			end
+		end
+	end
+	return nil
+end
+
 -- (`step`: said as a setup step's tool row, `summary` its group's line.)
 export type TurnLine = { text: string, spinner: boolean?, step: string?, summary: string? }
 
@@ -927,10 +947,7 @@ type View = {
 	page_selection: ((s: any?) -> ())?,
 	page_mention: ((text: string, who: string) -> ())?,
 	on_secret: ((request: string, secret: string?) -> any)?,
-	ask_card: { asked: (request: string) -> boolean, answer: (request: string, answer: any) -> any }?,
-	on_computer: ((request: string, question: string, answer: string) -> any)?,
-	computer_disclosure: (() -> boolean)?,
-	on_computer_approved: (() -> ())?,
+	ask_card: { asked: (request: string) -> boolean, answer: (request: string, answer: any) -> any, signs_in: ((request: string) -> boolean)? }?,
 	on_computer_enable: (() -> ())?,
 	file_link: ((target: string) -> boolean)?,
 	file_cards: Markdown.FileCards?,
@@ -1026,6 +1043,8 @@ local function guess_block(b: Block): number
 		return if b.live then 26 * math.max(1, #(b.tools or {})) else 26
 	elseif b.kind == "delegated" then
 		return tree_line.TREE.header + tree_line.TREE.row * #(b.tasks or {})
+	elseif b.kind == "control" then
+		return 34
 	end
 	return 240
 end
@@ -1104,7 +1123,7 @@ local function blocks_of(list: () -> { Block }, m: Message, now: () -> Message, 
 				return ui.column { w_full = true, min_w = 0, gap = "$space.3", group, card(of :: string) }
 			end, { w_full = true, min_w = 0 })
 		end
-		if b.kind == "tools" or b.kind == "work" then
+		local function activity(): Node
 			return Activity {
 				key = `{m.id}:{b.id}`,
 				open_subagent = if view then view.open_subagent else nil,
@@ -1141,6 +1160,22 @@ local function blocks_of(list: () -> { Block }, m: Message, now: () -> Message, 
 						}
 					end
 					else nil,
+			}
+		end
+		if b.kind == "tools" or b.kind == "work" then
+			return activity()
+		end
+		if b.kind == "control" then
+			return ControlCard.Block {
+				message = m.id,
+				now = function(): any
+					return brow:get()
+				end,
+				streaming = function(): boolean
+					return now().streaming == true
+				end,
+				plain = activity,
+				signs_in = if view and view.ask_card then view.ask_card.signs_in else nil,
 			}
 		end
 		if b.kind == "html" then
@@ -1257,15 +1292,10 @@ local function blocks_of(list: () -> { Block }, m: Message, now: () -> Message, 
 					end, { w_full = true, min_w = 0 })
 				elseif line == "secret" then
 					return Rows.Secret { key = key, now = now_b, find = find, on_answer = if view then view.on_secret else nil }
-				elseif line == "computer_consent" or line == "computer_foreground" then
-					return Rows.ComputerApproval {
-						key = key,
-						now = now_b,
-						find = find,
-						on_answer = if view then view.on_computer else nil,
-						disclosure = if view then view.computer_disclosure else nil,
-						on_approved = if view then view.on_computer_approved else nil,
-					}
+				elseif line == "sign_in" then
+					return Rows.SignIn { key = key, now = now_b, find = find }
+				elseif line == "computer_consent" then
+					return Rows.ComputerConsent { key = key, now = now_b, find = find }
 				elseif line == "computer_notice" then
 					return Rows.ComputerNotice { key = key, now = now_b, find = find, on_enable = if view then view.on_computer_enable else nil }
 				elseif line == "error" then
@@ -1819,6 +1849,9 @@ local function reply(
 							local m = now()
 							return m.turn_from or m.started or ui.now() / 1000
 						end,
+						doing = function(): string?
+							return doing_of(now())
+						end,
 						says = if view and view.working then view.working.says else nil,
 						rate = if view and view.working then view.working.rate else nil,
 						tokens = if view and view.working then view.working.tokens else nil,
@@ -1894,8 +1927,16 @@ local function Transcript(props: Props): Node
 	local function foot(): number
 		return if props.foot then props.foot() else 0
 	end
+	local function fades(): { number }
+		return { 24, math.max(24, foot()) + (props.fade_lead or 0) }
+	end
 	local offset = props.offset or ui.state(`transcript_offset{kept}`, 0)
 	local list = props.ref or ui.ref()
+	ui.effect(function()
+		offset:get()
+		fades()
+		Figure.moved()
+	end)
 	local at_end = ui.state(`transcript_at_end{kept}`, true)
 	-- A find's: each text's marks, and its current match brought into view
 	-- (its message scrolled to, if it's away; then the block holding it).
@@ -3822,6 +3863,7 @@ local function Transcript(props: Props): Node
 				size_row(m.id, size.h)
 				put_back(m.id)
 				settle_hold()
+				Figure.moved()
 				local width_changed = row_w ~= nil and math.abs(size.w - (row_w :: number)) >= 0.5
 				row_w = size.w
 				if not end_held and reading and reading.row == m.id and (width_changed or ui.now() < resizing_until) then
@@ -4107,7 +4149,7 @@ local function Transcript(props: Props): Node
 								end
 							end, handback = function(step: string): Threads.Handback?
 							return handbacks:get()[step]
-						end, plan_body = plan_body, plan_found = plan_found, find = find_for, working = props.working, wash = washed, pages = props.pages, page_selection = if props.annotate then page_selection else nil, page_mention = if props.annotate then page_mention else nil, on_secret = props.on_secret, ask_card = props.ask_card, on_computer = props.on_computer, computer_disclosure = props.computer_disclosure, on_computer_approved = props.on_computer_approved, on_computer_enable = props.on_computer_enable, file_link = props.file_link, open_file = tool_open, file_opens = tool_opens, on_sign_in = props.on_sign_in, actions = branch_actions(m, state), run_code = props.run_code, on_visual_send = props.on_visual_send, hold = hold_still })),
+						end, plan_body = plan_body, plan_found = plan_found, find = find_for, working = props.working, wash = washed, pages = props.pages, page_selection = if props.annotate then page_selection else nil, page_mention = if props.annotate then page_mention else nil, on_secret = props.on_secret, ask_card = props.ask_card, on_computer_enable = props.on_computer_enable, file_link = props.file_link, open_file = tool_open, file_opens = tool_opens, on_sign_in = props.on_sign_in, actions = branch_actions(m, state), run_code = props.run_code, on_visual_send = props.on_visual_send, hold = hold_still })),
 				-- The wait for a compaction after the last row (the agent's,
 				-- once its turn ended): in the trailer's place.
 				ui.presence(function(): string?
@@ -4166,6 +4208,7 @@ local function Transcript(props: Props): Node
 			end,
 			measured = true,
 			on_resize = function(size: { w: number, h: number })
+				Figure.moved()
 				local held = waiting
 				if held and size.h > 0 and messages:index_of("id", held.id) then
 					waiting = nil
@@ -4234,9 +4277,8 @@ local function Transcript(props: Props): Node
 			overscan = 3,
 			w_full = true,
 			h_full = true,
-			fade = function(): { number }
-				return { 24, math.max(24, foot()) + (props.fade_lead or 0) }
-			end,
+			fade = fades,
+			provide = { figure_room = { view = list, bands = fades } },
 			scroll_padding = function(): { top: number, bottom: number }
 				return { top = 24 + 8, bottom = math.max(24, foot()) + 8 }
 			end,
@@ -4437,7 +4479,7 @@ local function Transcript(props: Props): Node
 						ui.switch(function(): string
 							return if writing:get() then "dots" else "arrow"
 						end, {
-							dots = ui.row { gap = "$space.1", items = "center", latest_dot(0), latest_dot(1), latest_dot(2) },
+							dots = Figure.Figure { shader = RIPPLE_DOTS, loop = RIPPLE, which = 0, ink = "$text.tertiary", size = 20 },
 							arrow = Icon { name = "arrow-down", size = 20 },
 						}),
 					}

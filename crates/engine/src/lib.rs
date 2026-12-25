@@ -50,6 +50,7 @@ mod advisor;
 mod commit_messages;
 mod instruction_drafts;
 pub mod computer;
+pub mod control;
 pub mod device_hub;
 mod cloud_accounts;
 pub mod cloud_client;
@@ -108,6 +109,7 @@ pub mod secret_requests;
 pub mod wake_trace;
 pub mod wake_update;
 pub mod self_schedule;
+pub mod sign_in;
 pub mod sign_in_catalog;
 pub mod sessions;
 pub mod source_control;
@@ -1067,6 +1069,7 @@ fn relay_refused(method: &str) -> bool {
         method,
         methods::REQUEST_SECRET
             | methods::ANSWER_SECRET
+            | methods::ANSWER_SIGN_IN
             | methods::WATCH_COMPUTER_HOST_REQUESTS
             | methods::RESPOND_COMPUTER_HOST_REQUEST
             | methods::WATCH_ZERON_BROWSER_HOST
@@ -1082,6 +1085,8 @@ fn relay_refused(method: &str) -> bool {
             | methods::COMPUTER_ACTION
             | methods::COMPUTER_EMERGENCY_STOP
             | methods::WATCH_COMPUTER_EVENTS
+            | methods::HOLD_CONTROL
+            | methods::REPORT_CONTROL
             | methods::SET_TAKEOVER
             | methods::GET_TAKEOVER
             | methods::WATCH_TAKEOVER

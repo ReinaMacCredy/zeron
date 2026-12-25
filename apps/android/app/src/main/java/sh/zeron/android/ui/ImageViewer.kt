@@ -72,17 +72,17 @@ suspend fun decodePicture(bytes: ByteArray): ImageBitmap? = withContext(Dispatch
             while (info.size.width.toLong() * info.size.height * 4 / (sample * sample) > MAX_DRAWN_BYTES) sample *= 2
             decoder.setTargetSampleSize(sample)
             decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+            decoder.setOnPartialImageListener { true }
         }.asImageBitmap()
     }.getOrNull()
 }
 
 private const val MAX_DRAWN_BYTES = 100L shl 20
 
-/** The largest a picture is shown before it is zoomed. */
+/** The largest a picture is shown before it is zoomed, with the phone as it is held. */
 fun screenFit(context: Context): PictureFit {
     val screen = context.resources.displayMetrics
-    val (short, long) = listOf(screen.widthPixels, screen.heightPixels).sorted()
-    return PictureFit(short.toUInt(), long.toUInt())
+    return PictureFit(screen.widthPixels.toUInt(), screen.heightPixels.toUInt())
 }
 
 /** A dialog's content: the picture, to zoom, share and pull away. Zoomed or shared, it is fetched as it is. */

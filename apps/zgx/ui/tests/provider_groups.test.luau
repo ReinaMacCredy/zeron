@@ -112,6 +112,9 @@ test("Add API key opens a dialog: a provider select, the key; Save waits for a k
 	settle(app)
 	local field = dialog .. ' >> role:textbox "API key"'
 	app:type(field, "sk-bad-0000")
+	app:click(dialog .. ' >> role:button "Show password"')
+	app:frames(2)
+	expect((line_of(app, dialog, "textbox", "API key") or ""):find("focused", 1, true) ~= nil).to_be(true)
 	app:click('role:button "Save"')
 	settle(app)
 	expect(app:state("groups_calls")).to_contain("add_key:pi:anthropic:refused")

@@ -1,6 +1,7 @@
 local ds = require("@ds")
 local Icon = require("@ds/icon")
 local Ask = require("@ds/composer_ask")
+local ControlAsk = require("@ds/control_ask")
 local P = require("@ds/pills")
 local FadeText = require("@ds/fade_text")
 local Menu = require("@ds/menu")
@@ -9,6 +10,7 @@ local sessions = require("@account/sessions")
 local route = require("@app/screens/shell/route")
 local store = require("@app/screens/chat/store")
 local shared = require("@app/screens/chat/shared")
+local SignIn = require("@app/screens/chat/sign_in")
 local motion = require("@ds/motion")
 
 local M = {}
@@ -40,10 +42,24 @@ local function project_name(id: string?): string
 	return ""
 end
 
-local WHY = { offline = true, signed_out = true, failed = true, missing = true }
+local WHY = { offline = true, signed_out = true, failed = true, missing = true, missing_approval = true }
 
-local function fail(err: any)
+local function kind_of(item: any): string
+	if item.kind == "plan" or item.kind == "plan_approval" then
+		return "plan"
+	end
+	return if item.ask and (item.ask.kind == "approval" or item.ask.kind == "consent") then "approval" else "question"
+end
+M.kind_of = kind_of
+
+local WORDS = { plan = "ds.pills.plan", approval = "ds.composer_ask.approval", question = "ds.pills.question" }
+local INKS = { approval = "$zeron.status.approval" }
+
+local function fail(err: any, item: any?)
 	local why = if type(err) == "table" and err.message then tostring(err.message) else tostring(err)
+	if why == "missing" and item and kind_of(item) == "approval" then
+		why = "missing_approval"
+	end
 	ds.toast.show { title = locale.s("ds.pills.answer_failed", { err = if WHY[why] then locale.s(`ds.pills.why.{why}`) else why }), tone = "danger" }
 end
 
@@ -51,7 +67,7 @@ function M.answer(item: any, args: any, on_fail: (() -> ())?)
 	args.id = item.chat
 	args.request = item.request
 	local function failed(err: any)
-		fail(err)
+		fail(err, item)
 		if on_fail then
 			on_fail()
 		end
@@ -74,7 +90,11 @@ function M.visible(here: string?): { any }
 	return out
 end
 
-local function question_glyph(): Node
+local function kind_glyph(kind: string): Node
+	if kind == "plan" then
+		return ui.div { color = "$text.secondary", Icon { name = "checklist", size = 13 } }
+	end
+	local ink = INKS[kind] or "$accent"
 	return ui.div {
 		w = 14,
 		h = 14,
@@ -83,20 +103,19 @@ local function question_glyph(): Node
 		justify = "center",
 		rounded = "$radius.full",
 		border = 1,
-		border_color = "$accent",
-		ui.text { "?", text_size = ui.raw(9.5, "waiting.rs question_glyph"), weight = "$font.weight.bold", color = "$accent" },
+		border_color = ink,
+		ui.text { "?", text_size = ui.raw(9.5, "waiting.rs question_glyph"), weight = "$font.weight.bold", color = ink },
 	}
 end
 
-local function kind_glyph(kind: string): Node
-	if kind == "plan" or kind == "plan_approval" then
-		return ui.div { color = "$text.secondary", Icon { name = "checklist", size = 13 } }
-	end
-	return question_glyph()
-end
-
-local function ask_body(item: any): Node
+local function ask_body(item: any, on_close: () -> ()): Node
 	local a = item.ask
+	if a.kind == "sign_in" then
+		return SignIn.card(item.chat, a, function()
+			on_close()
+			route.open_session(item.chat)
+		end)
+	end
 	if item.secret then
 		local q = a.question or {}
 		return ui.column {
@@ -112,6 +131,19 @@ local function ask_body(item: any): Node
 				Icon { name = "shield-check", size = 13 },
 				ui.text { locale.t("ds.pills.secret"), text_size = ui.raw(12, "ask_pill.rs secret_body"), wrap = true },
 			},
+		}
+	end
+	if a.kind == "consent" then
+		local consent = table.clone(a.consent)
+		consent.request = item.request
+		return ControlAsk.Card {
+			bare = true,
+			ask = function(): any
+				return consent
+			end,
+			on_answer = function(answer: string): any
+				return store.waiting_answer { id = item.chat, request = item.request, decision = "answer", values = { answer }, text = "" }
+			end,
 		}
 	end
 	if a.kind == "approval" then
@@ -313,9 +345,6 @@ local Card = ui.component(function(props: { items: any, on_close: () -> () }): N
 		return items[math.min(ix, #items)]
 	end
 	local shown = ui.computed(now)
-	local function kind_word(kind: string): string
-		return locale.s(if kind == "plan" or kind == "plan_approval" then "ds.pills.plan" else "ds.pills.question")
-	end
 	return ui.column {
 		id = "pills-waiting-card",
 		role = "dialog",
@@ -371,7 +400,7 @@ local Card = ui.component(function(props: { items: any, on_close: () -> () }): N
 						on_click = function()
 							current:set(tab.key)
 						end,
-						kind_glyph(tab.kind),
+						kind_glyph(kind_of(tab)),
 						FadeText { tab.title or locale.t("ds.pills.untitled"), literal = tab.title ~= nil, min_w = 0, max_w = TAB_W },
 					}
 				end, {
@@ -405,6 +434,7 @@ local Card = ui.component(function(props: { items: any, on_close: () -> () }): N
 				return ui.div {}
 			end
 			local item = shown:peek()
+			local kind = kind_of(item)
 			local from = project_name(item.project)
 			return ui.column {
 				w_full = true,
@@ -414,10 +444,10 @@ local Card = ui.component(function(props: { items: any, on_close: () -> () }): N
 					gap = "$space.1",
 					text_size = ui.raw(11.5, "waiting.rs who"),
 					color = "$text.secondary",
-					ui.text { kind_word(item.kind), weight = "$font.weight.medium", color = "$accent", wrap = false },
+					ui.text { locale.t(WORDS[kind]), weight = "$font.weight.medium", color = INKS[kind] or "$accent", wrap = false },
 					if from ~= "" then ui.text { `· {from}`, wrap = false } else nil,
 				},
-				if item.kind == "plan" or item.kind == "plan_approval" then plan_body(item) else ask_body(item),
+				if kind == "plan" then plan_body(item) else ask_body(item, props.on_close),
 			}
 		end, { w_full = true, enter = { opacity = { 0, 1 }, x = { 8, 0 }, duration = 150 }, exit = { opacity = 0, duration = 80 } }),
 		ui.row {
@@ -452,13 +482,6 @@ local Card = ui.component(function(props: { items: any, on_close: () -> () }): N
 	}
 end)
 
-local function kind_of(item: any): string
-	if item.kind == "plan" or item.kind == "plan_approval" then
-		return "plan"
-	end
-	return if item.ask and item.ask.kind == "approval" then "approval" else "question"
-end
-
 local function waiting_words(items: { any }): string
 	local kind: string? = nil
 	for _, item in items do
@@ -477,7 +500,7 @@ local function fresh_words(item: any): string
 		return item.steps[1] or locale.s("ds.pills.approve_plan")
 	end
 	if kind == "approval" then
-		return item.ask.approval.title or ""
+		return (item.ask.approval or item.ask.consent).title or ""
 	end
 	return (item.ask.question or {}).text or ""
 end

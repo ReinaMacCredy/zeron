@@ -15,6 +15,7 @@ mod carried_settings;
 mod chat;
 mod claude_panel;
 mod cloud;
+mod control_session;
 mod dev;
 mod dictation;
 mod completion;
@@ -646,6 +647,7 @@ fn script_host_at(cx: &mut WindowContext, path: PathBuf, entry: &str) -> ScriptH
             .app_id(APP_ID)
             .large_heap_goal(150)
             .limits(script_limits())
+            .keep_passwords(true)
             .download_dir(std::env::temp_dir().join("zeron-pane-downloads")),
         &lent,
     );
@@ -811,13 +813,14 @@ fn script_host_at(cx: &mut WindowContext, path: PathBuf, entry: &str) -> ScriptH
         #[cfg(target_os = "macos")]
         computer_host::install();
         #[cfg(target_os = "macos")]
-        browser_control::install(&host);
+        browser_control::install(cx, &host);
         #[cfg(target_os = "macos")]
         python_run::install(cx, &host);
         // Settings' account, organization and engine calls (src/settings.rs).
         settings::install(cx, &host);
         // Settings → Device hub and a chat's Device tab (src/device.rs).
         device::install(cx, &host);
+        control_session::install(cx, &host);
         // Settings → Voice's Codex voice rows (src/voice.rs).
         voice::install(cx, &host);
         // The installed fonts, for Settings → Appearance's font pickers

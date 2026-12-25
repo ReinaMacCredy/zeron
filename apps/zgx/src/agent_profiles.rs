@@ -112,10 +112,14 @@ pub fn install(_cx: &mut WindowContext, host: &ScriptHost) {
         let answer = engine::get().call("GetSystemPrompt", json!({})).await?;
         Ok(Value::from(answer["prompt"].as_str().unwrap_or_default()))
     });
-    host.async_action("profiles.set_system_prompt", |args| async move {
-        let prompt = args.field("prompt").map(text).unwrap_or_default();
-        let answer = engine::get().call("SetSystemPrompt", json!({ "prompt": prompt.trim() })).await?;
-        Ok(Value::from(answer["prompt"].as_str().unwrap_or_default()))
+    host.async_action("profiles.set_system_prompt", |args| {
+        let allowed = crate::plugins::preview::refuse("profiles.save");
+        async move {
+            allowed?;
+            let prompt = args.field("prompt").map(text).unwrap_or_default();
+            let answer = engine::get().call("SetSystemPrompt", json!({ "prompt": prompt.trim() })).await?;
+            Ok(Value::from(answer["prompt"].as_str().unwrap_or_default()))
+        }
     });
     host.async_action("profiles.tools", |args| async move {
         let harness = args.field("harness").map(text).unwrap_or_default();

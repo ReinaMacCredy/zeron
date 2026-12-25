@@ -3,6 +3,8 @@ use std::sync::Arc;
 
 use zeron_client as zc;
 
+use super::{tasks::TasksPage, today::TodayPage};
+
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, uniffi::Error)]
 pub enum CoreError {
     #[error("not found: {message}")]
@@ -812,6 +814,99 @@ impl From<&zc::WorkspaceSnapshot> for WorkspaceSnapshot {
             pull_requests: (&w.pull_requests).into(),
             archived: rows(&w.archived),
             devices: w.devices.iter().map(Into::into).collect(),
+        }
+    }
+}
+
+/// Goes on top of the copy that stands at `since`, and of no other; 0 is an empty one. Each list is here
+/// where its rows, their order or its heads are others.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct WorkspaceChange {
+    pub since: u64,
+    pub revision: u64,
+    pub computed_at_ms: i64,
+    pub pins_ready: bool,
+    pub synced: bool,
+    /// New or changed rows of the lists.
+    pub rows: Vec<SessionRow>,
+    /// Rows no list holds any more.
+    pub gone: Vec<String>,
+    pub pinned: Option<Vec<String>>,
+    pub sections: Option<Vec<SectionIds>>,
+    pub recent: Option<Vec<String>>,
+    pub groups: Option<Vec<GroupIds>>,
+    pub settled: Option<Vec<String>>,
+    pub nested: Option<HashMap<String, Vec<String>>>,
+    pub archived: Option<Vec<String>>,
+    /// Without their `sessions`.
+    pub projects: Option<Vec<ProjectView>>,
+    pub devices: Option<Vec<DeviceView>>,
+    pub tasks: Option<TasksPage>,
+    pub today: Option<TodayPage>,
+}
+
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct SectionIds {
+    pub id: String,
+    pub name: String,
+    pub collapsed: bool,
+    pub sessions: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct GroupIds {
+    pub id: String,
+    pub name: String,
+    pub sessions: Vec<String>,
+}
+
+fn ids(rows: &[Arc<zc::SessionRow>]) -> Vec<String> {
+    rows.iter().map(|row| row.id.clone()).collect()
+}
+
+impl From<&zc::WorkspaceChange> for WorkspaceChange {
+    fn from(change: &zc::WorkspaceChange) -> Self {
+        let (now, moved) = (&*change.now, change.moved);
+        let front = &now.front;
+        Self {
+            since: change.since,
+            revision: now.revision,
+            computed_at_ms: now.computed_at_ms,
+            pins_ready: now.pins_ready,
+            synced: now.synced,
+            rows: rows(&change.rows),
+            gone: change.gone.clone(),
+            pinned: moved.pinned.then(|| ids(&front.pinned)),
+            sections: moved.sections.then(|| {
+                let ids = |s: &zc::SectionView| SectionIds {
+                    id: s.id.clone(),
+                    name: s.name.clone(),
+                    collapsed: s.collapsed,
+                    sessions: ids(&s.sessions),
+                };
+                front.sections.iter().map(ids).collect()
+            }),
+            recent: moved.recent.then(|| ids(&front.recent)),
+            groups: moved.groups.then(|| {
+                let ids = |g: &zc::FrontGroup| GroupIds {
+                    id: g.id.clone(),
+                    name: g.name.clone(),
+                    sessions: ids(&g.sessions),
+                };
+                front.groups.iter().map(ids).collect()
+            }),
+            settled: moved.settled.then(|| ids(&front.settled)),
+            nested: moved
+                .nested
+                .then(|| front.nested.iter().map(|(lead, rows)| (lead.clone(), ids(rows))).collect()),
+            archived: moved.archived.then(|| ids(&now.archived)),
+            projects: moved.projects.then(|| {
+                let head = |p: &zc::ProjectView| ProjectView::from(&zc::ProjectView { sessions: Vec::new(), ..p.clone() });
+                now.projects.iter().map(head).collect()
+            }),
+            devices: moved.devices.then(|| now.devices.iter().map(Into::into).collect()),
+            tasks: moved.tasks.then(|| (&now.tasks).into()),
+            today: moved.today.then(|| (&now.today).into()),
         }
     }
 }

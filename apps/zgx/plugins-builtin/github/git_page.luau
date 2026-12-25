@@ -14,7 +14,7 @@ local people = require("@ds/people")
 local progress = require("@ds/progress")
 local pull_item = require("./pull_item")
 
-local HEAD, EVERY = 35, 300
+local HEAD, EVERY = 35, 300 * 1000
 local FILTERS = { "authored", "reviewing", "all" }
 local SAID: { [string]: string } = { authored = "git_page.mine", reviewing = "git_page.to_review", all = "git_page.all" }
 

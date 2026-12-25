@@ -94,7 +94,7 @@ type BrowserModule = {
 	open_find: (tab: state.Tab) -> (),
 	focus_address: (tab: state.Tab) -> boolean,
 	close: (tab: state.Tab) -> (),
-	agent_line: (id: string) -> Node,
+	agent_has: (id: string) -> boolean,
 	Browser: (props: { key: string, tab: string, project: any?, session: any?, open_url: ((url: string) -> ())? }) -> Node,
 }
 local Browser: BrowserModule? = nil
@@ -182,6 +182,13 @@ end
 local function keyboard_in(): string?
 	local k = shown_now()
 	return if k and (focus_in == k or terminal_focused(k)) then k else nil
+end
+
+function M.has_keyboard(): boolean
+	local k = shown_now()
+	local s = if k then state.of(k) else nil
+	local tab = if k and s and s.active then state.find(k, s.active) else nil
+	return keyboard_in() ~= nil or (Browser ~= nil and tab ~= nil and tab.kind == "browser" and Browser.has_keyboard(tab))
 end
 
 -- The window's root heard a focus (its `on_focus`, the shell's): if it
@@ -1051,9 +1058,14 @@ M.Panel = ui.component(function(props: Props): Node
 			return if tab.kind == "terminal"
 			then Icon { name = "terminal", size = 14 }
 			elseif tab.kind == "browser" then ui.presence(function(): string
+					if Browser and Browser.agent_has(id) then
+						return "agent"
+					end
 					return if Browser then Browser.icon(tab) or "" else ""
 				end, function(path: string): Node
-					if path == "" then
+					if path == "agent" then
+						return ui.div { color = "$accent", Icon { name = "computer-cursor", size = 14 } }
+					elseif path == "" then
 						return Icon { name = "global", size = 14 }
 					end
 					return ui.image { src = path, w = 14, h = 14, fit = "contain", rounded = "$radius.sm" }
@@ -1285,9 +1297,6 @@ M.Panel = ui.component(function(props: Props): Node
 					end
 				end,
 				on_drop = function(_payload: any) end,
-				if tab.kind == "browser" and Browser then Browser.agent_line(id) else ui.show(function(): boolean
-					return false
-				end, ui.div {}),
 				-- (Half a point down: on the label's lowercase middle, not
 				-- its line box's.)
 				ui.div { y = 0.5, shrink = 0, icon },

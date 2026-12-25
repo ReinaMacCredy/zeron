@@ -49,7 +49,7 @@ args="$(printf '%s\0' "$@" | base64 | tr -d '\n')"
 send() { # $sent names the last snapshot the PC got from each checkout: only what they lack goes
   local job="$tmp/$1" have=() code=0
   mkdir "$job"
-  cp "$SCRIPTS"/pc-*.ps1 "$job/"
+  cp "$SCRIPTS"/pc-*.ps1 "$SCRIPTS/pc-rustc.rs" "$job/"
   sort -u "$SCRIPTS/pc-known-failures.txt" "$own/pc-known-failures.txt" >"$job/pc-known-failures.txt"
   [ "$2" = all ] || while read -r old; do
     ! git cat-file -e "$old" 2>/dev/null || have+=("$old")

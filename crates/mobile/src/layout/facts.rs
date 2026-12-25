@@ -13,7 +13,7 @@ use zeron_proto::delegation::{
     ZeronCliCommand, ZeronCliInvocation, delegating, parse_zeron_cli_command,
 };
 
-use super::rows::{delegated_state, quick_hash, recipient_chat, sender_chat};
+use super::rows::{controls, delegated_state, quick_hash, recipient_chat, sender_chat};
 use super::{mentions, seams, tools};
 
 /// A subagent the message started.
@@ -39,6 +39,8 @@ pub(crate) struct Said {
     titled: Vec<String>,
     pub asks: Vec<String>,
     pub command_note: bool,
+    /// It has calls that a run tells.
+    pub controls: bool,
     pub shells: Arc<ZeronShells>,
 }
 
@@ -111,6 +113,7 @@ impl Said {
                     ..
                 } => {
                     said.native |= delegate_route.is_some();
+                    said.controls |= controls(part);
                     said.titled
                         .extend(tools::named_chats(call).map(str::to_owned));
                     if let Some(doc) = subagent_ref

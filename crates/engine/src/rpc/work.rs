@@ -979,12 +979,12 @@ impl EngineRpc {
         if p.land == Land::Keep && p.reuse {
             let checkout = self.repos.checkout_identity(&cwd).await.ok().map(|c| c.id);
             let key = keep_key(&p.to_device_id, checkout.as_deref().unwrap_or(""));
-            let sent = work::ledger(self.data_dir()).sent.get(&key).cloned().ok_or_else(|| {
-                failed("This chat's folder has not been synced to that device yet: drop sync: false.")
-            })?;
-            return RpcReply::value(&serde_json::json!({
-                "path": sent.remote_cwd, "key": key, "device": device.name,
-            }));
+            // With no copy there yet, a sync has nothing to overwrite, so go on to send one.
+            if let Some(sent) = work::ledger(self.data_dir()).sent.get(&key) {
+                return RpcReply::value(&serde_json::json!({
+                    "path": sent.remote_cwd, "key": key, "device": device.name,
+                }));
+            }
         }
         let next = match p.land {
             Land::Keep => {

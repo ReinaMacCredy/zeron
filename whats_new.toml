@@ -33,6 +33,22 @@ description = "The … menu of a row in Threads says whom that thread works for.
 details = "It is the same on iPhone and Android: tap … or touch and hold the row. /btw and New thread are one thing now: a thread that reads the chat, changes no files unless you ask, and no longer ends after 24 hours. It can plan, delegate and run a mission like any chat. Your older /btw questions leave the lists after a quiet day; write to one and it is back."
 visual = "thread-change"
 
+[[entry.features]]
+id = "control-card"
+title = "Watch an agent use a web page or a Mac app, live in the chat"
+description = "Ask for something that needs a live page or an app and the agent goes there itself. Its reply shows a card with the page, the agent's cursor and the step it is at. Hide the card and the agent goes on in one line, or open the page in the right panel. Take over at any point, then give it back."
+details = "The browser works on a Mac in every access mode and asks once for a site that is new to the chat; localhost is not asked. Apps need a chat at Full access: type /computer-use, or turn on Computer in Settings, under Browser and computer. When a page wants a sign-in, you type it on Zeron's own card and Zeron fills in the page, so the agent learns only that it is filled. A finished card folds away and opens again, step by step, with a picture of each. Stop ends the browser and apps for that turn, and the agent can still answer you. Your phone shows the same card, with Stop."
+visual = "control-card"
+
+[[entry.improvements]]
+text = "When a macOS permission is off as an agent starts to use your Mac, the chat asks for it on a card that opens System Settings, and the agent goes on by itself once it is on."
+
+[[entry.improvements]]
+text = "What agents may do in the browser and in your Mac's apps is on one Settings page, Browser and computer. Always, when an agent asks for a site, allows it in every chat, and the page lists those sites so you can remove one."
+
+[[entry.improvements]]
+text = "An agent's browser actions wait until the page has settled and tell it what changed, so it no longer has to read the page again after each one."
+
 [[entry.improvements]]
 text = "The sidebar is simpler. Each group is a block of its own, a chat is one line, and the chats it handed work to fold under it. Hover a finished chat, or a group, for Mark done and Archive."
 
@@ -68,6 +84,9 @@ text = "On iPhone, Search finds what was said in a thread, not only its name: ta
 
 [[entry.improvements]]
 text = "On iPhone, a tile on More grows into its page and the page shrinks back into the tile, by the back button or a swipe from anywhere on it. Pages that wait for a computer show their shape first."
+
+[[entry.improvements]]
+text = "On iPhone, More has Plugins: the plugins, skills and MCP servers of any of your computers, in three tabs. Turn them on and off, allow a plugin, install one from a link, connect a service and sign in to it, read a skill, try it in a new chat or uninstall it, all from the phone. The first time, a computer may ask you to sign in once more, so that it knows the phone."
 
 [[entry.improvements]]
 text = "On iPhone and iPad, a picture you copied pastes straight into the message, from the Paste menu or from the suggestion above the keyboard."
@@ -119,6 +138,13 @@ text = "Tandem shows where the pair is. The row over the draft says whether the 
 
 [[entry.improvements]]
 text = "In a long code block or diagram, Copy and the buttons beside it stay in view at the top of the chat while you scroll through it."
+
+[[entry.improvements]]
+text = "A chat at work has a figure of its own in the sidebar and on its tab, one kind of figure for each agent. It turns into a check mark when the chat is done, a question mark when it asks you something and a cross when it fails. Under the reply being written, a small drawing and a word say what the agent is doing, such as Reading, Editing or Running."
+visual = "working-figures"
+
+[[entry.improvements]]
+text = "Many chats at work cost less. The window no longer redraws for them while no chat is open or while you read further up in one, and the clock under a reply redraws it less often."
 
 [[entry]]
 version = "0.3.34"

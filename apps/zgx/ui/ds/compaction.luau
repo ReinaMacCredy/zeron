@@ -23,6 +23,7 @@
 local Icon = require("@self/icon")
 local RollText = require("@self/roll_text")
 local Button = require("@self/button")
+local Scene = require("@self/scene")
 local status = require("@self/status")
 local motion = require("@self/motion")
 local locale = require("@self/locale")
@@ -203,7 +204,7 @@ local ICONS: { [string]: { name: string, ink: string } } = {
 
 local function glyph(kind: string): Node
 	if kind == "spinner" then
-		return status.Spinner { size = 13, ink = "$text.secondary" }
+		return Scene.Scene { name = "summarizing", size = 18 }
 	end
 	local i = ICONS[kind]
 	return ui.div { color = i.ink, Icon { name = i.name :: any, size = 13 } }
@@ -217,7 +218,8 @@ local function label_icon(kind: () -> string): Node
 		shrink = 0,
 		relative = true,
 		ui.presence(kind, function(k: string): Node
-			return ui.div { absolute = true, left = 0, top = 0, w = 14, h = 14, items = "center", justify = "center", glyph(k) }
+			local out = if k == "spinner" then -2 else 0
+			return ui.div { absolute = true, left = out, top = out, w = 14 - 2 * out, h = 14 - 2 * out, items = "center", justify = "center", glyph(k) }
 		end, {
 			enter = motion.transition { opacity = { 0, 1 }, scale = { 0.6, 1 }, duration = 200, ease = motion.EASE },
 			exit = motion.transition { opacity = 0, scale = 0.6, duration = 200 },
