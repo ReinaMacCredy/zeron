@@ -1674,13 +1674,17 @@ fn antigravity_db_has_active_background_task(db_path: &Path) -> bool {
         return false;
     };
     let _ = conn.busy_timeout(Duration::from_millis(200));
-    conn.query_row(
+    let found = conn.query_row(
         "SELECT 1 FROM steps WHERE status IN (1, 2) \
          AND task_details IS NOT NULL AND length(task_details) > 0 LIMIT 1",
         [],
         |_| Ok(()),
-    )
-    .is_ok()
+    );
+    // Locked means the agent is writing to it, so it is alive.
+    match found {
+        Ok(()) => true,
+        Err(error) => error.sqlite_error_code() == Some(rusqlite::ErrorCode::DatabaseBusy),
+    }
 }
 fn auth_methods(initialized: &Value) -> Vec<AcpAuthMethod> {
     initialized
@@ -7057,6 +7061,7 @@ async fn run_session(session: Session) {
     };
     let mut prompt_stall_deadline: Option<tokio::time::Instant> =
         prompt_stall.map(|d| tokio::time::Instant::now() + d);
+    let mut waited_on_background_task = false;
     let mut ccpa_activity = guards
         .thoughts_proxy
         .as_ref()
@@ -9038,9 +9043,10 @@ async fn run_session(session: Session) {
                 && !stopping
                 && !preempt_sent =>
             {
-                if harness == HarnessId::Antigravity
-                    && antigravity_has_active_background_task(antigravity_home.as_deref(), &session_id).await
-                {
+                let waiting = harness == HarnessId::Antigravity
+                    && antigravity_has_active_background_task(antigravity_home.as_deref(), &session_id).await;
+                // A task that ended since the last look may have done so just now: the silence counts from here.
+                if std::mem::replace(&mut waited_on_background_task, waiting) || waiting {
                     tracing::debug!(
                         target: "zeron_harness::acp",
                         %session_id,
