@@ -638,17 +638,7 @@ private fun AskCard(ask: ChildAsk, index: Int, count: Int, modifier: Modifier, o
             } else if (input.isApproval) {
                 val command = q.command
                 if (command != null) {
-                    Surface(shape = RoundedCornerShape(12.dp), color = chipContainer(), modifier = Modifier.fillMaxWidth()) {
-                        androidx.compose.foundation.text.selection.SelectionContainer {
-                            Text(
-                                command,
-                                fontFamily = sh.zeron.android.design.GeistMono,
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = scheme.onSurface,
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                            )
-                        }
-                    }
+                    CommandBox(command)
                 } else {
                     Text(q.question, style = MaterialTheme.typography.bodyMedium)
                 }

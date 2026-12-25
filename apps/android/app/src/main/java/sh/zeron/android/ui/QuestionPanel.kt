@@ -7,6 +7,7 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -19,6 +20,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -30,20 +32,29 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import sh.zeron.android.design.GeistMono
 import sh.zeron.android.design.ZIcon
 import sh.zeron.android.design.ZIcons
 import uniffi.zeron_core.InputRequest
@@ -134,8 +145,8 @@ fun QuestionPanel(input: InputRequest, onSubmit: (List<UserInputAnswer>) -> Unit
                             style = MaterialTheme.typography.titleMediumEmphasized,
                             modifier = Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState()).testTag("question-secret"),
                         )
-                    } else Column(Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState())) {
-                        Text(q.question, style = MaterialTheme.typography.titleMediumEmphasized, modifier = Modifier.padding(end = 32.dp))
+                    } else AskScroll(input.isApproval, Modifier.heightIn(max = 360.dp)) { asked ->
+                        Asked(q, input.isApproval, MaterialTheme.typography.titleMediumEmphasized, asked, Modifier.padding(end = 32.dp))
                         Spacer(Modifier.height(14.dp))
                         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             val chosen = picks[q.id].orEmpty()
@@ -188,6 +199,59 @@ fun QuestionPanel(input: InputRequest, onSubmit: (List<UserInputAnswer>) -> Unit
                 size = 36.dp,
                 container = MaterialTheme.colorScheme.surfaceContainerHighest,
             )
+        }
+    }
+}
+
+/** What is asked. An approval's command stands in a box of its own; one that cannot be told from its sentence leaves the sentence whole. */
+@Composable
+internal fun Asked(q: UserInputQuestion, approval: Boolean, style: TextStyle, modifier: Modifier = Modifier, words: Modifier = Modifier) {
+    val command = q.command.takeIf { approval }
+    Column(modifier, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Text(if (command == null) q.question else q.question.substringBefore('`').trim(), style = style, modifier = words)
+        if (command != null) CommandBox(command)
+    }
+}
+
+@Composable
+internal fun CommandBox(command: String) {
+    Surface(shape = RoundedCornerShape(12.dp), color = chipContainer(), modifier = Modifier.fillMaxWidth()) {
+        SelectionContainer {
+            Text(
+                command,
+                fontFamily = GeistMono,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+            )
+        }
+    }
+}
+
+/** Scrolls, and for an approval says so until the end of what it asks about, the part given the modifier, is in view. */
+@Composable
+internal fun AskScroll(approval: Boolean, modifier: Modifier = Modifier, content: @Composable ColumnScope.(Modifier) -> Unit) {
+    val scroll = rememberScrollState()
+    val scope = rememberCoroutineScope()
+    val slack = with(LocalDensity.current) { 16.dp.toPx() }
+    var edge by remember { mutableFloatStateOf(0f) }
+    var end by remember { mutableFloatStateOf(0f) }
+    val more by remember(approval) { derivedStateOf { approval && end - edge > slack } }
+    Box(Modifier.onGloballyPositioned { edge = it.positionInRoot().y + it.size.height }) {
+        Column(modifier.verticalScroll(scroll)) {
+            content(Modifier.onGloballyPositioned { end = it.positionInRoot().y + it.size.height })
+        }
+        if (more) Surface(
+            onClick = { scope.launch { scroll.animateScrollTo((scroll.value + scroll.viewportSize * 0.85f).toInt()) } },
+            shape = RoundedCornerShape(50),
+            color = MaterialTheme.colorScheme.inverseSurface,
+            modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 8.dp).testTag("question-below"),
+        ) {
+            Row(Modifier.padding(start = 14.dp, end = 10.dp, top = 6.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text("More below", style = MaterialTheme.typography.labelLarge)
+                Spacer(Modifier.width(4.dp))
+                ZIcon(ZIcons.ChevronDown, null, Modifier.size(16.dp))
+            }
         }
     }
 }
