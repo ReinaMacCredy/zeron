@@ -99,7 +99,7 @@ final class AppModel {
     private func settingsChanged() {
         lastSweep = nil
         refreshWorkspace()
-        observers.values.forEach { $0() }
+        observers.values.forEach { $0(nil) }
     }
 
     var openChatIds = Set<String>()
@@ -125,12 +125,15 @@ final class AppModel {
     private(set) var needsYou: [NeedsYouAsk] = []
     /// Answered here: the question closes before the host's row stops saying it waits.
     private var answeredChats: Set<String> = []
+    private var openInputs: [String: InputRequest?] = [:]
     var today: TodayPage { list.today }
     private var needsYouObservers: [UUID: () -> Void] = [:]
     private(set) var lastHosts: [HostOption] = []
+    /// A computer says something new and the observers have not been called since.
+    private var devicesMoved = false
     /// What each computer last said about its accounts, so the model sheet opens on numbers.
     var deviceAccounts: [String: [DeviceAccountInfo]] = [:]
-    private var observers: [UUID: () -> Void] = [:]
+    private var observers: [UUID: (ListChange?) -> Void] = [:]
     private var sessionObservers: [String: [UUID: () -> Void]] = [:]
     private var workspaceObservers: [UUID: () -> Void] = [:]
     private lazy var bridge = ListenerBridge(app: self)
@@ -281,6 +284,7 @@ final class AppModel {
             client = try CoreClient(config: config, credentials: credentials, listener: bridge)
             // Another core counts its revisions from the start.
             list = ListCopy()
+            openInputs = [:]
             self.credentials = credentials
             applySidebarView()
             // Only real accounts persist; dev bearers come from launch args
@@ -362,6 +366,7 @@ final class AppModel {
         deviceAccounts = [:]
         connectivity = nil
         needsYou = []
+        openInputs = [:]
         lastDraft = NewSessionDraft()
         newSessionText = ""
         newSessionImages = []
@@ -450,6 +455,11 @@ final class AppModel {
 
     @discardableResult
     func observe(_ handler: @escaping () -> Void) -> AnyObject {
+        observeList { _ in handler() }
+    }
+
+    /// Told what moved in the list; nil where it may be anything (a setting, the connection, a computer, a question).
+    func observeList(_ handler: @escaping (ListChange?) -> Void) -> AnyObject {
         let id = UUID()
         observers[id] = handler
         return Token { [weak self] in self?.observers[id] = nil }
@@ -488,10 +498,10 @@ final class AppModel {
             sessionObservers[chatId]?.values.forEach { $0() }
         case let .composerChanged(chatId, _):
             sessionObservers[chatId]?.values.forEach { $0() }
-            if list.rows[chatId]?.row.indicator == .awaitingInput { setNeedsYou(waitingAsks()) }
+            if list.rows[chatId]?.row.indicator == .awaitingInput { setNeedsYou(waitingAsks(reading: [chatId])) }
         case let .connectivityChanged(c):
             connectivity = c
-            observers.values.forEach { $0() }
+            observers.values.forEach { $0(nil) }
         case let .authRefreshed(tokens):
             Credentials.updateTokens(tokens)
         case .authExpired:
@@ -530,16 +540,21 @@ final class AppModel {
             if news.change.revision > list.revision { scheduleRefresh() }
             return
         }
-        let nextNeeds = waitingAsks(loading: true)
+        let nextNeeds = waitingAsks(reading: change.rows, loading: true)
         // Devices coming and going (Settings, host pickers) count as changes.
         let hosts = news.change.devices == nil ? lastHosts : hostOptions
         let changed = !change.isEmpty || hosts != lastHosts || nextNeeds != needsYou
         let needsChanged = nextNeeds != needsYou
+        devicesMoved = devicesMoved || news.change.devices != nil
+        let told = devicesMoved || needsChanged ? nil : change
         if hosts != lastHosts { refreshToday() }
         lastHosts = hosts
         if !freshSideChats.isEmpty { sweepFreshSideChats() }
         needsYou = nextNeeds
-        if changed { observers.values.forEach { $0() } }
+        if changed {
+            devicesMoved = false
+            observers.values.forEach { $0(told) }
+        }
         if needsChanged { needsYouObservers.values.forEach { $0() } }
         workspaceObservers.values.forEach { $0() }
         sweepIdle(pinsReady: list.pinsReady)
@@ -578,16 +593,24 @@ final class AppModel {
         }
     }
 
-    private func waitingAsks(loading: Bool = false) -> [NeedsYouAsk] {
+    /// The core is asked again only for `reading`: a waiting thread's composer is long, and it tells of a question that moved.
+    private func waitingAsks(reading: Set<String> = [], loading: Bool = false) -> [NeedsYouAsk] {
         guard let client else { return [] }
-        let waiting = sessionRows.filter { !$0.archived && $0.indicator == .awaitingInput }
-        answeredChats.formIntersection(waiting.map(\.id))
+        let waiting = list.rows.values.filter { !$0.row.archived && $0.row.indicator == .awaitingInput }.map(\.row)
+        let ids = Set(waiting.map(\.id))
+        answeredChats.formIntersection(ids)
+        openInputs = openInputs.filter { ids.contains($0.key) && !reading.contains($0.key) }
         return waiting
             .sorted { ($0.workingSinceMs ?? $0.lastActivityMs, $0.id) > ($1.workingSinceMs ?? $1.lastActivityMs, $1.id) }
             .compactMap { row -> NeedsYouAsk? in
-                let handle = client.session(chatId: row.id)
-                if handle == nil, loading { loadAsk(row.id) }
-                let input = handle?.composer().openInput
+                if openInputs[row.id] == nil {
+                    if let handle = client.session(chatId: row.id) {
+                        openInputs.updateValue(handle.composer().openInput, forKey: row.id)
+                    } else if loading {
+                        loadAsk(row.id)
+                    }
+                }
+                let input = openInputs[row.id] ?? nil
                 if input?.answered == true || input == nil && answeredChats.contains(row.id) { return nil }
                 return NeedsYouAsk(chatId: row.id, requestId: input?.requestId, questions: input?.questions ?? [], approval: input?.approval, destructive: input?.destructive ?? false, hostName: row.deviceName ?? "", atMs: row.workingSinceMs ?? row.lastActivityMs)
             }
@@ -600,7 +623,7 @@ final class AppModel {
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.loadingAsks.remove(chatId)
-                if handle != nil, self.client === client { self.setNeedsYou(self.waitingAsks()) }
+                if handle != nil, self.client === client { self.setNeedsYou(self.waitingAsks(reading: [chatId])) }
             }
         }
     }
@@ -664,9 +687,16 @@ final class AppModel {
     }
 
     var working: [SessionRowVM] {
+        let page = frontPage
         var seen = Set<String>()
-        return (frontPage.sessions + frontPage.sectionSessions.values.flatMap { $0 } + frontPage.nested.values.flatMap { $0 })
-            .filter { $0.status == .working && seen.insert($0.id).inserted }
+        var out: [SessionRowVM] = []
+        func add(_ rows: [SessionRowVM]) {
+            for i in rows.indices where rows[i].status == .working && seen.insert(rows[i].id).inserted { out.append(rows[i]) }
+        }
+        add(page.sessions)
+        page.sectionSessions.values.forEach(add)
+        page.nested.values.forEach(add)
+        return out
     }
 
     func row(_ id: String) -> SessionRow? {
@@ -847,7 +877,7 @@ final class AppModel {
         }
         noteDeliveryActivity()
         answeredChats.insert(chatId)
-        setNeedsYou(waitingAsks())
+        setNeedsYou(waitingAsks(reading: [chatId]))
         // It may be waiting again by then, on something that has no question to show.
         DispatchQueue.main.asyncAfter(deadline: .now() + 5) { [weak self] in
             guard let self, self.answeredChats.remove(chatId) != nil else { return }
@@ -958,7 +988,7 @@ final class AppModel {
             var p = AccountProfile.load()
             p.orgName = org.name
             p.save()
-            self?.observers.values.forEach { $0() }
+            self?.observers.values.forEach { $0(nil) }
         }
     }
 

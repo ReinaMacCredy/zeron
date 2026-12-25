@@ -27,11 +27,15 @@ extension AppModel {
     struct ListChange {
         /// Threads whose row is new, says something else, or is gone.
         var rows: Set<String> = []
+        /// One of them stands or counts for something else than before, not only its own words.
+        var placed = false
         /// A list holds others, in another order or under another name.
         var order = false
         var tasks = false
         var today = false
         var isEmpty: Bool { rows.isEmpty && !order && !tasks && !today }
+        /// Every row is where it was and counts as it did.
+        var inPlace: Bool { !order && !placed }
     }
 
     /// The app's own copy of the core's list. Only what moved comes over, and goes on top of the copy it was read for.
@@ -54,7 +58,10 @@ extension AppModel {
             guard startsOver ? change.revision >= revision : change.since == revision else { return nil }
             let gone = startsOver ? rows.keys.filter { news.rows[$0] == nil } : change.gone
             var said = ListChange(rows: Set(gone), order: startsOver)
-            for (id, new) in news.rows where rows[id]?.row.revision != new.row.revision { said.rows.insert(id) }
+            for (id, new) in news.rows where rows[id]?.row.revision != new.row.revision {
+                said.rows.insert(id)
+                if rows[id]?.vm.worded(like: new.vm) != new.vm { said.placed = true }
+            }
             for id in gone { rows[id] = nil }
             rows.merge(news.rows) { $1 }
             if startsOver {

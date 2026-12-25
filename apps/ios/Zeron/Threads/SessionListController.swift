@@ -188,7 +188,7 @@ class SessionListController: UIViewController, UICollectionViewDelegate {
             case let .header(id): cv.dequeueConfiguredReusableCell(using: headerReg, for: path, item: id)
             }
         }
-        token = app.observe { [weak self] in self?.reload(animated: true) }
+        token = app.observeList { [weak self] in self?.listChanged($0) }
         for name in [InstanceIcons.didChange, Drafts.didChange] {
             NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated {
@@ -226,6 +226,56 @@ class SessionListController: UIViewController, UICollectionViewDelegate {
         }, for: .valueChanged)
         refresh.accessibilityIdentifier = "pull-to-refresh"
         collectionView.refreshControl = refresh
+    }
+
+    /// Changes came while nobody saw the list: it takes them in when it is back.
+    private var behind = false
+
+    /// Its rows go by their words (a search), or draw other words than the list's (Activity).
+    var goesByWords: Bool { false }
+
+    func listChanged(_ change: AppModel.ListChange?) {
+        guard view.window != nil else { return behind = true }
+        guard let change, change.inPlace, !change.today, !behind, !goesByWords else { return reload(animated: true) }
+        redraw(change.rows)
+    }
+
+    /// Rows that say something else where they stand. One without a cell is drawn when it gets one.
+    private func redraw(_ ids: Set<String>) {
+        var redrawn: [Item] = []
+        for id in ids {
+            guard let now = app.list.rows[id]?.vm else { continue }
+            func say(_ item: Item, _ shown: inout SessionRowVM?) {
+                guard let old = shown else { return }
+                let new = old.worded(like: now)
+                guard new != old else { return }
+                shown = new
+                if let path = dataSource.indexPath(for: item), collectionView.cellForItem(at: path) != nil { redrawn.append(item) }
+            }
+            say(.session(id), &sessions[id])
+            say(.ask(id), &asks[id])
+        }
+        guard !redrawn.isEmpty else { return }
+        var snapshot = dataSource.snapshot()
+        snapshot.reconfigureItems(redrawn)
+        dataSource.apply(snapshot, animatingDifferences: live)
+    }
+
+    /// While the page slides in or out, a row's own move would play on top of it.
+    private var live: Bool { view.window != nil && transitionCoordinator == nil && !UIAccessibility.isReduceMotionEnabled }
+
+    private func catchUp() {
+        if behind { reload(animated: false) }
+    }
+
+    override func viewWillAppear(_ animated: Bool) {
+        super.viewWillAppear(animated)
+        catchUp()
+    }
+
+    override func viewIsAppearing(_ animated: Bool) {
+        super.viewIsAppearing(animated)
+        catchUp()
     }
 
     func buildSections() -> [(id: String, header: String?, folders: [FolderRowVM], sessions: [SessionRowVM])] { [] }
@@ -266,6 +316,7 @@ class SessionListController: UIViewController, UICollectionViewDelegate {
     }
 
     func reload(animated: Bool) {
+        behind = false
         let sections = buildSections()
         var snapshot = NSDiffableDataSourceSnapshot<String, Item>()
         var nextSessions: [String: SessionRowVM] = [:]
@@ -333,12 +384,12 @@ class SessionListController: UIViewController, UICollectionViewDelegate {
             for line in tree?.lines ?? s.sessions.map(SidebarTree.Line.row) {
                 switch line {
                 case let .row(r) where treed && s.id == "needs-you":
-                    if let old = asks[r.id], old != r { changed.append(.ask(r.id)) }
+                    if let old = asks[r.id], old != r, !old.draws(like: r) { changed.append(.ask(r.id)) }
                     nextAsks[r.id] = r
                     items.append(.ask(r.id))
                 case let .row(r):
                     guard nextSessions[r.id] == nil else { continue }
-                    if let old = sessions[r.id], old != r { changed.append(.session(r.id)) }
+                    if let old = sessions[r.id], old != r, !old.draws(like: r) { changed.append(.session(r.id)) }
                     nextSessions[r.id] = r
                     items.append(.session(r.id))
                 case let .settled(fold):
@@ -360,9 +411,10 @@ class SessionListController: UIViewController, UICollectionViewDelegate {
         groups = nextGroups
         folders = nextFolders
         let present = Set(snapshot.itemIdentifiers)
-        snapshot.reconfigureItems(changed.filter { present.contains($0) })
-        // While the page slides in or out, a row's own move would play on top of it.
-        let live = animated && view.window != nil && transitionCoordinator == nil && !UIAccessibility.isReduceMotionEnabled
+        let redrawn = changed.filter { present.contains($0) }
+        if redrawn.isEmpty, holds(snapshot) { return }
+        snapshot.reconfigureItems(redrawn)
+        let live = animated && live
         guard live, let move = ListMove(collectionView, dataSource, to: snapshot.itemIdentifiers) else {
             return dataSource.apply(snapshot, animatingDifferences: live)
         }
@@ -371,6 +423,12 @@ class SessionListController: UIViewController, UICollectionViewDelegate {
         collectionView.layoutIfNeeded()
         motion = move
         move.play()
+    }
+
+    private func holds(_ next: NSDiffableDataSourceSnapshot<String, Item>) -> Bool {
+        let now = dataSource.snapshot()
+        return now.sectionIdentifiers == next.sectionIdentifiers && now.itemIdentifiers == next.itemIdentifiers
+            && now.sectionIdentifiers.allSatisfy { now.numberOfItems(inSection: $0) == next.numberOfItems(inSection: $0) }
     }
 
     /// Alive as long as it moves.
@@ -881,7 +939,7 @@ class SessionsViewController: SessionListController {
         collapsible = true
         movesAcrossSections = true
         super.viewDidLoad()
-        pendingToken = app.observeNeedsYou { [weak self] in self?.reload(animated: true) }
+        pendingToken = app.observeNeedsYou { [weak self] in self?.listChanged(nil) }
         let backdrop = UIView()
         backdrop.addSubview(wallpaper)
         collectionView.backgroundView = backdrop
@@ -1206,6 +1264,14 @@ class SessionsViewController: SessionListController {
 
     /// A synced fold shows at once; the registry write catches up.
     private var foldOverride: [String: Bool] = [:]
+
+    override var goesByWords: Bool { app.activityOn || !query.trimmingCharacters(in: .whitespaces).isEmpty }
+
+    override func listChanged(_ change: AppModel.ListChange?) {
+        // Asked, it lets go of a fold the registry caught up with, also while nobody sees the list.
+        for id in foldOverride.keys { _ = isCollapsed(id) }
+        super.listChanged(change)
+    }
 
     private func userSection(_ id: String) -> FolderRowVM? {
         id == "pinned" ? nil : app.frontPage.folders.first { $0.id == id }

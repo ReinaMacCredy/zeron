@@ -131,7 +131,8 @@ final class SessionActivityController {
         let now = Date()
         let asks = Dictionary(app.needsYou.map { ($0.chatId, $0) }, uniquingKeysWith: { a, _ in a })
         var live: [String: SessionActivityRow] = [:]
-        for r in app.sessionRows where !r.archived && r.parentChatId == nil {
+        for kept in app.list.rows.values where !kept.row.archived && kept.row.parentChatId == nil {
+            let r = kept.row
             if prefs.which == .pinned, !r.pinned { continue }
             switch r.indicator {
             case .working, .waiting:

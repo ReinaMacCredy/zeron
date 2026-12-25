@@ -36,7 +36,7 @@ final class CoreSessionSource: SessionSource {
         self.handle = handle
         self.chatId = chatId
         token = app.observeSession(chatId) { [weak self] in self?.refresh() }
-        appToken = app.observe { [weak self] in self?.refresh() }
+        appToken = app.observe { [weak self] in self?.listChanged() }
         refresh()
     }
 
@@ -65,11 +65,33 @@ final class CoreSessionSource: SessionSource {
         app?.setAttached(handle, true)
     }
 
+    /// What a reload reads and no event of this chat tells of.
+    private struct Around: Equatable {
+        let row: SessionRow?
+        let config: ChatConfig?
+        let network: ConnectivityState?
+    }
+
+    private var around: Around?
+    private var aroundNow: Around { Around(row: app?.row(chatId), config: client.sessionConfig(chatId: chatId), network: app?.connectivity?.state) }
+
+    /// Most changes of the list are other threads'. A countdown, a limit's reset, a queued message that names a thread, an agent's own agents
+    /// and an open sheet have no event and move with those too.
+    private func listChanged() {
+        if case .reconnecting = chrome.banner { return refresh() }
+        guard chrome.limitPill == nil, chrome.queue.isEmpty, shownContext == nil, shownContextCard == nil, shownModel == nil, reviewSheets.allObjects.isEmpty, around == aroundNow else { return refresh() }
+        var background = SessionChrome.Background(roster: handle.backgroundRoster(nowMs: nowMs()), review: nil)
+        background.review = chrome.background.review
+        if background != chrome.background { refresh() }
+    }
+
     private func refresh() { TranscriptPerf.time(.refresh) { reload() } }
 
     private func reload() {
         let c = TranscriptPerf.time(.composer) { handle.composer() }
-        let row = app?.row(chatId)
+        let around = aroundNow
+        self.around = around
+        let row = around.row
         hostDevice = c.host.deviceId
         var next = SessionChrome()
         next.title = c.title
@@ -85,7 +107,7 @@ final class CoreSessionSource: SessionSource {
         next.move = row?.moveBanner
         next.moveChatId = row?.moveChatId
         var controls = ComposerControls(harness: row?.harness ?? "claude-code")
-        let config = client.sessionConfig(chatId: chatId)
+        let config = around.config
         if let model = row?.modelLabel ?? row.flatMap({ defaultModel(for: $0)?.label }) ?? row?.harnessLabel {
             controls.model = model
         }
