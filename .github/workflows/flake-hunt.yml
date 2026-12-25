@@ -6,9 +6,12 @@ on:
 permissions:
   contents: read
 jobs:
-  final-proof:
+  core:
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix: { leg: [1, 2] }
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: ./.github/actions/linux-ci
@@ -18,14 +21,10 @@ jobs:
           apt-packages: libasound2-dev libfontconfig1-dev libfreetype-dev pkg-config cmake
       - shell: bash {0}
         run: |
-          t() { cargo test --locked "$@" 2>&1 | grep -aE 'panicked|assertion|left|right|timed out|test result|^error'; }
-          sed -i 's|^    let detected = inner.repos.is_repo(path).await;|    tokio::time::sleep(Duration::from_secs(2)).await;\n&|' crates/engine/src/spaces.rs
-          sed -i 's|^    queue_interrupt(&rig.core, &kid);|    tokio::time::sleep(Duration::from_millis(1000)).await;\n&|' crates/engine/tests/thread_tools.rs
-          git diff --stat
-          for i in 1 2 3 4 5; do
-            echo "== spaces $i"; t -p zeron-engine --lib -- only_changed_git_inputs_run_git
-            echo "== retry $i"; t -p zeron-engine --test thread_tools -- a_failed_compare_child
-            echo "== stall $i"; t -p zeron-harness --features native-fixture --test acp_stall
+          p='-p zeron-text -p zeron-markdown -p zeron-client -p zeron-mobile'
+          cargo test --locked --no-run $p 2>&1 | tail -2
+          for i in $(seq 10); do
+            s=$(date +%s); cargo test --locked --no-fail-fast $p > log 2>&1; c=$?
+            echo "== pass $i exit $c seconds $(( $(date +%s) - s )) tests $(grep -a '^test result' log | awk '{n+=$4+$6} END {print n}')"
+            grep -aE 'FAILED|panicked|waited|never dialed' -A2 log; grep -a 'first dial' log
           done
-          git checkout -q -- crates
-          echo "== as is"; t -p zeron-engine --lib -- only_changed_git_inputs_run_git; t -p zeron-engine --test thread_tools -- a_failed_compare_child
