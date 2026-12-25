@@ -5,7 +5,6 @@ local IconButton = require("@self/icon_button").IconButton
 local Icon = require("@self/icon")
 local TextField = require("@self/text_field")
 local glass = require("@self/glass")
-local material = require("@self/material")
 
 local M = {}
 
@@ -104,12 +103,9 @@ end
 
 M.stage = stage
 
--- The panel: a dialog's glass, corner and shadow.
+-- The panel: a dialog's fill, corner and shadow.
 local function panel(props: ContainerProps): ContainerProps
-	glass.style(props, "menu")
-	props.bg = function()
-		return if material.menus_see_through() then "$zeron.dialog.tint" else "$zeron.dialog.solid"
-	end
+	glass.style(props, "dialog")
 	props.rounded = "$zeron.dialog.radius"
 	props.shadow = "$zeron.dialog.shadow"
 	return props
