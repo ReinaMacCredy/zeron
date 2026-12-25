@@ -44,6 +44,7 @@
 -- only what comes after fading in.
 local opened_at = 0
 local Icon = require("@self/icon")
+local Figure = require("@self/figure")
 local Markdown = require("@self/markdown")
 local UserMessage = require("@self/user_message")
 local AskCard = require("@self/ask_card")
@@ -297,26 +298,22 @@ local PEER_ROOM_MS = 240
 ui.theme.tokens {
 	zeron = { transcript = { latest = { bg = "over({zeron.window}, {zeron.inset.bg})" } } },
 }
-local LATEST_DOT = 4
-local RIPPLE_MS, RIPPLE_STEP_MS, RIPPLE_RISE, RIPPLE_SHIFT_MS = 1000, 220, 1.5, 150
-local function latest_dot(i: number): Node
-	return status.looping({
-		w = LATEST_DOT,
-		h = LATEST_DOT,
-		shrink = 0,
-		rounded = "$radius.full",
-		bg = "$text.tertiary",
-	}, function(el)
-		return anime.animate(el, {
-			y = {
-				{ to = -RIPPLE_RISE, duration = RIPPLE_STEP_MS, ease = "inOut(2)" },
-				{ to = 0, duration = RIPPLE_STEP_MS, ease = "inOut(2)" },
-			},
-			loop = true,
-			loopDelay = RIPPLE_MS - 2 * RIPPLE_STEP_MS,
-		})
-	end, RIPPLE_MS, -i * RIPPLE_SHIFT_MS)
-end
+-- (A figure, as three moving dots redrew the whole window for as long as a chat at work was read further up.)
+local RIPPLE: Figure.Loop = { cycle = 1, frames = 30, fps = 30, still = { { 0.74, 1 } }, rest = 0.9 }
+local RIPPLE_DOTS = ui.shader([[
+fn fill(input:FillInput)->vec4<f32> {
+ let ink=input.params[0];
+ let q=input.p-input.size*.5;
+ var a=0.;
+ for (var i=0;i<3;i++) {
+  let up=1.-min(abs(fract(input.time-f32(i)*.15)/.22-1.),1.);
+  let rise=select(2.*up*up,1.-2.*(1.-up)*(1.-up),up>.5);
+  let d=length(q-vec2(f32(i-1)*8.,-1.5*rise));
+  a=max(a,clamp(.5-(d-2.)*input.scale,0.,1.));
+ }
+ return vec4(ink.rgb,ink.a*a);
+}
+]])
 
 local TRACING = ui.shared("trace.transcript", false):peek() == true
 local function trace(what: string, ...: any)
@@ -744,6 +741,32 @@ local function seed_of(id: string): number
 		n = (n * 31 + string.byte(id, i)) % 9973
 	end
 	return n
+end
+
+-- What a reply under way is at (ds/working's `doing`): its last block's words, or the last of its calls still running.
+local NEWEST = 8
+local function doing_of(m: Message): string?
+	local blocks = m.blocks
+	local last = if blocks then blocks[#blocks] else nil
+	if last and last.kind == "text" then
+		return "text"
+	end
+	local tools: { Tool }? = if last then last.tools else m.tools
+	if not tools then
+		return nil
+	end
+	for i = #tools, math.max(1, #tools - NEWEST), -1 do
+		local tool = tools[i]
+		if tool.pending then
+			return tool.kind
+		end
+		for _, call in tool.tools or {} do
+			if call.pending then
+				return call.kind
+			end
+		end
+	end
+	return nil
 end
 
 -- (`step`: said as a setup step's tool row, `summary` its group's line.)
@@ -1826,6 +1849,9 @@ local function reply(
 							local m = now()
 							return m.turn_from or m.started or ui.now() / 1000
 						end,
+						doing = function(): string?
+							return doing_of(now())
+						end,
 						says = if view and view.working then view.working.says else nil,
 						rate = if view and view.working then view.working.rate else nil,
 						tokens = if view and view.working then view.working.tokens else nil,
@@ -1901,8 +1927,16 @@ local function Transcript(props: Props): Node
 	local function foot(): number
 		return if props.foot then props.foot() else 0
 	end
+	local function fades(): { number }
+		return { 24, math.max(24, foot()) + (props.fade_lead or 0) }
+	end
 	local offset = props.offset or ui.state(`transcript_offset{kept}`, 0)
 	local list = props.ref or ui.ref()
+	ui.effect(function()
+		offset:get()
+		fades()
+		Figure.moved()
+	end)
 	local at_end = ui.state(`transcript_at_end{kept}`, true)
 	-- A find's: each text's marks, and its current match brought into view
 	-- (its message scrolled to, if it's away; then the block holding it).
@@ -3829,6 +3863,7 @@ local function Transcript(props: Props): Node
 				size_row(m.id, size.h)
 				put_back(m.id)
 				settle_hold()
+				Figure.moved()
 				local width_changed = row_w ~= nil and math.abs(size.w - (row_w :: number)) >= 0.5
 				row_w = size.w
 				if not end_held and reading and reading.row == m.id and (width_changed or ui.now() < resizing_until) then
@@ -4173,6 +4208,7 @@ local function Transcript(props: Props): Node
 			end,
 			measured = true,
 			on_resize = function(size: { w: number, h: number })
+				Figure.moved()
 				local held = waiting
 				if held and size.h > 0 and messages:index_of("id", held.id) then
 					waiting = nil
@@ -4241,9 +4277,8 @@ local function Transcript(props: Props): Node
 			overscan = 3,
 			w_full = true,
 			h_full = true,
-			fade = function(): { number }
-				return { 24, math.max(24, foot()) + (props.fade_lead or 0) }
-			end,
+			fade = fades,
+			provide = { figure_room = { view = list, bands = fades } },
 			scroll_padding = function(): { top: number, bottom: number }
 				return { top = 24 + 8, bottom = math.max(24, foot()) + 8 }
 			end,
@@ -4444,7 +4479,7 @@ local function Transcript(props: Props): Node
 						ui.switch(function(): string
 							return if writing:get() then "dots" else "arrow"
 						end, {
-							dots = ui.row { gap = "$space.1", items = "center", latest_dot(0), latest_dot(1), latest_dot(2) },
+							dots = Figure.Figure { shader = RIPPLE_DOTS, loop = RIPPLE, which = 0, ink = "$text.tertiary", size = 20 },
 							arrow = Icon { name = "arrow-down", size = 20 },
 						}),
 					}

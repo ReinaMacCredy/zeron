@@ -6,10 +6,11 @@ Each chat is one line: a mark, the title, and how long ago it was active. The ma
 
 | Mark | Meaning |
 | --- | --- |
-| Turning ring | The agent is running. |
+| Small moving figure | The agent is running. Each agent has its own kind of figure (a grid, a ring, a globe, a changing shape or soft drops; past five agents they repeat), and each chat one of the kind, the same on its tab. |
+| Grey figure, moving slowly | The chat is only waiting for chats it handed work to. |
 | Question | The agent is waiting for you: a question, an approval or a plan. |
-| Red mark | The run ended with an error, or your message was never delivered. |
-| Green dot, title in bold | The run finished and you have not looked at it yet. |
+| Red cross | The run ended with an error, or your message was never delivered. |
+| Green check mark, title in bold | The run finished and you have not looked at it yet. |
 | Amber pen | The chat has unsent text in its composer. |
 
 A chat that waits on you or failed has a second line that says why.

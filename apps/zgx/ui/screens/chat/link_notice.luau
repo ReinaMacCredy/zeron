@@ -32,7 +32,7 @@ end
 
 function M.working_says(sending: boolean, now: any, s: any): string?
 	if not sending then
-		return if s and s.consulting then "consulting" else nil
+		return if s and s.ask then "waiting" elseif s and s.consulting then "consulting" else nil
 	end
 	local unreachable = M.host_of(now, s)
 	if unreachable or now.connection == "offline" or now.connection == "reconnecting" then
