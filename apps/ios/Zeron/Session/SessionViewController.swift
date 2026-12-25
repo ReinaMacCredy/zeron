@@ -1381,6 +1381,8 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
         render(animated: true)
     }
 
+    func showLatest() { list.scrollToBottom(animated: false) }
+
     /// Opens on a message a search found, once the transcript has it.
     func seek(_ place: MessagePlace) {
         sought = place

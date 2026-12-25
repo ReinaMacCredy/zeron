@@ -693,6 +693,7 @@ final class MainTabController: UITabBarController, UIGestureRecognizerDelegate, 
         let covered = presentedViewController != nil
         restHome()
         if let shown = nav.topViewController as? SessionViewController, shown.chatId == chatId, !shown.isCompanion {
+            shown.showLatest()
             syncAccessory()
             if covered { dismiss(animated: true) }
             return
