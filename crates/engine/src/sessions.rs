@@ -6276,6 +6276,12 @@ impl SessionsEngine {
         Ok(recovered)
     }
 
+    pub(crate) fn shutting_down(&self) -> bool {
+        self.inner
+            .shutting_down
+            .load(std::sync::atomic::Ordering::Acquire)
+    }
+
     pub(crate) fn is_reviving(&self, chat_id: &str) -> bool {
         lock(&self.inner.reviving).contains(chat_id)
     }

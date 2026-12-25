@@ -298,7 +298,11 @@ impl EngineRpc {
             if armed(&self).is_none() {
                 return;
             }
-            if !self.sessions.turn_in_flight(&chat_id) {
+            // A stop cuts the turn short: the next engine resumes it, and this move after it.
+            if self.sessions.shutting_down() {
+                return;
+            }
+            if !self.sessions.turn_in_flight(&chat_id) && !self.sessions.is_reviving(&chat_id) {
                 break;
             }
             if sessions.changed().await.is_err() {
