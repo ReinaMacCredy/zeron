@@ -4188,7 +4188,7 @@ impl DocHost {
         Ok(())
     }
 
-    async fn chat2_maintenance(&self, handle: &Arc<ChatDocHandle>) {
+    fn chat2_maintenance(&self, handle: &Arc<ChatDocHandle>) {
         if handle.retired.load(Ordering::Relaxed) {
             return;
         }
@@ -4199,47 +4199,6 @@ impl DocHost {
             Some(client) => client.stats(),
             None => return,
         };
-        let Some(edge) = self.inner.config.edge.clone() else {
-            return;
-        };
-        let chat_id = handle.chat_id.clone();
-        let doc = handle.doc.clone();
-        let body = tokio::task::spawn_blocking(move || {
-            let tail =
-                zeron_doc::materialize_tail(&doc, now_ms(), zeron_doc::TAIL_MESSAGE_COUNT).ok()?;
-            serde_json::to_vec(&tail).ok()
-        })
-        .await
-        .ok()
-        .flatten();
-        if let Some(body) = body {
-            let http = self.inner.http.clone();
-            let edge_tail = edge.clone();
-            let chat = chat_id.clone();
-            self.spawn_worker(async move {
-                let Ok(bearer) = edge_tail.bearer().await else {
-                    return;
-                };
-                let url = format!(
-                    "{}/chat2/{}/tail",
-                    edge_tail.url.trim_end_matches('/'),
-                    chat
-                );
-                let Ok(_permit) = zeron_sync::budget::shared()
-                    .http(zeron_sync::budget::Priority::Background)
-                    .await
-                else {
-                    return;
-                };
-                let _ = http
-                    .put(&url)
-                    .bearer_auth(&bearer)
-                    .header("content-type", "application/json")
-                    .body(body)
-                    .send()
-                    .await;
-            });
-        }
         let snapshot = handle
             .snapshot_bytes
             .load(Ordering::Relaxed)
@@ -10479,7 +10438,7 @@ async fn chat_task(host: DocHost, weak: Weak<ChatDocHandle>, mut changed_rx: wat
                 save_deadline = None;
                 let Some(handle) = weak.upgrade() else { break };
                 if handle.persistence.is_none() { host.save_snapshot(&handle); }
-                host.chat2_maintenance(&handle).await;
+                host.chat2_maintenance(&handle);
                 host.evict_over_budget();
             }
         }
