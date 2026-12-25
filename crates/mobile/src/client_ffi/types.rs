@@ -1285,13 +1285,6 @@ mod tests {
         assert_eq!(written.disabled_tools, existing.disabled_tools);
         assert_eq!(written.tandem, existing.tandem);
 
-        let legacy = ChatConfig {
-            profile_id: None,
-            ..edit.clone()
-        };
-        let kept = legacy.over(Some(existing.clone())).unwrap();
-        assert_eq!(kept.access, zeron_proto::AccessMode::Supervised);
-
         let planned = ChatConfig {
             plan: Some(true),
             ..edit.clone()

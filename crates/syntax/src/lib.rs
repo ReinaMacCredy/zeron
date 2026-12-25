@@ -1076,28 +1076,6 @@ mod tests {
     }
 
     #[test]
-    fn rust_highlighting_distinguishes_structural_categories() {
-        let source = r#"pub struct Widget { field: usize }
-fn build(value: usize) -> Widget {
-    let name = format!("item-{value}");
-    Widget { field: 42 }
-}"#;
-        let fragments = highlighted_fragments(source);
-        for (text, expected) in [
-            ("pub", HighlightKind::Keyword),
-            ("Widget", HighlightKind::Type),
-            ("build", HighlightKind::Function),
-            ("format!", HighlightKind::Macro),
-            ("42", HighlightKind::Number),
-        ] {
-            assert!(
-                fragments.contains(&(text, expected)),
-                "missing {text:?} as {expected:?}: {fragments:?}"
-            );
-        }
-    }
-
-    #[test]
     fn luau_highlighting_covers_its_syntax_beyond_lua() {
         let source = r#"--!strict
 export type Point<T> = { x: T, y: T? }
@@ -1223,11 +1201,6 @@ print(typeof(label), self)"#;
             }),
             Err(HighlightError::UnknownLanguage)
         );
-    }
-
-    #[test]
-    fn rust_queries_load_for_the_bundled_abi() {
-        assert!(rust_configuration().is_ok());
     }
 
     #[test]

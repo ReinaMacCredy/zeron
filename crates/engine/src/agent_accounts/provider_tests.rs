@@ -1795,8 +1795,6 @@ async fn keyed_logins_probe_the_vendor_behind_them() {
         &config.opencode_auth_file,
         &serde_json::json!({ "openai": openai_entry("a@example.com", "acct-a") }).to_string(),
     );
-    let slot = accounts.read_slots(HarnessId::Opencode);
-    assert!(slot.is_empty());
     let rows = rows(&accounts.list(true).await.unwrap(), HarnessId::Opencode);
     assert!((rows[0].usage_windows[0].used_fraction - 0.4).abs() < 1e-6);
     assert_eq!(rows[0].plan_label.as_deref(), Some("ChatGPT Plus"));

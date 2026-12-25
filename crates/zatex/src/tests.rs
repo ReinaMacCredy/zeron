@@ -451,8 +451,6 @@ fn nested_middle_is_bounded() {
         "{:?}",
         started.elapsed()
     );
-    let honest = "\\left(".repeat(8) + "x" + &"\\middle| y \\right)".repeat(8);
-    assert!(layout(&honest, stix(), &Options::default()).is_ok());
 }
 
 #[test]

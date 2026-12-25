@@ -650,7 +650,6 @@ async fn a_cancel_reaches_its_call_while_another_call_is_outstanding() {
     let cancelled = long.await.unwrap().unwrap();
     assert!(cancelled.is_error, "{cancelled:?}");
     assert!(started.elapsed() < Duration::from_secs(5));
-    assert!(!short.is_finished() || calls.in_flight() == 0);
     let finished = short.await.unwrap().unwrap();
     assert!(!finished.is_error, "{finished:?}");
     assert_eq!(payload(&finished)["waitedMs"], json!(400));

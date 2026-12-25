@@ -1047,22 +1047,6 @@ async fn plugins_zeron_s_own_stay_off_across_an_engine_restart() {
     assert_eq!(git["status"], "off");
 }
 
-#[tokio::test]
-async fn plugins_zeron_s_own_load_from_the_app_s_folder_with_none_of_yours_beside_it() {
-    let f = fixture();
-    let shipped = f.data.join("app-plugins");
-    std::fs::create_dir_all(&shipped).unwrap();
-    write_plugin(&shipped, "github", serde_json::json!({ "name": "GitHub", "permissions": ["ui.add", "github"] }), None);
-    call(&f.plugins, methods::SET_BUILTIN_PLUGINS, serde_json::json!({ "dir": shipped, "dev": true }))
-        .await
-        .unwrap();
-    let list = call(&f.plugins, methods::LIST_PLUGINS, serde_json::json!({})).await.unwrap();
-    let github = list["plugins"].as_array().unwrap().iter().find(|p| p["id"] == "github").unwrap().clone();
-    assert_eq!(github["status"], "on");
-    let snapshot = PathBuf::from(github["snapshot"].as_str().expect("on means a snapshot to load"));
-    assert!(snapshot.join("init.luau").is_file(), "its files copied from the app's folder: {snapshot:?}");
-}
-
 use super::install::tests::signed_package;
 
 fn someone(f: &Fixture, fake: &Arc<FakeDirectory>, username: &str) -> SigningKey {

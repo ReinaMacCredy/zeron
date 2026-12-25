@@ -501,12 +501,17 @@ async fn returns_perception_payloads_and_preserves_screenshot_image_content() {
     let h = harness();
     let list = h.call("computer_list_windows", json!({})).await;
     assert!(!list.is_error);
+    assert_eq!(
+        result_json(&list)["windows"].as_array().map(Vec::len),
+        Some(2)
+    );
     let state = h
         .call(
             "computer_get_state",
             json!({ "include_screenshot": true, "include_text": true }),
         )
         .await;
+    assert!(!state.is_error);
     assert_eq!(content_types(&state), ["text", "image"]);
     assert!(state.content.iter().any(|entry| matches!(
         entry,
@@ -525,6 +530,12 @@ async fn returns_perception_payloads_and_preserves_screenshot_image_content() {
             "scale": 0.8,
         } }),
         "state",
+    );
+    assert!(parsed["screenshot"].get("bytesBase64").is_none());
+    assert!(
+        parsed["elements"]
+            .as_array()
+            .is_some_and(|items| !items.is_empty())
     );
     h.dispose().await;
 }

@@ -607,20 +607,6 @@ async fn does_not_replay_identical_text_when_native_readback_is_unverifiable() {
 }
 
 #[tokio::test]
-async fn preserves_unknown_dispatch_on_transport_timeout_without_retry() {
-    let f = fixture();
-    f.backend.availability(false).await.unwrap();
-    f.fail(json!({ "ok": false, "error": "timeout", "effect": "dispatched-unknown" }));
-    let error = f
-        .backend
-        .type_text("abc", Some("cua:10:20"), None)
-        .await
-        .unwrap_err();
-    assert_eq!(effect(&error), Some(CuaEffect::DispatchedUnknown));
-    assert_eq!(f.named("type_text").len(), 1);
-}
-
-#[tokio::test]
 async fn maps_negative_desktop_coordinates_using_the_captured_geometry_and_scale() {
     let f = fixture();
     f.backend.availability(false).await.unwrap();

@@ -332,7 +332,6 @@ async fn registers_synara_tools_when_the_backend_has_a_browser() {
         .filter(|entry| entry.discovery_only)
         .map(|entry| entry.definition.name)
         .collect();
-    assert_eq!(hidden.len(), 15);
     assert_eq!(hidden, HIDDEN);
     for name in SYNARA_REGISTERED {
         assert!(

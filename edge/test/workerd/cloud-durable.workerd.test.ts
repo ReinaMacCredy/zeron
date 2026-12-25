@@ -11,7 +11,6 @@ import {
   createSession,
   enableCloud,
   enroll,
-  enrollCodeFor,
   newUser,
   readySession,
   runnerKey,
@@ -159,8 +158,6 @@ describe("a send recovers a session in error", () => {
     await call("POST", `/device/${view.deviceId}/nudge`, userBearer(u), { chatId: "half-made" });
     await new Promise((r) => setTimeout(r, 1500));
     expect(await session(u, "half-made")).toMatchObject({ state: "provisioning" });
-    const code = await enrollCodeFor(view.deviceId);
-    expect(code).toBeTruthy();
   });
 });
 

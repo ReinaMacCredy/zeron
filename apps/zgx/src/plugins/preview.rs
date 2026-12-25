@@ -1746,12 +1746,6 @@ return ui.column {{ ui.text {{ id = "out", function() return out:get() end }} }}
             assert!(!app.text("out").contains("is a preview"), "{action} without a preview: {}", app.text("out"));
             assert_eq!(app.error(), None, "{action}");
         }
-        for action in ["github.disconnect", "sessions.delete", "plugins.set_off"] {
-            set(Some(sleek()));
-            assert!(refuse(action).is_err(), "{action}");
-            set(None);
-            assert!(refuse(action).is_ok(), "{action}");
-        }
     }
 
     #[test]

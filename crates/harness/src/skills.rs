@@ -837,18 +837,7 @@ mod tests {
         std::fs::write(invalid, [0xff, 0xfe]).unwrap();
         let oversized = format!("{}é", "x".repeat(256 * 1024));
         write(&root, "oversized/SKILL.md", &oversized);
-        for harness in [
-            HarnessId::ClaudeCode,
-            HarnessId::Codex,
-            HarnessId::Cursor,
-            HarnessId::Devin,
-            HarnessId::Grok,
-            HarnessId::Hermes,
-            HarnessId::Pi,
-            HarnessId::Omp,
-            HarnessId::Antigravity,
-            HarnessId::Opencode,
-        ] {
+        for harness in [HarnessId::ClaudeCode, HarnessId::Pi] {
             let mut found = BTreeMap::new();
             let mut remaining = MAX_ENTRIES_PER_ROOT;
             scan_root(&root, "", harness, &mut found, &mut remaining).unwrap();

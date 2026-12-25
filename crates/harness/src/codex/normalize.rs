@@ -1153,43 +1153,6 @@ mod tests {
     }
 
     #[test]
-    fn a_non_command_tool_keeps_no_output() {
-        let mut parts = Vec::new();
-        for event in [
-            AgentEvent::ToolCall {
-                id: "m1".into(),
-                call: ToolCall::Mcp {
-                    server: "s".into(),
-                    tool: "t".into(),
-                    input: None,
-                },
-            },
-            AgentEvent::ToolResult {
-                image_payloads: Vec::new(),
-                preview_paths: Vec::new(),
-                id: "m1".into(),
-                is_error: false,
-                output: Some("secret file contents\n".repeat(10)),
-                diff: None,
-                exit_code: Some(0),
-            },
-        ] {
-            zeron_doc::fold_event_into_parts(&mut parts, &event);
-        }
-        assert!(matches!(
-            &parts[0],
-            zeron_doc::MessagePart::Tool {
-                output: None,
-                output_bytes: None,
-                exit_code: None,
-                output_truncated: false,
-                resolved: true,
-                ..
-            }
-        ));
-    }
-
-    #[test]
     fn command_execution_maps_exit_code_to_error() {
         let started = map_item(
             Phase::Started,

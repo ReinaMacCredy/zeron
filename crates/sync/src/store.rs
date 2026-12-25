@@ -2676,65 +2676,6 @@ mod publication_tests {
 mod publication_failure_tests {
     use super::*;
 
-    fn outbox_latency_during_a_whole_save(store: std::sync::Arc<DocsStore>) -> (f64, f64, f64) {
-        outbox_latency_with_saver(store.clone(), store)
-    }
-
-    fn outbox_latency_with_saver(store: std::sync::Arc<DocsStore>, saver_store: std::sync::Arc<DocsStore>) -> (f64, f64, f64) {
-        let mut seed = 0x2545_F491_4F6C_DD1Du64;
-        let blob: Vec<u8> = (0..50 * 1024 * 1024 / 8)
-            .flat_map(|_| {
-                seed ^= seed << 13;
-                seed ^= seed >> 7;
-                seed ^= seed << 17;
-                seed.to_le_bytes()
-            })
-            .collect();
-        store.save_snapshot_with_cursor("whale", &blob, 1, 2).unwrap();
-        store.initialize_chat_outbox("busy", &[]).unwrap();
-        let saving = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
-        let saver = {
-            let (store, saving) = (saver_store, saving.clone());
-            std::thread::spawn(move || {
-                let started = Instant::now();
-                for cursor in 2..5 {
-                    store.save_snapshot_with_cursor("whale", &blob, cursor, 2).unwrap();
-                }
-                saving.store(false, std::sync::atomic::Ordering::Release);
-                started.elapsed().as_secs_f64() * 1000.0 / 3.0
-            })
-        };
-        let mut latencies = Vec::new();
-        let mut batch = 0;
-        while saving.load(std::sync::atomic::Ordering::Acquire) {
-            batch += 1;
-            let started = Instant::now();
-            store
-                .enqueue_chat_update("busy", &format!("batch-{batch}"), b"a streamed token")
-                .unwrap();
-            latencies.push(started.elapsed().as_secs_f64() * 1000.0);
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        let save_ms = saver.join().unwrap();
-        latencies.sort_by(|a, b| a.partial_cmp(b).unwrap());
-        let max = *latencies.last().unwrap();
-        let p99 = latencies[(latencies.len() * 99 / 100).min(latencies.len() - 1)];
-        (max, p99, save_ms)
-    }
-
-    #[test]
-    fn outbox_writes_stay_fast_while_a_whole_snapshot_saves() {
-        let dir = tempfile::tempdir().unwrap();
-        let store = std::sync::Arc::new(DocsStore::open(dir.path()).unwrap());
-        let (max, p99, save_ms) = outbox_latency_during_a_whole_save(store);
-        eprintln!("outbox write during a 50 MB whole save: max {max:.1} ms, p99 {p99:.1} ms (save {save_ms:.0} ms)");
-        let dir = tempfile::tempdir().unwrap();
-        let store = std::sync::Arc::new(DocsStore::open(dir.path()).unwrap());
-        let other = std::sync::Arc::new(DocsStore::open(dir.path()).unwrap());
-        let (max, p99, save_ms) = outbox_latency_with_saver(store, other);
-        eprintln!("same, saver on its own connection: max {max:.1} ms, p99 {p99:.1} ms (save {save_ms:.0} ms)");
-    }
-
     #[test]
     fn a_delta_save_retires_a_failed_publication_only_when_it_commits() {
         let dir = tempfile::tempdir().unwrap();

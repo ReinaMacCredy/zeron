@@ -78,20 +78,13 @@ async fn click(
 }
 
 #[tokio::test]
-async fn refuses_to_drive_a_password_manager_the_denylist_has_no_consent_override() {
-    let Built { manager, .. } = settled(denied_fixture());
-    refused(launch(&manager, "1Password").await);
-    refused(launch(&manager, "com.bitwarden.desktop").await);
-    manager.dispose().await;
-}
-
-#[tokio::test]
 async fn refuses_to_launch_a_denylisted_app() {
     let Built {
         manager, backend, ..
     } = settled(denied_fixture());
     refused(launch(&manager, "1Password").await);
     refused(launch(&manager, "Keychain Access").await);
+    refused(launch(&manager, "com.bitwarden.desktop").await);
     assert!(backend.calls_for("launchApp").is_empty());
     manager.dispose().await;
 }

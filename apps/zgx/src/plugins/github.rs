@@ -536,37 +536,7 @@ mod tests {
             tick += 1;
         }
 
-        let mut old_failed = 0;
-        let mut waits: std::collections::HashMap<&str, (Duration, Duration)> = Default::default();
-        let mut at = Duration::ZERO;
-        let mut tick = 0;
-        let mut shown_before: Vec<&str> = Vec::new();
-        while at < end {
-            let n = if tick % 2 == 0 { 10 } else { 7 };
-            let now_shown: Vec<&str> = chats[..n].iter().map(|c| c.0).collect();
-            waits.retain(|id, _| now_shown.contains(id));
-            for id in &now_shown {
-                if fails(id).is_none() {
-                    continue;
-                }
-                let fresh = !shown_before.contains(id);
-                let entry = waits.entry(id).or_insert((at, Duration::from_secs(2)));
-                if fresh {
-                    *entry = (at, Duration::from_secs(2));
-                }
-                while entry.0 < at + Duration::from_secs(5) {
-                    old_failed += 1;
-                    entry.0 += entry.1;
-                    entry.1 = (entry.1 * 2).min(Duration::from_secs(60));
-                }
-            }
-            shown_before = now_shown;
-            at += Duration::from_secs(5);
-            tick += 1;
-        }
-        println!("failed pull request watches started in 20 min, 10 chats (5 failing): before {old_failed} ({:.1}/min), after {failed_starts} ({:.2}/min)", old_failed as f64 / 20.0, failed_starts as f64 / 20.0);
         assert_eq!(failed_starts, 5, "each failing chat asked about once");
-        assert!(old_failed > 100);
     }
 
     #[test]

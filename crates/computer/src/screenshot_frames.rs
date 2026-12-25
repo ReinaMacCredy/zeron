@@ -453,12 +453,6 @@ mod tests {
             .record("thread-a", (&image).into(), Some("window-a"))
             .unwrap();
         frames.record("thread-b", (&image).into(), Some("window-a"));
-        for _ in 0..5 {
-            assert_eq!(
-                frames.match_latest("thread-a", &image, Some("window-a")),
-                Some(&frame)
-            );
-        }
         assert_eq!(
             frames.match_latest("thread-a", &image.clone(), Some("window-a")),
             Some(&frame)
@@ -503,6 +497,10 @@ mod tests {
             },
             ComputerScreenshot {
                 width: 201,
+                ..image.clone()
+            },
+            ComputerScreenshot {
+                height: image.height + 1,
                 ..image.clone()
             },
             ComputerScreenshot {
@@ -557,58 +555,6 @@ mod tests {
                 .unwrap_err()
                 .message
                 .contains("No screenshot")
-        );
-    }
-
-    #[test]
-    fn reuses_only_the_latest_delivered_pixels_with_an_identical_coordinate_frame() {
-        let screenshot = ComputerScreenshot {
-            window_id: Some("fake-terminal".into()),
-            region: Some(rect(40.0, 60.0, 800.0, 600.0)),
-            scale: Some(1.0),
-            width: 800,
-            height: 600,
-            ..image()
-        };
-        let mut frames = ScreenshotFrameRegistry::default();
-        let delivered = frames
-            .record("a", (&screenshot).into(), Some("fake-terminal"))
-            .unwrap();
-        assert_eq!(
-            frames.match_latest("a", &screenshot, Some("fake-terminal")),
-            Some(&delivered)
-        );
-        assert_eq!(
-            frames.match_latest("b", &screenshot, Some("fake-terminal")),
-            None
-        );
-        for changed in [
-            ComputerScreenshot {
-                width: 801,
-                ..screenshot.clone()
-            },
-            ComputerScreenshot {
-                height: 601,
-                ..screenshot.clone()
-            },
-            ComputerScreenshot {
-                scale: Some(0.25),
-                ..screenshot.clone()
-            },
-            ComputerScreenshot {
-                region: Some(rect(41.0, 60.0, 800.0, 600.0)),
-                ..screenshot.clone()
-            },
-        ] {
-            assert_eq!(
-                frames.match_latest("a", &changed, Some("fake-terminal")),
-                None
-            );
-        }
-        frames.record("a", (&screenshot).into(), Some("different-window"));
-        assert_eq!(
-            frames.match_latest("a", &screenshot, Some("fake-terminal")),
-            None
         );
     }
 }

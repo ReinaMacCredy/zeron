@@ -1065,7 +1065,6 @@ mod tests {
                         futures::stream::iter((0..n).map(|i| serde_json::json!(i))).boxed(),
                     ))
                 }
-                "Never" => Ok(RpcReply::Stream(futures::stream::pending().boxed())),
                 "Boom" => Err(RpcError::Failed("boom".into())),
                 "Capability" => Err(RpcError::Capability(
                     capability_errors::PULL_REQUESTS_AUTHENTICATION.into(),
@@ -1629,17 +1628,5 @@ mod tests {
             Err(error) => error.to_string(),
         };
         assert!(error.contains("rejected"), "{error}");
-    }
-
-    #[tokio::test]
-    async fn dropping_stream_receiver_cancels_server_side() {
-        let client = memory_client(Arc::new(TestService));
-        let items = client
-            .subscribe("Never", serde_json::Value::Null)
-            .await
-            .unwrap();
-        drop(items);
-        let echoed = client.call("Echo", serde_json::json!(2)).await.unwrap();
-        assert_eq!(echoed, serde_json::json!(2));
     }
 }

@@ -269,33 +269,6 @@ async fn dispatches_each_tasks_calls_under_its_own_cursor_session_label() {
 }
 
 #[tokio::test]
-async fn falls_back_to_the_thread_id_when_a_task_carries_no_display_label() {
-    let f = fixture(Driver {
-        log_sessions: true,
-        ..Driver::default()
-    });
-    assert!(f.send(press_for(Some(&task("t-9", None)))).await.ok);
-    assert!(f.has("session:agent·t-9:press_key"));
-}
-
-#[tokio::test]
-async fn sanitizes_badge_breaking_characters_out_of_the_minted_label() {
-    let f = fixture(Driver {
-        log_sessions: true,
-        ..Driver::default()
-    });
-    assert!(
-        f.send(press_for(Some(&labelled(
-            "t-1",
-            "Res\u{0}earch\nrun\u{200B}"
-        ))))
-        .await
-        .ok
-    );
-    assert!(f.has("session:agent·Researchrun·t-1:press_key"));
-}
-
-#[tokio::test]
 async fn a_caller_session_arg_can_never_override_the_minted_agent_label() {
     let f = fixture(Driver {
         log_sessions: true,

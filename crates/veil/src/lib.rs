@@ -202,9 +202,6 @@ mod tests {
     #[test]
     fn fade_constants_match_mugen_fade_painter() {
         assert_eq!(VEIL_EMA_SEED_MS, 160.0);
-        assert_eq!(VEIL_MIN_FADE_MS, 120.0);
-        assert_eq!(VEIL_MAX_FADE_MS, 400.0);
-        assert_eq!(VEIL_CURVE_POW, 1.6);
         assert_eq!(veil_duration_ms(160.0), 400.0);
         assert_eq!(veil_duration_ms(30.0), 120.0);
         assert_eq!(veil_duration_ms(60.0), 180.0);

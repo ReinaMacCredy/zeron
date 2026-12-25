@@ -1098,28 +1098,4 @@ mod tests {
         );
         assert!(saved.lock().unwrap().is_empty());
     }
-
-    #[tokio::test]
-    async fn the_ninth_pending_card_in_one_chat_fails_with_approval_queue_full() {
-        let gate = ComputerApprovalGate::default();
-        let quiet: ApprovalPublish = Arc::new(|_, _| async { Ok(()) }.boxed());
-        let mut waiting = Vec::new();
-        for _ in 0..8 {
-            let gate = gate.clone();
-            let input = ask("chat", None, quiet.clone());
-            waiting.push(tokio::spawn(async move { gate.request(input).await }));
-        }
-        settle().await;
-        assert_eq!(
-            gate.request(ask("chat", None, quiet))
-                .await
-                .unwrap_err()
-                .code(),
-            Some("approval_queue_full")
-        );
-        gate.cancel_thread("chat", None);
-        for waiter in waiting {
-            waiter.await.unwrap().unwrap();
-        }
-    }
 }

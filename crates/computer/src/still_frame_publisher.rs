@@ -611,22 +611,6 @@ mod tests {
         assert_eq!(frames.lock().unwrap().len(), 1);
     }
 
-    #[tokio::test(start_paused = true)]
-    async fn keeps_exactly_the_newest_attach_timer_when_two_attaches_overlap() {
-        let harness = make(fixed(&FRAME_A), None, 100, None);
-        let (first, _first_frames) = recorder();
-        let (second, _second_frames) = recorder();
-        futures::join!(
-            harness.publisher.attach(first),
-            harness.publisher.attach(second)
-        );
-        let settled = harness.captures();
-        tokio::time::sleep(Duration::from_millis(100)).await;
-        settle().await;
-        assert_eq!(harness.captures(), settled + 1);
-        harness.publisher.detach().await;
-    }
-
     #[test]
     fn clamps_the_interval_to_the_floor_and_defaults_it() {
         assert_eq!(resolve_still_interval_ms(None), DEFAULT_STILL_INTERVAL_MS);

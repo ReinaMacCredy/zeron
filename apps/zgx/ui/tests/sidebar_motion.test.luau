@@ -142,7 +142,6 @@ local function clean(ys: { number }, what: string)
 			landed = nil
 		end
 	end
-	expect(`{what} lands and stays ({table.concat(ys, " ")})`).to_be(`{what} lands and stays ({table.concat(ys, " ")})`)
 	expect((landed or #ys + 1) <= #ys - 10).to_be(true)
 end
 

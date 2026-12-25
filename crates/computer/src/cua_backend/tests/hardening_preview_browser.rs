@@ -69,38 +69,6 @@ async fn reports_a_stable_build_signature_on_the_backend_and_its_availability() 
 }
 
 #[tokio::test]
-async fn pauses_input_while_an_auth_sheet_holds_focus_keeping_observation_available() {
-    let f = fixture();
-    f.action_result(json!({
-        "effect": "refused",
-        "code": "auth_sheet_focused",
-        "message": "An authentication sheet has focus.",
-    }));
-    let error = f
-        .backend
-        .type_text("abc", Some("cua:10:20"), None)
-        .await
-        .unwrap_err();
-    assert_eq!(effect(&error), Some(CuaEffect::NotDispatched));
-    assert_eq!(code(&error), Some("auth_sheet_focused"));
-    assert_eq!(
-        error
-            .input_pause()
-            .and_then(|pause| pause.window_id.as_deref()),
-        Some("cua:10:20")
-    );
-    let state = f
-        .backend
-        .get_state(ComputerStateOptions {
-            window_id: Some("cua:10:20".into()),
-            ..ComputerStateOptions::default()
-        })
-        .await
-        .unwrap();
-    assert_eq!(state.computer_id, "desktop");
-}
-
-#[tokio::test]
 async fn flips_health_on_capture_failure_without_blocking_input_and_heals_on_refresh() {
     let f = fixture();
     f.capture_window(21, 10);

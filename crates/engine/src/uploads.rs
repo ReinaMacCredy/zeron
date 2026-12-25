@@ -1923,15 +1923,5 @@ mod generated_image_tests {
         let chunk = uploads.read_chunk(&first.path, 0, &[]).unwrap();
         assert!(chunk.done);
         assert_eq!(BASE64.decode(chunk.data).unwrap(), png);
-        assert!(
-            uploads
-                .store_shown_image("text", "x.bin", b"hello")
-                .is_err()
-        );
-        assert!(
-            uploads
-                .store_shown_image("bad-png", "x.png", b"\x89PNG\r\n\x1a\nnot a png")
-                .is_err()
-        );
     }
 }

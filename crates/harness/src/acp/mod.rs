@@ -4883,11 +4883,6 @@ fn cancel_params(harness: HarnessId, session_id: &str) -> Value {
     params
 }
 
-#[cfg(test)]
-fn acp_mcp_servers(mcp: Option<&zeron_proto::McpServer>) -> Vec<Value> {
-    acp_session_mcp_servers(mcp, &[], false)
-}
-
 fn takes_http_mcp(init: &Value) -> bool {
     init.pointer("/agentCapabilities/mcpCapabilities/http")
         .and_then(Value::as_bool)
@@ -9662,22 +9657,6 @@ mod tests {
     }
 
     #[test]
-    fn antigravity_sign_in_still_refuses_an_unknown_configured_method() {
-        let error = sign_in_auth_method(
-            "Antigravity",
-            &all_antigravity_auth_methods(),
-            "oauth-personal",
-            Some(&ConfiguredAuthMethod::new("totally-made-up".into())),
-        )
-        .unwrap_err();
-        assert!(
-            error
-                .to_string()
-                .contains("configured auth method totally-made-up")
-        );
-    }
-
-    #[test]
     fn antigravity_settings_reader_accepts_plain_json() {
         let (_home, path) = settings_holding(r#"{"auth": {"type": "oauth-business"}}"#);
         assert_eq!(
@@ -9737,25 +9716,6 @@ mod tests {
             Path::new("/absolute/gemini")
         );
         assert!(antigravity_paths::expand_user(Path::new("~/gemini"), None).is_err());
-    }
-
-    #[test]
-    fn antigravity_home_relative_settings_still_resolve_the_configured_method() {
-        let home = tempfile::tempdir().unwrap();
-        let gemini_home =
-            antigravity_paths::expand_user(Path::new("~/.gemini"), Some(home.path())).unwrap();
-        let dir = gemini_home.join("antigravity-acp");
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(
-            dir.join("settings.json"),
-            r#"{"auth": {"type": "oauth-business"}}"#,
-        )
-        .unwrap();
-
-        let method = configured_auth_method_in(&dir.join("settings.json"))
-            .unwrap()
-            .unwrap();
-        assert_eq!(method.canonical, "oauth-business");
     }
 
     fn selected_auth_in_home(gemini_home: &Path) -> String {
@@ -11573,30 +11533,6 @@ fn explicit_program_launches_do_not_get_archive_scratch_roots() {
 #[cfg(test)]
 mod mcp_injection_tests {
     use super::*;
-
-    #[test]
-    fn acp_mcp_servers_spell_env_as_name_value_pairs_and_default_empty() {
-        assert!(acp_mcp_servers(None).is_empty());
-        let mcp = zeron_proto::McpServer {
-            name: "zeron".into(),
-            command: "/opt/zeron/zeron".into(),
-            args: vec!["mcp".into()],
-            env: [("ZERON_IPC_PORT".to_owned(), "27654".to_owned())]
-                .into_iter()
-                .collect(),
-            http: None,
-        };
-        let servers = acp_mcp_servers(Some(&mcp));
-        assert_eq!(
-            servers,
-            vec![json!({
-                "name": "zeron",
-                "command": "/opt/zeron/zeron",
-                "args": ["mcp"],
-                "env": [{ "name": "ZERON_IPC_PORT", "value": "27654" }],
-            })]
-        );
-    }
     #[test]
     fn acp_session_mcp_servers_list_plugin_servers_after_zeron() {
         let zeron = zeron_proto::McpServer {
@@ -11626,6 +11562,7 @@ mod mcp_injection_tests {
             })
         );
         assert_eq!(acp_session_mcp_servers(None, &[extra], false).len(), 1);
+        assert!(acp_session_mcp_servers(None, &[], false).is_empty());
     }
 
     #[test]

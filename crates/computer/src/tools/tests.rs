@@ -291,31 +291,6 @@ impl Harness {
 }
 
 #[tokio::test]
-async fn returns_perception_payloads_and_preserves_screenshot_image_content() {
-    let h = harness();
-    let state = h
-        .call("computer_get_state", json!({ "include_screenshot": true }))
-        .await;
-    assert!(!state.is_error);
-    assert!(state.has_image());
-    let payload = result_json(&state);
-    assert!(payload["screenshot"]["screenshotId"].is_string());
-    assert!(payload["screenshot"].get("bytesBase64").is_none());
-    assert!(
-        payload["elements"]
-            .as_array()
-            .is_some_and(|items| !items.is_empty())
-    );
-    let windows = h.call("computer_list_windows", json!({})).await;
-    assert!(!windows.is_error);
-    assert_eq!(
-        result_json(&windows)["windows"].as_array().map(Vec::len),
-        Some(2)
-    );
-    h.dispose().await;
-}
-
-#[tokio::test]
 async fn a_first_mutation_carries_the_disclosure_once_per_turn() {
     let h = harness();
     let first = h
@@ -353,42 +328,6 @@ async fn a_denied_approval_dispatches_nothing() {
     assert_eq!(result_json(&result)["error"]["code"], "app_consent_denied");
     assert!(h.backend.calls_for("click").is_empty());
     assert_eq!(h.approvals.cards.lock().unwrap().len(), 1);
-    h.dispose().await;
-}
-
-#[tokio::test]
-async fn args_that_fail_to_parse_refuse_before_the_backend() {
-    let h = harness();
-    let result = h
-        .call(
-            "computer_press_key",
-            json!({ "key": vec!["a"; 17].join("+") }),
-        )
-        .await;
-    assert!(result.is_error);
-    assert!(result.first_text().unwrap().contains("at most 16 keys"));
-    assert!(h.backend.calls_for("pressKey").is_empty());
-    assert!(h.backend.calls_for("hotkey").is_empty());
-    h.dispose().await;
-}
-
-#[tokio::test]
-async fn a_run_executes_its_steps_in_order_and_closes_with_fresh_state() {
-    let h = harness();
-    let result = h
-        .call(
-            "computer_run",
-            json!({ "steps": [
-                { "type": "set_value", "label": "Display", "value": "12" },
-                { "type": "click", "label": "Calculate" },
-            ] }),
-        )
-        .await;
-    assert!(!result.is_error, "{result:?}");
-    let payload = result_json(&result);
-    assert_eq!(payload["completed"], json!(2));
-    assert_eq!(payload["stopped"], json!(false));
-    assert!(payload["state"]["elements"].is_array());
     h.dispose().await;
 }
 

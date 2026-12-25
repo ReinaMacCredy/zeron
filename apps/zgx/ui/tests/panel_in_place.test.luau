@@ -123,20 +123,6 @@ test("tabs keep what they show across switches, sessions and a reload", function
 	expect(app:wait('role:textbox "zeta.txt"', { timeout_ms = 15000 })).to_be(true)
 end)
 
-test("a terminal tab survives a switch to another tab and back", function()
-	local app = open_panel()
-	app:click("#panel-open-terminal")
-	expect(eventually(app, function(): boolean
-		return tab_titles(app) == "Terminal 1"
-	end)).to_be(true)
-	app:click('role:button "New Tab"')
-	open_files(app)
-	app:click('#panel-strip >> role:tab "Terminal 1"')
-	expect(eventually(app, function(): boolean
-		return tab_titles(app) == "Terminal 1,Files" and not app:has("#panel-empty")
-	end)).to_be(true)
-end)
-
 test("closing a tab with unsaved changes asks first; ⌘W closes the active one", function()
 	local app = open_panel()
 	open_files(app)

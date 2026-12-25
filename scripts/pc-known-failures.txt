@@ -21,7 +21,6 @@ engine: terminals::windows_tests::conpty_final_output_is_drained_before_exit
 engine: terminals::windows_tests::conpty_unicode_cwd_resize_replay_and_exit
 engine: terminals::windows_tests::ctrl_c_interrupts_a_program_though_the_engine_ignores_it
 zgx: chat::code_links::tests::a_code_span_naming_a_file_in_the_folder_becomes_its_link
-zgx: composer_atoms_tests::lightbox_luau_suite_passes
 zgx: images::tests::only_absolute_paths_are_files_here
 zgx: menu_tests::every_menu_is_concentric_and_evenly_inset
 zgx: migration::tests::a_carried_draft_comes_back_each_launch_till_it_s_sent_or_cleared
