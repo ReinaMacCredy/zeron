@@ -2426,6 +2426,9 @@ impl DocHost {
         lock(&self.inner.seeding).clear();
         lock(&self.inner.seed_waiting).clear();
         lock(&self.inner.sessions).take();
+        if let Ok(queue) = self.merge_queue() {
+            queue.disconnect();
+        }
     }
 
     pub fn pause_all_queues(&self) {

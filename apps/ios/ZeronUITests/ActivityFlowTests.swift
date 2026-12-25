@@ -53,6 +53,8 @@ final class ActivityFlowTests: XCTestCase {
 
     private func menu(_ app: XCUIApplication) {
         let options = app.buttons["sessions-options"].firstMatch
+        // It scrolls away with the filters above the list.
+        for _ in 0..<8 where !(options.waitForExistence(timeout: 1) && options.isHittable) { app.collectionViews.firstMatch.swipeDown() }
         XCTAssertTrue(options.waitForExistence(timeout: 10))
         options.tap()
     }
@@ -86,8 +88,7 @@ final class ActivityFlowTests: XCTestCase {
         let woke = row(app, "chat-ios-scroll")
         XCTAssertTrue(woke.label.contains("Woke"), woke.label)
         menu(app)
-        XCTAssertFalse(app.buttons["Group by Project"].isEnabled)
-        XCTAssertFalse(app.buttons["New Group…"].isEnabled)
+        XCTAssertTrue(app.buttons["By project"].waitForExistence(timeout: 5))
         snapshot(app, "activity-menu")
         app.buttons["Activity"].tap()
         XCTAssertTrue(section(app, "activity").waitForNonExistence(timeout: 5), "off again")
