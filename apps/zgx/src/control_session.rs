@@ -159,9 +159,9 @@ impl Window {
         })
     }
 
+    // (Told with nothing borrowed: a card may answer at once.)
     fn publish(&self) {
-        let chats = self.chats.borrow();
-        self.sessions.set(Value::record(chats.iter().map(|(id, chat)| {
+        let sessions = Value::record(self.chats.borrow().iter().map(|(id, chat)| {
             let turns = Value::record(chat.turns.iter().map(|(turn, kept)| (turn.as_str(), kept.value.clone())));
             (
                 id.as_str(),
@@ -173,7 +173,8 @@ impl Window {
                     ("turns", turns),
                 ]),
             )
-        })));
+        }));
+        self.sessions.set(sessions);
     }
 
     fn follow(self: &Rc<Self>, id: &str, turns: Vec<String>, place: &str) {
@@ -308,15 +309,15 @@ impl Window {
     }
 
     fn publish_pictures(&self) {
-        let shown = self.shown.borrow();
-        self.pictures.set(Value::record(shown.iter().filter_map(|(name, picture)| {
+        let pictures = Value::record(self.shown.borrow().iter().filter_map(|(name, picture)| {
             let value = match picture {
                 Picture::Coming => return None,
                 Picture::Shown(w, h) => Value::record([("w", Value::Num(f64::from(*w))), ("h", Value::Num(f64::from(*h)))]),
                 Picture::Failed => Value::record([("failed", Value::Bool(true))]),
             };
             Some((name.as_str(), value))
-        })));
+        }));
+        self.pictures.set(pictures);
     }
 
     fn picture(self: &Rc<Self>, chat: &str, turn: &str, seq: u64, ended: u64) {
@@ -613,6 +614,44 @@ mod tests {
         chat.read("t3".into(), Ok(&Json::Null));
         chat.read("t3".into(), Ok(&json!({ "turn": "t3", "state": "done" })));
         assert!(chat.turns["t3"].recorded(), "a late answer from before it does not cover it");
+    }
+
+    #[test]
+    fn a_card_told_of_a_change_may_answer_at_once() {
+        use zgx_script::testing::TestApp;
+        const APP: &str = r#"
+            for _, name in { "control_pictures", "control_sessions" } do
+                local told = ui.shared(name, {})
+                ui.effect(function()
+                    if next(told:get()) ~= nil then
+                        ui.invoke("answer", name)
+                    end
+                end)
+            end
+            return ui.text { "card" }
+        "#;
+        let window = RefCell::new(None);
+        let answered = Rc::new(RefCell::new(Vec::new()));
+        let app = TestApp::new(|runtime| {
+            let host = ScriptHost::inline(runtime, "app", APP);
+            let (w, answered) = (Window::new(&host), answered.clone());
+            *window.borrow_mut() = Some(w.clone());
+            host.action("answer", move |told| {
+                let told = text(&told);
+                if told == "control_pictures" { w.picture("c", "t", 1, 0) } else { w.unfollow("c") }
+                answered.borrow_mut().push(told);
+            });
+            host
+        });
+        let window = window.take().unwrap();
+        let name = picture_name("c", "t", 1, 0);
+        window.shown.borrow_mut().push((name.clone(), Picture::Coming));
+        window.show(&name, None);
+        app.settle();
+        window.chats.borrow_mut().insert("c".to_owned(), Chat::default());
+        window.publish();
+        app.settle();
+        assert_eq!(*answered.borrow(), ["control_pictures", "control_sessions"]);
     }
 
     #[test]
