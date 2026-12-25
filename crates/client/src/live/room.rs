@@ -3018,7 +3018,8 @@ mod tests {
         assert_eq!(pushed, vec!["small-s".to_string()]);
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    // One thread: the event loop can't take the retry queue up before the test has looked at it.
+    #[tokio::test]
     async fn viewer_drains_retry_queue_when_outbox_writes_recover_on_same_connection() {
         use futures::{SinkExt, StreamExt};
         use tokio_tungstenite::tungstenite::Message as WsMessage;
