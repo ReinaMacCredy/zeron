@@ -97,7 +97,7 @@ local function format_args(args: { string }?): string
 	end
 	local parts: { string } = {}
 	for _, a in args do
-		table.insert(parts, if string.find(a, "%s") then `"{a}"` else a)
+		table.insert(parts, if a == "" or string.find(a, "[%s\"']") then `"{string.gsub(a, '[\\"]', "\\%0")}"` else a)
 	end
 	return table.concat(parts, " ")
 end
@@ -114,6 +114,7 @@ local function split_args(raw: string): { string }
 		end
 		local buf: { string } = {}
 		local quote: string? = nil
+		local quoted = false
 		while i <= len do
 			local ch = string.sub(raw, i, i)
 			if quote then
@@ -127,6 +128,7 @@ local function split_args(raw: string): { string }
 				end
 			elseif ch == '"' or ch == "'" then
 				quote = ch
+				quoted = true
 			elseif string.match(ch, "%s") then
 				break
 			else
@@ -135,7 +137,7 @@ local function split_args(raw: string): { string }
 			i += 1
 		end
 		local token = table.concat(buf)
-		if token ~= "" then
+		if token ~= "" or quoted then
 			table.insert(out, token)
 		end
 	end
