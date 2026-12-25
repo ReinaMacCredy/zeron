@@ -182,7 +182,7 @@ async fn serve(mut stream: tokio::net::TcpStream, state: Arc<Mutex<EdgeState>>) 
     if let Some(delay) = delay {
         tokio::time::sleep(delay).await;
     }
-    let (status, reply, sum) = if path.contains("/attachments/") {
+    let (status, reply, sum) = if path.contains("/attachments/") || path.contains("--sub--") {
         let mut s = state.lock().unwrap();
         s.log.push((method.clone(), path.clone()));
         if !bearer {
@@ -193,7 +193,9 @@ async fn serve(mut stream: tokio::net::TcpStream, state: Arc<Mutex<EdgeState>>) 
             "PUT" => {
                 if let Some(status) = s.put_statuses.pop_front() {
                     (status, Vec::new(), None)
-                } else if checksum.as_deref() != Some(sha256(&body).as_str()) {
+                } else if path.contains("/attachments/")
+                    && checksum.as_deref() != Some(sha256(&body).as_str())
+                {
                     (503, Vec::new(), None)
                 } else {
                     s.objects.insert(path, body);
@@ -1784,5 +1786,82 @@ async fn a_row_on_a_computer_whose_file_never_came_fails_and_frees_its_queue() {
     wait_for(failed, "the row to fail").await;
     wait_for(|| replies(&core) == 2, "the row behind it to run").await;
     assert!(handle.doc().read_queue().unwrap().is_empty());
+    core.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_finished_subagent_is_read_from_its_hosts_disk() {
+    let tmp = tempfile::tempdir().unwrap();
+    let edge = FakeEdge::start().await;
+    let core = assemble(&tmp.path().join("machine"), HOST, Some(&edge));
+    create_chat(&core, HOST).await;
+    let doc_id = format!("{CHAT}--sub--t1");
+    let blob = format!("{CHAT}/{doc_id}");
+    let handle = core.doc_host.open(&doc_id).unwrap();
+    let say = |id: &str, role: MessageRole, status: MessageStatus| {
+        let entry = zeron_doc::SessionMessageEntry {
+            id: id.into(),
+            role,
+            parts: vec![MessagePart::Text {
+                id: "t0".into(),
+                text: format!("subagent notes {id}"),
+            }],
+            created_at: 1,
+            device_id: HOST.into(),
+            status: Some(status),
+            continuation_of: None,
+            duration_ms: None,
+            answers_request_id: None,
+            fork_import: false,
+            from_chat_id: None,
+        };
+        handle.doc().push_message(&entry).unwrap();
+    };
+    let read = async || {
+        let client = zeron_rpc::memory_client(core.rpc_service());
+        let reply = client
+            .call(
+                methods::FETCH_TOOL_BLOB,
+                serde_json::json!({ "blobRef": blob }),
+            )
+            .await
+            .expect("the transcript");
+        reply["text"].as_str().unwrap().to_owned()
+    };
+
+    say("s1", MessageRole::Assistant, MessageStatus::Complete);
+    let entries = handle.doc().read_entries().unwrap();
+    core.doc_host.upload_tool_sidecar(
+        CHAT,
+        zeron_doc::SidecarPayload {
+            part_id: doc_id.clone(),
+            output: Some(serde_json::to_string(&entries).unwrap()),
+            diff: None,
+        },
+    );
+    let on_disk = core
+        .doc_host
+        .store()
+        .peek_doc(&doc_id)
+        .unwrap()
+        .map_or(0, |doc| {
+            zeron_doc::SessionDoc::from_doc(doc)
+                .read_entries()
+                .unwrap()
+                .len()
+        });
+    wait_for(|| edge.count("PUT") == 1, "the upload").await;
+
+    assert!(read().await.contains("notes s1"));
+    assert_eq!(edge.count("GET"), 0, "blob GETs for one opening");
+    assert_eq!(on_disk, 1, "saved before its upload was queued");
+
+    // Still running: the edge answers, so the app never takes a cut transcript for the whole.
+    say("s2", MessageRole::User, MessageStatus::Complete);
+    assert!(!read().await.contains("notes s2"));
+    assert_eq!(edge.count("GET"), 1);
+    say("s3", MessageRole::Assistant, MessageStatus::Streaming);
+    assert!(!read().await.contains("notes s3"));
+    assert_eq!(edge.count("GET"), 2);
     core.shutdown().await;
 }

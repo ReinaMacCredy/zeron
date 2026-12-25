@@ -9988,6 +9988,29 @@ impl EngineRpc {
                         .map_err(|e| RpcError::Failed(e.to_string()))?;
                     return RpcReply::value(&serde_json::json!({ "text": text }));
                 }
+                // So is a finished subagent's transcript. While it runs the edge is asked: the apps
+                // take any answer from here as the whole transcript and stop following it.
+                if let Some((chat, part)) = p.blob_ref.split_once('/')
+                    && part.split_once("--sub--").is_some_and(|(source, _)| source == chat)
+                    && matches!(self.workspace.chat(chat), Ok(Some(_)))
+                    && self.workspace.is_host(chat)
+                {
+                    let (host, doc_id) = (self.doc_host.clone(), part.to_owned());
+                    let entries =
+                        tokio::task::spawn_blocking(move || host.transcript_entries(&doc_id))
+                            .await
+                            .map_err(|e| RpcError::Failed(e.to_string()))?
+                            .unwrap_or_default();
+                    let ended = entries.last().is_some_and(|e| {
+                        e.role == zeron_doc::MessageRole::Assistant
+                            && e.status != Some(zeron_doc::MessageStatus::Streaming)
+                    });
+                    if ended {
+                        let text = serde_json::to_string(&entries)
+                            .map_err(|e| RpcError::Failed(e.to_string()))?;
+                        return RpcReply::value(&serde_json::json!({ "text": text }));
+                    }
+                }
                 let text = self
                     .doc_host
                     .fetch_tool_blob(&p.blob_ref)
