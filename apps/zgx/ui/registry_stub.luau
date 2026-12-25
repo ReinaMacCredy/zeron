@@ -210,6 +210,22 @@ agents_stub.sign_in = function(id: string)
 end
 
 ui.command {
+	id = "registry_stub.list_again",
+	title = "The agents list comes again with Gemini CLI's version",
+	run = function()
+		local now = table.clone(agents.now:peek())
+		now.list = table.clone(now.list or {})
+		for i, one in now.list do
+			if one.id == "acp.gemini" then
+				now.list[i] = table.clone(one)
+				now.list[i].version = "0.66.1"
+			end
+		end
+		agents.now:set(now)
+	end,
+}
+
+ui.command {
 	id = "registry_stub.needs_terminal",
 	title = "Gemini CLI's sign-in needs a terminal",
 	run = function()
