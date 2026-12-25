@@ -257,7 +257,8 @@ final class InboxFlowTests: XCTestCase {
         let added = app.tables["today-sheet"].staticTexts["Ship the Today sheet"]
         XCTAssertTrue(added.waitForExistence(timeout: 10))
         snapshot(app, "today-add-done")
-        let all = app.buttons["today-all-tasks"]
+        // The table can name its header's button twice after a reload.
+        let all = app.buttons["today-all-tasks"].firstMatch
         let sheet = app.tables["today-sheet"]
         for _ in 0..<6 where !(all.exists && all.isHittable) { drag(sheet, from: 0.4, to: 0.8) }
         all.tap()
