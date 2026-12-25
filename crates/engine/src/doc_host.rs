@@ -2518,7 +2518,6 @@ impl DocHost {
                         }
                         handle.retired.store(true, Ordering::Relaxed);
                         handles.remove(&chat_id);
-                        host.inner.kept_runs.forget(&chat_id);
                         tracing::info!(chat = %chat_id,
                             "s2 handle dropped on chat2 cutover; watchers resubscribe onto the new room");
                         dropped.push(chat_id);
@@ -2608,21 +2607,26 @@ impl DocHost {
         chat_ids: Option<&[String]>,
     ) -> zeron_proto::TodayRuns {
         let runs = crate::today_runs::today_runs(chats, since_ms, chat_ids, |chat| {
-            self.chat_runs_since(&chat.id, since_ms).unwrap_or_default()
+            self.chat_runs_since(chat, since_ms).unwrap_or_default()
         });
         self.inner.kept_runs.keep_active_since(chats, since_ms);
         runs
     }
 
-    fn chat_runs_since(&self, chat_id: &str, since_ms: i64) -> Option<(Vec<Turn>, Vec<Wait>)> {
-        if let Some(runs) = self.inner.kept_runs.unchanged_since(chat_id, since_ms) {
+    fn chat_runs_since(
+        &self,
+        chat: &zeron_proto::Chat,
+        since_ms: i64,
+    ) -> Option<(Vec<Turn>, Vec<Wait>)> {
+        let kept_runs = &self.inner.kept_runs;
+        if let Some(runs) = kept_runs.unchanged_since(chat, since_ms) {
             return Some(runs);
         }
-        let handle = self.open_local(chat_id).ok()?;
+        let handle = self.open_local(&chat.id).ok()?;
         let kept = {
             let handles = lock(&self.inner.handles);
-            match handles.get(chat_id) {
-                Some(live) if Arc::ptr_eq(live, &handle) => self.inner.kept_runs.chat(chat_id),
+            match handles.get(&chat.id) {
+                Some(live) if Arc::ptr_eq(live, &handle) => kept_runs.chat(&chat.id, handle.room_gen),
                 _ => Arc::default(),
             }
         };
@@ -4056,7 +4060,6 @@ impl DocHost {
                 false
             }
         };
-        self.inner.kept_runs.forget(chat_id);
         tracing::info!(chat = %chat_id, handle_dropped = dropped, "chat2 seed complete");
         Ok(())
     }

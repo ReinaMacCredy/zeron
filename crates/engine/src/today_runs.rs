@@ -157,6 +157,7 @@ struct Changed {
 
 #[derive(Default)]
 pub(crate) struct KeptChat {
+    room_gen: u32,
     runs: Mutex<Option<ChatRuns>>,
     changed: Mutex<Changed>,
 }
@@ -188,17 +189,30 @@ impl KeptChat {
 pub(crate) struct KeptRuns(Mutex<HashMap<String, Arc<KeptChat>>>);
 
 impl KeptRuns {
+    /// `None` too for a chat whose room moved to chat2 since: its document may be another one now.
     pub(crate) fn unchanged_since(
         &self,
-        chat_id: &str,
+        chat: &Chat,
         since_ms: i64,
     ) -> Option<(Vec<Turn>, Vec<Wait>)> {
-        let kept = lock(&self.0).get(chat_id).cloned()?;
+        let kept = lock(&self.0).get(&chat.id).cloned()?;
+        if kept.room_gen < 2 && chat.room_gen.unwrap_or(1) >= 2 {
+            return None;
+        }
         kept.unchanged_since(since_ms)
     }
 
-    pub(crate) fn chat(&self, chat_id: &str) -> Arc<KeptChat> {
-        lock(&self.0).entry(chat_id.to_owned()).or_default().clone()
+    pub(crate) fn chat(&self, chat_id: &str, room_gen: u32) -> Arc<KeptChat> {
+        let new = || {
+            Arc::new(KeptChat {
+                room_gen,
+                ..KeptChat::default()
+            })
+        };
+        lock(&self.0)
+            .entry(chat_id.to_owned())
+            .or_insert_with(new)
+            .clone()
     }
 
     pub(crate) fn observe(&self, chat_id: &str, event: &DiffEvent<'_>) {
@@ -721,16 +735,22 @@ mod tests {
         let writer = {
             let handle = handle.clone();
             std::thread::spawn(move || {
-                for n in 0..400 {
+                for n in 0..200 {
                     let turn = entry(
                         &format!("m{n}"),
                         MessageRole::Assistant,
                         2_000 + n,
-                        None,
+                        Some(MessageStatus::Streaming),
                         None,
                         None,
                     );
                     handle.doc().push_message(&turn).unwrap();
+                }
+                for n in 0..200 {
+                    handle
+                        .doc()
+                        .set_message_status(&format!("m{n}"), MessageStatus::Complete)
+                        .unwrap();
                 }
             })
         };
@@ -738,7 +758,9 @@ mod tests {
             host.today_runs(&chats, 1_000, None);
         }
         writer.join().unwrap();
-        assert_eq!(host.today_runs(&chats, 1_000, None).runs.len(), 400);
+        let runs = host.today_runs(&chats, 1_000, None).runs;
+        let ended = |run: &&TodayRun| run.status == TodayRunStatus::Complete;
+        assert_eq!((runs.len(), runs.iter().filter(ended).count()), (200, 200));
         drop(handle);
         host.shutdown_workers().await;
     }
