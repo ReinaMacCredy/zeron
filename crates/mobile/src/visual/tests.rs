@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 use std::sync::mpsc::{self, Receiver};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
 use zeron_text::WidthCache;
@@ -578,9 +578,14 @@ fn a_missing_script_says_so() {
     }
 }
 
-#[test]
-fn a_closed_view_still_reading_leaves_the_height_to_the_next_one() {
-    let slot = VisualSlot::new("v_1", PATH, "Test", None);
+/// A view whose computer does not answer until the sender is dropped, and what lives as long as its session reads.
+fn open_unanswered(
+    slot: &Arc<VisualSlot>,
+) -> (
+    VisualHub,
+    mpsc::Sender<()>,
+    Weak<Mutex<(Receiver<()>, mpsc::Sender<()>)>>,
+) {
     let hub = VisualHub::new(crate::layout::tests::text_system(), Arc::new(|_| {}));
     let (answer, held) = mpsc::channel::<()>();
     let (reading, asked) = mpsc::channel();
@@ -593,9 +598,16 @@ fn a_closed_view_still_reading_leaves_the_height_to_the_next_one() {
         None
     });
     hub.set_fetch(fetch, 2.0);
-    hub.ensure(&slot, 1, 300.0, 1.0);
+    hub.ensure(slot, 1, 300.0, 1.0);
     asked.recv_timeout(Duration::from_secs(10)).unwrap();
-    drop(hub);
+    (hub, answer, read)
+}
+
+#[test]
+fn a_view_still_reading_leaves_the_height_of_another_visit() {
+    let slot = VisualSlot::new("v_1", PATH, "Test", None);
+    let (closed, answer, read) = open_unanswered(&slot);
+    drop(closed);
 
     let next = open_slot(
         slot,
@@ -609,6 +621,9 @@ fn a_closed_view_still_reading_leaves_the_height_to_the_next_one() {
         assert!(Instant::now() < deadline, "the first session never ended");
         std::thread::sleep(Duration::from_millis(5));
     }
+    assert_eq!(next.slot.height(), Some(shown.height));
+
+    let _again = open_unanswered(&next.slot);
     assert_eq!(next.slot.height(), Some(shown.height));
 }
 

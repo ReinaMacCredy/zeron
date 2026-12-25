@@ -330,6 +330,11 @@ impl VisualSlot {
         )
     }
 
+    fn measured_at(&self, width: f32) -> bool {
+        let measured = self.measured.lock().unwrap();
+        measured.size.is_some_and(|(w, _)| w == width)
+    }
+
     /// From here on only who holds this number may set the height.
     fn hand_over(&self) -> u64 {
         let mut measured = self.measured.lock().unwrap();
@@ -1213,6 +1218,10 @@ impl Worker {
         let height = laid.height.ceil();
         self.laid = laid;
         self.display_dirty = true;
+        // A visual seen before keeps its height while it is read again: the text below stays where it is.
+        if !building && matches!(self.load, Load::Loading) && self.slot.measured_at(self.width) {
+            return;
+        }
         if self.slot.set(self.writer, self.width, height) {
             (self.changed)(self.row_key);
         }
