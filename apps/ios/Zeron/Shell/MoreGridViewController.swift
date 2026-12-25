@@ -40,6 +40,7 @@ final class MoreGridViewController: UIViewController {
             tile("Devices", "desktopcomputer", 0, "more-tile-devices") { [app] in DevicesViewController(app: app) },
             tile("Usage", "gauge.with.dots.needle.67percent", 4, "more-tile-usage") { [weak self] in self?.usage() },
             tile("Docs", "book", 7, "more-tile-docs") { DocsViewController() },
+            tile("Plugins", "puzzlepiece.extension", 1, "more-tile-plugins") { [weak self] in self?.plugins() },
         ]
         let column = UIStackView()
         column.axis = .vertical
@@ -124,6 +125,14 @@ final class MoreGridViewController: UIViewController {
         tasks.navigationItem.leftItemsSupplementBackButton = true
         if animated { open(tasks, from: tasksTile) } else { navigationController?.pushViewController(tasks, animated: false) }
         return tasks
+    }
+
+    private func plugins() -> UIViewController? {
+        guard let page = PluginsViewController.page(app) else {
+            Toast.show("No device in this workspace.", in: view.window)
+            return nil
+        }
+        return page
     }
 
     private func usage() -> UIViewController? {

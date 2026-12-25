@@ -41,6 +41,18 @@ See [Providers](zeron://docs/providers).
 
 **Tools** turns Zeron's tools on and off for every chat on that Mac: **Turn all on**, **Turn all off**, or one group or tool at a time. A call to a tool you turn off is refused right away. See [Agent tools](zeron://docs/agent-tools).
 
+## Plugins, skills and MCP servers
+
+**Plugins** on **More** shows what one computer has, in three tabs, and changes it there. Tap the name under the title to pick another computer.
+
+- **Plugins**: a switch turns one on or off. One that waits for you says **Review**: it lists what it asks to do, with **Allow** and **Not Now**. Tap a plugin to see what it can do, to update it or to remove it. A plugin that is part of Zeron can be turned off, not removed.
+- **Skills**: every agent's skills, or one agent's with the chips at the top. Tap one to read its SKILL.md, **Try in a New Chat** or **Uninstall**, which moves it to the Trash on that computer. A skill that came with an agent or a plugin has no **Uninstall**.
+- **MCP**: your servers with a switch, **Sign in** where one needs it, and **Remove**. **Add a service** connects a known one; you sign in in the phone's browser.
+
+The plus adds a **Plugin from a Link**, or an **MCP Server** by its address. A server that runs a command is added on the computer. **Search** at the bottom looks through all three tabs.
+
+The first time you allow a plugin or change an MCP server or a skill, the computer may ask you to **Confirm this phone**: sign in to Zeron once more, and all your computers know it from then on. Signing out on the phone takes that back. A computer that runs an older Zeron shows what it has, and says so when you change something it can't change for a phone yet.
+
 ## The phone's own settings
 
 - The account you are signed in with, and **Billing** when your account can use Cloud.

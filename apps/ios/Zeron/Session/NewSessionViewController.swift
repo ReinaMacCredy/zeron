@@ -360,6 +360,30 @@ final class NewSessionViewController: UIViewController, UIGestureRecognizerDeleg
         setComposing(true, animated: view.window != nil)
     }
 
+    /// A skill goes before what is already typed, for an agent and a computer that have it.
+    func compose(skill: String, agent: String, on device: String) {
+        loadViewIfNeeded()
+        if deviceId != device || runsOnCloud {
+            if let project = app.projectOptions.first(where: { $0.device == device && !$0.isCloud }) {
+                pickCheckout(project)
+            } else {
+                draft.projectId = nil
+                draft.hostId = device
+                draft.cloud = nil
+                draft.branch = nil
+                loadModels()
+            }
+        }
+        if draft.harness != agent {
+            draft.harness = agent
+            draft.model = nil
+            draft.effort = nil
+            refreshControls()
+        }
+        composer.text = skill + " " + composer.text
+        setComposing(true, animated: view.window != nil)
+    }
+
     func setComposing(_ on: Bool, animated: Bool) {
         guard inTab else { return }
         guard on != composing else {
