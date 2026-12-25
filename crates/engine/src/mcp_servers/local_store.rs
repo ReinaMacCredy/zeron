@@ -307,12 +307,15 @@ struct LocalStoreFile {
 pub struct LocalStore {
     path: PathBuf,
     servers: Mutex<Vec<LocalMcpServer>>,
+    /// The file on disk could not be read, so the first write keeps it under another name.
+    unread: std::sync::atomic::AtomicBool,
     next_revision: std::sync::atomic::AtomicU64,
     refresh_locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
 }
 
 impl LocalStore {
     pub fn open(path: PathBuf) -> Self {
+        let mut unread = false;
         let servers = match std::fs::read(&path) {
             Ok(bytes) => match serde_json::from_slice::<LocalStoreFile>(&bytes) {
                 Ok(file) => file.servers,
@@ -322,6 +325,7 @@ impl LocalStore {
                         error = %err,
                         "mcp_servers: failed to parse local store; starting empty"
                     );
+                    unread = true;
                     Vec::new()
                 }
             },
@@ -332,6 +336,7 @@ impl LocalStore {
                     error = %err,
                     "mcp_servers: failed to read local store; starting empty"
                 );
+                unread = true;
                 Vec::new()
             }
         };
@@ -339,6 +344,7 @@ impl LocalStore {
         Self {
             path,
             servers: Mutex::new(servers),
+            unread: unread.into(),
             next_revision: std::sync::atomic::AtomicU64::new(max_rev.saturating_add(1)),
             refresh_locks: Mutex::new(HashMap::new()),
         }
@@ -517,6 +523,20 @@ impl LocalStore {
         let mut bytes = serde_json::to_vec_pretty(&payload)
             .map_err(|e| format!("serialize local MCP store: {e}"))?;
         bytes.push(b'\n');
+        if self.unread.load(std::sync::atomic::Ordering::Acquire) {
+            let aside = self
+                .path
+                .with_extension(format!("unreadable-{}.json", now_ms()));
+            match std::fs::rename(&self.path, &aside) {
+                Ok(()) => {
+                    tracing::warn!(kept = %aside.display(), "mcp_servers: kept the unreadable store under another name");
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(format!("keep the unreadable MCP store: {e}")),
+            }
+            self.unread
+                .store(false, std::sync::atomic::Ordering::Release);
+        }
         write_private_atomic(&self.path, &bytes)
             .map_err(|e| format!("persist local MCP store: {e}"))
     }
@@ -1070,6 +1090,32 @@ mod tests {
                 .is_none()
         );
         assert!(store.get("s").unwrap().oauth.is_none());
+    }
+
+    #[test]
+    fn a_store_that_cannot_be_read_is_kept_beside_the_new_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("mcp-servers.json");
+        let newer = r#"{"version":9,"servers":[{"id":"mine","transport":"telepathy","bearerToken":"secret"}]}"#;
+        std::fs::write(&path, newer).unwrap();
+        let store = LocalStore::open(path.clone());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), newer, "opening moves nothing");
+        for id in ["one", "two"] {
+            store
+                .upsert(LocalMcpServer {
+                    id: id.into(),
+                    ..Default::default()
+                })
+                .unwrap();
+        }
+        assert_eq!(LocalStore::open(path.clone()).list_raw().len(), 2);
+        let kept: Vec<String> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|file| *file != path)
+            .map(|file| std::fs::read_to_string(file).unwrap())
+            .collect();
+        assert_eq!(kept, [newer]);
     }
 
     #[test]
