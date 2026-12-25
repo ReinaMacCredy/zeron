@@ -20,15 +20,16 @@
 //! `read_chat_image_chunk` serves the images an agent's reply names in
 //! Markdown, under a narrower jail: one chat's working folder only.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::time::Duration;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use serde::Serialize;
 
-use crate::EngineError;
+use crate::{EngineError, picture_copy};
 
 const STAGING_TTL: Duration = Duration::from_secs(10 * 60);
 
@@ -120,6 +121,8 @@ const MAX_CHUNKS: u64 = 1_000_000;
 /// Multiple of 3 so independent base64 chunks concatenate losslessly; its
 /// base64 stays under the relay's 1 MiB message cap.
 const READ_CHUNK_BYTES: u64 = 384 * 1024;
+/// A file written to while it is read is read again.
+const READ_TRIES: usize = 3;
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -129,6 +132,27 @@ pub struct AttachmentChunk {
     pub data: String,
     pub next_offset: u64,
     pub done: bool,
+    pub size: u64,
+    /// Changes with the file: a device that kept a copy asks for it alone.
+    pub revision: String,
+    /// A lighter copy that fits what was asked for, and not the file itself.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub reduced: bool,
+}
+
+/// How much of a file is asked for, and as what.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Piece {
+    pub offset: u64,
+    pub limit: Option<u64>,
+    /// The width and height a picture is wanted to fit.
+    pub fit: Option<[u32; 2]>,
+}
+
+pub(crate) fn revision(meta: &std::fs::Metadata) -> String {
+    let modified = meta.modified().ok();
+    let since = modified.and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok());
+    format!("{}-{}", meta.len(), since.unwrap_or_default().as_nanos())
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -141,6 +165,8 @@ struct UploadsInner {
     dir: PathBuf,
     tmp: PathBuf,
     read_only_roots: std::sync::RwLock<Vec<PathBuf>>,
+    /// Whoever works on an upload holds its lock: the same commit can come over two ways at once.
+    at_work: Mutex<HashMap<String, Weak<Mutex<()>>>>,
 }
 
 #[derive(Clone)]
@@ -168,6 +194,7 @@ impl Uploads {
                         .map(Path::to_path_buf)
                         .collect(),
                 ),
+                at_work: Mutex::default(),
             }),
         }
     }
@@ -187,7 +214,24 @@ impl Uploads {
         }
     }
 
+    fn turn_of(&self, upload_id: &str) -> Arc<Mutex<()>> {
+        let mut turns = self
+            .inner
+            .at_work
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        turns.retain(|_, turn| turn.strong_count() > 0);
+        let known = turns.get(upload_id).and_then(Weak::upgrade);
+        known.unwrap_or_else(|| {
+            let turn = Arc::default();
+            turns.insert(upload_id.to_owned(), Arc::downgrade(&turn));
+            turn
+        })
+    }
+
     pub fn append(&self, upload_id: &str, data: &str, seq: Option<u64>) -> Result<(), EngineError> {
+        let turn = self.turn_of(upload_id);
+        let _held = turn.lock().unwrap_or_else(PoisonError::into_inner);
         let dir = self.staging_dir(upload_id)?;
         if (data.len() as u64).saturating_mul(3) / 4 > MAX_BYTES {
             let _ = std::fs::remove_dir_all(&dir);
@@ -229,6 +273,8 @@ impl Uploads {
     }
 
     pub fn commit(&self, upload_id: &str, file_name: &str) -> Result<String, EngineError> {
+        let turn = self.turn_of(upload_id);
+        let _held = turn.lock().unwrap_or_else(PoisonError::into_inner);
         self.commit_sized(upload_id, file_name, None)
     }
 
@@ -244,17 +290,20 @@ impl Uploads {
         if chunks > MAX_CHUNKS {
             return Err(EngineError::Other("Invalid chunk count".into()));
         }
+        let turn = self.turn_of(upload_id);
+        let _held = turn.lock().unwrap_or_else(PoisonError::into_inner);
         let dir = self.staging_dir(upload_id)?;
-        if !dir.exists()
-            && let Some(path) = self.committed(upload_id, file_name)
-            && std::fs::metadata(&path)?.len() == bytes
-        {
-            return Ok(UploadCommit::Whole(path));
-        }
         let staged: std::collections::HashSet<u64> =
             chunk_files(&dir)?.into_iter().map(|(seq, _)| seq).collect();
         let missing: Vec<u64> = (0..chunks).filter(|seq| !staged.contains(seq)).collect();
         if !missing.is_empty() {
+            // It is whole already, and what is staged came late.
+            if let Some(path) = self.committed(upload_id, file_name)
+                && std::fs::metadata(&path)?.len() == bytes
+            {
+                let _ = std::fs::remove_dir_all(&dir);
+                return Ok(UploadCommit::Whole(path));
+            }
             return Ok(UploadCommit::Missing(missing));
         }
         match self.commit_sized(upload_id, file_name, Some(bytes)) {
@@ -306,6 +355,13 @@ impl Uploads {
             let _ = std::fs::remove_file(&part);
             let _ = std::fs::remove_dir_all(&dir);
             return Err(EngineError::Other("Upload is not its whole size".into()));
+        }
+        // All of it came again. Whoever reads the file by now keeps it.
+        let there = std::fs::read(&path).ok();
+        if there.is_some_and(|there| std::fs::read(&part).is_ok_and(|part| part == there)) {
+            let _ = std::fs::remove_file(&part);
+            let _ = std::fs::remove_dir_all(&dir);
+            return Ok(path.to_string_lossy().to_string());
         }
         #[cfg(windows)]
         let _ = std::fs::remove_file(&path);
@@ -388,30 +444,67 @@ impl Uploads {
         offset: u64,
         extra_roots: &[PathBuf],
     ) -> Result<AttachmentChunk, EngineError> {
+        let piece = Piece {
+            offset,
+            ..Piece::default()
+        };
+        self.read_piece(path, piece, extra_roots)
+    }
+
+    /// [`Self::read_chunk`] for a device that says what it wants at a time.
+    pub fn read_piece(
+        &self,
+        path: &str,
+        piece: Piece,
+        extra_roots: &[PathBuf],
+    ) -> Result<AttachmentChunk, EngineError> {
         use std::io::{Read, Seek};
         let file = self.inspect(path, extra_roots)?;
-        let size = file.size;
-        let start = offset.min(size);
-        let next_offset = (start + READ_CHUNK_BYTES).min(size);
-        let mut buf = vec![0u8; (next_offset - start) as usize];
+        let limit = piece.limit.unwrap_or(READ_CHUNK_BYTES);
+        let limit = limit.clamp(1, READ_CHUNK_BYTES);
         let mut handle = std::fs::File::open(&file.resolved)?;
-        handle.seek(std::io::SeekFrom::Start(start))?;
-        let mut read = 0usize;
-        while read < buf.len() {
-            let n = handle.read(&mut buf[read..])?;
-            if n == 0 {
-                break;
+        for _ in 0..READ_TRIES {
+            let before = handle.metadata()?;
+            let revision = revision(&before);
+            let copy = piece.fit.and_then(|fit| {
+                picture_copy::copy(&file.resolved, &revision, fit, || {
+                    let mut whole = Vec::new();
+                    handle.seek(std::io::SeekFrom::Start(0)).ok()?;
+                    handle.read_to_end(&mut whole).ok()?;
+                    let after = handle.metadata().ok()?;
+                    (self::revision(&after) == revision).then_some(whole)
+                })
+            });
+            let size = copy
+                .as_ref()
+                .map_or(before.len(), |copy| copy.bytes.len() as u64);
+            let start = piece.offset.min(size);
+            let mut buf = Vec::new();
+            if let Some(copy) = &copy {
+                let end = (start + limit).min(size);
+                buf.extend_from_slice(&copy.bytes[start as usize..end as usize]);
+            } else {
+                handle.seek(std::io::SeekFrom::Start(start))?;
+                (&mut handle).take(limit).read_to_end(&mut buf)?;
             }
-            read += n;
+            if self::revision(&handle.metadata()?) != revision {
+                continue;
+            }
+            let next_offset = start + buf.len() as u64;
+            return Ok(AttachmentChunk {
+                name: file.name,
+                mime_type: copy
+                    .as_ref()
+                    .map_or(file.mime_type, |copy| copy.mime.into()),
+                data: BASE64.encode(&buf),
+                next_offset,
+                done: next_offset >= size,
+                size,
+                revision,
+                reduced: copy.is_some(),
+            });
         }
-        buf.truncate(read);
-        Ok(AttachmentChunk {
-            name: file.name,
-            mime_type: file.mime_type,
-            data: BASE64.encode(&buf),
-            next_offset,
-            done: next_offset >= size,
-        })
+        Err(EngineError::Other("Attachment is being written".into()))
     }
 
     fn staging_dir(&self, upload_id: &str) -> Result<PathBuf, EngineError> {
@@ -498,7 +591,6 @@ impl Uploads {
                 .map(|n| n.to_string_lossy().to_string())
                 .unwrap_or_else(|| "attachment".into()),
             mime_type: mime_type.to_string(),
-            size: meta.len(),
             resolved,
         })
     }
@@ -508,7 +600,6 @@ struct InspectedFile {
     resolved: PathBuf,
     name: String,
     mime_type: String,
-    size: u64,
 }
 
 enum DecodeUploadError {
@@ -736,6 +827,9 @@ pub fn read_chat_image_chunk(
         data: BASE64.encode(&buf),
         next_offset,
         done: next_offset >= size,
+        size,
+        revision: revision(&meta),
+        reduced: false,
     })
 }
 
@@ -991,6 +1085,12 @@ mod tests {
             "asked again, as when the first answer was lost"
         );
         assert_eq!(uploads.commit("up-1", "a.png").unwrap(), path);
+        uploads.append("up-1", &slice(b"two"), Some(1)).unwrap();
+        assert_eq!(
+            uploads.commit_whole("up-1", "a.png", 3, 11).unwrap(),
+            UploadCommit::Whole(path.clone()),
+            "and after a slice that came late"
+        );
 
         uploads.append("up-2", &slice(b"on"), Some(0)).unwrap();
         assert_eq!(
@@ -998,6 +1098,36 @@ mod tests {
             UploadCommit::Missing(vec![0]),
             "every slice there, and still short"
         );
+    }
+
+    /// The direct connection's commit was held up, and the relay's comes while it is at work.
+    #[test]
+    fn two_commits_of_one_upload_at_once_leave_the_whole_file() {
+        let bytes: Vec<u8> = (0..1usize << 20)
+            .map(|i| (i.wrapping_mul(7919) >> 7) as u8)
+            .collect();
+        for round in 0..20 {
+            let dir = tempfile::tempdir().unwrap();
+            let uploads = Uploads::from_root(dir.path());
+            let mut chunks = 0;
+            for slice in bytes.chunks(30_000) {
+                uploads
+                    .append("up-1", &BASE64.encode(slice), Some(chunks))
+                    .unwrap();
+                chunks += 1;
+            }
+            let commit = |after: Duration| {
+                std::thread::sleep(after);
+                uploads.commit_whole("up-1", "a.png", chunks, bytes.len() as u64)
+            };
+            let (first, second) = std::thread::scope(|scope| {
+                let first = scope.spawn(|| commit(Duration::ZERO));
+                let second = scope.spawn(|| commit(Duration::from_micros(round * 200)));
+                (first.join().unwrap(), second.join().unwrap())
+            });
+            assert!(std::fs::read(uploads.pending_target("up-1", "a.png")).unwrap() == bytes);
+            assert_eq!(first.unwrap(), second.unwrap(), "round {round}");
+        }
     }
 
     #[test]
@@ -1221,6 +1351,30 @@ mod tests {
         }
         assert_eq!(calls, 3);
         assert_eq!(BASE64.decode(joined).unwrap(), page);
+        let revision = || uploads.read_chunk(&path, 0, &[]).unwrap().revision;
+        let first = revision();
+        assert_eq!(revision(), first);
+        let piece = |offset, limit| {
+            let piece = Piece {
+                offset,
+                limit: Some(limit),
+                fit: None,
+            };
+            uploads.read_piece(&path, piece, &[]).unwrap()
+        };
+        let small = piece(300, 48 * 1024);
+        assert_eq!(
+            BASE64.decode(&small.data).unwrap(),
+            page[300..300 + 48 * 1024]
+        );
+        assert_eq!(
+            (small.next_offset, small.done, small.size),
+            (300 + 48 * 1024, false, 1_000_000)
+        );
+        assert_eq!(piece(0, u64::MAX).next_offset, READ_CHUNK_BYTES);
+        assert!(piece(1_000_000, 0).done);
+        std::fs::write(&path, "edited in place").unwrap();
+        assert_ne!(revision(), first);
         // A non-image in a workspace root is still refused.
         let notes = workspace.path().join("notes.md");
         std::fs::write(&notes, "# not an upload").unwrap();

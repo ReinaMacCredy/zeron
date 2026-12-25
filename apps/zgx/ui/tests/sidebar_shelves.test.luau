@@ -17,6 +17,18 @@ local function has_row(app: any, label: string): boolean
 	return app:tree(SIDE):find(` button "{label}"`, 1, true) ~= nil
 end
 
+local function above(app: any, a: string, b: string): boolean
+	local y = {}
+	for line in app:tree(SIDE):gmatch("[^\n]+") do
+		for _, label in { a, b } do
+			if line:find(` button "{label}"`, 1, true) then
+				y[label] = tonumber(line:match(" %-?%d+,(%-?%d+) ")) :: number
+			end
+		end
+	end
+	return y[a] < y[b]
+end
+
 test("Organize: Inbox lists working chats on their shelf, and one marked done leaves for its own", function()
 	local app = open()
 	app:set_state(`{K}shell_sidebar_inbox`, true)
@@ -25,40 +37,67 @@ test("Organize: Inbox lists working chats on their shelf, and one marked done le
 	expect(has_row(app, "Inbox")).to_be(true)
 	expect(has_row(app, "Working")).to_be(true)
 	expect(has_row(app, "Atlas")).to_be(false)
-	local function above(a: string, b: string): boolean
-		local y = {}
-		for line in app:tree(SIDE):gmatch("[^\n]+") do
-			for _, label in { a, b } do
-				if line:find(` button "{label}"`, 1, true) then
-					y[label] = tonumber(line:match(" %-?%d+,(%-?%d+) ")) :: number
-				end
-			end
-		end
-		return y[a] < y[b]
-	end
-	app:click(`{SIDE} >> role:button "Working"`)
-	app:frames(40)
-	expect(above("Write the docs", "Working")).to_be(true)
-	expect(above("Working", "Fix the build")).to_be(true)
-	-- Its menu marks it done: the host told, and it stands on Marked done.
+	expect(above(app, "Working", "Fix the build")).to_be(true)
+	expect(above(app, "Fix the build", "Inbox")).to_be(true)
+	expect(above(app, "Inbox", "Write the docs")).to_be(true)
+	-- Its menu marks it done: the host told, and it stands on Settled.
 	app:right_click(`{SIDE} >> role:button "Write the docs"`)
 	app:frames(20)
 	app:click('role:menuitem "Mark done"')
 	app:frames(30)
 	expect(app:state("calls")).to_contain("settle:a2:true")
-	expect(has_row(app, "Marked done")).to_be(true)
-	app:click(`{SIDE} >> role:button "Marked done"`)
+	expect(has_row(app, "Settled")).to_be(true)
+	app:click(`{SIDE} >> role:button "Settled"`)
 	app:frames(40)
-	expect(above("Marked done", "Write the docs")).to_be(true)
+	expect(above(app, "Settled", "Write the docs")).to_be(true)
+	app:click(`{SIDE} >> role:button "Archive all"`)
+	app:frames(20)
+	expect(app:state("calls")).to_contain("put_away:true:a2:")
+	expect(app:has('"Archived 1 thread"')).to_be(true)
 end)
 
-test("the Working and Marked done shelves start folded, the chat open staying listed", function()
+test("a group stands in Working while a chat of it works, in Inbox when one asks; clearing it asks before it stops one", function()
+	local app = open()
+	app:set_state(`{K}shell_sidebar_inbox`, true)
+	local now = table.clone(app:state("sessions") :: any)
+	now.places = { pinned = {}, sections = { { id = "s1", name = "Release", sessions = { "a1", "a2" } }, { id = "s2", name = "Reviews", sessions = { "a3", "b1" } } } }
+	app:set_state("sessions", now)
+	app:frames(40)
+	expect(above(app, "Working", "Release")).to_be(true)
+	expect(above(app, "Write the docs", "Inbox")).to_be(true)
+	expect(above(app, "Inbox", "Reviews")).to_be(true)
+	expect(above(app, "Reviews", "Answer the review")).to_be(true)
+	local function clear()
+		app:right_click(`{SIDE} >> role:button "Release"`)
+		app:frames(20)
+		app:click('role:menuitem "Archive all threads"')
+		app:frames(30)
+	end
+	clear()
+	expect(app:has('"1 thread is still working"')).to_be(true)
+	expect(tostring(app:state("calls") or "")).never.to_contain("put_away")
+	app:click('role:button "Archive 1, Keep 1 Working"')
+	app:frames(30)
+	expect(app:state("calls")).to_contain("put_away:true:a2:")
+	expect(app:has('"Archived 1 · 1 still working stays"')).to_be(true)
+	clear()
+	app:click('role:button "Stop 1 and Archive All 2"')
+	app:frames(30)
+	expect(app:state("calls")).to_contain("stop:a1")
+	expect(app:state("calls")).to_contain("put_away:true:a1+a2:s1")
+	app:click('role:button "Undo" [2]')
+	app:frames(20)
+	expect(app:state("calls")).to_contain("put_away:false:a1+a2:s1")
+end)
+
+test("a shelf folded keeps the chat open listed", function()
 	local app = open()
 	app:set_state("shell_selected", "a1")
 	app:set_state(`{K}shell_sidebar_inbox`, true)
 	app:set_state(`{K}shell_sidebar_show_working`, true)
 	app:frames(40)
-	expect(has_row(app, "Working")).to_be(true)
+	app:click(`{SIDE} >> role:button "Working"`)
+	app:frames(40)
 	expect(has_row(app, "Fix the build")).to_be(true)
 	app:set_state("shell_selected", "a2")
 	app:frames(40)

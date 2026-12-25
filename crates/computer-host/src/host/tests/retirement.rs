@@ -1,20 +1,17 @@
 use super::*;
 
 #[tokio::test]
-async fn starts_the_compact_cursor_once_per_generation_and_owns_the_observation_budget() {
+async fn starts_the_compact_cursor_once_per_generation() {
     let f = fixture(Driver::default());
     for _ in 0..2 {
         let reply = f
-            .send(
-                call("press_key")
-                    .args(json!({ "key": "enter", "_synara_foreground_observation_ms": 0 })),
-            )
+            .send(call("press_key").args(json!({ "key": "enter" })))
             .await;
         assert!(reply.ok, "{reply:?}");
         assert_eq!(reply.host_platform.as_deref(), Some("darwin"));
     }
     assert_eq!(f.count("motion-100-0"), 1);
-    assert_eq!(f.count("observation-budget-100"), 2);
+    assert_eq!(f.count("key"), 2);
 }
 
 async fn does_not_wait_for_another_features_permission_dialog(stop: &str) {
@@ -487,14 +484,7 @@ async fn keeps_the_process_alive_and_blocks_replacement_after_an_unacknowledged_
         assert_not_dispatched(&f.send(call("check_permissions")).await);
         assert_eq!(
             f.names(),
-            [
-                "start",
-                "motion-100-0",
-                "key",
-                "observation-budget-100",
-                "cancel",
-                "cleanup-ack"
-            ],
+            ["start", "motion-100-0", "key", "cancel", "cleanup-ack"],
             "{cleanup}"
         );
         assert!(pid_alive(f.starts()[0].pid), "{cleanup}");

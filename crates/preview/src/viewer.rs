@@ -11,6 +11,8 @@ use crate::peer::Peers;
 use crate::signaling;
 
 const SUSPENSION_SURVIVES: Duration = Duration::from_secs(8);
+/// Whoever sent a picture is still in that chat, and its files are read over the same connection.
+const IDLE_KEPT: Duration = Duration::from_secs(600);
 
 struct Refuse;
 
@@ -88,6 +90,7 @@ impl ViewerPeers {
         let peers = self.peers.clone();
         let device = device.to_owned();
         self.runtime.spawn(async move {
+            tokio::time::sleep(IDLE_KEPT).await;
             if peers.ready(&device).await.is_some_and(|mux| mux.stream_count() == 0) {
                 peers.remove(&device).await;
             }

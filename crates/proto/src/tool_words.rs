@@ -86,9 +86,7 @@ pub fn read_times(target: &str, times: usize) -> String {
 /// call's server and tool or another call's name (no server). Only Zeron's
 /// own: another server may ship a same-named tool.
 pub fn display_tool<'a>(server: Option<&str>, name: &'a str) -> Option<&'a str> {
-    let own = ["mcp__zeron__", "zeron__", "zeron.", "zeron/", "zeron_"]
-        .iter()
-        .find_map(|prefix| name.strip_prefix(prefix));
+    let own = crate::tools::own_tool(name);
     let name = match server {
         Some("zeron") => own.unwrap_or(name),
         Some(_) => return None,

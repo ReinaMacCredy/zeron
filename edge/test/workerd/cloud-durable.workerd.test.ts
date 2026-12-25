@@ -135,6 +135,19 @@ describe("a send recovers a session in error", () => {
     expect(stops.length).toBe(stopsBefore + 1);
   });
 
+  it("doesn't leave a machine billing behind a first start that failed, though Boat refuses the stop once", async () => {
+    const u = newUser();
+    const { spaceId } = await enableCloud(u);
+    await boatControl("__fail", { chatId: "never-started", op: "commands", status: 400, code: "install_broken" });
+    await boatControl("__fail", { chatId: "never-started", op: "stop", status: 503, code: "boat_down" });
+    const view = (await (await createSession(u, "never-started", spaceId)).json()) as SessionView;
+    await waitForSession(u, "never-started", "error", 25_000);
+    const box = await sandboxFor(view.deviceId);
+    const stops = (await boatState()).calls.filter((c) => c.sandboxId === box.id && c.path.endsWith("/stop"));
+    expect(stops.length).toBe(2);
+    expect(["archiving", "archived"]).toContain(box.state);
+  });
+
   it("leaves a failure a retry can't fix alone", async () => {
     const u = newUser();
     const s = await blockedSession(u);
@@ -297,11 +310,11 @@ describe("metering follows a resize", () => {
     await runnerToken(u, s.deviceId, s.key);
     await waitForSession(u, s.chatId, "ready");
     const spent = (minutes: number) =>
-      runInDurableObject(accountStub(u), (instance) => {
-        const self = instance as unknown as { sessions: Map<string, Internals>; balance(now?: number): number; acct: { lastReconcileAt?: number } };
+      runInDurableObject(accountStub(u), (instance, state) => {
+        const self = instance as unknown as { sessions: Map<string, Internals>; balance(now?: number): number };
         const now = Date.now();
         self.sessions.get(s.chatId)!.awakeSince = now - minutes * 60_000;
-        self.acct.lastReconcileAt = 0;
+        state.storage.sql.exec("UPDATE usage_days SET reconciled_at = 0");
         const after = self.balance(now);
         self.sessions.get(s.chatId)!.awakeSince = now;
         return self.balance(now) - after;

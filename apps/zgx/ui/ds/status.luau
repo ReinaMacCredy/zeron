@@ -278,7 +278,49 @@ M.MARKS = MARKS
 local KIND_MARK: { [Kind]: Mark } = { done = "tick", input = "ask", approval = "ask", failed = "cross", limited = "cross" }
 M.KIND_MARK = KIND_MARK
 
-function M.Mark(props: { mark: Mark, ink: string, size: number }): Node
+local PEN: { [Mark]: (k: number) -> { any } } = {
+	tick = function(k: number): { any }
+		return { ui.path():move(3.5 * k, 8.5 * k):line(6.5 * k, 11.5 * k):line(12.5 * k, 4.5 * k) }
+	end,
+	ask = function(k: number): { any }
+		return {
+			ui.path():move(5.7 * k, 6.1 * k):arc(7.9 * k, 6.77 * k, 2.3 * k, 197, 163.8):cubic(10.2 * k, 8.3 * k, 8 * k, 8.7 * k, 8 * k, 10 * k),
+			ui.path():move(8 * k, 12.7 * k):line(8.01 * k, 12.7 * k),
+		}
+	end,
+	cross = function(k: number): { any }
+		return { ui.path():move(4.2 * k, 4.2 * k):line(11.8 * k, 11.8 * k), ui.path():move(11.8 * k, 4.2 * k):line(4.2 * k, 11.8 * k) }
+	end,
+}
+local PEN_MS, PEN_AFTER = 280, 140
+
+-- (As it comes, its strokes one after the other: what a chat's figure turns into.)
+local DrawnMark = ui.component(function(props: { mark: Mark, ink: string, size: number }): Node
+	local pen = ui.use_state(0)
+	local k = props.size / 16
+	local strokes = PEN[props.mark](k)
+	return ui.canvas {
+		w = props.size,
+		h = props.size,
+		shrink = 0,
+		on_mount = function()
+			anime.animate(pen, { value = #strokes, duration = PEN_MS, delay = PEN_AFTER, ease = "inOut(3)" })
+		end,
+		draw = function(c)
+			for i, stroke in strokes do
+				local drawn = math.clamp(pen:get() - (i - 1), 0, 1)
+				if drawn > 0 then
+					c:stroke(stroke, props.ink, 2.1 * k, { cap = "round", join = "round", draw = drawn })
+				end
+			end
+		end,
+	}
+end)
+
+function M.Mark(props: { mark: Mark, ink: string, size: number, draws: boolean? }): Node
+	if props.draws and not motion.reduced_now() then
+		return DrawnMark { mark = props.mark, ink = props.ink, size = props.size }
+	end
 	return ui.div {
 		shrink = 0,
 		color = props.ink,

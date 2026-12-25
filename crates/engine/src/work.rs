@@ -50,6 +50,9 @@ pub struct Landed {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub checkout_id: Option<String>,
     pub place: Place,
+    /// A kept folder made by this very sync: the project's setup has not run in it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub created: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -427,6 +430,7 @@ pub async fn land_job(
                 branch: package.branch.clone(),
                 checkout_id: repos.checkout_identity(repo).await.ok().map(|c| c.id),
                 place: Place::Main { previous },
+                created: false,
             });
         }
     }
@@ -436,6 +440,7 @@ pub async fn land_job(
         branch: Some(landed.branch),
         checkout_id: landed.checkout_id,
         place: Place::Worktree,
+        created: false,
     })
 }
 
@@ -450,8 +455,9 @@ pub async fn land_keep(
     chat_move::validate(repo, package).await?;
     let submodules = chat_move::receive(repos, repo, bundle, package).await?;
     let kept = format!("{KEPT_PREFIX}{key}");
+    let created = !dir.join(".git").exists();
     let synced = async {
-        if dir.join(".git").exists() {
+        if !created {
             git(
                 dir,
                 &[
@@ -495,6 +501,7 @@ pub async fn land_keep(
         branch: package.branch.clone(),
         checkout_id: repos.checkout_identity(dir).await.ok().map(|c| c.id),
         place: Place::Kept,
+        created,
     })
 }
 
@@ -540,6 +547,7 @@ pub async fn land_project(
         branch: package.branch.clone(),
         checkout_id: repos.checkout_identity(repo).await.ok().map(|c| c.id),
         place: Place::Project,
+        created: false,
     })
 }
 

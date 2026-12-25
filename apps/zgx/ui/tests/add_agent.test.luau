@@ -212,6 +212,8 @@ test("Add an agent: an added agent's environment, in its settings, kept on the d
 	expect(app:has(`role:dialog >> "Remove from this computer"`)).to_be(true)
 	expect(app:has(`role:dialog >> "Updates"`)).to_be(true)
 	app:fill(`role:dialog >> role:textbox "Environment"`, "GEMINI_API_KEY=sk-1")
+	app:frames(2)
+	app:command("registry_stub.list_again")
 	local kept = false
 	for _ = 1, 40 do
 		kept = calls(app):find("registry.env_set:gemini:GEMINI_API_KEY=sk-1", 1, true) ~= nil
@@ -220,7 +222,7 @@ test("Add an agent: an added agent's environment, in its settings, kept on the d
 		end
 		app:wait('"never shown, only waited past"', { timeout_ms = 50 })
 	end
-	expect(kept).to_be(true)
+	expect(`{kept} {select(2, calls(app):gsub("env_get", ""))}`).to_be("true 1")
 	app:fill(`role:dialog >> role:textbox "Environment"`, "not a pair")
 	local said = false
 	for _ = 1, 40 do
@@ -295,6 +297,12 @@ test("Add an agent: each way an agent offers to sign in is a row, and a key it r
 	app:click(`{PAGE} >> "Use Gemini API key"`)
 	app:frames(20)
 	expect(shows(app, "Paste your Gemini API key")).to_be(true)
+	app:fill(`{PAGE} >> role:textbox "GEMINI_API_KEY"`, "AIza-not-this-one")
+	app:click(`{PAGE} >> role:button "Cancel"`)
+	app:frames(10)
+	expect(calls(app):find("agents.set_key", 1, true)).to_be_nil()
+	app:click(`{PAGE} >> "Use Gemini API key"`)
+	app:frames(20)
 	app:fill(`{PAGE} >> role:textbox "GEMINI_API_KEY"`, "  AIza-test-key  ")
 	app:frames(5)
 	app:click(`{PAGE} >> role:button "Save"`)

@@ -3,17 +3,20 @@
 pub(crate) mod chat_files;
 mod host_git;
 
-use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::Duration;
 
 use chrono::{TimeZone, Utc};
 use tokio_util::sync::CancellationToken;
 use zeron_doc::RegistryDoc;
-use zeron_proto::{Chat, ChatConfig, SidebarPinChange, SidebarSectionChange, SidebarSettle};
+use zeron_proto::{
+    Chat, ChatConfig, ChatIndicator, SessionStatus, SidebarPinChange, SidebarSectionChange,
+    SidebarSettle, clear_out,
+};
 
-use crate::attachments::{self, AttachmentCache};
+use crate::attachments::{self, AttachmentCache, Place, Remote};
 use crate::auth::TokenProvider;
 use crate::catalog::{self, HarnessInfo, ModelInfo};
 use crate::config::{AuthTokens, ClientConfig, Credentials};
@@ -24,18 +27,23 @@ use crate::demo::DemoHost;
 use crate::error::{ClientError, Result};
 use crate::events::{ClientEvent, ClientListener, EventPump};
 use crate::live::LiveBackend;
+use crate::model_menu::ModelProvider;
 use crate::rpc::{FolderListing, ProgressFn, QUEUED_ATTACHMENTS_MIN, RepoRef, capability};
 use crate::session::{HostCapabilities, OutgoingAttachment, RoomState, SessionCore, SessionHandle};
 use crate::workspace::{
-    SearchHit, SidebarView, TaskDetail, TaskDraft, WorkspaceSnapshot, WorkspaceStore,
+    SearchHit, SidebarView, TaskDetail, TaskDraft, WorkspaceChange, WorkspaceSnapshot, WorkspaceStore,
 };
 use crate::{lock, now_ms, read, write};
 
 const ATTACHMENT_CACHE_BYTES: usize = 48 * 1024 * 1024;
 const TICK: Duration = Duration::from_secs(1);
+/// What other devices write comes in bursts: it is taken in this long after the first of it, all at once.
+const HEARD_WINDOW: Duration = Duration::from_millis(100);
 pub const WARM_SESSION_CAP: usize = 6;
 const SUSPENSION_CUTS_SOCKETS: std::time::Duration = std::time::Duration::from_secs(8);
 pub const PRELOAD_CAP: usize = 4;
+const TODAY_FRESH_MS: i64 = 30_000;
+const TODAY_PRS_FRESH_MS: i64 = 3 * 60_000;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SessionTarget {
@@ -74,6 +82,9 @@ pub(crate) struct ClientInner {
     pub(crate) attachment_cache: AttachmentCache,
     backend: OnceLock<Backend>,
     sessions: Mutex<HashMap<String, Arc<SessionCore>>>,
+    /// Chats on their way into `sessions`; whoever opens one meanwhile waits for that load.
+    loading: Mutex<HashSet<String>>,
+    load_ended: std::sync::Condvar,
     pub(crate) cancel: CancellationToken,
     connectivity_tracker: Mutex<ConnectivityTracker>,
     connectivity: RwLock<Connectivity>,
@@ -82,6 +93,9 @@ pub(crate) struct ClientInner {
     started_at: tokio::time::Instant,
     foreground: AtomicBool,
     synced: AtomicBool,
+    /// Something is heard and waits out [`HEARD_WINDOW`]; the second, that rows are among it.
+    heard: AtomicBool,
+    heard_rows: AtomicBool,
     pub(crate) harness_catalogs: Mutex<HashMap<String, Vec<HarnessInfo>>>,
     pub(crate) cloud_repos: Mutex<HashMap<String, crate::cloud::CloudRepoRef>>,
     tree_stats: Mutex<HashMap<String, zeron_proto::SessionStats>>,
@@ -90,12 +104,44 @@ pub(crate) struct ClientInner {
     pub(crate) cloud_stages: Mutex<crate::cloud_stage::CloudStages>,
     pub(crate) remote_terminals: zeron_term_link::remote::RemoteTerminals,
     pub(crate) terminals_wake: Arc<tokio::sync::Notify>,
-    backgrounded_at: Mutex<Option<std::time::Instant>>,
+    backgrounded_at: Mutex<Option<zeron_sync::wake::Moment>>,
+    foregrounded_ms: AtomicI64,
+    pub(crate) device_keys: crate::device_key::DeviceKeys,
+    today_asked: Mutex<HashMap<String, TodayAsked>>,
+    checkouts: Mutex<HashMap<String, host_git::Checkouts>>,
+}
+
+/// When a host was asked for its share of Today. The list asks each time it comes on screen.
+#[derive(Default)]
+struct TodayAsked {
+    /// Held while the list's own question is out.
+    turn: Arc<tokio::sync::Mutex<()>>,
+    day_start: i64,
+    sent: i64,
+    /// When the figures shown, and the pull requests, were asked for.
+    runs_of: i64,
+    prs_of: i64,
+}
+
+fn fresh(at: i64, since: i64) -> bool {
+    at > since && at <= now_ms()
 }
 
 impl Drop for ClientInner {
     fn drop(&mut self) {
         self.cancel.cancel();
+    }
+}
+
+struct Loading<'a> {
+    client: &'a ClientInner,
+    chat_id: &'a str,
+}
+
+impl Drop for Loading<'_> {
+    fn drop(&mut self) {
+        lock(&self.client.loading).remove(self.chat_id);
+        self.client.load_ended.notify_all();
     }
 }
 
@@ -170,8 +216,30 @@ impl ClientInner {
 
     pub(crate) fn registry_changed(self: &Arc<Self>) {
         let Some(live) = self.live() else { return };
-        let posture = live.registry_posture();
-        if posture.synced {
+        live.mark_registry_dirty();
+        self.recompute_connectivity();
+        self.heard_rows.store(true, Ordering::Release);
+        self.presence_changed();
+    }
+
+    pub(crate) fn presence_changed(self: &Arc<Self>) {
+        if self.heard.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let inner = Arc::downgrade(self);
+        crate::runtime::shared().spawn(async move {
+            tokio::time::sleep(HEARD_WINDOW).await;
+            if let Some(inner) = inner.upgrade() {
+                inner.take_in_heard();
+            }
+        });
+    }
+
+    fn take_in_heard(self: &Arc<Self>) {
+        self.heard.store(false, Ordering::Release);
+        let rows = self.heard_rows.swap(false, Ordering::AcqRel);
+        let Some(live) = self.live() else { return };
+        if rows && live.registry_posture().synced {
             self.synced.store(true, Ordering::Release);
             match self
                 .workspace
@@ -182,17 +250,17 @@ impl ClientInner {
                 Err(err) => tracing::warn!(error = %err, "sidebar pin reconcile failed"),
             }
         }
-        live.mark_registry_dirty();
         if let Some(presence) = live.presence() {
             self.adopt_presence(live, presence);
         }
-        self.recompute_connectivity();
         self.recompute_workspace();
         self.reconcile_watches();
-        // New rows may flip a chat's roomGen / host: attach rooms.
-        for core in self.cores() {
-            core.ensure_room(self);
-            core.refresh_relay(self);
+        if rows {
+            // New rows may flip a chat's roomGen / host: attach rooms.
+            for core in self.cores() {
+                core.ensure_room(self);
+                core.refresh_relay(self);
+            }
         }
     }
 
@@ -207,20 +275,17 @@ impl ClientInner {
             .is_some_and(|at| now_ms() - at < crate::connectivity::PRESENCE_FRESH_MS)
     }
 
-    pub(crate) fn presence_changed(self: &Arc<Self>) {
-        let Some(live) = self.live() else { return };
-        if let Some(presence) = live.presence() {
-            self.adopt_presence(live, presence);
-        }
-        self.recompute_workspace();
-        self.reconcile_watches();
-    }
-
     fn adopt_presence(&self, live: &LiveBackend, presence: HashMap<String, i64>) {
-        let back = newly_fresh(&self.workspace.presence(), &presence, now_ms());
+        let before = self.workspace.presence();
+        let back = newly_fresh(&before, &presence, now_ms());
         self.workspace.replace_presence(presence);
+        let front = self.foregrounded_ms.load(Ordering::Relaxed);
         for device in &back {
             live.relay.peer_alive(device);
+            // While the phone rests every beat runs out; a device was away only when its last one did so in front of it.
+            if before.get(device).is_some_and(|at| at + crate::connectivity::PRESENCE_FRESH_MS > front) {
+                live.relay.watch_again(|key| key.device_id == *device);
+            }
         }
     }
 
@@ -242,18 +307,10 @@ impl ClientInner {
             .chats
             .iter()
             .filter(|c| !c.archived && c.is_person_opened())
-            .filter_map(|c| {
-                let source = c.source_context.as_ref()?;
-                let branch = source.branch.trim();
-                (!branch.is_empty() && !source.repo_root.is_empty()).then(|| {
-                    crate::live::relay::WatchKey {
-                        device_id: c.device_id.clone(),
-                        cwd: source.repo_root.clone(),
-                        branch: branch.to_owned(),
-                    }
-                })
-            })
+            .filter_map(crate::live::relay::WatchKey::of)
             .collect();
+        let at_work = self.folders_at_work();
+        live.relay.watch_again(|key| at_work.contains(key));
         live.relay.reconcile_watches(self, targets);
         let hosts = self
             .workspace
@@ -278,6 +335,23 @@ impl ClientInner {
             .map(|d| d.id.clone())
             .collect();
         live.relay.reconcile_limit_watches(self, limits);
+    }
+
+    /// The folders of running turns. A turn makes a deleted one again, so a watch there is not over.
+    pub(crate) fn folders_at_work(&self) -> HashSet<crate::live::relay::WatchKey> {
+        let (state, _) = self.workspace.state();
+        let working: HashSet<&str> = state
+            .sessions
+            .iter()
+            .filter(|s| s.status == SessionStatus::Working)
+            .map(|s| s.chat_id.as_str())
+            .collect();
+        state
+            .chats
+            .iter()
+            .filter(|c| working.contains(c.id.as_str()))
+            .filter_map(crate::live::relay::WatchKey::of)
+            .collect()
     }
 
     pub(crate) fn limits_changed(
@@ -559,6 +633,14 @@ impl ClientInner {
     }
 
     pub(crate) fn evict_sessions(&self) {
+        let workspace = self.workspace.snapshot();
+        let waits = |chat_id: &str| {
+            workspace
+                .session(chat_id)
+                .is_some_and(|row| {
+                    !row.archived && row.indicator == zeron_proto::ChatIndicator::AwaitingInput
+                })
+        };
         let mut sessions = lock(&self.sessions);
         let mut idle: Vec<(i64, String)> = sessions
             .values()
@@ -567,6 +649,7 @@ impl ClientInner {
                     && !core.has_pending_sends()
                     && !core.snapshot().streaming
                     && core.composer().open_input.is_none()
+                    && !waits(&core.chat_id)
             })
             .map(|core| (core.touched_ms(), core.chat_id.clone()))
             .collect();
@@ -575,10 +658,14 @@ impl ClientInner {
         }
         idle.sort();
         let excess = idle.len() - WARM_SESSION_CAP;
+        let mut evicted = Vec::new();
         for (_, chat_id) in idle.into_iter().take(excess) {
             tracing::debug!(chat = %chat_id, "evicting warm session");
-            sessions.remove(&chat_id);
+            evicted.extend(sessions.remove(&chat_id));
         }
+        // Their last save happens as they go, and must not hold up the others.
+        drop(sessions);
+        drop(evicted);
     }
 
     fn tick(self: &Arc<Self>) {
@@ -772,9 +859,11 @@ impl Client {
             workspace: WorkspaceStore::new(registry),
             events: events.clone(),
             tokens,
-            attachment_cache: AttachmentCache::new(ATTACHMENT_CACHE_BYTES),
+            attachment_cache: AttachmentCache::new(ATTACHMENT_CACHE_BYTES, &config, &credentials),
             backend: OnceLock::new(),
             sessions: Mutex::new(HashMap::new()),
+            loading: Mutex::new(HashSet::new()),
+            load_ended: std::sync::Condvar::new(),
             cancel: CancellationToken::new(),
             connectivity_tracker: Mutex::new(ConnectivityTracker::default()),
             connectivity: RwLock::new(Connectivity {
@@ -790,6 +879,8 @@ impl Client {
             started_at: tokio::time::Instant::now(),
             foreground: AtomicBool::new(true),
             synced: AtomicBool::new(false),
+            heard: AtomicBool::new(false),
+            heard_rows: AtomicBool::new(false),
             harness_catalogs: Mutex::new(HashMap::new()),
             cloud_repos: Mutex::new(HashMap::new()),
             tree_stats: Mutex::new(HashMap::new()),
@@ -797,6 +888,10 @@ impl Client {
             remote_terminals: Default::default(),
             terminals_wake: Arc::new(tokio::sync::Notify::new()),
             backgrounded_at: Mutex::new(None),
+            foregrounded_ms: AtomicI64::new(now_ms()),
+            device_keys: Default::default(),
+            today_asked: Default::default(),
+            checkouts: Default::default(),
             credentials: credentials.clone(),
             config,
         });
@@ -904,6 +999,11 @@ impl Client {
 
     pub fn workspace(&self) -> Arc<WorkspaceSnapshot> {
         self.inner.workspace.snapshot()
+    }
+
+    /// [`Self::workspace`] for an app that keeps a copy of it: what moved since the copy's `revision`.
+    pub fn workspace_since(&self, revision: u64) -> WorkspaceChange {
+        self.inner.workspace.since(revision)
     }
 
     /// The threads of a chat, as every app lists them.
@@ -1349,6 +1449,15 @@ impl Client {
     }
 
     pub async fn refresh_today(&self) {
+        self.ask_for_today(false).await;
+    }
+
+    /// The person asked for new figures: only an answer to a question sent after this will do.
+    pub async fn refresh_today_now(&self) {
+        self.ask_for_today(true).await;
+    }
+
+    async fn ask_for_today(&self, now: bool) {
         let since_ms = zeron_proto::today::work_day_start(chrono::Local::now()).timestamp_millis();
         let hosts: Vec<(String, bool)> = self
             .workspace()
@@ -1363,47 +1472,114 @@ impl Client {
                 (d.id.clone(), prs)
             })
             .collect();
-        let fetches = hosts.iter().map(|(device_id, prs)| async move {
-            let request = zeron_proto::TodayRunsRequest {
-                since_ms,
-                chat_ids: None,
-            };
-            let runs = self
-                .inner
-                .host_rpc(
-                    device_id,
-                    zeron_rpc::methods::GET_TODAY_RUNS,
-                    serde_json::to_value(request).unwrap_or_default(),
-                )
-                .await
-                .ok()
-                .and_then(|reply| serde_json::from_value(reply).ok());
-            let accounts = self
-                .inner
-                .host_rpc(
-                    device_id,
-                    zeron_rpc::methods::LIST_AGENT_ACCOUNTS,
-                    serde_json::json!({}),
-                )
-                .await
-                .ok()
-                .and_then(|reply| serde_json::from_value(reply).ok());
-            let prs = if *prs {
-                self.attention_candidates(device_id).await
-            } else {
-                None
-            };
-            let loaded = runs.is_some();
+        let asks = hosts
+            .iter()
+            .map(|(device_id, prs)| self.ask_host_for_today(device_id, *prs, since_ms, now));
+        let loaded = futures::future::join_all(asks).await;
+        // A host that needed no asking has not failed.
+        if loaded.iter().all(|loaded| *loaded == Some(false)) {
+            self.inner.workspace.set_today_refresh(false);
+            self.inner.recompute_workspace();
+        }
+    }
+
+    /// Whether the host gave its share; `None` when that is there already.
+    async fn ask_host_for_today(
+        &self,
+        device_id: &str,
+        prs: bool,
+        since_ms: i64,
+        now: bool,
+    ) -> Option<bool> {
+        let came = now_ms();
+        let turn = lock(&self.inner.today_asked)
+            .entry(device_id.to_owned())
+            .or_default()
+            .turn
+            .clone();
+        // The list waits for a question that is out already. A person who pulls does not: it may never be answered.
+        let _turn = match now {
+            true => None,
+            false => Some(turn.lock().await),
+        };
+        // A project that came or went is not in the pull requests shown.
+        let same_projects = self.known_repositories(device_id).is_some();
+        let (sent, prs) = {
+            let mut hosts = lock(&self.inner.today_asked);
+            let asked = hosts.entry(device_id.to_owned()).or_default();
+            if asked.day_start != since_ms {
+                (asked.day_start, asked.runs_of, asked.prs_of) = (since_ms, 0, 0);
+            }
+            let sent = now_ms();
+            let known = fresh(asked.runs_of, sent - TODAY_FRESH_MS) || fresh(asked.sent, came - 1);
+            if known && !now {
+                return None;
+            }
+            asked.sent = sent;
+            (
+                sent,
+                prs && (now || !same_projects || !fresh(asked.prs_of, sent - TODAY_PRS_FRESH_MS)),
+            )
+        };
+        let request = zeron_proto::TodayRunsRequest {
+            since_ms,
+            chat_ids: None,
+        };
+        let (runs, accounts) = tokio::join!(
+            self.inner.host_rpc(
+                device_id,
+                zeron_rpc::methods::GET_TODAY_RUNS,
+                serde_json::to_value(request).unwrap_or_default(),
+            ),
+            self.inner.host_rpc(
+                device_id,
+                zeron_rpc::methods::LIST_AGENT_ACCOUNTS,
+                serde_json::json!({}),
+            ),
+        );
+        let silent = runs.is_err() && accounts.is_err();
+        let runs = runs
+            .ok()
+            .and_then(|reply| serde_json::from_value(reply).ok());
+        let accounts = accounts
+            .ok()
+            .and_then(|reply| serde_json::from_value(reply).ok());
+        let loaded = runs.is_some();
+        {
+            let mut hosts = lock(&self.inner.today_asked);
+            let asked = hosts.entry(device_id.to_owned()).or_default();
+            // Overtaken by a later question's answer.
+            if asked.day_start != since_ms || asked.runs_of >= sent {
+                return None;
+            }
+            if loaded {
+                asked.runs_of = sent;
+                self.inner.workspace.set_today_refresh(true);
+            }
             self.inner
                 .workspace
-                .put_today(device_id, runs, accounts, prs);
-            loaded
-        });
-        let loaded = futures::future::join_all(fetches).await;
-        self.inner
-            .workspace
-            .set_today_refresh(loaded.into_iter().any(|ok| ok));
+                .put_today(device_id, runs, accounts, None);
+        }
+        if silent {
+            return Some(false);
+        }
+        // The pull requests take seconds more.
         self.inner.recompute_workspace();
+        if prs && let Some(prs) = self.attention_candidates(device_id, now).await {
+            {
+                let mut hosts = lock(&self.inner.today_asked);
+                let asked = hosts.entry(device_id.to_owned()).or_default();
+                if asked.prs_of >= sent {
+                    return Some(loaded);
+                }
+                asked.prs_of = sent;
+                self.inner
+                    .workspace
+                    .put_today(device_id, None, None, Some(prs));
+            }
+            self.inner.recompute_workspace();
+        }
+        Some(loaded)
     }
 
     // ── workspace writes ───────────────────────────────────────────────────
@@ -1451,40 +1627,12 @@ impl Client {
             }
         };
         let chat = Chat {
-            id,
-            device_id,
             title: new.title.filter(|t| !t.trim().is_empty()),
-            archived: false,
             cwd: Some(cwd),
             branch: new.branch,
-            checkout_id: None,
-            source_context: None,
             config: new.config,
-            last_message_preview: None,
-            last_reply_preview: None,
-            last_message_at: None,
-            created_at: now,
-            harness_session_id: None,
-            harness_session_cwd: None,
-            harness_session_harness: None,
             space_id,
-            last_seen_at: None,
-            room_gen: Some(2),
-            thread: None,
-            sidechat_source_chat_id: None,
-            created_by_chat_id: None,
-            child_kind: None,
-            watching: Vec::new(),
-            forked_from_chat_id: None,
-            previous_harnesses: Vec::new(),
-            delegation: None,
-            settle: None,
-            work_tree: None,
-            unsettled_at: None,
-            sleep: None,
-            plan: None,
-            plan_pending: false,
-            moved: None,
+            ..Chat::blank(id, device_id, now)
         };
         let id = chat.id.clone();
         self.inner.registry_write(|doc| doc.upsert_chat(&chat))?;
@@ -1514,6 +1662,8 @@ impl Client {
             Ok(chat) => {
                 if self.inner.workspace.chat(&chat.id).is_none() {
                     self.inner.registry_write(|doc| doc.upsert_chat(&chat))?;
+                } else {
+                    self.inner.recompute_workspace();
                 }
                 Ok(chat.id)
             }
@@ -1538,7 +1688,51 @@ impl Client {
     }
 
     pub fn unarchive_session(&self, chat_id: &str) -> Result<()> {
-        self.chat_write(chat_id, |doc| doc.set_chat_archived(chat_id, false))
+        self.inner
+            .registry_write(|doc| doc.archive_chats(&[chat_id.to_owned()], &[], false))
+    }
+
+    /// What clearing the group `section_id` puts away, its main thread left standing.
+    pub fn clear_group(&self, section_id: &str) -> clear_out::ClearOut {
+        self.clearing(|chats, prefs| {
+            clear_out::group(section_id, chats, &prefs.sections, &prefs.pinned_session_ids)
+        })
+    }
+
+    /// What clearing `chat_ids` off the Settled shelf puts away.
+    pub fn clear_settled(&self, chat_ids: &[String]) -> clear_out::Load {
+        self.clearing(|chats, prefs| {
+            clear_out::settled(chat_ids, chats, &prefs.sections, &prefs.pinned_session_ids)
+        })
+    }
+
+    fn clearing<R>(
+        &self,
+        plan: impl FnOnce(&[clear_out::Standing], &zeron_proto::SidebarPreferences) -> R,
+    ) -> R {
+        let (state, prefs) = self.inner.workspace.state();
+        let rows = self.workspace();
+        let working = |id: &str| {
+            rows.session(id).is_some_and(|row| {
+                matches!(
+                    row.indicator,
+                    ChatIndicator::Working | ChatIndicator::AwaitingInput | ChatIndicator::Waiting
+                )
+            })
+        };
+        let chats: Vec<_> = state
+            .chats
+            .iter()
+            .filter(|chat| !chat.archived && !chat.is_system())
+            .map(|chat| clear_out::Standing::new(&chat.id, chat.relation(), working(&chat.id)))
+            .collect();
+        plan(&chats, &prefs.unwrap_or_default())
+    }
+
+    /// Puts a clearing away, or brings it back with its groups.
+    pub fn archive_sessions(&self, load: &clear_out::Load, archived: bool) -> Result<()> {
+        self.inner
+            .registry_write(|doc| doc.archive_chats(&load.chat_ids, &load.section_ids, archived))
     }
 
     /// Settle / Unsettle, as the desktop's `setChatSettled`; holds until the chat's next message.
@@ -1889,6 +2083,7 @@ impl Client {
                         }
                         tokio::time::sleep(Duration::from_millis(100)).await;
                     }
+                    self.inner.recompute_workspace();
                     return Ok(id);
                 }
                 Err(err) => {
@@ -1945,6 +2140,7 @@ impl Client {
             }
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
+        self.inner.recompute_workspace();
         Ok(chat.id)
     }
 
@@ -1953,9 +2149,27 @@ impl Client {
     /// Open (or return the already-open) session. Instant: the local
     /// snapshot renders first; sync follows in the background.
     pub fn open_session(&self, chat_id: &str) -> Result<SessionHandle> {
+        let mut loading = lock(&self.inner.loading);
+        while loading.contains(chat_id) {
+            loading = self
+                .inner
+                .load_ended
+                .wait(loading)
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+        }
         if let Some(core) = self.inner.session_core(chat_id) {
             return Ok(SessionHandle { core });
         }
+        loading.insert(chat_id.to_owned());
+        drop(loading);
+        let _load = Loading {
+            client: &self.inner,
+            chat_id,
+        };
+        self.load_session(chat_id)
+    }
+
+    fn load_session(&self, chat_id: &str) -> Result<SessionHandle> {
         if self.inner.workspace.chat(chat_id).is_none() {
             return Err(ClientError::NotFound(chat_id.to_owned()));
         }
@@ -1970,13 +2184,17 @@ impl Client {
         };
         let core = SessionCore::new(chat_id, &self.inner, doc, cursor);
         core.set_journaled(journaled);
-        let core = {
+        {
             let mut sessions = lock(&self.inner.sessions);
-            sessions
-                .entry(chat_id.to_owned())
-                .or_insert_with(|| core.clone())
-                .clone()
-        };
+            if self.inner.cancel.is_cancelled() {
+                return Err(ClientError::Closed);
+            }
+            // Deleted while it was read: whoever deleted it has looked in the map, or waits here to.
+            if self.inner.workspace.chat(chat_id).is_none() {
+                return Err(ClientError::NotFound(chat_id.to_owned()));
+            }
+            sessions.insert(chat_id.to_owned(), core.clone());
+        }
         if hydrated {
             core.set_hydrated();
         }
@@ -2023,7 +2241,12 @@ impl Client {
         Ok(SessionHandle { core })
     }
 
+    /// The session if it is loaded: `None` as well while another caller loads it.
     pub fn session(&self, chat_id: &str) -> Option<SessionHandle> {
+        let loading = lock(&self.inner.loading);
+        if loading.contains(chat_id) {
+            return None;
+        }
         self.inner
             .session_core(chat_id)
             .map(|core| SessionHandle { core })
@@ -2094,41 +2317,17 @@ impl Client {
     }
 
     pub async fn list_models(&self, device_id: &str, harness: &str) -> Vec<ModelInfo> {
-        match self.inner.backend() {
-            Backend::Demo(demo) => demo.list_models(harness).await,
-            Backend::Live(_) if zeron_proto::is_cloud_device(device_id, "") => {
-                self.cloud_models(harness).await
-            }
-            Backend::Live(live) => {
-                let cache = catalog::DiskCatalog::new(&self.inner.config.data_dir);
-                let reply = live
-                    .relay
-                    .call(
-                        device_id,
-                        zeron_rpc::methods::LIST_MODELS,
-                        serde_json::json!({ "harness": harness }),
-                    )
-                    .await
-                    .and_then(|v| {
-                        catalog::decode_models(v).map_err(|e| ClientError::HostError(e.to_string()))
-                    });
-                match reply {
-                    Ok(list) if !list.is_empty() => {
-                        let list = catalog::normalize_models(harness, list);
-                        cache.put_models(device_id, harness, &list);
-                        self.inner.recompute_workspace();
-                        list
-                    }
-                    _ => match cache.models(device_id, harness) {
-                        Some(list) => {
-                            catalog::learn_labels(harness, &list);
-                            list
-                        }
-                        None => catalog::fallback_models(harness),
-                    },
-                }
-            }
+        let provider = ModelProvider::agent(harness);
+        match self.ask_models(device_id, &provider, false).await {
+            Ok(list) if !list.is_empty() => return list,
+            _ => {}
         }
+        let known = self.known_models(device_id, harness);
+        if known.is_empty() {
+            return catalog::fallback_models(harness);
+        }
+        catalog::learn_labels(harness, &known);
+        known
     }
 
     pub async fn register_push_target(
@@ -2218,10 +2417,10 @@ impl Client {
     ) -> Result<Vec<zeron_proto::FileSearchMatch>> {
         match self.inner.backend() {
             Backend::Demo(_) => {
-                let q = query.to_lowercase();
+                let terms = crate::search::terms(query);
                 Ok(crate::demo::files::PROJECT
                     .iter()
-                    .filter(|p| q.is_empty() || p.to_lowercase().contains(&q))
+                    .filter(|p| crate::search::all_in(p, &terms))
                     .map(|p| zeron_proto::FileSearchMatch {
                         path: (*p).to_owned(),
                         is_dir: false,
@@ -2346,17 +2545,11 @@ impl Client {
     }
 
     pub async fn read_attachment(&self, device_id: &str, path: &str) -> Result<Arc<Vec<u8>>> {
-        if let Some(hit) = self.inner.attachment_cache.get(device_id, path) {
-            return Ok(hit);
-        }
-        let bytes = match self.inner.backend() {
-            Backend::Demo(demo) => demo.read_attachment(path).await?,
-            Backend::Live(live) => Arc::new(live.relay.read_attachment(device_id, path).await?),
-        };
-        self.inner
-            .attachment_cache
-            .put(device_id, path, bytes.clone());
-        Ok(bytes)
+        let place = Place::Whole(path.to_owned());
+        let device = device_id.to_owned();
+        let fit = None;
+        let file = attachments::read(self, &Remote { device, place, fit }).await?;
+        Ok(file.bytes)
     }
 
     pub fn set_network_online(&self, online: bool) {
@@ -2404,6 +2597,7 @@ impl Client {
 
     pub fn on_foreground(&self) {
         self.inner.foreground.store(true, Ordering::Release);
+        self.inner.foregrounded_ms.store(now_ms(), Ordering::Relaxed);
         if !self.inner.is_demo() {
             zeron_sync::wake::set_resting(false);
         }
@@ -2412,22 +2606,28 @@ impl Client {
         }
         let away = lock(&self.inner.backgrounded_at)
             .take()
-            .map(|at| at.elapsed())
+            .map(|at| at.age())
             .unwrap_or_default();
         if let Some(direct) = self.inner.live().and_then(|live| live.direct()) {
             direct.foreground(away);
         }
         self.inner.terminals_wake.notify_waiters();
         if let Some(live) = self.inner.live() {
-            live.kick();
+            let sockets_cut = away >= SUSPENSION_CUTS_SOCKETS;
+            if sockets_cut {
+                live.redial_registry();
+            } else {
+                live.kick();
+            }
             live.probe_health();
             self.kick_rooms();
-            if away >= SUSPENSION_CUTS_SOCKETS {
+            if sockets_cut {
                 for core in self.inner.cores() {
                     if core.view_attached()
                         && let Some(room) = core.room()
                     {
                         room.redial();
+                        core.doubt_the_text();
                     }
                 }
                 live.relay.redial();
@@ -2440,7 +2640,7 @@ impl Client {
 
     pub fn on_background(&self) {
         self.inner.foreground.store(false, Ordering::Release);
-        *lock(&self.inner.backgrounded_at) = Some(std::time::Instant::now());
+        *lock(&self.inner.backgrounded_at) = Some(zeron_sync::wake::Moment::now());
         if let Some(live) = self.inner.live() {
             live.relay.stop_watches();
             live.flush_registry(&self.inner);

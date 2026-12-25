@@ -29,7 +29,7 @@ fn first_text_line(parts: &[MessagePart]) -> Option<String> {
     parts.iter().rev().find_map(|part| match part {
         MessagePart::Text { text, .. } => text
             .lines()
-            .map(str::trim)
+            .map(zeron_proto::view::plain_words)
             .find(|line| !line.is_empty())
             .map(|line| line.chars().take(LABEL_CHARS).collect()),
         _ => None,

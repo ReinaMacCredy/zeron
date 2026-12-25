@@ -1,7 +1,7 @@
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use tokio::io::AsyncWriteExt;
 use tokio_util::sync::CancellationToken;
@@ -16,6 +16,8 @@ const MAX_UNTRACKED_FILES: usize = 10_000;
 const MAX_UNTRACKED_BYTES: u64 = 256 * 1024 * 1024;
 const MAX_UNTRACKED_LISTING_BYTES: usize = 8 * 1024 * 1024;
 const SNAPSHOT_TIMEOUT: Duration = Duration::from_secs(120);
+/// Coarser than the file times of any file system git runs on.
+const FILE_TIME_GRAIN: Duration = Duration::from_secs(2);
 
 #[cfg(windows)]
 const ALTERNATES_SEPARATOR: char = ';';
@@ -60,28 +62,7 @@ impl ObjectStore {
                 value
             }
             None => {
-                let listed = capture_git(
-                    root,
-                    &[
-                        "rev-parse",
-                        "--path-format=absolute",
-                        "--git-path",
-                        "objects",
-                    ],
-                    16 * 1024,
-                )
-                .await?;
-                let mut path = listed.stdout.as_slice();
-                while let Some(rest) = path
-                    .strip_suffix(b"\n")
-                    .or_else(|| path.strip_suffix(b"\r"))
-                {
-                    path = rest;
-                }
-                if path.is_empty() {
-                    return Err(EngineError::Other("git object directory unknown".into()));
-                }
-                let mut value = alternates_value(&[Path::new(&path_argument(path))]);
+                let mut value = alternates_value(&[&git_path(root, "objects").await?]);
                 if let Some(inherited) = std::env::var_os("GIT_ALTERNATE_OBJECT_DIRECTORIES")
                     .filter(|inherited| !inherited.is_empty())
                 {
@@ -109,6 +90,10 @@ impl ObjectStore {
         self.dir.join("objects")
     }
 
+    fn index(&self) -> PathBuf {
+        self.dir.join("index")
+    }
+
     fn apply_to(&self, cmd: &mut tokio::process::Command) {
         cmd.env("GIT_OBJECT_DIRECTORY", self.objects_dir());
         cmd.env("GIT_ALTERNATE_OBJECT_DIRECTORIES", &self.alternates);
@@ -129,6 +114,26 @@ impl Drop for ObjectStore {
             }
         }
     }
+}
+
+async fn git_path(root: &Path, name: &str) -> Result<PathBuf, EngineError> {
+    let listed = capture_git(
+        root,
+        &["rev-parse", "--path-format=absolute", "--git-path", name],
+        16 * 1024,
+    )
+    .await?;
+    let mut path = listed.stdout.as_slice();
+    while let Some(rest) = path
+        .strip_suffix(b"\n")
+        .or_else(|| path.strip_suffix(b"\r"))
+    {
+        path = rest;
+    }
+    if path.is_empty() {
+        return Err(EngineError::Other(format!("git {name} path unknown")));
+    }
+    Ok(PathBuf::from(path_argument(path)))
 }
 
 fn alternates_value(dirs: &[&Path]) -> OsString {
@@ -210,16 +215,25 @@ async fn write_snapshot(
 ) -> Result<TreeSnapshot, EngineError> {
     let store = Arc::new(ObjectStore::create(repos, root, base.map(|base| &base.store)).await?);
     let mut skipped = untracked_to_skip(root).await?;
-    let index = store.dir.join("index");
+    let index = store.index();
+    let started = SystemTime::now() - FILE_TIME_GRAIN;
+    let kept = match base {
+        Some(base) => copy_index(base.store.index(), index.clone()).await,
+        None => false,
+    };
+    let seeded = !kept && seed_index(root, &store, &index).await;
     if let Some(base) = base {
-        let read = snapshot_git(root, &store, &index, &["read-tree", base.tree()], None)
-            .await
-            .map_err(|e| EngineError::Other(format!("git read-tree failed: {e}")))?;
-        if !read.status.success() {
-            return Err(EngineError::Other(format!(
-                "git read-tree: {}",
-                String::from_utf8_lossy(&read.stderr).trim()
-            )));
+        if !kept {
+            let args = ["read-tree", "--reset", base.tree()];
+            let read = snapshot_git(root, &store, &index, &args, None)
+                .await
+                .map_err(|e| EngineError::Other(format!("git read-tree failed: {e}")))?;
+            if !read.status.success() {
+                return Err(EngineError::Other(format!(
+                    "git read-tree: {}",
+                    String::from_utf8_lossy(&read.stderr).trim()
+                )));
+            }
         }
         let known: std::collections::HashSet<&[u8]> = skipped.iter().map(Vec::as_slice).collect();
         let inherited: Vec<Vec<u8>> = base
@@ -236,10 +250,30 @@ async fn write_snapshot(
         pathspecs.extend_from_slice(path);
         pathspecs.push(0);
     }
+    let mut tree = write_tree(root, &store, &index, &pathspecs).await;
+    if tree.is_err() && seeded && base.is_none() {
+        let _ = tokio::fs::remove_file(&index).await;
+        tree = write_tree(root, &store, &index, &pathspecs).await;
+    }
+    let tree = tree?;
+    backdate_index(index, started).await;
+    Ok(TreeSnapshot {
+        tree,
+        store,
+        skipped: Arc::new(skipped),
+    })
+}
+
+async fn write_tree(
+    root: &Path,
+    store: &ObjectStore,
+    index: &Path,
+    pathspecs: &[u8],
+) -> Result<String, EngineError> {
     let added = snapshot_git(
         root,
-        &store,
-        &index,
+        store,
+        index,
         &[
             "add",
             "-A",
@@ -247,7 +281,7 @@ async fn write_snapshot(
             "--pathspec-from-file=-",
             "--pathspec-file-nul",
         ],
-        Some(pathspecs),
+        Some(pathspecs.to_vec()),
     )
     .await
     .map_err(|e| EngineError::Other(format!("git add failed: {e}")))?;
@@ -257,22 +291,73 @@ async fn write_snapshot(
             String::from_utf8_lossy(&added.stderr).trim()
         )));
     }
-    let written = snapshot_git(root, &store, &index, &["write-tree"], None)
+    let written = snapshot_git(root, store, index, &["write-tree"], None)
         .await
-        .map_err(|e| EngineError::Other(format!("git write-tree failed: {e}")));
-    let _ = tokio::fs::remove_file(&index).await;
-    let written = written?;
+        .map_err(|e| EngineError::Other(format!("git write-tree failed: {e}")))?;
     if !written.status.success() {
         return Err(EngineError::Other(format!(
             "git write-tree: {}",
             String::from_utf8_lossy(&written.stderr).trim()
         )));
     }
-    Ok(TreeSnapshot {
-        tree: String::from_utf8_lossy(&written.stdout).trim().to_string(),
-        store,
-        skipped: Arc::new(skipped),
-    })
+    Ok(String::from_utf8_lossy(&written.stdout).trim().to_string())
+}
+
+/// Starts from the checkout's own index, whose file sizes and times spare git reading every file.
+async fn seed_index(root: &Path, store: &ObjectStore, index: &Path) -> bool {
+    let Ok(own) = git_path(root, "index").await else {
+        return false;
+    };
+    if !copy_index(own, index.to_path_buf()).await {
+        return false;
+    }
+    let listed = snapshot_git(root, store, index, &["ls-files", "-v", "-z"], None).await;
+    let hides_changes = |entry: &[u8]| matches!(entry.first(), Some(b'a'..=b'z' | b'S'));
+    let usable = listed.is_ok_and(|listed| {
+        listed.status.success() && !listed.stdout.split(|byte| *byte == 0).any(hides_changes)
+    });
+    if !usable {
+        let _ = tokio::fs::remove_file(index).await;
+    }
+    usable
+}
+
+/// Git reads a file again when its time is not older than the index's, so a copy keeps the time of
+/// the original, taken first in case git replaces the original meanwhile.
+async fn copy_index(from: PathBuf, to: PathBuf) -> bool {
+    let copy = move || {
+        let copied = std::fs::metadata(&from)
+            .and_then(|metadata| metadata.modified())
+            .and_then(|written| {
+                std::fs::copy(&from, &to)?;
+                set_modified(&to, written)
+            });
+        if copied.is_err() {
+            let _ = std::fs::remove_file(&to);
+        }
+        copied.is_ok()
+    };
+    tokio::task::spawn_blocking(copy).await.unwrap_or(false)
+}
+
+/// A file edited after git hashed it but before git wrote the index looks unchanged to the next
+/// `git add`, unless the index is older than the edit.
+async fn backdate_index(index: PathBuf, started: SystemTime) {
+    let backdate = move || {
+        let written = std::fs::metadata(&index).and_then(|metadata| metadata.modified());
+        if written.is_ok_and(|written| written > started) && set_modified(&index, started).is_err()
+        {
+            let _ = std::fs::remove_file(&index);
+        }
+    };
+    let _ = tokio::task::spawn_blocking(backdate).await;
+}
+
+fn set_modified(path: &Path, time: SystemTime) -> std::io::Result<()> {
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(path)?
+        .set_modified(time)
 }
 
 pub(super) async fn commit_snapshot(
@@ -281,7 +366,7 @@ pub(super) async fn commit_snapshot(
     commit: &str,
 ) -> Result<TreeSnapshot, EngineError> {
     let store = Arc::new(ObjectStore::create(repos, root, None).await?);
-    let index = store.dir.join("index");
+    let index = store.index();
     let tree = format!("{commit}^{{tree}}");
     let parsed = snapshot_git(root, &store, &index, &["rev-parse", &tree], None)
         .await
@@ -312,6 +397,13 @@ async fn snapshot_git(
         use std::os::windows::process::CommandExt;
         cmd.as_std_mut().creation_flags(0x08000000);
     }
+    // Split-index and submodule refreshes write into the checkout's .git; the rest let git take an edited file for unchanged.
+    cmd.arg("--no-optional-locks")
+        .args(["-c", "core.splitIndex=false"])
+        .args(["-c", "core.ignoreStat=false"])
+        .args(["-c", "core.fsmonitor=false"])
+        .args(["-c", "core.trustctime=true"])
+        .args(["-c", "core.checkStat=default"]);
     cmd.arg("-C").arg(root).args(args);
     cmd.env("GIT_INDEX_FILE", index);
     store.apply_to(&mut cmd);
@@ -538,10 +630,12 @@ fn fit_units(root: &Path, units: Vec<Unit>) -> (Vec<Vec<u8>>, Vec<Vec<u8>>) {
 mod tests {
     use std::collections::BTreeSet;
     use std::path::{Path, PathBuf};
+    use std::time::{Duration, SystemTime};
 
     use super::{
-        MAX_UNTRACKED_BYTES, MAX_UNTRACKED_FILE_BYTES, MAX_UNTRACKED_FILES, STORE_DIR,
-        TreeSnapshot, alternates_value, remove_other_runs, run_id, snapshot_tree,
+        MAX_UNTRACKED_BYTES, MAX_UNTRACKED_FILE_BYTES, MAX_UNTRACKED_FILES, ObjectStore, STORE_DIR,
+        TreeSnapshot, alternates_value, commit_snapshot, remove_other_runs, run_id, seed_index,
+        set_modified, snapshot_git, snapshot_tree, snapshot_tree_onto,
     };
     use crate::repos::Repos;
 
@@ -616,6 +710,22 @@ mod tests {
             .collect()
     }
 
+    /// The tree of a snapshot that reads every file.
+    async fn rehashed_tree(repos: &Repos, root: &Path) -> String {
+        let store = ObjectStore::create(repos, root, None).await.expect("store");
+        let index = store.index();
+        let added = snapshot_git(root, &store, &index, &["add", "-A"], None).await;
+        assert!(added.expect("git add spawns").status.success());
+        let written = snapshot_git(root, &store, &index, &["write-tree"], None).await;
+        let tree = written.expect("git write-tree spawns").stdout;
+        String::from_utf8_lossy(&tree).trim().to_string()
+    }
+
+    fn age(path: &Path, seconds: u64) {
+        let time = SystemTime::now() - Duration::from_secs(3600 + seconds);
+        set_modified(path, time).expect("file time");
+    }
+
     fn many_files(dir: &Path, count: usize) {
         std::fs::create_dir_all(dir).expect("dir");
         for i in 0..count {
@@ -685,6 +795,227 @@ mod tests {
         stores_left(1).await;
         drop(turn);
         stores_left(0).await;
+    }
+
+    #[tokio::test]
+    async fn edits_the_index_times_could_hide_are_in_the_snapshot() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let (root, repos, _data_dir) = fixture(tmp.path()).await;
+        git(&root, &["config", "core.trustctime", "false"]).await;
+        git(&root, &["config", "core.checkStat", "minimal"]).await;
+        let own = root.join(".git").join("index");
+        for name in [
+            "tick", "second", "swapped", "gone", "moved", "during", "slow", "restored",
+        ] {
+            std::fs::write(root.join(name), "0000\n").expect("file");
+            age(&root.join(name), 0);
+        }
+        git(&root, &["add", "."]).await;
+        git(&root, &["commit", "-m", "files"]).await;
+
+        let written = own.metadata().and_then(|m| m.modified()).expect("time");
+        std::fs::write(root.join("tick"), "1111\n").expect("tick");
+        set_modified(&root.join("tick"), written).expect("file time");
+        git(&root, &["add", "tick"]).await;
+        set_modified(&own, written).expect("index time");
+        std::fs::write(root.join("tick"), "2222\n").expect("tick");
+        set_modified(&root.join("tick"), written).expect("file time");
+        std::fs::write(root.join("second"), "1111\n").expect("second");
+        std::fs::write(root.join("new"), "2222\n").expect("new");
+        std::fs::rename(root.join("new"), root.join("swapped")).expect("swap");
+        std::fs::remove_file(root.join("gone")).expect("delete");
+        std::fs::rename(root.join("moved"), root.join("moved.txt")).expect("rename");
+        tokio::time::sleep(Duration::from_millis(1100)).await;
+        // Windows git has no change time to compare, so it misses this one.
+        #[cfg(not(windows))]
+        {
+            let restored = root.join("restored");
+            let time = restored.metadata().and_then(|m| m.modified());
+            std::fs::write(&restored, "1111\n").expect("restored");
+            set_modified(&restored, time.expect("time")).expect("file time");
+        }
+        let snapshot = snapshot_tree(&repos, &root).await.expect("snapshot");
+        assert_eq!(snapshot.tree(), rehashed_tree(&repos, &root).await);
+
+        // Git hashes "during", then the filter of "slow" edits it and holds the index back a second.
+        std::fs::write(root.join(".gitattributes"), "slow filter=slow\n").expect("attributes");
+        let clean = "cat; printf 'BBBB\\n' > during; sleep 1.1";
+        git(&root, &["config", "filter.slow.clean", clean]).await;
+        std::fs::write(root.join("during"), "AAAA\n").expect("during");
+        std::fs::write(root.join("slow"), "1111\n").expect("slow");
+        let turn = snapshot_tree(&repos, &root).await.expect("snapshot");
+        git(&root, &["config", "filter.slow.clean", "cat"]).await;
+        let edited = std::fs::read(root.join("during")).expect("during");
+        assert_eq!(edited, b"BBBB\n");
+        let now = snapshot_tree_onto(&repos, &root, Some(&turn)).await;
+        assert_eq!(
+            now.expect("view").tree(),
+            rehashed_tree(&repos, &root).await
+        );
+    }
+
+    #[tokio::test]
+    async fn files_git_is_told_to_overlook_are_still_read() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let (root, repos, _data_dir) = fixture(tmp.path()).await;
+        for name in ["assumed", "skipped", "plain"] {
+            std::fs::write(root.join(name), "one\n").expect("file");
+        }
+        git(&root, &["add", "."]).await;
+        git(&root, &["commit", "-m", "files"]).await;
+        git(&root, &["config", "core.splitIndex", "true"]).await;
+        let own = root.join(".git").join("index");
+        let hook = "printf 'token\\0'";
+        for flag in [
+            "--fsmonitor",
+            "--assume-unchanged",
+            "--skip-worktree",
+            "ignoreStat",
+        ] {
+            match flag {
+                "--fsmonitor" => {
+                    git(&root, &["config", "core.fsmonitor", hook]).await;
+                    git(&root, &["update-index", flag]).await;
+                    git(&root, &["status"]).await;
+                }
+                "ignoreStat" => git(&root, &["config", "core.ignoreStat", "true"]).await,
+                "--skip-worktree" => git(&root, &["update-index", flag, "skipped"]).await,
+                _ => git(&root, &["update-index", flag, "assumed"]).await,
+            }
+            std::fs::write(root.join("plain"), format!("{flag}\n")).expect("edit");
+            std::fs::write(root.join("assumed"), format!("{flag}\n")).expect("edit");
+            let names = || {
+                let entries = std::fs::read_dir(root.join(".git")).expect("git dir");
+                let names = entries.flatten().map(|entry| entry.file_name());
+                names.collect::<BTreeSet<_>>()
+            };
+            let before = (std::fs::read(&own).expect("index"), names());
+            let turn = snapshot_tree(&repos, &root).await.expect("snapshot");
+            assert_eq!(turn.tree(), rehashed_tree(&repos, &root).await, "{flag}");
+            for name in ["assumed", "skipped", "plain"] {
+                std::fs::write(root.join(name), format!("{flag} {name}\n")).expect("edit");
+            }
+            let now = snapshot_tree_onto(&repos, &root, Some(&turn)).await;
+            let now = now.expect("view");
+            assert_eq!(now.tree(), rehashed_tree(&repos, &root).await, "{flag}");
+            let after = (std::fs::read(&own).expect("index"), names());
+            assert!(before == after, "{flag}: the checkout's .git was written");
+            if flag == "--fsmonitor" {
+                git(&root, &["config", "--unset", "core.fsmonitor"]).await;
+                git(&root, &["update-index", "--no-fsmonitor"]).await;
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn every_file_is_read_when_the_index_will_not_do() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        for spoiled in ["", "assumed", "skipped", "no index", "lost object"] {
+            let (root, repos, _data_dir) = fixture(&tmp.path().join(spoiled)).await;
+            let own = root.join(".git").join("index");
+            std::fs::write(root.join(".gitignore"), "listed\n").expect(".gitignore");
+            std::fs::write(root.join("listed"), "tracked though ignored\n").expect("listed");
+            git(&root, &["add", "-f", "."]).await;
+            git(&root, &["commit", "-m", "listed"]).await;
+            match spoiled {
+                "assumed" => git(&root, &["update-index", "--assume-unchanged", "a.txt"]).await,
+                "skipped" => git(&root, &["update-index", "--skip-worktree", "a.txt"]).await,
+                "no index" => std::fs::remove_file(&own).expect("index"),
+                "lost object" => {
+                    let before = checkout_objects(&root);
+                    std::fs::write(root.join("staged"), "staged only\n").expect("staged");
+                    age(&root.join("staged"), 0);
+                    git(&root, &["add", "staged"]).await;
+                    let object = checkout_objects(&root).difference(&before).next().cloned();
+                    let objects = root.join(".git").join("objects");
+                    let lost = root.join("..").join("lost");
+                    std::fs::rename(objects.join(object.expect("object")), lost).expect("lose");
+                }
+                _ => {}
+            }
+            let turn = snapshot_tree(&repos, &root).await.expect("snapshot");
+            // Only a full read leaves out a tracked file that .gitignore matches.
+            let read_all = !tree_paths(&root, &turn).await.contains("listed");
+            assert_eq!(read_all, !spoiled.is_empty(), "{spoiled}");
+            std::fs::write(root.join("a.txt"), "edited\n").expect("edit");
+            let kept = snapshot_tree_onto(&repos, &root, Some(&turn)).await;
+            let kept = kept.expect("view");
+            if read_all {
+                let full = rehashed_tree(&repos, &root).await;
+                assert_eq!(kept.tree(), full, "{spoiled}");
+                continue;
+            }
+
+            std::fs::remove_file(turn.store.index()).expect("kept index");
+            let moved = commit_snapshot(&repos, &root, "HEAD").await.expect("moved");
+            for base in [&turn, &moved] {
+                let view = snapshot_tree_onto(&repos, &root, Some(base)).await;
+                assert_eq!(view.expect("view").tree(), kept.tree());
+            }
+            std::fs::write(&own, "not an index").expect("index");
+            let store = ObjectStore::create(&repos, &root, None)
+                .await
+                .expect("store");
+            assert!(!seed_index(&root, &store, &store.index()).await);
+            assert!(!store.index().exists());
+        }
+    }
+
+    #[tokio::test]
+    async fn random_edits_snapshot_like_a_full_read() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let (root, repos, _data_dir) = fixture(tmp.path()).await;
+        for i in 0..12 {
+            std::fs::write(root.join(format!("f{i}")), format!("file {i}\n")).expect("file");
+            age(&root.join(format!("f{i}")), i);
+        }
+        git(&root, &["add", "."]).await;
+        git(&root, &["commit", "-m", "files"]).await;
+        let mut state = 20_261_225u64;
+        let mut random = move |below: u64| {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1);
+            (state >> 33) % below
+        };
+        let mut done = Vec::new();
+        for turn in 0..12 {
+            let mut base = None;
+            for view in 0..3 {
+                for step in 0..random(5) {
+                    let path = root.join(format!("f{}", random(14)));
+                    let text = std::fs::read_to_string(&path).unwrap_or_default();
+                    let op = random(10);
+                    match op {
+                        0 => std::fs::write(&path, text + "more\n").expect("append"),
+                        1 => std::fs::write(&path, text.replace('e', "E")).expect("same size"),
+                        2 => std::fs::write(&path, text.replace('E', "e")).expect("same size"),
+                        3 => drop(std::fs::remove_file(&path)),
+                        4 => drop(std::fs::rename(
+                            &path,
+                            root.join(format!("f{}", random(14))),
+                        )),
+                        5 => git(&root, &["add", "-A"]).await,
+                        6 => git(&root, &["commit", "--allow-empty", "-m", "step"]).await,
+                        7 => git(&root, &["reset"]).await,
+                        8 => {
+                            let branch = format!("b{turn}-{view}-{step}");
+                            git(&root, &["checkout", "-f", "-b", &branch, "main"]).await;
+                        }
+                        _ => git(&root, &["status"]).await,
+                    }
+                    if op < 5 && path.exists() && random(2) == 0 {
+                        age(&path, 100 + random(100_000));
+                    }
+                    done.push(op);
+                }
+                let snapshot = snapshot_tree_onto(&repos, &root, base.as_ref()).await;
+                let snapshot = snapshot.expect("snapshot");
+                let full = rehashed_tree(&repos, &root).await;
+                assert_eq!(snapshot.tree(), full, "turn {turn}, view {view}: {done:?}");
+                base.get_or_insert(snapshot);
+            }
+        }
     }
 
     #[tokio::test]

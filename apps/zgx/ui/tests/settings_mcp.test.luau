@@ -55,3 +55,19 @@ test("MCP: a server added, or a change asked for, shows there, and its room goes
 	end
 	expect(app:error()).to_be_nil()
 end)
+
+test("MCP: a server on this computer saved with nothing but its name changed keeps its arguments", function()
+	local app = open()
+	app:command("mcp_page.own")
+	app:frames(30)
+	app:click('role:button "Own actions"')
+	app:frames(20)
+	app:click('"Edit server…"')
+	app:frames(30)
+	app:fill('role:dialog >> role:textbox "Name"', "Renamed")
+	app:click('role:dialog >> role:button "Save"')
+	app:frames(10)
+	local sent = app:state("mcp_page_sent") :: any
+	expect(sent.name).to_be("Renamed")
+	expect(table.concat(sent.args, "|")).to_be([[{"a":1}|O'Brien||two words|C:\x|C:\my "dir"\]])
+end)

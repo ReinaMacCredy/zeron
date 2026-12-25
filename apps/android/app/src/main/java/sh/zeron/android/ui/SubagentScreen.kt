@@ -32,7 +32,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -104,14 +103,14 @@ fun SubagentScreen(
         delay(10_000)
         if (!seenRows) unavailable = true
     }
-    var revision by remember { mutableIntStateOf(0) }
-    LaunchedEffect(rootChatId) { model.sessionEvents.collect { if (it == rootChatId) revision++ } }
-    val spawn = remember(revision) { model.sessionSubagents(rootChatId).firstOrNull { it.docId == docId } }
+    fun findSpawn() = model.sessionSubagents(rootChatId).firstOrNull { it.docId == docId }
+    var spawn by remember(docId) { mutableStateOf(findSpawn()) }
+    LaunchedEffect(docId) { model.sessionEvents.collect { if (it == rootChatId) spawn = findSpawn() } }
     val detail = spawn?.let(SubagentFormat::detail).orEmpty()
     val state = when {
         !seenRows && unavailable -> null
         spawn == null -> if (running) SubagentState.RUNNING else SubagentState.DONE
-        else -> spawn.state
+        else -> spawn?.state
     }
     val clipboard = LocalClipboardManager.current
 
@@ -124,7 +123,7 @@ fun SubagentScreen(
     val actions = remember(docId) {
         TranscriptActions(
             openUrl = {},
-            loadImage = { null },
+            loadImage = { _, _ -> },
             showText = { _, _, _ -> },
             openSubagent = { doc, t, r -> onOpenSubagent(docId, doc, t, r) },
         )

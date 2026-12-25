@@ -1,13 +1,16 @@
 pub mod attachment_store;
 pub mod budget;
 pub mod chat_client;
+pub mod chat_persistence;
 pub mod chat_export;
 pub mod chat_relay;
+mod chat_text;
 pub mod chat_frames;
 pub mod dial;
 mod held_sends;
 pub mod net_path;
 pub mod registry;
+mod registry_saver;
 pub mod socket;
 mod store;
 mod store_recovery;
@@ -19,8 +22,9 @@ pub use chat_client::{
     ChatClient, ChatDocSink, ChatEvent, ChatStatsSnapshot, ChatTuning, CheckpointFetcher,
 };
 pub use registry::{
-    ReconnectState, RegistryClient, RegistryEvent, RegistryTransport, RegistryTuning,
+    Moved, ReconnectState, RegistryClient, RegistryEvent, RegistryTransport, RegistryTuning, read_moving,
 };
+pub use registry_saver::{RegistrySaveError, RegistrySaved, RegistrySaver, load_registry};
 pub use store::{DocsStore, PendingSidecarCorrection, StoreError};
 pub use store_recovery::{Recovery as StoreRecovery, corruption_seen, marker_path as store_check_marker, request_check as request_store_check};
 pub use types::{

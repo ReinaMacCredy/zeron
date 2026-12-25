@@ -38,7 +38,7 @@ pub(crate) fn text_system() -> Arc<TextSystem> {
     TextSystem::new(faces, Some(Arc::new(FixedFallback)))
 }
 
-fn worker(width: f32) -> Worker {
+pub(super) fn worker(width: f32) -> Worker {
     let ts = text_system();
     let mut w = Worker::new(&ts, Arc::new(Shared { frame: Mutex::new(Arc::new(LayoutFrame::empty())) }), Arc::new(Quiet), None);
     w.width = width;
@@ -454,7 +454,7 @@ fn thinking_renders_styled_markdown_not_markers() {
     assert!(d.text.contains("Planning"), "{}", d.text);
     assert!(d.text.contains("• point one"), "{}", d.text);
     assert!(d.text.contains("let x = 1;"), "{}", d.text);
-    assert!(d.text.contains("│ quoted text"), "{}", d.text);
+    assert!(d.text.contains("\u{201c} quoted text"), "{}", d.text);
     assert!(d.runs.iter().any(|r| r.decoration == display::Decoration::Underline), "{:?}", d.runs);
     assert!(d.links.is_empty(), "thought links must not be clickable");
     assert!(d.runs.iter().any(|r| r.color == display::ColorRole::TextFaint));
@@ -621,8 +621,8 @@ fn thought_code_indents_and_wrapped_lines_hang() {
         for r in &omega_runs {
             assert!((r.x - bar_x).abs() < 0.5, "width {width}: wrapped quote hangs: {r:?}");
         }
-        let bars = d.runs.iter().filter(|r| run_text(&d, r).contains('│')).count();
-        assert_eq!(bars, omega_lines, "width {width}: one bar per quoted line");
+        let marks = d.runs.iter().filter(|r| run_text(&d, r).contains('\u{201c}')).count();
+        assert_eq!(marks, 1, "width {width}: one mark opens the quote");
         for run in &d.runs {
             assert!(run.x >= -0.5 && run.x + run.width <= width + 0.5, "width {width}: {run:?}");
         }
@@ -1273,28 +1273,30 @@ fn a_stats_only_change_offers_its_full_diff_and_shows_it_once_fetched() {
 #[test]
 fn an_advisor_call_names_the_wait_until_it_answers() {
     use zeron_doc::schema::MessageRole::Assistant;
-    let frame = |resolved: bool| {
+    let frame = |resolved: bool, behind: bool| {
         let mut entry = (*message("a", Assistant, vec![computer_part("t1", "x", None, false, None)])).clone();
         entry.status = Some(MessageStatus::Streaming);
         let MessagePart::Tool { call, resolved: done, .. } = &mut entry.parts[0] else { unreachable!() };
         *call = zeron_proto::ToolCall::Unknown { name: zeron_proto::ADVISOR_TOOL_NAME.into(), input: None };
         *done = resolved;
         let mut w = worker(390.0);
-        w.input = TranscriptInput { entries: vec![Arc::new(entry)], working: true, streaming: true, ..Default::default() };
+        w.input = TranscriptInput { entries: vec![Arc::new(entry)], working: true, streaming: true, behind, working_since_ms: Some(1_000), ..Default::default() };
         w.pass()
     };
-    let word = |f: &LayoutFrame| {
+    let row = |f: &LayoutFrame| {
         (0..f.row_count())
             .find_map(|i| f.display(i).unwrap().widgets.iter().find_map(|w| match &w.kind {
-                display::WidgetKind::Working { word, .. } => Some(word.clone()),
+                display::WidgetKind::Working { word, since_ms, .. } => Some((word.clone(), *since_ms)),
                 _ => None,
             }))
             .unwrap()
     };
-    let out = frame(false);
+    let word = |f: &LayoutFrame| row(f).0;
+    let out = frame(false, false);
     assert_eq!(word(&out), "Consulting advisor");
     assert!(out.display(0).unwrap().text.contains("onsulting advisor"), "{}", out.display(0).unwrap().text);
-    let answered = frame(true);
+    assert_eq!(row(&frame(false, true)), ("Syncing".into(), None), "old text names no wait and runs no clock");
+    let answered = frame(true, false);
     assert_eq!(word(&answered), "Writing");
     assert!(answered.display(0).unwrap().text.contains("onsulted advisor"), "{}", answered.display(0).unwrap().text);
 }
@@ -1439,9 +1441,9 @@ fn consent_is_a_card_with_its_choices_until_an_answer_settles_it() {
         [("Deny".to_owned(), "computer-consent-deny".to_owned()), ("Allow".to_owned(), "computer-consent-allow".to_owned())]
     );
     let text = open.display(0).unwrap().text;
-    assert!(text.starts_with("Allow Zeron to use this Mac?"), "{text}");
+    assert!(text.starts_with("Let the agent use this Mac?"), "{text}");
     assert!(text.contains("The agent wants to run computer_click"), "{text}");
-    assert!(text.contains("Allow this conversation"), "{text}");
+    assert!(text.contains("Allow for this task"), "{text}");
     assert!(!text.contains("Elevated Risk"), "{text}");
 
     // The same entry Arc: only the in-flight answer changed.
@@ -1465,12 +1467,12 @@ fn an_app_consent_names_the_app_and_warns_of_its_risk() {
     questions[0].kind = Some(zeron_proto::UserInputKind::Consent {
         scope: zeron_proto::computer::ComputerConsentScope::Task,
         app: Some(zeron_proto::computer::ComputerConsentApp { name: "Terminal".into(), bundle_id: Some("com.apple.Terminal".into()), pid: None }),
-        tool: None,
+        tool: Some("computer_click".into()),
         params: None,
     });
     let frame = frame_of(vec![message("m", Assistant, vec![part])], 390.0);
     let text = frame.display(0).unwrap().text;
-    assert!(text.contains("Allow Zeron to use Terminal?"), "{text}");
+    assert!(text.contains("Let the agent use Terminal?") && text.contains("It sees and controls Terminal windows"), "{text}");
     assert!(text.contains("Elevated Risk") && text.contains("run commands that change files"), "{text}");
     let labels: Vec<String> = actions(&frame, 0)
         .into_iter()
@@ -1558,6 +1560,28 @@ fn capability_denial_adds_one_card_per_tool_after_its_chip() {
 }
 
 #[test]
+fn a_search_lands_on_the_closed_fold_its_words_are_behind() {
+    use zeron_doc::schema::MessageRole::Assistant;
+    let work = rows::row_key("m#work");
+    let parts = vec![
+        text_part("t1", "The cadence comes first."),
+        computer_part("c1", "computer_click", None, false, None),
+        text_part("t2", "Done, the cadence holds."),
+    ];
+    let mut w = worker(390.0);
+    w.input = TranscriptInput { entries: vec![message("m", Assistant, parts)], ..Default::default() };
+    let at = |frame: &LayoutFrame, words: &str| frame.placement(frame.row_saying("m".into(), words.into()).unwrap()).unwrap();
+    let says = |frame: &LayoutFrame, words: &str| frame.display(at(frame, words).index).unwrap().copy_text;
+    let closed = w.pass();
+    assert_eq!(at(&closed, "cadence").key, work);
+    assert_eq!(says(&closed, "done"), "Done, the cadence holds.");
+    w.builder.expanded.insert(work);
+    w.builder.invalidate(work);
+    let open = w.pass();
+    assert_eq!(says(&open, "cadence"), "The cadence comes first.");
+}
+
+#[test]
 fn computer_tools_take_the_desktop_label_and_never_repeat_arguments_in_detail() {
     use zeron_doc::schema::MessageRole::Assistant;
     let secret = "hunter2-typed-secret";
@@ -1574,13 +1598,175 @@ fn computer_tools_take_the_desktop_label_and_never_repeat_arguments_in_detail() 
     assert!(!d.text.contains(secret), "neither the label nor the detail rows carry it: {}", d.text);
 }
 
+fn browser_part(id: &str) -> MessagePart {
+    computer_part(id, "browser", Some(serde_json::json!({ "action": "open", "url": "https://shop.example/" })), false, None)
+}
+
+fn browser_run(state: zeron_proto::control::ControlState, finished: u32, version: u64) -> zeron_proto::control::ControlSession {
+    use zeron_proto::control::{ControlPlace, ControlSession, ControlStep, StepOutcome};
+    let over = state.over();
+    ControlSession {
+        chat_id: "chat".into(),
+        turn: "u".into(),
+        version,
+        state,
+        place: Some(ControlPlace::Browser { tab: "t1".into(), origin: Some("https://shop.example".into()) }),
+        asks: None,
+        steps: (0..finished + !over as u32)
+            .map(|seq| ControlStep {
+                seq,
+                label: if seq < finished { format!("Clicked {seq}") } else { "Clicking “Add to cart”".into() },
+                at: "shop.example".into(),
+                outcome: if seq < finished { StepOutcome::Ok } else { StepOutcome::Running },
+                started_ms: seq as i64 * 1_000,
+                ended_ms: (seq < finished).then_some(seq as i64 * 1_000 + 900),
+                picture: seq < finished,
+            })
+            .collect(),
+        dropped: 0,
+    }
+}
+
+fn run_input(run: Option<zeron_proto::control::ControlSession>, working: bool) -> TranscriptInput {
+    use zeron_doc::schema::MessageRole::{Assistant, User};
+    let reply = vec![text_part("t0", "I'll open the shop."), browser_part("b0"), browser_part("b1"), text_part("t1", "Done.")];
+    let mut reply = SessionMessageEntry::clone(&message("a", Assistant, reply));
+    if working {
+        reply.status = Some(MessageStatus::Streaming);
+    }
+    TranscriptInput {
+        entries: vec![message("u", User, vec![text_part("t0", "Order 3 mugs")]), Arc::new(reply)],
+        working,
+        controls: Arc::new(run.map(|run| (run.turn.clone(), Arc::new(run))).into_iter().collect()),
+        ..Default::default()
+    }
+}
+
+fn control_texts(frame: &LayoutFrame) -> Vec<String> {
+    (0..frame.row_count()).filter(|i| frame.placement(*i).unwrap().kind == RowKind::Control).map(|i| frame.display(i).unwrap().text).collect()
+}
+
+fn stage(frame: &LayoutFrame) -> Option<display::Widget> {
+    (0..frame.row_count()).flat_map(|i| frame.display(i).unwrap().widgets).find(|w| matches!(w.kind, display::WidgetKind::ControlPicture { .. }))
+}
+
+#[test]
+fn a_run_is_one_card_that_folds_by_itself_once_it_is_done() {
+    use zeron_proto::control::ControlState;
+    let key = rows::row_key("control:u");
+    let mut w = worker(390.0);
+    w.input = run_input(Some(browser_run(ControlState::Running, 2, 3)), true);
+    let frame = w.pass();
+    assert_eq!(control_texts(&frame), ["Browsershop.example2 stepsClicking “Add to cart”"], "one row for the turn's two calls");
+    let version = |frame: &LayoutFrame| (0..frame.row_count()).filter_map(|i| frame.placement(i)).find(|p| p.kind == RowKind::Control).unwrap().version;
+    let before = version(&frame);
+    w.input = run_input(Some(browser_run(ControlState::Running, 2, 3)), true);
+    assert_eq!(version(&w.pass()), before, "words streaming beside it never repaint it under a finger");
+    let display::WidgetKind::ControlPicture { stage: shown } = stage(&frame).unwrap().kind else { unreachable!() };
+    assert_eq!((shown.picture.map(|still| still.seq), shown.marks, shown.running), (Some(1), 2, true));
+
+    w.input = run_input(Some(browser_run(ControlState::Done, 3, 4)), false);
+    let frame = w.pass();
+    assert!(stage(&frame).is_some(), "it stays a moment");
+    assert!(w.builder.runs.fold.is_some() && w.fold_run());
+    let frame = w.pass();
+    assert!(stage(&frame).is_none());
+    assert_eq!(control_texts(&frame), ["Used shop.example3 steps · 2s"]);
+    w.toggle(key);
+    assert!(stage(&w.pass()).is_some(), "opened again to look back");
+    w.toggle(key);
+    assert!(stage(&w.pass()).is_none());
+
+    let mut w = worker(390.0);
+    w.input = run_input(Some(browser_run(ControlState::Running, 2, 3)), true);
+    w.pass();
+    w.input = run_input(Some(browser_run(ControlState::Done, 3, 4)), false);
+    w.pass();
+    w.toggle(key);
+    assert!(stage(&w.pass()).is_none(), "one tap closes it while it waits to fold");
+
+    let mut w = worker(390.0);
+    let mut picture = |run: &zeron_proto::control::ControlSession| {
+        w.input = run_input(Some(run.clone()), true);
+        let display::WidgetKind::ControlPicture { stage } = stage(&w.pass()).unwrap().kind else { unreachable!() };
+        stage.picture.map(|still| (still.seq, still.ended_ms))
+    };
+    let mut run = browser_run(ControlState::Running, 2, 3);
+    run.steps.pop();
+    assert_eq!(picture(&run), Some((1, Some(1_900))));
+    let scroll = run.steps[1].clone();
+    run.version = 4;
+    run.steps[1] = zeron_proto::control::ControlStep { outcome: zeron_proto::control::StepOutcome::Running, ended_ms: None, picture: false, ..scroll.clone() };
+    assert_eq!(picture(&run), Some((1, Some(1_900))), "a scroll that goes on keeps its last picture");
+    run.version = 5;
+    run.steps[1] = zeron_proto::control::ControlStep { ended_ms: Some(2_900), ..scroll };
+    assert_eq!(picture(&run), Some((1, Some(2_900))), "and has another when it ends again");
+}
+
+#[test]
+fn a_hidden_run_is_one_line_with_its_step_and_a_stop() {
+    use zeron_proto::control::ControlState;
+    let mut w = worker(390.0);
+    w.builder.runs.hidden = true;
+    w.input = run_input(Some(browser_run(ControlState::Running, 2, 3)), true);
+    let frame = w.pass();
+    assert_eq!(control_texts(&frame), ["BrowserClicking “Add to cart”2 steps"]);
+    assert!(stage(&frame).is_none());
+    let stops = |frame: &LayoutFrame| (0..frame.row_count()).flat_map(|i| frame.display(i).unwrap().widgets).filter(|w| w.kind == display::WidgetKind::ControlStop).count();
+    assert_eq!(stops(&frame), 1);
+    w.input = run_input(Some(browser_run(ControlState::Done, 3, 4)), false);
+    w.pass();
+    assert!(w.builder.runs.fold.is_none(), "it was never open, so nothing folds");
+
+    let mut w = worker(390.0);
+    let mut show = |run: &zeron_proto::control::ControlSession| {
+        w.input = run_input(Some(run.clone()), true);
+        w.pass()
+    };
+    let frame = show(&browser_run(ControlState::Running, 0, 1));
+    assert_eq!(control_texts(&frame), ["BrowserClicking “Add to cart”"], "nothing to look at yet");
+    assert_eq!((stage(&frame).is_some(), stops(&frame)), (false, 1));
+    let mut bare = browser_run(ControlState::Running, 1, 2);
+    bare.steps[0].picture = false;
+    assert!(stage(&show(&bare)).is_none());
+    let mut bare = browser_run(ControlState::Running, 2, 3);
+    bare.steps.iter_mut().for_each(|step| step.picture = false);
+    assert!(stage(&show(&bare)).is_some(), "where no picture comes, the second step opens it");
+    let mut refused = browser_run(ControlState::Done, 1, 4);
+    refused.steps[0].outcome = zeron_proto::control::StepOutcome::Refused;
+    w.input = run_input(Some(refused), false);
+    assert!(control_texts(&w.pass()).is_empty(), "the question's own line says it was refused");
+}
+
+#[test]
+fn a_turn_whose_run_is_not_known_keeps_its_calls_and_asks_for_it() {
+    let mut w = worker(390.0);
+    w.builder.expanded.insert(rows::row_key("a#work"));
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let sink = asked.clone();
+    w.ask_run = Some(Box::new(move |turn| sink.lock().unwrap().push(turn)));
+    w.input = run_input(None, false);
+    let frame = w.pass();
+    assert!(control_texts(&frame).is_empty());
+    let texts: Vec<String> = (0..frame.row_count()).map(|i| frame.display(i).unwrap().text).collect();
+    assert!(texts.iter().any(|text| text.starts_with("Browser · 2 steps")), "{texts:?}");
+    assert_eq!(*asked.lock().unwrap(), ["u"]);
+}
+
 #[test]
 fn computer_cards_paint_what_they_measure_at_narrow_widths() {
     use zeron_doc::schema::MessageRole::Assistant;
-    for width in [240.0, 320.0, 390.0, 744.0] {
-        let frame = frame_of(vec![message("m", Assistant, vec![consent_part("req-1")])], width);
-        let p = frame.placement(0).unwrap();
-        let d = frame.display(0).unwrap();
+    let consent = |width: f32| (frame_of(vec![message("m", Assistant, vec![consent_part("req-1")])], width), 0);
+    let run = |width: f32| {
+        let mut w = worker(width);
+        w.input = run_input(Some(browser_run(zeron_proto::control::ControlState::Running, 30, 3)), true);
+        let frame = w.pass();
+        let row = kinds(&frame).iter().position(|kind| *kind == RowKind::Control).unwrap() as u32;
+        (frame, row)
+    };
+    for (width, (frame, row)) in [240.0, 320.0, 390.0, 744.0].into_iter().flat_map(|width| [(width, consent(width)), (width, run(width))]) {
+        let p = frame.placement(row).unwrap();
+        let d = frame.display(row).unwrap();
         assert!((d.height - p.height).abs() < 0.01);
         for w in &d.widgets {
             assert!(w.x >= 0.0 && w.x + w.w <= width + 0.5 && w.y + w.h <= d.height + 0.5, "{w:?} at {width}");
@@ -2267,7 +2453,7 @@ fn page_rows_sit_outside_the_fold_and_take_the_height_their_page_reports() {
         script: None,
         subagent_status: None,
         subagent_tail: None,
-        html_render: Some(zeron_proto::html_render::HtmlRenderRef { path: "html/a1/page.html".into(), title: "Mockup".into(), height: 600, url: None, groups: Vec::new(), closed: false }),
+        html_render: Some(zeron_proto::html_render::HtmlRenderRef { path: "html/a1/page.html".into(), title: "Mockup".into(), height: 600, url: None, groups: Vec::new(), closed: false, shown_in: Vec::new(), from: None }),
         delegate_route: None,
         exit_code: None,
         output_lines: None,
@@ -2282,7 +2468,7 @@ fn page_rows_sit_outside_the_fold_and_take_the_height_their_page_reports() {
         entries: vec![Arc::new(SessionMessageEntry {
             id: "a1".into(),
             role: MessageRole::Assistant,
-            parts: vec![tool, MessagePart::Text { id: "t1".into(), text: "Here it is.".into() }],
+            parts: vec![tool.clone(), MessagePart::Text { id: "t1".into(), text: "Here it is.".into() }],
             created_at: 0,
             device_id: "dev-mac".into(),
             status: Some(MessageStatus::Complete),
@@ -2315,15 +2501,33 @@ fn page_rows_sit_outside_the_fold_and_take_the_height_their_page_reports() {
             }
         }
     };
-    let (id, scrolls) = page_frame(600.0);
-    assert!(!scrolls);
+    let (id, scrolls) = page_frame(320.0);
+    assert!(!scrolls, "it waits at a small height until the page is measured");
     view.set_html_height(id.clone(), 420.0);
     assert_eq!(page_frame(420.0), (id.clone(), false), "a shorter page shrinks its frame");
     view.set_html_height(id.clone(), 900.0);
+    assert_eq!(page_frame(900.0), (id.clone(), false), "a page taller in this narrower column is shown whole");
+    view.set_html_height(id.clone(), 2400.0);
     assert_eq!(page_frame(600.0), (id.clone(), true), "an overflowing page keeps the agent's height and scrolls");
     view.set_html_height(id.clone(), 300.0);
     assert_eq!(page_frame(600.0), (id, false), "once capped it stays at the agent's height");
     view.close();
+
+    let mut w = worker(390.0);
+    let parts = vec![computer_part("k1", "list_chats", None, false, None), tool, text_part("t1", "Here it is.")];
+    w.input = TranscriptInput { entries: vec![message("a", MessageRole::Assistant, parts)], ..Default::default() };
+    let shown = |w: &mut Worker| {
+        let frame = w.pass();
+        (0..frame.row_count()).filter_map(|i| frame.placement(i)).map(|p| (p.kind, p.key)).collect::<Vec<_>>()
+    };
+    let closed = shown(&mut w);
+    w.builder.expanded.insert(rows::row_key("a#work"));
+    w.builder.invalidate(rows::row_key("a#work"));
+    let open = shown(&mut w);
+    assert_eq!(open.len(), closed.len() + 1, "the fold shows its one group: {open:?}");
+    assert!(closed.iter().all(|row| open.contains(row)), "a row keeps its key when the fold opens: {closed:?} {open:?}");
+    let keys: std::collections::HashSet<u64> = open.iter().map(|(_, key)| *key).collect();
+    assert_eq!(keys.len(), open.len(), "each row has a key of its own: {open:?}");
 }
 
 #[test]

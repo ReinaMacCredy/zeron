@@ -89,25 +89,9 @@ final class SleepPickerViewController: UIViewController {
     }
 }
 
-final class ActivitySettingsViewController: UIViewController, UICollectionViewDelegate {
+final class ActivitySettingsViewController: SettingsListViewController {
     private let app: AppModel
-    private var collectionView: UICollectionView!
-    private var dataSource: UICollectionViewDiffableDataSource<Int, Row>!
     private var token: AnyObject?
-
-    enum Row: Hashable {
-        case view(Bool)
-        case working(on: Bool, enabled: Bool)
-        case sleep(enabled: Bool)
-        case archiveAfter(days: Int, enabled: Bool)
-    }
-
-    private static let footers = [
-        "One list of the chats that need you, the latest at the top. Working, asleep and archived chats fold away at its end. Also in the Sessions “…” menu.",
-        "A chat moves into Working while its agent runs, or waits on work that will wake it, and comes back to the top when it’s done or needs you.\n\nSwipe a chat, or touch and hold it, and choose Sleep to put it in Asleep until a time you pick, on every device. It wakes early if it asks you something, needs an approval or fails, and comes back to the top.",
-        "Chats with nothing new for this long move to Archived. Pinned, working and asleep chats stay, as do chats waiting on you.",
-    ]
-    private static let headers: [String?] = [nil, "Activity", "Archiving"]
 
     init(app: AppModel) {
         self.app = app
@@ -119,132 +103,38 @@ final class ActivitySettingsViewController: UIViewController, UICollectionViewDe
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        view.backgroundColor = Palette.background
-        navigationItem.largeTitleDisplayMode = .never
-        var config = UICollectionLayoutListConfiguration(appearance: .insetGrouped)
-        config.backgroundColor = .clear
-        config.headerMode = .supplementary
-        config.footerMode = .supplementary
-        collectionView = UICollectionView(frame: view.bounds, collectionViewLayout: UICollectionViewCompositionalLayout.list(using: config))
-        collectionView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-        collectionView.backgroundColor = .clear
-        collectionView.delegate = self
-        view.addSubview(collectionView)
-
-        let cell = UICollectionView.CellRegistration<UICollectionViewListCell, Row> { [weak self] cell, _, row in
-            self?.configure(cell, row)
-        }
-        let header = UICollectionView.SupplementaryRegistration<UICollectionViewListCell>(elementKind: UICollectionView.elementKindSectionHeader) { view, _, path in
-            var c = UIListContentConfiguration.groupedHeader()
-            c.text = Self.headers[path.section]
-            view.contentConfiguration = c
-        }
-        let footer = UICollectionView.SupplementaryRegistration<UICollectionViewListCell>(elementKind: UICollectionView.elementKindSectionFooter) { view, _, path in
-            var c = UIListContentConfiguration.groupedFooter()
-            c.text = Self.footers[path.section]
-            view.contentConfiguration = c
-        }
-        dataSource = UICollectionViewDiffableDataSource(collectionView: collectionView) { cv, path, row in
-            cv.dequeueConfiguredReusableCell(using: cell, for: path, item: row)
-        }
-        dataSource.supplementaryViewProvider = { cv, kind, path in
-            kind == UICollectionView.elementKindSectionHeader
-                ? cv.dequeueConfiguredReusableSupplementary(using: header, for: path)
-                : cv.dequeueConfiguredReusableSupplementary(using: footer, for: path)
-        }
         reload()
         token = app.observe { [weak self] in self?.reload() }
     }
 
     private func reload() {
-        let on = app.activityOn
-        var s = NSDiffableDataSourceSnapshot<Int, Row>()
-        s.appendSections([0, 1, 2])
-        s.appendItems([.view(on)], toSection: 0)
-        s.appendItems([.working(on: app.activityWorkingShelf, enabled: on), .sleep(enabled: on)], toSection: 1)
-        s.appendItems([.archiveAfter(days: app.activityArchiveAfter, enabled: on)], toSection: 2)
-        dataSource.apply(s, animatingDifferences: view.window != nil)
+        let off = !app.activityOn
+        let choices = ActivityList.archiveAfterChoices
+        show([
+            SettingsSection(
+                id: "view",
+                footer: "One list of the chats that need you, the latest at the top. Working, asleep and archived chats fold away at its end. Also in the Sessions “…” menu.",
+                rows: [SettingsRow(id: "activity-view", title: "Activity Sidebar", accessory: .toggle(!off))]
+            ),
+            SettingsSection(
+                id: "activity", header: "Activity",
+                footer: "A chat moves into Working while its agent runs, or waits on work that will wake it, and comes back to the top when it’s done or needs you.\n\nSwipe a chat, or touch and hold it, and choose Sleep to put it in Asleep until a time you pick, on every device. It wakes early if it asks you something, needs an approval or fails, and comes back to the top.",
+                rows: [
+                    SettingsRow(id: "activity-working", title: "Fold Working Chats into Working", accessory: .toggle(app.activityWorkingShelf), disabled: off),
+                    SettingsRow(id: "activity-sleep", title: "Sleep", value: "Swipe or touch and hold a chat", accessory: .none, disabled: off),
+                ]
+            ),
+            SettingsSection(
+                id: "archiving", header: "Archiving",
+                footer: "Chats with nothing new for this long move to Archived. Pinned, working and asleep chats stay, as do chats waiting on you.",
+                rows: [SettingsRow(id: "activity-archive-after", title: "Archive Idle Chats", accessory: .menu(choices.map { .init(ActivityList.archiveAfterLabel($0)) }, choices.firstIndex(of: app.activityArchiveAfter) ?? 0), disabled: off)]
+            ),
+        ])
     }
 
-    private func configure(_ cell: UICollectionViewListCell, _ row: Row) {
-        var c = UIListContentConfiguration.valueCell()
-        c.textProperties.font = Fonts.ui(.sansMedium, 16)
-        c.textProperties.color = Palette.text
-        c.imageProperties.tintColor = Palette.secondary
-        var bg = UIBackgroundConfiguration.listGroupedCell()
-        bg.backgroundColor = Palette.elevated
-        cell.backgroundConfiguration = bg
-        cell.accessories = []
-        var enabled = true
-        switch row {
-        case let .view(on):
-            c.text = "Activity Sidebar"
-            c.image = UIImage(systemName: "tray.full")
-            cell.accessories = [toggle("view", on: on, enabled: true) { [weak self] in self?.app.activityOn = $0 }]
-        case let .working(on, isEnabled):
-            enabled = isEnabled
-            c.text = "Fold Working Chats into Working"
-            c.textProperties.numberOfLines = 0
-            c.image = UIImage(systemName: "circle.dashed")
-            cell.accessories = [toggle("working", on: on, enabled: isEnabled) { [weak self] in self?.app.activityWorkingShelf = $0 }]
-        case let .sleep(isEnabled):
-            enabled = isEnabled
-            c.text = "Sleep"
-            c.secondaryText = "Swipe or touch and hold a chat"
-            c.secondaryTextProperties.font = Fonts.ui(.sans, 13)
-            c.image = UIImage(systemName: "moon")
-        case let .archiveAfter(days, isEnabled):
-            enabled = isEnabled
-            c.text = "Archive Idle Chats"
-            c.image = UIImage(systemName: "archivebox")
-            cell.accessories = [.customView(configuration: .init(customView: archiveButton(days: days, enabled: isEnabled), placement: .trailing()))]
-        }
-        if !enabled {
-            c.textProperties.color = Palette.tertiary
-            c.imageProperties.tintColor = Palette.tertiary
-            c.secondaryTextProperties.color = Palette.tertiary
-        }
-        cell.contentConfiguration = c
-        cell.accessibilityIdentifier = "activity-setting-\(Self.id(row))"
+    override func toggled(_ id: String, _ on: Bool) {
+        if id == "activity-view" { app.activityOn = on } else { app.activityWorkingShelf = on }
     }
 
-    private static func id(_ row: Row) -> String {
-        switch row {
-        case .view: "view"
-        case .working: "working"
-        case .sleep: "sleep"
-        case .archiveAfter: "archive-after"
-        }
-    }
-
-    private func toggle(_ id: String, on: Bool, enabled: Bool, _ changed: @escaping (Bool) -> Void) -> UICellAccessory {
-        let toggle = UISwitch()
-        toggle.isOn = on
-        toggle.isEnabled = enabled
-        toggle.onTintColor = Palette.accent
-        toggle.accessibilityIdentifier = "toggle-activity-\(id)"
-        toggle.addAction(UIAction { [weak toggle] _ in changed(toggle?.isOn ?? false) }, for: .valueChanged)
-        return .customView(configuration: .init(customView: toggle, placement: .trailing()))
-    }
-
-    private func archiveButton(days: Int, enabled: Bool) -> UIButton {
-        var config = UIButton.Configuration.plain()
-        config.indicator = .popup
-        config.contentInsets = NSDirectionalEdgeInsets(top: 6, leading: 6, bottom: 6, trailing: 0)
-        let button = UIButton(configuration: config)
-        button.menu = UIMenu(children: ActivityList.archiveAfterChoices.map { choice in
-            UIAction(title: ActivityList.archiveAfterLabel(choice), state: choice == days ? .on : .off) { [weak self] _ in
-                self?.app.activityArchiveAfter = choice
-            }
-        })
-        button.showsMenuAsPrimaryAction = true
-        button.changesSelectionAsPrimaryAction = true
-        button.isEnabled = enabled
-        button.tintColor = Palette.secondary
-        button.accessibilityIdentifier = "activity-archive-after"
-        button.sizeToFit()
-        return button
-    }
-
-    func collectionView(_ collectionView: UICollectionView, shouldHighlightItemAt indexPath: IndexPath) -> Bool { false }
+    override func picked(_ id: String, _ index: Int) { app.activityArchiveAfter = ActivityList.archiveAfterChoices[index] }
 }

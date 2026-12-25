@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 mod caller;
 mod client;
 mod computer_host;
+mod device_key;
 pub mod device_room;
 pub mod ipc_auth;
 mod server;
@@ -18,9 +19,10 @@ pub use client::{
     RpcClient, RpcSubscription, connect_ipc, connect_ipc_as_agent, connect_ipc_as_client, connect_ws,
 };
 pub use computer_host::ComputerHost;
+pub use device_key::{DeviceKey, KEY_PROOF_PREFIX};
 pub use device_room::{
     CallerProof, CallerProofFn, DeviceFrameHeader, DeviceLink, HostRelay, HostRelayConfig,
-    LinkCache, LinkCacheConfig, caller_proof_message,
+    DirectWay, LinkCache, LinkCacheConfig, caller_proof_message,
     NudgeHandler, PeerLiveness, PeerLivenessProbe, StaticToken, TokenError, TokenSource,
     decode_device_frame, device_room_ws_url, encode_device_frame, is_liveness_probe,
 };
@@ -192,6 +194,18 @@ pub mod methods {
     pub const SET_THREAD_WATCHES: &str = "SetThreadWatches";
     pub const SET_TAKEOVER: &str = "SetTakeover";
     pub const MERGE_QUEUE: &str = "MergeQueue";
+    /// A project's merge queue as the person's Git page shows it.
+    /// `{spaceId}` → the queue, or null when the project has none. With
+    /// `seen` (a stamp it gave, or null) it waits for a change:
+    /// `{queue, stamp}`.
+    pub const GET_MERGE_QUEUE: &str = "GetMergeQueue";
+    /// The person's own decisions on the page (approve, send back, undo):
+    /// the local person only, never an agent or another device.
+    pub const ANSWER_MERGE_QUEUE: &str = "AnswerMergeQueue";
+    /// The ids of this device's projects whose merge queue waits for the
+    /// person (checks, a merge or a failing check to approve), as it changes:
+    /// the rail's dot on Git. Local only.
+    pub const WATCH_MERGE_QUEUE_WAITS: &str = "WatchMergeQueueWaits";
     pub const GET_TAKEOVER: &str = "GetTakeover";
     pub const WATCH_TAKEOVER: &str = "WatchTakeover";
     pub const CLOSE_TAKEOVER_TABS: &str = "CloseTakeoverTabs";
@@ -200,8 +214,7 @@ pub mod methods {
     // Delegated child tasks (d67-d70), IPC-only like the thread tools.
     /// `DelegateTaskParams` → `TaskView`. Failures read `"<code>: <message>"`.
     pub const DELEGATE_TASK: &str = "DelegateTask";
-    /// `{chatId, taskId, acknowledge?}` → `TaskView`; acknowledging a finished
-    /// task settles its wake.
+    /// `{chatId, taskId}` → `TaskView`.
     pub const TASK_STATUS: &str = "TaskStatus";
     /// `{chatId, taskId}` → `{status}`: `cancel_requested` or the final status.
     pub const TASK_CANCEL: &str = "TaskCancel";
@@ -225,9 +238,6 @@ pub mod methods {
     /// `{botId, key, first, notes, schedules?}` → `{adopted}`: a batch of a
     /// moving Bot's notes; the one carrying `schedules` is the last.
     pub const ADOPT_BOT_FILES: &str = "AdoptBotFiles";
-    /// `{chatId, taskId}` → `{}`: a timed-out `mode: wait` hands the result
-    /// back to the wake.
-    pub const TASK_WAKE_ALWAYS: &str = "TaskWakeAlways";
     pub const REPORT_PROGRESS: &str = "ReportProgress";
     pub const RESOLVE_REVIEW_FINDINGS: &str = "ResolveReviewFindings";
     pub const HAND_REVIEW_FINDINGS: &str = "HandReviewFindings";
@@ -263,6 +273,8 @@ pub mod methods {
     /// no `secret` declining. Served only to connections on this device; the
     /// value goes to an owner-only file and never into the chat.
     pub const ANSWER_SECRET: &str = "AnswerSecret";
+    /// The person's answer on a sign-in card. It never carries what they typed. This Mac only.
+    pub const ANSWER_SIGN_IN: &str = "AnswerSignIn";
     /// Fork `sourceChatId` after the assistant entry `entryId` into the
     /// client-minted `chatId`, replying with the created `Chat` row.
     pub const FORK_CHAT: &str = "ForkChat";
@@ -307,8 +319,8 @@ pub mod methods {
     pub const WATCH_BOTS: &str = "WatchBots";
     /// Entity mutations against the workspace doc (feature-inventory §2 DataRpc).
     /// Params are tagged `{op: createChat|createSpace|renameSpace|setSpaceIcon|
-    /// deleteSpace|renameChat|setChatArchived|deleteChat|renameDevice|removeDevice|
-    /// markChatSeen, …}`.
+    /// deleteSpace|renameChat|setChatArchived|archiveChats|deleteChat|renameDevice|
+    /// removeDevice|markChatSeen, …}`.
     pub const MUTATE: &str = "Mutate";
     pub const LOCAL_DEVICE: &str = "LocalDevice";
     pub const ENGINE_INFO: &str = "EngineInfo";
@@ -450,6 +462,9 @@ pub mod methods {
     /// `html_render`: store an agent's page in its chat (run-secret gated).
     pub const PUBLISH_HTML_RENDER: &str = "PublishHtmlRender";
     pub const CLOSE_PICK_PAGE: &str = "ClosePickPage";
+    /// Between the person's devices: a thread's page for another chat to show, and news of one it shows.
+    pub const SHARE_PAGE: &str = "SharePage";
+    pub const PAGE_NEWS: &str = "PageNews";
     /// `html_preview`: lay a page out in the desktop app and return a
     /// screenshot (run-secret gated, never relay-forwarded).
     pub const HTML_PREVIEW: &str = "HtmlPreview";
@@ -565,6 +580,19 @@ pub mod methods {
     pub const COMPUTER_REVOKE_DESKTOP: &str = "ComputerRevokeDesktop";
     /// No params → stream of `ComputerEvent`, across desktop host changes.
     pub const WATCH_COMPUTER_EVENTS: &str = "WatchComputerEvents";
+    /// What a chat's agent does in the browser or the Mac's apps (`zeron_proto::control`).
+    /// `{chatId}` → stream of `{session: ControlSession | null}`, the newest at once.
+    pub const WATCH_CONTROL: &str = "WatchControl";
+    /// `{chatId, turn}` → `{session}`, of a turn long over too.
+    pub const GET_CONTROL_SESSION: &str = "GetControlSession";
+    /// `{chatId, turn, seq}` → `{picture: ControlPicture | null}`.
+    pub const GET_CONTROL_PICTURE: &str = "GetControlPicture";
+    /// Ends the browser and the apps for the rest of the turn; the agent goes on. `{chatId}` → `{}`.
+    pub const STOP_CONTROL: &str = "StopControl";
+    /// The person takes over or hands back, on the engine's own machine. `{chatId, held}` → `{}`.
+    pub const HOLD_CONTROL: &str = "HoldControl";
+    /// The desktop app's own sightings: `ReportControlParams` → `{}`.
+    pub const REPORT_CONTROL: &str = "ReportControl";
     /// Device-local agent CLI update lifecycle. The stream emits the complete
     /// ordered status list initially and after every transition.
     pub const WATCH_HARNESS_UPDATES: &str = "WatchHarnessUpdates";
@@ -685,6 +713,9 @@ pub mod methods {
     pub const CANCEL_MCP_AUTH: &str = "CancelMcpAuth";
     pub const DISCONNECT_MCP_AUTH: &str = "DisconnectMcpAuth";
     pub const REFRESH_MCP_SERVERS: &str = "RefreshMcpServers";
+    pub const RELAY_MCP_AUTH_CALLBACK: &str = "RelayMcpAuthCallback";
+    pub const READ_SKILL: &str = "ReadSkill";
+    pub const UNINSTALL_SKILL: &str = "UninstallSkill";
 }
 
 pub fn local_only(method: &str) -> bool {
@@ -755,6 +786,9 @@ pub fn local_only(method: &str) -> bool {
             | methods::CLOSE_TAKEOVER_TABS
             // It merges into this device's checkout and runs its project's commands.
             | methods::MERGE_QUEUE
+            | methods::GET_MERGE_QUEUE
+            | methods::ANSWER_MERGE_QUEUE
+            | methods::WATCH_MERGE_QUEUE_WAITS
             | methods::REPORT_TABS
             | methods::REPORT_PERSON_TYPING
     )
@@ -770,12 +804,58 @@ pub fn peer_refused(method: &str, params: &serde_json::Value) -> bool {
     }
 }
 
+/// The answer to a request [`peer_refused`] keeps here, the same on every way another device can reach this one.
+pub fn refuse_peer(method: &str, params: &serde_json::Value) -> Result<(), RpcError> {
+    if !peer_refused(method, params) {
+        return Ok(());
+    }
+    Err(RpcError::Failed(if local_only(method) {
+        format!("{method} is only answered over this device's local IPC")
+    } else {
+        format!("{method}: only this device's own window can do that")
+    }))
+}
+
 pub fn app_forward_only(method: &str, params: &serde_json::Value) -> bool {
     match method {
         methods::REVIEW_PLUGIN | methods::STAGE_PLUGIN_PACKAGE => true,
         methods::DECIDE_PLUGIN => params.get("allow").is_none_or(|allow| allow != &serde_json::Value::Bool(false)),
         methods::INSTALL_PLUGIN => params.get("upload").is_some_and(|upload| !upload.is_null()),
         _ => false,
+    }
+}
+
+/// What a device of this person's reaches beyond [`peer_refused`] once its
+/// dial proved which device it is, as this device's own window can: its MCP
+/// servers and skills. Never a Cloud runner, never forwarded on to another
+/// engine. Kept apart from [`local_only`] so upstream's list merges clean.
+pub fn proven_device_allowed(method: &str) -> bool {
+    matches!(
+        method,
+        methods::UPSERT_MCP_SERVER
+            | methods::SET_MCP_SERVER_ENABLED
+            | methods::DELETE_MCP_SERVER
+            | methods::START_MCP_AUTH
+            | methods::POLL_MCP_AUTH
+            | methods::CANCEL_MCP_AUTH
+            | methods::DISCONNECT_MCP_AUTH
+            | methods::RELAY_MCP_AUTH_CALLBACK
+            | methods::UNINSTALL_SKILL
+    )
+}
+
+/// The refusal of a peer whose dial wasn't stamped with a device: its key
+/// isn't registered yet, so its person has to confirm it.
+pub const DEVICE_UNPROVEN: &str = "device.unproven";
+
+/// Why the relay refuses a [`proven_device_allowed`] method to `device`, if it does.
+pub fn proven_device_refusal(method: &str, device: Option<&str>) -> Option<RpcError> {
+    match device.filter(|device| !device.is_empty()) {
+        None => Some(RpcError::Capability(DEVICE_UNPROVEN.into())),
+        Some(device) if device.starts_with(zeron_proto::CLOUD_DEVICE_PREFIX) => Some(RpcError::Failed(format!(
+            "{method}: a Cloud machine can't change this computer's MCP servers or skills"
+        ))),
+        Some(_) => None,
     }
 }
 
@@ -899,7 +979,6 @@ pub fn fork_agent_allowed(method: &str) -> bool {
             | methods::TANDEM_RETURN
             | methods::TASK_CANCEL
             | methods::TASK_STATUS
-            | methods::TASK_WAKE_ALWAYS
             | methods::UPSERT_AGENT_PROFILE
             | methods::UPSERT_PROJECT_ACTION
             | methods::WATCH_QUEUE
@@ -925,6 +1004,14 @@ pub enum RpcError {
     Transport(String),
     #[error("connection closed")]
     Closed,
+}
+
+/// Nobody waits for that request's answer any more. Its handler goes on, unlike after a `cancel`: it may be
+/// half way through a commit.
+#[derive(Serialize, Deserialize)]
+pub(crate) struct Unwanted {
+    pub id: u64,
+    pub unwanted: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1097,7 +1184,29 @@ mod tests {
             assert!(local_only(method), "{method}");
             assert!(peer_refused(method, &serde_json::Value::Null), "{method}");
             assert!(!agent_allowed(method), "{method}");
+            assert!(proven_device_allowed(method), "{method}");
         }
+        for method in [methods::RELAY_MCP_AUTH_CALLBACK, methods::UNINSTALL_SKILL] {
+            assert!(proven_device_allowed(method), "{method}");
+            assert!(!agent_allowed(method) && !fork_agent_allowed(method), "{method}");
+        }
+        assert!(!proven_device_allowed(methods::READ_SKILL) && !peer_refused(methods::READ_SKILL, &serde_json::Value::Null));
+        assert!(!agent_allowed(methods::READ_SKILL) && !fork_agent_allowed(methods::READ_SKILL));
+        for method in [
+            methods::REQUEST_MCP_CHANGE,
+            methods::GET_MCP_REQUEST,
+            methods::RESOLVE_MCP_REQUEST,
+            methods::LIST_MCP_SERVERS,
+        ] {
+            assert!(!proven_device_allowed(method), "{method}");
+        }
+        assert!(matches!(
+            proven_device_refusal(methods::UPSERT_MCP_SERVER, None),
+            Some(RpcError::Capability(code)) if code == DEVICE_UNPROVEN
+        ));
+        assert!(matches!(proven_device_refusal(methods::UPSERT_MCP_SERVER, Some("")), Some(RpcError::Capability(_))));
+        assert!(matches!(proven_device_refusal(methods::UPSERT_MCP_SERVER, Some("cloud-abc")), Some(RpcError::Failed(_))));
+        assert!(proven_device_refusal(methods::UPSERT_MCP_SERVER, Some("ios-1")).is_none());
         for method in [methods::WATCH_MCP_SERVERS, methods::REFRESH_MCP_SERVERS] {
             assert!(!local_only(method), "{method}");
             assert!(!agent_allowed(method), "{method}");

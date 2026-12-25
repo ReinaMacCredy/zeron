@@ -130,7 +130,7 @@ fun QuestionPanel(input: InputRequest, onSubmit: (List<UserInputAnswer>) -> Unit
                     // A typed answer would cross the relay in the chat document, so a secret is entered on the Mac.
                     if (q.secret) {
                         Text(
-                            "${q.question}\n\nEnter it on your Mac. It stays out of chat.",
+                            "${q.question}\n\n${q.secretNote.orEmpty()}",
                             style = MaterialTheme.typography.titleMediumEmphasized,
                             modifier = Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState()).testTag("question-secret"),
                         )

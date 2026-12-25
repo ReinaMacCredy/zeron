@@ -166,10 +166,22 @@ fn with<R>(chat: &str, f: impl FnOnce(&mut ChatReview) -> R) -> R {
     REVIEWS.with(|all| f(all.borrow_mut().entry(chat.to_owned()).or_default()))
 }
 
-fn chats_now() -> Vec<zeron_proto::Chat> {
+fn chat_now(id: &str) -> Option<zeron_proto::Chat> {
+    use serde::Deserialize;
+    CHATS.with(|c| c.chats.borrow().get(id).and_then(|c| zeron_proto::Chat::deserialize(c).ok()))
+}
+
+/// Each of `owners` and the chats it delegated: all a review reads of the chats' list.
+fn chats_of(owners: &[String]) -> Vec<zeron_proto::Chat> {
+    use serde::Deserialize;
+    let theirs = |id: &Json| id.as_str().is_some_and(|id| owners.iter().any(|o| o == id));
     let chats = CHATS.with(Rc::clone);
     let all = chats.chats.borrow();
-    all.values().filter_map(|c| serde_json::from_value(c.clone()).ok()).collect()
+    all.values().filter(|c| theirs(&c["id"]) || theirs(&c["delegation"]["delegatedByChatId"])).filter_map(|c| zeron_proto::Chat::deserialize(c).ok()).collect()
+}
+
+fn reviewed() -> Vec<String> {
+    REVIEWS.with(|all| all.borrow().keys().cloned().collect())
 }
 
 fn scope_of(r: &ChatReview, chat: Option<&zeron_proto::Chat>) -> ReviewScope {
@@ -189,7 +201,7 @@ async fn watch(args: Value) -> Result<Value, String> {
 
 /// A watch's first step: the chat's reviewer adopted, its scope chosen once the chats' list holds it (a worktree chat's is Branch), and its turn as it stands now, so the next turn change counts.
 fn watch_now(chat: &str) -> Option<ReviewScope> {
-    let list = chats_now();
+    let list = chats_of(&[chat.to_owned()]);
     let owner = list.iter().find(|c| c.id == chat).cloned();
     let scope = with(chat, |r| {
         keep_last(chat, r, |r| r.adopt(&list, chat));
@@ -259,7 +271,7 @@ async fn diff(chat: &zeron_proto::Chat, scope: ReviewScope, commit: Option<&str>
 }
 
 async fn load_stats(chat: &str, scope: ReviewScope) {
-    let Some(owner) = chats_now().into_iter().find(|c| c.id == chat) else { return };
+    let Some(owner) = chat_now(chat) else { return };
     let commit = with(chat, |r| r.commit.as_ref().map(|c| c.sha.clone()));
     let result = diff(&owner, scope, commit.as_deref()).await;
     apply_stats(chat, scope, result);
@@ -281,7 +293,7 @@ fn apply_stats(chat: &str, scope: ReviewScope, result: Result<(zeron_proto::Chec
 
 async fn start(args: Value) -> Result<Value, String> {
     let chat = args.field("chat").map(text).unwrap_or_default();
-    let owner = chats_now().into_iter().find(|c| c.id == chat).ok_or_else(|| "chat not found".to_string())?;
+    let owner = chat_now(&chat).ok_or_else(|| "chat not found".to_string())?;
     let mock = std::env::var("ZERON_ZGX_MOCK").is_ok_and(|v| v == "1");
     let Some((scope, choice, previous)) = begin_start(&chat, &owner, mock) else { return Ok(Value::Nil) };
     publish();
@@ -360,7 +372,7 @@ pub(super) fn chats_changed() {
     if REVIEWS.with(|all| all.borrow().is_empty()) {
         return;
     }
-    let list = chats_now();
+    let list = chats_of(&reviewed());
     let mut reads = Vec::new();
     let mut changed = adopted;
     let delegation = |owner: &str, run: Option<&ReviewRun>| {
@@ -429,7 +441,7 @@ pub(super) fn chats_changed() {
 }
 
 fn publish() {
-    let list = chats_now();
+    let list = chats_of(&reviewed());
     LAST.with(|l| l.borrow_mut().retain(|id, _| REVIEWS.with(|all| all.borrow().get(id).and_then(|r| r.run.as_ref()).is_some_and(ReviewRun::busy))));
     let value = REVIEWS.with(|all| {
         let all = all.borrow();
@@ -489,7 +501,7 @@ fn adopt_unwatched(chat: &str) -> bool {
     if !chats.chats_heard.get() || REVIEWS.with(|all| all.borrow().contains_key(chat)) || SEEN.with(|s| s.borrow_mut().insert(chat.to_owned(), count)) == Some(count) {
         return false;
     }
-    let list = chats_now();
+    let list = chats_of(&[chat.to_owned()]);
     review::reviewer_child(&list, chat, None).is_some() && with(chat, |r| r.adopt(&list, chat))
 }
 
@@ -511,7 +523,7 @@ pub(super) fn sessions_changed() {
         if !turn_moved(&chat, turn_of(&chat)) {
             continue;
         }
-        let owner = chats_now().into_iter().find(|c| c.id == chat);
+        let owner = chat_now(&chat);
         let scope = with(&chat, |r| scope_of(r, owner.as_ref()));
         engine::get().spawn(async move { load_stats(&chat, scope).await });
     }
@@ -838,6 +850,23 @@ mod tests {
         run.task_id = None;
         run.choice = Some(review::ReviewerChoice::Harness { harness: zeron_proto::HarnessId::Mock, model: None, reasoning: None });
         assert_eq!(reviewer_name(&run, None, &[]).as_deref(), Some("Mock"));
+    }
+
+    #[test]
+    fn a_review_reads_its_chat_and_what_that_chat_delegated_not_the_whole_list() {
+        let chats = CHATS.with(Rc::clone);
+        for i in 0..1700 {
+            let id = format!("c{i}");
+            let by = json!({ "delegation": { "delegatedByChatId": format!("c{}", i % 80), "depth": 1, "anchor": "m1", "wake": "always", "status": "completed", "startedAt": "2026-11-01T10:00:00Z", "clientRequestId": "zeron-review:branch:n" } });
+            let chat = chat_of(&id, "codex", if (80..1080).contains(&i) { by } else { json!({}) });
+            chats.chats.borrow_mut().insert(id, serde_json::to_value(chat).unwrap());
+        }
+        let t = std::time::Instant::now();
+        let read = chats_of(&["c3".into()]);
+        println!("a chat's review reads {} of 1,700 chats in {:?}", read.len(), t.elapsed());
+        assert_eq!(read.len(), 14);
+        assert!(watch_now("c3").is_some());
+        assert!(with("c3", |r| r.run.is_some()), "its reviewer is found among them");
     }
 
     #[test]

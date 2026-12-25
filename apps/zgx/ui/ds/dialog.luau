@@ -5,7 +5,6 @@ local IconButton = require("@self/icon_button").IconButton
 local Icon = require("@self/icon")
 local TextField = require("@self/text_field")
 local glass = require("@self/glass")
-local material = require("@self/material")
 
 local M = {}
 
@@ -20,6 +19,8 @@ export type DialogProps = {
 	confirm: Action?,
 	cancel: (string | Message | false)?,
 	aside: Action?,
+	-- In place of its own buttons.
+	foot: Node?,
 	confirm_text: string?,
 	dismissable: boolean?,
 	hold: (() -> boolean)?,
@@ -102,12 +103,9 @@ end
 
 M.stage = stage
 
--- The panel: a dialog's glass, corner and shadow.
+-- The panel: a dialog's fill, corner and shadow.
 local function panel(props: ContainerProps): ContainerProps
-	glass.style(props, "menu")
-	props.bg = function()
-		return if material.menus_see_through() then "$zeron.dialog.tint" else "$zeron.dialog.solid"
-	end
+	glass.style(props, "dialog")
 	props.rounded = "$zeron.dialog.radius"
 	props.shadow = "$zeron.dialog.shadow"
 	return props
@@ -241,7 +239,7 @@ local DialogBody = ui.component(function(args: { props: DialogProps, close: () -
 				},
 			}
 			else nil,
-		ui.row {
+		if props.foot then ui.div { on_resize = measured(foot_h), w_full = true, shrink = 0, props.foot } else ui.row {
 			on_resize = measured(foot_h),
 			gap = "$space.2",
 			justify = "end",

@@ -253,6 +253,10 @@ pub const IMAGES: &[(&str, &[u8])] = &[
         include_bytes!("../../../assets/whats_new/agent-tools-settings.jpg"),
     ),
     (
+        "agent-tools-groups.jpg",
+        include_bytes!("../../../assets/whats_new/agent-tools-groups.jpg"),
+    ),
+    (
         "projects-add.jpg",
         include_bytes!("../../../assets/whats_new/projects-add.jpg"),
     ),
@@ -329,8 +333,32 @@ pub const IMAGES: &[(&str, &[u8])] = &[
         include_bytes!("../../../assets/whats_new/computer-use-settings.jpg"),
     ),
     (
+        "computer-use-card.jpg",
+        include_bytes!("../../../assets/whats_new/computer-use-card.jpg"),
+    ),
+    (
         "browser-annotate.jpg",
         include_bytes!("../../../assets/whats_new/browser-annotate.jpg"),
+    ),
+    (
+        "browser-card-replay.jpg",
+        include_bytes!("../../../assets/whats_new/browser-card-replay.jpg"),
+    ),
+    (
+        "browser-sign-in-card.jpg",
+        include_bytes!("../../../assets/whats_new/browser-sign-in-card.jpg"),
+    ),
+    (
+        "browser-site-question.jpg",
+        include_bytes!("../../../assets/whats_new/browser-site-question.jpg"),
+    ),
+    (
+        "browser-card-panel.jpg",
+        include_bytes!("../../../assets/whats_new/browser-card-panel.jpg"),
+    ),
+    (
+        "browser-live-card.jpg",
+        include_bytes!("../../../assets/whats_new/browser-live-card.jpg"),
     ),
     (
         "browser-html-card.jpg",

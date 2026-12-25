@@ -11,7 +11,8 @@
 -- `island` is a bar resting
 -- over content (a floating action bar): the island's lighter glass and close
 -- shadow, with a fainter edge. Opaque (`material`: the setting, or the
--- system's transparency off), all turn solid and blur nothing.
+-- system's transparency off), all turn solid and blur nothing. A `dialog` is
+-- solid whatever the setting says: the page never shows under its text.
 --
 -- `Glass { kind = "menu", w = 232, … }` is a column of it. Where the
 -- panel is zgx's own (`ui.popover`, `ui.submenu`: `glass.style(props, "popup")`;
@@ -21,7 +22,7 @@
 
 local material = require("@self/material")
 
-export type Kind = "menu" | "island" | "popup" | "solid" | "surface"
+export type Kind = "menu" | "island" | "popup" | "solid" | "dialog" | "surface"
 
 local function frosted(): boolean
 	return material.see_through()
@@ -58,12 +59,14 @@ function M.style(props: { [any]: any }, kind: Kind?): { [any]: any }
 	props.rounded = props.rounded or "$radius.lg"
 	if kind == "solid" then
 		props.bg = "$zeron.popup.solid"
+	elseif kind == "dialog" then
+		props.bg = "$zeron.dialog.solid"
 	elseif kind == "popup" then
 		props.bg = function()
 			return if material.see_through() then "$zeron.popup.tint" else "$zeron.popup.solid"
 		end
 	end
-	if kind == "popup" or kind == "solid" then
+	if kind == "popup" or kind == "solid" or kind == "dialog" then
 		props.border = 1
 		props.border_color = "$border"
 		props.shadow = "$zeron.menu.shadow"

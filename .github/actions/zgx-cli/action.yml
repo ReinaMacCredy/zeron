@@ -1,0 +1,38 @@
+name: zgx CLI
+description: >-
+  The zgx CLI at the rev apps/zgx/Cargo.toml pins, in ~/zgx-cli/bin/zgx: from
+  the cache, else built and cached. Run actions/checkout first.
+
+runs:
+  using: composite
+  steps:
+    - id: rev
+      name: The zgx repository and rev apps/zgx pins
+      shell: bash
+      run: |
+        echo "rev=$(sed -n 's/^zgx = .*rev = "\([0-9a-f]*\)".*/\1/p' apps/zgx/Cargo.toml)" >> "$GITHUB_OUTPUT"
+        echo "git=$(sed -n 's/^zgx = .*git = "\([^"]*\)".*/\1/p' apps/zgx/Cargo.toml)" >> "$GITHUB_OUTPUT"
+    - id: cache
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ~/zgx-cli
+        key: zgx-cli-i18n-${{ runner.os }}-${{ runner.arch }}-${{ steps.rev.outputs.rev }}
+    - uses: ./.github/actions/setup-sccache
+      if: steps.cache.outputs.cache-hit != 'true'
+    - name: Build the zgx CLI
+      if: steps.cache.outputs.cache-hit != 'true'
+      shell: bash
+      env:
+        REV: ${{ steps.rev.outputs.rev }}
+        GIT: ${{ steps.rev.outputs.git }}
+      run: |
+        test -n "$REV" && test -n "$GIT"
+        rustup update stable --no-self-update
+        CARGO_TARGET_DIR="$RUNNER_TEMP/zgx-cli-target" cargo install --locked \
+          --git "$GIT" --rev "$REV" zgx-script --bin zgx --features inspect,i18n --root ~/zgx-cli
+    # Here, not in a post step: actions/cache saves nothing when a later test fails.
+    - if: steps.cache.outputs.cache-hit != 'true'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ~/zgx-cli
+        key: ${{ steps.cache.outputs.cache-primary-key }}

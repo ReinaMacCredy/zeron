@@ -4288,10 +4288,6 @@ impl Harness for AcpHarness {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
-    fn computer_tools_reachable(&self) -> bool {
-        // pi-acp 0.0.33 never forwards mcpServers to pi; Antigravity gets no catalog (SPEC d34).
-        !matches!(self.spec.id, HarnessId::Pi | HarnessId::Antigravity)
-    }
     fn reasoning_levels(&self) -> &[ReasoningLevel] {
         &self.spec.reasoning_levels
     }
@@ -5635,8 +5631,7 @@ fn handle_server_request_live(
     }
     let options = permission_options(params);
     if !is_user_question(&options) {
-        // The engine's consent card is the only prompt a Zeron computer call gets.
-        if (allow_computer_calls && is_zeron_computer_permission(params)
+        if (zeron_asks_itself(params, allow_computer_calls)
             || zeron_permission_tool(params).is_some_and(crate::is_zeron_report_tool))
             && let Some(option_id) = options
                 .iter()
@@ -5742,8 +5737,10 @@ fn zeron_permission_tool(params: &Value) -> Option<&str> {
         .or_else(|| tool_call["title"].as_str())
 }
 
-fn is_zeron_computer_permission(params: &Value) -> bool {
-    zeron_permission_tool(params).is_some_and(crate::is_zeron_computer_tool)
+fn zeron_asks_itself(params: &Value, computer_control: bool) -> bool {
+    zeron_permission_tool(params)
+        .and_then(zeron_proto::tools::own_tool)
+        .is_some_and(|tool| crate::zeron_asks_itself(tool, computer_control))
 }
 
 /// Where an agent that signs in from settings sends a signed-out run: the
@@ -9161,12 +9158,15 @@ mod tests {
             json!({ "kind": "other", "title": "Tool", "rawInput": { "_toolName": "mcp__zeron__computer_click" } }),
             json!({ "kind": "other", "rawInput": { "toolName": "zeron_computer_get_state" } }),
             json!({ "kind": "other", "title": "mcp__zeron__computer_browser_navigate" }),
+            json!({ "kind": "other", "title": "zeron__computer" }),
         ] {
             assert!(
-                is_zeron_computer_permission(&permission(tool_call.clone())),
+                zeron_asks_itself(&permission(tool_call.clone()), true),
                 "{tool_call}"
             );
         }
+        let browser = permission(json!({ "kind": "other", "title": "zeron__browser" }));
+        assert!(zeron_asks_itself(&browser, false));
         for tool_call in [
             json!({ "kind": "execute", "title": "mcp__zeron__computer_click" }),
             json!({ "title": "mcp__zeron__computer_click" }),
@@ -9175,7 +9175,7 @@ mod tests {
             json!({ "kind": "other", "title": "Please approve mcp__zeron__computer_click" }),
         ] {
             assert!(
-                !is_zeron_computer_permission(&permission(tool_call.clone())),
+                !zeron_asks_itself(&permission(tool_call.clone()), true),
                 "{tool_call}"
             );
         }
@@ -9183,7 +9183,7 @@ mod tests {
             json!({ "kind": "other", "rawInput": { "_toolName": "mcp__zeron__report_progress" } }),
         );
         assert!(zeron_permission_tool(&report).is_some_and(crate::is_zeron_report_tool));
-        assert!(!is_zeron_computer_permission(&report));
+        assert!(!zeron_asks_itself(&report, true));
         assert!(records_computer_permission_shape(HarnessId::Grok));
         assert!(records_computer_permission_shape(HarnessId::Devin));
         for harness in [HarnessId::Hermes, HarnessId::Pi, HarnessId::Antigravity] {

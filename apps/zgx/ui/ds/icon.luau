@@ -46,6 +46,7 @@ export type Name =
 	| "archive-minimalistic"
 	| "archive-up-minimalistic"
 	| "pin"
+	| "unpin"
 	| "bell"
 	| "clock-circle"
 	| "pull-request"
@@ -77,6 +78,7 @@ export type Name =
 	| "checklist"
 	| "tasks"
 	| "chat-round-line"
+	| "quote"
 	| "side-chat"
 	| "folder-with-files"
 	| "widget"
@@ -191,6 +193,7 @@ export type Props = {
 	left: number?,
 	top: number?,
 	color: any?,
+	on_visible: ((visible: boolean, el: Element) -> ())?,
 }
 
 local SAME: { [string]: string } = { magnifer = "search" }
@@ -227,5 +230,6 @@ return function(props: Props): Node
 		left = props.left,
 		top = props.top,
 		color = props.color,
+		on_visible = props.on_visible,
 	}
 end

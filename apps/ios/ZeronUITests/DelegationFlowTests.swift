@@ -16,7 +16,7 @@ final class DelegationFlowTests: XCTestCase {
             XCTAssertTrue(threadRow(list, chat).exists, chat)
         }
         XCTAssertTrue(threadRow(list, "chat-release-bench").exists, "finished work is ready for review")
-        XCTAssertTrue(list.staticTexts["Ready for review \u{00B7} 1"].exists)
+        XCTAssertTrue(list.buttons["Ready for review \u{00B7} 1"].exists)
         XCTAssertTrue(list.cells["companion-new-thread"].exists, "none of them is the person's own")
         let audit = list.cells["companion-thread-chat-release-audit"]
         for _ in 0..<4 where !(audit.exists && audit.isHittable) { list.swipeDown(velocity: .slow) }
@@ -35,6 +35,18 @@ final class DelegationFlowTests: XCTestCase {
         Thread.sleep(forTimeInterval: 1.5)
         XCTAssertEqual(app.state, .runningForeground)
         XCTAssertTrue(audit.exists)
+    }
+
+    func testACommandThatPushesIsAnsweredInItsThread() {
+        let app = launch("chat-agents")
+        let list = app.collectionViews["companions"]
+        let push = threadRow(list, "chat-tag")
+        XCTAssertTrue(push.staticTexts["git push origin v0.3.21"].waitForExistence(timeout: 10))
+        XCTAssertFalse(push.buttons["delegated-allow"].exists)
+        XCTAssertFalse(push.buttons["delegated-deny"].exists)
+        push.buttons["delegated-open"].tap()
+        XCTAssertTrue(app.buttons["question-option-0"].waitForExistence(timeout: 10), "its thread takes the answer")
+        XCTAssertFalse(list.exists)
     }
 
     func testQuestionOptionAnswersIt() {
@@ -66,9 +78,9 @@ final class DelegationFlowTests: XCTestCase {
         XCTAssertFalse(list.exists)
     }
 
-    private func launch() -> XCUIApplication {
+    private func launch(_ chat: String = "chat-release") -> XCUIApplication {
         let app = XCUIApplication()
-        app.launchArguments = ["-demo", "-fast", "-route", "chat:chat-release", "-companions"]
+        app.launchArguments = ["-demo", "-fast", "-route", "chat:\(chat)", "-companions"]
         app.launchFresh()
         XCTAssertTrue(app.collectionViews["companions"].waitForExistence(timeout: 10))
         return app

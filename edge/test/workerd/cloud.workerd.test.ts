@@ -317,15 +317,14 @@ describe("credits", () => {
     const midnight = dayStart(dayKey(Date.now()));
     const half = 30 * 60_000;
     const spent = (from: string) =>
-      runInDurableObject(accountStub(u), (instance) => {
+      runInDurableObject(accountStub(u), (instance, state) => {
         const self = instance as unknown as {
           env: Env;
           sessions: Map<string, SessionInternals>;
-          acct: { lastReconcileAt?: number };
           balance(now?: number): number;
         };
         self.env = { ...self.env, CLOUD_CREDIT_SECONDS: "30", CLOUD_CREDIT_RATE_FROM: from };
-        self.acct.lastReconcileAt = 0;
+        state.storage.sql.exec("UPDATE usage_days SET reconciled_at = 0");
         const s = self.sessions.get("chat-live")!;
         s.awakeSince = midnight - half;
         const after = self.balance(midnight + half);

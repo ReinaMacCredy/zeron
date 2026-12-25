@@ -2,6 +2,7 @@ use std::{
     cell::RefCell,
     collections::BTreeMap,
     path::{Path, PathBuf},
+    rc::Rc,
     sync::atomic::{AtomicBool, Ordering},
 };
 
@@ -9,6 +10,11 @@ use sha2::{Digest, Sha256};
 
 use super::live;
 
+/// The app's own root script, as zgx names it (its file's name) in every module it requires. A plugin's
+/// is its id, which holds no dot.
+const OWN_SCRIPT: &str = "app.luau";
+
+/// What a template waits to be kept for, and a plugin's own script never calls: `zeron.*` asks for its permission instead.
 pub const BLOCKED: &[&str] = &[
     "terminal.start",
     "terminal.write",
@@ -65,8 +71,12 @@ pub const BLOCKED: &[&str] = &[
     "takeover.tabs",
     "takeover.typing",
     "chat.respond",
+    // (What agents may do and need not ask for: a site always allowed, Developer access.)
+    "settings.engine",
     // (Lets an agent use this computer.)
     "chat.answer_computer",
+    // (Hands the browser or an app back to the agent; taking it, and Stop, stay the person's.)
+    "control.hold",
     "chat.respond_child",
     "chat.queue",
     "chat.steer_all",
@@ -95,6 +105,7 @@ pub const BLOCKED: &[&str] = &[
     "profiles.save",
     "chat.apply_profile",
     "chat.answer_secret",
+    "chat.answer_sign_in",
     "agents.sign_in",
     "agents.sign_out",
     "agents.remove",
@@ -142,8 +153,11 @@ pub struct Preview {
     pub name: String,
 }
 
+type Caller = Box<dyn Fn() -> Option<Rc<str>>>;
+
 thread_local! {
     static NOW: RefCell<Option<Preview>> = const { RefCell::new(None) };
+    static CALLER: RefCell<Option<Caller>> = const { RefCell::new(None) };
     static HEARD: RefCell<Vec<Box<dyn Fn(Option<&Preview>)>>> = RefCell::default();
     static TEMPLATE_TERMINALS: RefCell<Vec<(String, Option<String>)>> = RefCell::default();
 }
@@ -330,7 +344,27 @@ impl Switch {
     }
 }
 
+/// Which script calls the host now, or none: `ScriptHost::calling_script` of the window that loads plugins.
+pub fn on_call(caller: impl Fn() -> Option<Rc<str>> + 'static) {
+    CALLER.set(Some(Box::new(caller)));
+}
+
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub fn own_script() -> bool {
+    calling_plugin().is_none()
+}
+
+fn calling_plugin() -> Option<Rc<str>> {
+    CALLER.with_borrow(|caller| caller.as_ref().and_then(|caller| caller())).filter(|name| **name != *OWN_SCRIPT)
+}
+
 pub fn refuse(action: &str) -> Result<(), String> {
+    if blocked(action)
+        && let Some(plugin) = calling_plugin()
+    {
+        eprintln!("zeron-zgx: plugins: {action} refused to {plugin}");
+        return Err("Only Zeron's own window can do this. A plugin has what zeron.* offers".into());
+    }
     match current() {
         Some(p) if blocked(action) => Err(refusal(&p, action)),
         _ => Ok(()),
@@ -351,6 +385,9 @@ fn refusal(p: &Preview, action: &str) -> String {
 
 pub fn refuse_aloud(action: &str) -> bool {
     let Err(why) = refuse(action) else { return false };
+    if calling_plugin().is_some() {
+        return true;
+    }
     super::host_bar::notice(super::host_bar::Notice { title: why, body: String::new(), tone: super::host_bar::Tone::Neutral, action: None, stays: false });
     true
 }

@@ -3,6 +3,8 @@ use std::sync::Arc;
 
 use zeron_client as zc;
 
+use super::{tasks::TasksPage, today::TodayPage};
+
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, uniffi::Error)]
 pub enum CoreError {
     #[error("not found: {message}")]
@@ -550,6 +552,43 @@ pub(crate) fn rows(rows: &[Arc<zc::SessionRow>]) -> Vec<SessionRow> {
     rows.iter().map(|r| SessionRow::from(&**r)).collect()
 }
 
+/// Threads put away together, with the groups that go once they are.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct ArchiveLoad {
+    /// Threads the sidebar lists; what goes with one is not counted.
+    pub threads: u32,
+    pub chat_ids: Vec<String>,
+    pub section_ids: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct ClearOut {
+    /// The chat that heads the group, which stays.
+    pub main: Option<String>,
+    pub all: ArchiveLoad,
+    /// Without the threads still working and those over them.
+    pub idle: ArchiveLoad,
+    pub stop: Vec<String>,
+}
+
+impl From<zeron_proto::clear_out::Load> for ArchiveLoad {
+    fn from(load: zeron_proto::clear_out::Load) -> Self {
+        Self { threads: load.threads, chat_ids: load.chat_ids, section_ids: load.section_ids }
+    }
+}
+
+impl From<ArchiveLoad> for zeron_proto::clear_out::Load {
+    fn from(load: ArchiveLoad) -> Self {
+        Self { threads: load.threads, chat_ids: load.chat_ids, section_ids: load.section_ids }
+    }
+}
+
+impl From<zeron_proto::clear_out::ClearOut> for ClearOut {
+    fn from(out: zeron_proto::clear_out::ClearOut) -> Self {
+        Self { main: out.main, all: out.all.into(), idle: out.idle.into(), stop: out.stop }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct SectionView {
     pub id: String,
@@ -779,6 +818,99 @@ impl From<&zc::WorkspaceSnapshot> for WorkspaceSnapshot {
     }
 }
 
+/// Goes on top of the copy that stands at `since`, and of no other; 0 is an empty one. Each list is here
+/// where its rows, their order or its heads are others.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct WorkspaceChange {
+    pub since: u64,
+    pub revision: u64,
+    pub computed_at_ms: i64,
+    pub pins_ready: bool,
+    pub synced: bool,
+    /// New or changed rows of the lists.
+    pub rows: Vec<SessionRow>,
+    /// Rows no list holds any more.
+    pub gone: Vec<String>,
+    pub pinned: Option<Vec<String>>,
+    pub sections: Option<Vec<SectionIds>>,
+    pub recent: Option<Vec<String>>,
+    pub groups: Option<Vec<GroupIds>>,
+    pub settled: Option<Vec<String>>,
+    pub nested: Option<HashMap<String, Vec<String>>>,
+    pub archived: Option<Vec<String>>,
+    /// Without their `sessions`.
+    pub projects: Option<Vec<ProjectView>>,
+    pub devices: Option<Vec<DeviceView>>,
+    pub tasks: Option<TasksPage>,
+    pub today: Option<TodayPage>,
+}
+
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct SectionIds {
+    pub id: String,
+    pub name: String,
+    pub collapsed: bool,
+    pub sessions: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct GroupIds {
+    pub id: String,
+    pub name: String,
+    pub sessions: Vec<String>,
+}
+
+fn ids(rows: &[Arc<zc::SessionRow>]) -> Vec<String> {
+    rows.iter().map(|row| row.id.clone()).collect()
+}
+
+impl From<&zc::WorkspaceChange> for WorkspaceChange {
+    fn from(change: &zc::WorkspaceChange) -> Self {
+        let (now, moved) = (&*change.now, change.moved);
+        let front = &now.front;
+        Self {
+            since: change.since,
+            revision: now.revision,
+            computed_at_ms: now.computed_at_ms,
+            pins_ready: now.pins_ready,
+            synced: now.synced,
+            rows: rows(&change.rows),
+            gone: change.gone.clone(),
+            pinned: moved.pinned.then(|| ids(&front.pinned)),
+            sections: moved.sections.then(|| {
+                let ids = |s: &zc::SectionView| SectionIds {
+                    id: s.id.clone(),
+                    name: s.name.clone(),
+                    collapsed: s.collapsed,
+                    sessions: ids(&s.sessions),
+                };
+                front.sections.iter().map(ids).collect()
+            }),
+            recent: moved.recent.then(|| ids(&front.recent)),
+            groups: moved.groups.then(|| {
+                let ids = |g: &zc::FrontGroup| GroupIds {
+                    id: g.id.clone(),
+                    name: g.name.clone(),
+                    sessions: ids(&g.sessions),
+                };
+                front.groups.iter().map(ids).collect()
+            }),
+            settled: moved.settled.then(|| ids(&front.settled)),
+            nested: moved
+                .nested
+                .then(|| front.nested.iter().map(|(lead, rows)| (lead.clone(), ids(rows))).collect()),
+            archived: moved.archived.then(|| ids(&now.archived)),
+            projects: moved.projects.then(|| {
+                let head = |p: &zc::ProjectView| ProjectView::from(&zc::ProjectView { sessions: Vec::new(), ..p.clone() });
+                now.projects.iter().map(head).collect()
+            }),
+            devices: moved.devices.then(|| now.devices.iter().map(Into::into).collect()),
+            tasks: moved.tasks.then(|| (&now.tasks).into()),
+            today: moved.today.then(|| (&now.today).into()),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
 pub enum SearchField {
     Title,
@@ -958,17 +1090,17 @@ impl TryFrom<ChatConfig> for zc::ChatConfig {
 }
 
 impl ChatConfig {
-    /// The phone's record has no raw sandbox value, and None for access or plan keeps the
-    /// chat's own.
+    /// The phone's record has no raw sandbox value and no Auto, and None for access or plan
+    /// keeps the chat's own.
     pub(crate) fn over(self, existing: Option<zc::ChatConfig>) -> CoreResult<zc::ChatConfig> {
-        let keep_mode = self.access.is_none();
+        let access = self.access;
         let keep_plan = self.plan.is_none();
         let mut config: zc::ChatConfig = self.try_into()?;
         if let Some(existing) = existing {
             if config.sandbox == existing.sandbox && config.unrecognized_sandbox.is_none() {
                 config.unrecognized_sandbox = existing.unrecognized_sandbox.clone();
             }
-            if keep_mode {
+            if access.is_none_or(|access| access == existing.access.into()) {
                 config.access = existing.access;
             }
             if keep_plan {
@@ -1138,7 +1270,6 @@ impl From<RepoRef> for zc::rpc::RepoRef {
             name: r.name,
             current: r.current,
             worktree_path: r.worktree_path,
-            ..Default::default()
         }
     }
 }
@@ -1299,6 +1430,15 @@ mod tests {
             ..existing.clone()
         };
         assert!(unsaid.over(Some(planning)).unwrap().plan);
+
+        let auto = zc::ChatConfig {
+            access: zeron_proto::AccessMode::AutoReview,
+            ..existing.clone()
+        };
+        let mut remodelled = ChatConfig::from(&auto);
+        remodelled.model = Some("sonnet".into());
+        let remodelled = remodelled.over(Some(auto)).unwrap();
+        assert_eq!(remodelled.access, zeron_proto::AccessMode::AutoReview);
 
         let changed = ChatConfig {
             profile_id: Some("reviewer".into()),

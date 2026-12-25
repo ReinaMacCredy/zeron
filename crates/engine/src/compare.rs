@@ -142,7 +142,8 @@ pub async fn undo_merge(source: &Path, merge: &CompareMerge) -> Result<bool, Str
     if git(source, &["rev-parse", "HEAD"]).await? != merge.commit || dirty(source).await? {
         return Ok(false);
     }
-    git(source, &["reset", "-q", "--hard", &merge.pre_head]).await?;
+    // (--keep, not --hard: git refuses where a new file of the person's would be overwritten.)
+    git(source, &["reset", "-q", "--keep", &merge.pre_head]).await?;
     Ok(true)
 }
 
@@ -298,5 +299,21 @@ mod tests {
         run(&source, &["commit", "-q", "-am", "later"]).await;
         assert!(!undo_merge(&source, &merge).await.unwrap());
         assert_ne!(run(&source, &["rev-parse", "HEAD"]).await, merge.pre_head);
+
+        let (_dir, source, worktree, base) = scratch().await;
+        std::fs::remove_file(worktree.join("a.md")).unwrap();
+        let KeepOutcome::Kept {
+            merge: Some(merge), ..
+        } = merge_kept(&source, &worktree, "zeron/child", &base, "m").await
+        else {
+            panic!("expected a merge");
+        };
+        std::fs::write(source.join("a.md"), "mine, new\n").unwrap();
+        assert!(!undo_merge(&source, &merge).await.unwrap_or(false));
+        assert_eq!(
+            std::fs::read_to_string(source.join("a.md")).unwrap(),
+            "mine, new\n"
+        );
+        assert_eq!(run(&source, &["rev-parse", "HEAD"]).await, merge.commit);
     }
 }

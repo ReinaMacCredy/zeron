@@ -1,15 +1,24 @@
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
 use tokio::sync::{mpsc, oneshot};
+use tokio::time::Instant;
 
-use crate::{ClientFrame, RpcError, ServerFrame};
+use crate::{ClientFrame, RpcError, ServerFrame, Unwanted};
 
 const STREAM_QUEUE_CAP: usize = 256;
 
+struct PendingCall {
+    reply: oneshot::Sender<Result<serde_json::Value, RpcError>>,
+    asked: Instant,
+    /// When a piece of its own answer last came.
+    piece_at: Option<Instant>,
+}
+
 enum Pending {
-    Call(oneshot::Sender<Result<serde_json::Value, RpcError>>),
+    Call(PendingCall),
     Stream(mpsc::Sender<serde_json::Value>),
     CheckedStream {
         items: mpsc::Sender<serde_json::Value>,
@@ -17,13 +26,53 @@ enum Pending {
     },
 }
 
-struct Shared {
+/// A piece of an answer that others which are ready may still be waiting behind.
+#[derive(Clone, Copy)]
+struct InLine {
+    at: Instant,
+    /// When its call was made, as far as the piece says whose it is.
+    asked: Option<Instant>,
+}
+
+#[derive(Default)]
+pub(crate) struct Shared {
     pending: Mutex<HashMap<u64, Pending>>,
+    line: Mutex<Option<InLine>>,
 }
 
 impl Shared {
     fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<u64, Pending>> {
         self.pending.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Its transport says this as pieces of answers come in. `of`: the call it is for, when the piece names it.
+    /// `in_line`: another answer may be ready and wait for its turn behind this one.
+    pub(crate) fn piece_came(&self, of: Option<u64>, in_line: bool) {
+        let at = Instant::now();
+        let mut asked = None;
+        if let Some(id) = of
+            && let Some(Pending::Call(call)) = self.lock().get_mut(&id)
+        {
+            call.piece_at = Some(at);
+            asked = Some(call.asked);
+        }
+        if in_line {
+            *self.line.lock().unwrap_or_else(PoisonError::into_inner) = Some(InLine { at, asked });
+        }
+    }
+
+    /// When the call last had a sign that its answer is on its way: a piece of its own, or of one it may be
+    /// waiting behind. Answers go out as they are ready, so one to a question asked `quiet` later that comes
+    /// first says that this one is not.
+    fn sign_of_life(&self, id: u64, began: Instant, quiet: Duration) -> Instant {
+        let own = match self.lock().get(&id) {
+            Some(Pending::Call(call)) => call.piece_at,
+            _ => None,
+        };
+        let line = *self.line.lock().unwrap_or_else(PoisonError::into_inner);
+        let line = line.filter(|line| line.asked.is_none_or(|asked| asked < began + quiet));
+        let line = line.map(|line| line.at);
+        began.max(own.unwrap_or(began)).max(line.unwrap_or(began))
     }
 }
 
@@ -34,6 +83,42 @@ pub struct RpcClient {
     reader: tokio::task::JoinHandle<()>,
     closed: tokio::sync::watch::Receiver<bool>,
     close_reason: Arc<std::sync::OnceLock<String>>,
+    /// The other side drops an answer once told that nobody waits for it.
+    drops_unwanted: bool,
+}
+
+/// One call's place among those waiting, given up when its caller stops waiting.
+struct Asked<'a> {
+    client: &'a RpcClient,
+    id: u64,
+    sent: bool,
+}
+
+impl Drop for Asked<'_> {
+    fn drop(&mut self) {
+        let waiting = self.client.shared.lock().remove(&self.id).is_some();
+        if waiting
+            && self.sent
+            && self.client.drops_unwanted
+            && let Ok(frame) = serde_json::to_string(&Unwanted {
+                id: self.id,
+                unwanted: true,
+            })
+        {
+            send_soon(&self.client.out, frame);
+        }
+    }
+}
+
+fn send_soon(out: &mpsc::Sender<String>, frame: String) {
+    if let Err(mpsc::error::TrySendError::Full(frame)) = out.try_send(frame)
+        && let Ok(runtime) = tokio::runtime::Handle::try_current()
+    {
+        let out = out.clone();
+        runtime.spawn(async move {
+            let _ = out.send(frame).await;
+        });
+    }
 }
 
 pub struct RpcSubscription {
@@ -62,25 +147,13 @@ impl Drop for RpcSubscription {
         }) else {
             return;
         };
-        match self.out.try_send(frame) {
-            Ok(()) | Err(mpsc::error::TrySendError::Closed(_)) => {}
-            Err(mpsc::error::TrySendError::Full(frame)) => {
-                let out = self.out.clone();
-                if let Ok(runtime) = tokio::runtime::Handle::try_current() {
-                    runtime.spawn(async move {
-                        let _ = out.send(frame).await;
-                    });
-                }
-            }
-        }
+        send_soon(&self.out, frame);
     }
 }
 
 impl RpcClient {
     pub fn new(out: mpsc::Sender<String>, mut inbound: mpsc::Receiver<String>) -> Self {
-        let shared = Arc::new(Shared {
-            pending: Mutex::new(HashMap::new()),
-        });
+        let shared = Arc::new(Shared::default());
         let reader_shared = shared.clone();
         let reader_out = out.clone();
         let (closed_tx, closed) = tokio::sync::watch::channel(false);
@@ -107,8 +180,8 @@ impl RpcClient {
             };
             for entry in drained {
                 match entry {
-                    Pending::Call(tx) => {
-                        let _ = tx.send(Err(RpcError::Closed));
+                    Pending::Call(call) => {
+                        let _ = call.reply.send(Err(RpcError::Closed));
                     }
                     Pending::CheckedStream {
                         ready: Some(ready), ..
@@ -127,16 +200,36 @@ impl RpcClient {
             reader,
             closed,
             close_reason: Arc::default(),
+            drops_unwanted: false,
         }
     }
 
+    pub(crate) fn shared(&self) -> Arc<Shared> {
+        self.shared.clone()
+    }
+
+    pub(crate) fn telling_unwanted(mut self) -> Self {
+        self.drops_unwanted = true;
+        self
+    }
+
     /// True as soon as its transport is gone, before the calls it carried hear of it.
-    pub(crate) fn is_closed(&self) -> bool {
+    pub fn is_closed(&self) -> bool {
         self.out.is_closed()
+    }
+
+    pub(crate) fn waits_for(&self, id: u64) -> bool {
+        self.shared.lock().contains_key(&id)
     }
 
     pub fn outstanding(&self) -> usize {
         self.shared.lock().len()
+    }
+
+    /// Whether anything came in that time, on a direct connection: there each answer holds up the next.
+    pub fn heard_within(&self, time: Duration) -> bool {
+        let line = *self.shared.line.lock().unwrap_or_else(PoisonError::into_inner);
+        line.is_some_and(|line| line.at.elapsed() < time)
     }
 
     pub fn close_reason(&self) -> Option<String> {
@@ -153,20 +246,64 @@ impl RpcClient {
         method: &str,
         params: serde_json::Value,
     ) -> Result<serde_json::Value, RpcError> {
-        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
-        let (tx, rx) = oneshot::channel();
-        self.shared.lock().insert(id, Pending::Call(tx));
+        self.call_numbered(self.next_id.fetch_add(1, Ordering::Relaxed), method, params)
+            .await
+    }
+
+    async fn call_numbered(
+        &self,
+        id: u64,
+        method: &str,
+        params: serde_json::Value,
+    ) -> Result<serde_json::Value, RpcError> {
+        let (reply, rx) = oneshot::channel();
+        self.shared.lock().insert(
+            id,
+            Pending::Call(PendingCall {
+                reply,
+                asked: Instant::now(),
+                piece_at: None,
+            }),
+        );
+        let mut asked = Asked {
+            client: self,
+            id,
+            sent: false,
+        };
         self.send(ClientFrame {
             id,
             method: Some(method.into()),
             params,
             cancel: false,
         })
-        .await
-        .inspect_err(|_| {
-            self.shared.lock().remove(&id);
-        })?;
+        .await?;
+        asked.sent = true;
         rx.await.map_err(|_| RpcError::Closed)?
+    }
+
+    /// A call whose answer may be big: `None` once `quiet` has passed without a sign of it, or after `most`
+    /// in all.
+    pub async fn call_while_arriving(
+        &self,
+        method: &str,
+        params: serde_json::Value,
+        quiet: Duration,
+        most: Duration,
+    ) -> Option<Result<serde_json::Value, RpcError>> {
+        let began = Instant::now();
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        let call = self.call_numbered(id, method, params);
+        tokio::pin!(call);
+        loop {
+            let by = (self.shared.sign_of_life(id, began, quiet) + quiet).min(began + most);
+            if by <= Instant::now() {
+                return None;
+            }
+            tokio::select! {
+                reply = &mut call => return Some(reply),
+                _ = tokio::time::sleep_until(by) => {}
+            }
+        }
     }
 
     pub async fn call_as<T: serde::de::DeserializeOwned>(
@@ -276,8 +413,8 @@ async fn route_frame(shared: &Arc<Shared>, out: &mpsc::Sender<String>, frame: Se
     if let Some(err) = frame.err {
         let error = wire_error(err);
         match shared.lock().remove(&id) {
-            Some(Pending::Call(tx)) => {
-                let _ = tx.send(Err(error));
+            Some(Pending::Call(call)) => {
+                let _ = call.reply.send(Err(error));
             }
             Some(Pending::CheckedStream {
                 ready: Some(ready), ..
@@ -293,8 +430,8 @@ async fn route_frame(shared: &Arc<Shared>, out: &mpsc::Sender<String>, frame: Se
     if let Some(value) = frame.ok {
         let mut pending = shared.lock();
         if matches!(pending.get(&id), Some(Pending::Call(_))) {
-            if let Some(Pending::Call(tx)) = pending.remove(&id) {
-                let _ = tx.send(Ok(value));
+            if let Some(Pending::Call(call)) = pending.remove(&id) {
+                let _ = call.reply.send(Ok(value));
             }
         } else if let Some(Pending::CheckedStream { ready, .. }) = pending.get_mut(&id)
             && let Some(ready) = ready.take()

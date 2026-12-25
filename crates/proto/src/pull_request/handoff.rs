@@ -6,6 +6,7 @@ use crate::ChangeRequestDetail;
 use crate::change_request_assessment::{
     Facts, SuggestedAction, check_failed, check_status, valid_head_oid,
 };
+use crate::names::invisible;
 /// What the new session should do with the pull request.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Handoff {
@@ -103,33 +104,6 @@ pub fn plain(text: &str) -> String {
         .filter(|c| *c != '`' && !c.is_control() && !invisible(*c))
         .take(200)
         .collect()
-}
-
-/// Characters that render as nothing but still reach the model: bidi
-/// overrides, zero-width and joiner characters, tag characters, variation
-/// selectors and fillers. Pull request text is untrusted, and the person
-/// reviewing a staged prompt must see everything the agent will read.
-pub fn invisible(c: char) -> bool {
-    matches!(
-        c as u32,
-        0x00AD
-            | 0x034F
-            | 0x061C
-            | 0x115F..=0x1160
-            | 0x17B4..=0x17B5
-            | 0x180B..=0x180F
-            | 0x200B..=0x200F
-            | 0x202A..=0x202E
-            | 0x2060..=0x206F
-            | 0x3164
-            | 0xFE00..=0xFE0F
-            | 0xFEFF
-            | 0xFFA0
-            | 0xFFF9..=0xFFFB
-            | 0x1D173..=0x1D17A
-            | 0xE0000..=0xE007F
-            | 0xE0100..=0xE01EF
-    )
 }
 
 /// A branch name reduced to characters that are inert in a shell.

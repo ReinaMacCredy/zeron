@@ -36,6 +36,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -54,6 +55,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
@@ -81,22 +83,29 @@ import uniffi.zeron_core.Widget
 import uniffi.zeron_core.WidgetKind
 import kotlin.math.max
 
+/** For what moves by itself: drawn in the row's own layer, each of its frames would record the whole row again. */
+private val OwnLayer = Modifier.graphicsLayer()
+
 @Composable
 fun RowWidgets(state: TranscriptState, model: RowModel, scroller: UInt?, palette: TranscriptPalette, actions: TranscriptActions) {
-    val d = model.display
-    val live = d.widgets.any { it.kind is WidgetKind.Shimmer }
-    for (w in d.widgets) {
-        if (w.scroller != scroller) continue
-        Box(Modifier.offset(w.x.dp, w.y.dp).size(max(w.w, 0f).dp, max(w.h, 0f).dp)) {
-            Widget(state, model, w, palette, actions, live)
-        }
+    val slots = remember { WidgetSlots() }
+    val widgets = remember(model) { slots.next(model.display.widgets.filter { it.scroller == scroller }) }
+    for ((slot, w) in widgets) {
+        val readsRow = w.kind is WidgetKind.Shimmer || w.kind is WidgetKind.Visual
+        key(slot) { Widget(state, model.display.key, w, if (readsRow) model else null, palette, actions) }
+    }
+}
+
+@Composable
+private fun Widget(state: TranscriptState, key: ULong, w: Widget, model: RowModel?, palette: TranscriptPalette, actions: TranscriptActions) {
+    Box(Modifier.offset(w.x.dp, w.y.dp).size(max(w.w, 0f).dp, max(w.h, 0f).dp)) {
+        WidgetContent(state, key, w, model, palette, actions)
     }
 }
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-private fun Widget(state: TranscriptState, model: RowModel, w: Widget, palette: TranscriptPalette, actions: TranscriptActions, live: Boolean) {
-    val key = model.display.key
+private fun WidgetContent(state: TranscriptState, key: ULong, w: Widget, model: RowModel?, palette: TranscriptPalette, actions: TranscriptActions) {
     val haptics = LocalHapticFeedback.current
     when (val kind = w.kind) {
         WidgetKind.CopyCode -> CopyButton(w.payload ?: "", palette)
@@ -105,7 +114,7 @@ private fun Widget(state: TranscriptState, model: RowModel, w: Widget, palette: 
             state.toggle(key)
         }
         is WidgetKind.ToolStatus -> when {
-            kind.running -> CircularProgressIndicator(Modifier.fillMaxSize().padding(1.dp), strokeWidth = 1.5.dp, color = Color(palette[ColorRole.TEXT_TERTIARY]))
+            kind.running -> CircularProgressIndicator(OwnLayer.fillMaxSize().padding(1.dp), strokeWidth = 1.5.dp, color = Color(palette[ColorRole.TEXT_TERTIARY]))
             else -> ZIcon(
                 if (kind.failed) ZIcons.Close else ZIcons.Check,
                 null,
@@ -114,7 +123,7 @@ private fun Widget(state: TranscriptState, model: RowModel, w: Widget, palette: 
             )
         }
         is WidgetKind.Image -> RemoteImage(kind.reference, w, actions) { state.uploadProgress }
-        WidgetKind.Spinner -> CircularProgressIndicator(Modifier.fillMaxSize().padding(1.dp), strokeWidth = 1.5.dp, color = Color(palette[ColorRole.TEXT_TERTIARY]))
+        WidgetKind.Spinner -> CircularProgressIndicator(OwnLayer.fillMaxSize().padding(1.dp), strokeWidth = 1.5.dp, color = Color(palette[ColorRole.TEXT_TERTIARY]))
         is WidgetKind.Working -> WorkingIndicator(kind, palette)
         is WidgetKind.Detail -> Tap("${kind.title} details") { actions.showText(kind.title, w.payload ?: "", true) }
         is WidgetKind.Icon -> AssetIcon(kind.name, Color(palette[kind.color]))
@@ -129,8 +138,8 @@ private fun Widget(state: TranscriptState, model: RowModel, w: Widget, palette: 
             haptics.performHapticFeedback(HapticFeedbackType.SegmentTick)
             state.toggleDetail(key, kind.detail, kind.open)
         }
-        WidgetKind.Shimmer -> Shimmer(state, model, w, palette)
-        is WidgetKind.Visual -> VisualWidget(state, model, kind.id, actions.openUrl)
+        WidgetKind.Shimmer -> if (model != null) Shimmer(state, model, w, palette)
+        is WidgetKind.Visual -> if (model != null) VisualWidget(state, model, kind.id, actions.openUrl)
         is WidgetKind.Subagent -> SubagentCard(kind, palette) { doc ->
             haptics.performHapticFeedback(HapticFeedbackType.ContextClick)
             actions.openSubagent(doc, kind.title, kind.running)
@@ -140,6 +149,20 @@ private fun Widget(state: TranscriptState, model: RowModel, w: Widget, palette: 
         is WidgetKind.CardButton -> Tap(kind.action::class.simpleName ?: "Card action") { actions.card(kind.action) }
         is WidgetKind.HtmlRender -> HtmlPageWidget(state, kind, actions)
         is WidgetKind.HtmlExpand -> HtmlExpandButton(kind, actions, palette)
+        is WidgetKind.ControlPicture -> androidx.compose.runtime.key(kind.stage.turn) { ControlPicture(state, kind.stage, palette, actions) }
+        is WidgetKind.ControlFold -> Tap(if (kind.open) "Hide" else "Show") {
+            haptics.performHapticFeedback(HapticFeedbackType.SegmentTick)
+            if (kind.live) {
+                state.hideRuns(kind.open)
+                actions.hideRuns(kind.open)
+            } else {
+                state.toggle(key)
+            }
+        }
+        WidgetKind.ControlStop -> Tap("Stop") {
+            haptics.performHapticFeedback(HapticFeedbackType.Confirm)
+            actions.stopRun()
+        }
     }
 }
 
@@ -289,6 +312,13 @@ private fun AssetIcon(name: String, tint: Color) {
         "photo" -> return ZIcon(ZIcons.Gallery, null, Modifier.fillMaxSize(), tint = tint)
         "wand.and.stars" -> return ZIcon(ZIcons.Magic, null, Modifier.fillMaxSize(), tint = tint)
         "command" -> return ZIcon(ZIcons.Command, null, Modifier.fillMaxSize(), tint = tint)
+        "cursorarrow" -> return ZIcon(ZIcons.Pointer, null, Modifier.fillMaxSize(), tint = tint)
+        "display" -> return ZIcon(ZIcons.Monitor, null, Modifier.fillMaxSize(), tint = tint)
+        "person" -> return ZIcon(ZIcons.Person, null, Modifier.fillMaxSize(), tint = tint)
+        "checkmark" -> return ZIcon(ZIcons.Check, null, Modifier.fillMaxSize(), tint = tint)
+        "stop.fill", "stop.circle" -> return ZIcon(ZIcons.Stop, null, Modifier.fillMaxSize(), tint = tint)
+        "chevron.up" -> return ZIcon(ZIcons.ChevronUp, null, Modifier.fillMaxSize(), tint = tint)
+        "chevron.down" -> return ZIcon(ZIcons.ChevronDown, null, Modifier.fillMaxSize(), tint = tint)
     }
     val image = remember(name) { IconAssets.load(context, name) } ?: return
     Image(
@@ -323,12 +353,21 @@ object IconAssets {
     }
 }
 
-private val images = LruCache<String, ImageBitmap>(48)
+/** `last`: nothing better will come. */
+private class RowPicture(val image: ImageBitmap, val last: Boolean)
+
+private val images = LruCache<String, RowPicture>(48)
 
 @Composable
 private fun RemoteImage(reference: String, w: Widget, actions: TranscriptActions, progress: () -> Double?) {
-    val image by produceState(images.get(reference), reference) {
-        if (value == null) value = actions.loadImage(reference)?.also { images.put(reference, it) }
+    val image by produceState(images.get(reference)?.image, reference) {
+        if (value != null && images.get(reference)?.last != false) return@produceState
+        runCatching {
+            actions.loadImage(reference) {
+                value = it
+                images.put(reference, RowPicture(it, last = false))
+            }
+        }.onSuccess { value?.let { images.put(reference, RowPicture(it, last = true)) } }
     }
     val radius = if (minOf(w.w, w.h) > 120) 14.dp else 12.dp
     val pending = reference.startsWith("pending://")
@@ -392,11 +431,12 @@ private fun Shimmer(state: TranscriptState, model: RowModel, w: Widget, palette:
     val transition = rememberInfiniteTransition(label = "shimmer")
     val phase by transition.animateFloat(0f, 1f, infiniteRepeatable(tween(3400, easing = LinearEasing), RepeatMode.Restart), label = "sweep")
     val bright = MaterialTheme.colorScheme.onSurface
-    Canvas(Modifier.fillMaxSize()) {
+    Canvas(OwnLayer.fillMaxSize()) {
         drawIntoCanvas { c ->
             val canvas = c.nativeCanvas
             val width = max(w.w, 1f) * d
-            val save = canvas.saveLayer(null, null)
+            // A line's height around the label holds every glyph; without bounds the buffer is as big as the row.
+            val save = canvas.saveLayer(-size.height, -size.height, width + size.height, size.height * 2, null)
             canvas.translate(-w.x * d, -w.y * d)
             model.drawRunsIn(canvas, w.x, w.y, w.w, w.h, bright.toArgb(), d, state.fonts, palette)
             canvas.translate(w.x * d, w.y * d)

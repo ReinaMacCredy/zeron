@@ -280,9 +280,10 @@ M.Editor = ui.component(function(props: { bot: () -> store.Bot }): Node
 	local avatar_open = ui.use_state(false)
 	local delete_open = ui.use_state(false)
 	local saving = ui.use_state(false)
+	local failed = ui.use_state(nil :: string?)
 
 	local pending: { [string]: any } = {}
-	local busy = false
+	local busy, left = false, false
 	local timer = 0
 	local flush: () -> ()
 	flush = function()
@@ -293,14 +294,36 @@ M.Editor = ui.component(function(props: { bot: () -> store.Bot }): Node
 		local patch = pending
 		pending = {}
 		busy = true
-		saving:set(true)
+		ui.batch(function()
+			saving:set(true)
+			failed:set(nil)
+		end)
 		local p = store.update(id, patch)
 		local function done()
 			busy = false
 			flush()
 		end
 		if p then
-			p:after(done, done)
+			p:after(done, function(err: any)
+				local newer = next(pending) ~= nil
+				for k, v in patch do
+					if pending[k] == nil then
+						pending[k] = v
+					end
+				end
+				busy = false
+				if newer then
+					flush()
+					return
+				end
+				ui.batch(function()
+					saving:set(false)
+					failed:set(sessions.work_words(err))
+				end)
+				if left then
+					ds.toast.show { title = locale.s("bots.editor.save_failed", { reason = sessions.work_words(err) }), tone = "danger" }
+				end
+			end)
 		else
 			done()
 		end
@@ -352,6 +375,7 @@ M.Editor = ui.component(function(props: { bot: () -> store.Bot }): Node
 	end)
 	ui.on_cleanup(function()
 		timer += 1
+		left = true
 		flush()
 	end)
 
@@ -479,14 +503,27 @@ M.Editor = ui.component(function(props: { bot: () -> store.Bot }): Node
 				gap = ui.raw(6, "the mockup's saved mark"),
 				pr = ui.raw(6, "the mockup's saved mark"),
 				items = "center",
+				min_w = 0,
 				color = function(): string
-					return if saving:get() then "$text.tertiary" else "$success"
+					return if saving:get() then "$text.tertiary" elseif failed:get() then "$danger" else "$success"
 				end,
-				ds.Icon { name = "check-circle", size = 14 },
+				ds.Icon {
+					name = (function(): string
+						return if failed:get() then "danger-triangle" else "check-circle"
+					end) :: any,
+					size = 14,
+				},
 				ui.text {
 					function(): string
+						local why = failed:get()
+						if why and not saving:get() then
+							return locale.s("bots.editor.save_failed", { reason = why })
+						end
 						return locale.s(if saving:get() then "bots.editor.saving" else "bots.editor.saved")
 					end,
+					literal = true,
+					truncate = true,
+					min_w = 0,
 					text_size = "$font.size.sm",
 					color = "$text.secondary",
 				},

@@ -81,19 +81,22 @@ const MIN: i64 = 60_000;
 const HOUR: i64 = 60 * MIN;
 const DAY: i64 = 24 * HOUR;
 
-pub(crate) fn chats() -> Vec<DemoChat> {
-    use ChangeRequestState::*;
-    use HarnessId::*;
-    use ReasoningLevel::*;
-    let chat = |id, space, device, title, preview| DemoChat {
+fn chat(
+    id: &'static str,
+    space: Option<&'static str>,
+    device: &'static str,
+    title: &'static str,
+    preview: &'static str,
+) -> DemoChat {
+    DemoChat {
         id,
         space,
         device,
         title,
         preview,
-        harness: ClaudeCode,
+        harness: HarnessId::ClaudeCode,
         model: "claude-fable-5",
-        reasoning: XHigh,
+        reasoning: ReasoningLevel::XHigh,
         branch: None,
         pr: None,
         status: None,
@@ -111,7 +114,13 @@ pub(crate) fn chats() -> Vec<DemoChat> {
         waiting_on: None,
         sleep: None,
         subagent: false,
-    };
+    }
+}
+
+pub(crate) fn chats() -> Vec<DemoChat> {
+    use ChangeRequestState::*;
+    use HarnessId::*;
+    use ReasoningLevel::*;
     vec![
         DemoChat {
             previous: &[Codex],
@@ -529,6 +538,19 @@ pub(crate) fn chats() -> Vec<DemoChat> {
                 MAC,
                 "Draft the release checklist",
                 "Listing the steps from the last three releases…",
+            )
+        },
+        DemoChat {
+            status: Some(SessionStatus::AwaitingInput),
+            last_ago_ms: 2 * MIN,
+            created_ago_ms: 5 * MIN,
+            parent: Some("chat-agents"),
+            ..chat(
+                "chat-tag",
+                Some("space-agents"),
+                MAC,
+                "Push the release tag",
+                "Claude wants to push the tag.",
             )
         },
         DemoChat {
@@ -1076,8 +1098,26 @@ pub(crate) fn seed(
     for space in &spaces {
         doc.upsert_space(space)?;
     }
-    let all = chats();
-    for mut demo in chats() {
+    let shown = || {
+        let mut all = chats();
+        if computer_still {
+            all.push(DemoChat {
+                status: Some(SessionStatus::AwaitingInput),
+                last_ago_ms: 10_000,
+                created_ago_ms: 8 * MIN,
+                ..chat(
+                    super::control::CHAT,
+                    Some("space-zeron"),
+                    MAC,
+                    "Restock the kitchen",
+                    "I'll open the shop and fill the cart.",
+                )
+            });
+        }
+        all
+    };
+    let all = shown();
+    for mut demo in shown() {
         if computer_still && demo.id == "chat-computer" {
             demo.status = Some(SessionStatus::Working);
         }
@@ -1141,6 +1181,7 @@ pub(crate) fn seed(
             created_by_chat_id: demo.parent.map(str::to_owned),
             child_kind: demo.subagent.then_some(ChildKind::Subagent),
             watching: Vec::new(),
+            order: None,
             forked_from_chat_id: None,
             previous_harnesses: demo.previous.to_vec(),
             delegation: demo

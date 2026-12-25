@@ -5,11 +5,12 @@ use std::time::{Duration, Instant};
 
 use chrono::Utc;
 use loro::{ExportMode, LoroDoc};
+use sha2::{Digest, Sha256};
 use support::mock_edge::MockEdge;
 use zeron_client::events::NullListener;
 use zeron_client::{
-    ChatIndicator, Client, ClientConfig, ConnectivityState, Credentials, MessageRole, SendOutcome,
-    SendRequest,
+    ChatIndicator, Client, ClientConfig, ClientError, ConnectivityState, Credentials, MessageRole,
+    SendOutcome, SendRequest,
 };
 use zeron_doc::{
     MessagePart, RegistryDoc, SessionCommandPayload, SessionCommandStatus, SessionDoc,
@@ -27,6 +28,14 @@ fn wait_for(what: &str, timeout: Duration, mut f: impl FnMut() -> bool) {
     while !f() {
         assert!(start.elapsed() < timeout, "timed out waiting for {what}");
         std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+async fn until(what: &str, secs: u64, mut f: impl FnMut() -> bool) {
+    let start = Instant::now();
+    while !f() {
+        assert!(start.elapsed() < Duration::from_secs(secs), "timed out waiting for {what}");
+        tokio::time::sleep(Duration::from_millis(20)).await;
     }
 }
 
@@ -105,6 +114,7 @@ fn host_rows(now: chrono::DateTime<Utc>) -> (Device, Space, Chat) {
         created_by_chat_id: None,
         child_kind: None,
         watching: Vec::new(),
+        order: None,
         forked_from_chat_id: None,
         previous_harnesses: Vec::new(),
         delegation: None,
@@ -140,6 +150,15 @@ impl HostRegistry {
         client.nudge();
         client.set_presence(zeron_client_now());
         Self { doc, client }
+    }
+
+    fn runs(&self, on: bool) {
+        let session = serde_json::from_value(serde_json::json!({
+            "chatId": CHAT, "deviceId": HOST, "status": if on { "working" } else { "idle" },
+            "startedAt": on.then(Utc::now), "updatedAt": Utc::now(),
+        }));
+        self.doc.lock().unwrap().upsert_session(&session.unwrap()).unwrap();
+        self.client.nudge();
     }
 }
 
@@ -600,16 +619,67 @@ fn unb64(input: &str) -> Vec<u8> {
     out
 }
 
+#[derive(Default, Clone, Copy, PartialEq)]
+enum Models {
+    #[default]
+    Lists,
+    Silent,
+    Refuses,
+}
+
 #[derive(Default)]
 struct HostService {
+    models: Mutex<Models>,
+    /// What `CHART` holds and how often each path was asked for; `old` answers as before hosts named a revision.
+    chart: Mutex<Vec<u8>>,
+    asked: Mutex<Vec<(String, u64)>>,
+    old: std::sync::atomic::AtomicBool,
+    /// Set, only so many more pieces are answered.
+    left: Mutex<Option<usize>>,
     chunks: Mutex<std::collections::BTreeMap<(String, u64), String>>,
     committed: Mutex<Vec<(String, String, Vec<u8>)>>,
     spaces: Mutex<Vec<String>>,
+    folder_gone: Mutex<bool>,
+    refused_watches: Mutex<usize>,
+    today: Mutex<Vec<String>>,
+    /// Set, pull requests are not answered.
+    prs_held: std::sync::atomic::AtomicBool,
+}
+
+impl HostService {
+    fn may_answer(&self) -> bool {
+        let mut left = self.left.lock().unwrap();
+        match left.as_mut() {
+            Some(0) => return false,
+            Some(left) => *left -= 1,
+            None => {}
+        }
+        true
+    }
+
+    fn pieces_of(&self, path: &str) -> Vec<u64> {
+        let asked = self.asked.lock().unwrap();
+        let mut pieces: Vec<u64> = asked.iter().filter(|a| a.0 == path).map(|a| a.1).collect();
+        pieces.sort();
+        pieces
+    }
 }
 
 const HOST_IMAGE: &str = "/Users/dev/.zeron/uploads/host.png";
 const HOST_PAGE: &str = "/Users/dev/.zeron/uploads/html/chat-live/page.html";
+const CHART: &str = "/Users/dev/live/chart.png";
 const READ_CHUNK_BYTES: usize = 384 * 1024;
+
+/// What the host answers with to who names the size it is wanted to fit.
+fn copy_for(params: &serde_json::Value, file: Vec<u8>) -> (Vec<u8>, bool) {
+    match params["fit"].as_array() {
+        Some(fit) if file.starts_with(b"large") => {
+            let text = String::from_utf8(file).unwrap();
+            (format!("{text} in {}", fit[0]).into_bytes(), true)
+        }
+        _ => (file, false),
+    }
+}
 
 fn host_image() -> Vec<u8> {
     (0..100_000u32).map(|i| (i * 7 % 251) as u8).collect()
@@ -628,7 +698,38 @@ impl zeron_rpc::RpcService for HostService {
     ) -> Result<zeron_rpc::RpcReply, zeron_rpc::RpcError> {
         use serde_json::json;
         use zeron_rpc::{RpcReply, methods as m};
+        if matches!(
+            method,
+            m::GET_TODAY_RUNS | m::LIST_AGENT_ACCOUNTS | m::GET_CHANGE_REQUEST_REPOSITORY | m::LIST_CHANGE_REQUEST_PAGE
+        ) {
+            self.today.lock().unwrap().push(format!("{method} {params}"));
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
         let value = match method {
+            // One prompt more each time.
+            m::GET_TODAY_RUNS => {
+                let asked = self.today.lock().unwrap().iter().filter(|a| a.starts_with(method)).count();
+                let now = Utc::now().timestamp_millis();
+                let runs: Vec<_> = (0..asked).map(|n| json!({ "chatId": format!("c{n}"), "startedAtMs": now })).collect();
+                json!({ "runs": runs, "waits": [] })
+            }
+            m::LIST_AGENT_ACCOUNTS => json!({ "accounts": [], "warnings": [] }),
+            m::GET_CHANGE_REQUEST_REPOSITORY => json!(params["cwd"].as_str().map(|cwd| cwd.trim_start_matches('/'))),
+            m::LIST_CHANGE_REQUEST_PAGE => {
+                while self.prs_held.load(std::sync::atomic::Ordering::Relaxed) {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+                let repository = params["repository"].as_str().unwrap();
+                if repository == "dev/gone" {
+                    return Err(zeron_rpc::RpcError::Failed("Could not resolve to a Repository".into()));
+                }
+                json!({ "items": [{
+                    "provider": "github", "repository": repository, "number": 1, "title": "One",
+                    "url": format!("https://github.com/{repository}/pull/1"), "state": "open", "isDraft": false,
+                    "viewerReviewRequested": true, "additions": 1, "deletions": 1, "mergeability": "mergeable",
+                    "createdAt": Utc::now(), "updatedAt": Utc::now(),
+                }] })
+            }
             m::LIST_HARNESSES => json!([
                 {"id": "claude-code", "name": "Claude Code", "supportsSteering": true,
                  "steeringMode": "step-boundary", "reasoningLevels": ["high"], "installed": true,
@@ -636,10 +737,18 @@ impl zeron_rpc::RpcService for HostService {
                 {"id": "mock", "name": "Mock", "supportsSteering": false,
                  "steeringMode": "turn-boundary", "reasoningLevels": [], "installed": true, "canInstall": false},
             ]),
-            m::LIST_MODELS => json!([
-                {"id": "claude-opus-5-5", "label": "claude-opus-5-5", "reasoningLevels": ["high"], "options": []},
-                {"id": "claude-opus-5-5[1m]", "label": "Opus 5.5 (1M)", "reasoningLevels": ["high"], "options": []},
-            ]),
+            m::LIST_MODELS => {
+                while *self.models.lock().unwrap() == Models::Silent {
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+                if *self.models.lock().unwrap() == Models::Refuses {
+                    return Err(zeron_rpc::RpcError::Failed("model discovery failed: no CLI".into()));
+                }
+                json!([
+                    {"id": "claude-opus-5-5", "label": "claude-opus-5-5", "reasoningLevels": ["high"], "options": []},
+                    {"id": "claude-opus-5-5[1m]", "label": "Opus 5.5 (1M)", "reasoningLevels": ["high"], "options": []},
+                ])
+            }
             m::LIST_REFS => {
                 json!([{ "name": "main", "current": true }, { "name": "feature/live", "current": false, "worktreePath": "/wt/live" }])
             }
@@ -672,14 +781,60 @@ impl zeron_rpc::RpcService for HostService {
             }
             m::READ_ATTACHMENT_CHUNK => {
                 let offset = params["offset"].as_u64().unwrap_or(0) as usize;
-                let bytes = if params["path"] == HOST_PAGE {
-                    host_page()
-                } else {
-                    host_image()
+                let path = params["path"].as_str().unwrap_or_default();
+                self.asked
+                    .lock()
+                    .unwrap()
+                    .push((path.to_owned(), offset as u64));
+                while !self.may_answer() {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                let bytes = match path {
+                    CHART => self.chart.lock().unwrap().clone(),
+                    HOST_IMAGE => host_image(),
+                    _ => host_page(),
                 };
-                let end = (offset + READ_CHUNK_BYTES).min(bytes.len());
-                json!({ "name": "host.png", "mimeType": "image/png", "data": b64(&bytes[offset..end]),
-                        "nextOffset": end, "done": end == bytes.len() })
+                let old = self.old.load(std::sync::atomic::Ordering::Relaxed);
+                let revision = format!("{:x}", Sha256::digest(&bytes));
+                let (bytes, reduced) = match old {
+                    true => (bytes, false),
+                    false => copy_for(&params, bytes),
+                };
+                let limit = params["limit"].as_u64().filter(|_| !old);
+                let offset = offset.min(bytes.len());
+                let end = offset + limit.map_or(READ_CHUNK_BYTES, |limit| limit as usize);
+                let end = end.min(bytes.len());
+                let mut reply = json!({ "name": "host.png", "mimeType": "image/png", "data": b64(&bytes[offset..end]),
+                        "nextOffset": end, "done": end == bytes.len() });
+                if !old {
+                    reply["size"] = json!(bytes.len());
+                    reply["revision"] = json!(revision);
+                    reply["reduced"] = json!(reduced);
+                }
+                reply
+            }
+            m::LIST_WORKSPACE_DIRECTORY => {
+                json!({ "checkoutId": "co-live", "directory": params["directory"], "entries": [], "truncated": false })
+            }
+            m::READ_WORKSPACE_FILE => {
+                let bytes = self.chart.lock().unwrap().clone();
+                json!({ "checkoutId": "co-live", "path": params["path"], "contentHash": format!("{:x}", Sha256::digest(&bytes)),
+                        "size": bytes.len(), "text": String::from_utf8(bytes).unwrap(), "encoding": "utf8", "truncated": false })
+            }
+            m::READ_WORKSPACE_IMAGE => {
+                assert_eq!(params["expectedCheckoutId"], "co-live");
+                let (bytes, reduced) = copy_for(&params, self.chart.lock().unwrap().clone());
+                let hash = format!("{:x}", Sha256::digest(&bytes));
+                let offset = params["offset"].as_u64().unwrap() as usize;
+                if offset > 0 && params["expectedContentHash"] != hash {
+                    return Err(zeron_rpc::RpcError::Failed(
+                        "Image changed between chunks".into(),
+                    ));
+                }
+                let end = (offset + params["limit"].as_u64().unwrap() as usize).min(bytes.len());
+                json!({ "checkoutId": "co-live", "contentHash": hash, "mimeType": "image/png",
+                        "data": b64(&bytes[offset..end]), "nextOffset": end, "size": bytes.len(), "done": end == bytes.len(),
+                        "reduced": reduced })
             }
             m::GET_CHAT_WALLPAPER => {
                 let offset = params["offset"].as_u64().unwrap_or(0) as usize;
@@ -723,6 +878,11 @@ impl zeron_rpc::RpcService for HostService {
                 json!({ "ok": true })
             }
             m::WATCH_CHECKOUT_CHANGE_REQUEST => {
+                if *self.folder_gone.lock().unwrap() {
+                    *self.refused_watches.lock().unwrap() += 1;
+                    let why = "cwd is not a known checkout on this device";
+                    return Err(zeron_rpc::RpcError::BadParams(why.into()));
+                }
                 let item = json!({
                     "checkoutId": "co-live", "deviceId": HOST, "cwd": params["cwd"], "branch": "feature/live",
                     "changeRequest": { "provider": "github", "number": 7, "title": "Live PR",
@@ -740,6 +900,87 @@ impl zeron_rpc::RpcService for HostService {
         };
         Ok(RpcReply::Value(value))
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_host_is_asked_for_today_once_however_often_the_list_wants_it() {
+    let edge = MockEdge::start().await;
+    let host = HostRegistry::start(&edge).await;
+    {
+        let (mut device, mut space, _) = host_rows(Utc::now());
+        device.capabilities.push(zeron_proto::capabilities::PULL_REQUESTS_PAGE_V1.into());
+        let mut doc = host.doc.lock().unwrap();
+        doc.upsert_device(&device).unwrap();
+        for path in ["/dev/gone", "/dev/known"] {
+            (space.id, space.path) = (path.into(), path.into());
+            doc.upsert_space(&space).unwrap();
+        }
+    }
+    host.client.nudge();
+    let service = Arc::new(HostService::default());
+    let _relay = zeron_rpc::HostRelay::spawn(
+        zeron_rpc::HostRelayConfig::new(
+            edge.edge_url(),
+            HOST,
+            Arc::new(zeron_rpc::StaticToken("t".into())),
+        ),
+        service.clone(),
+        Arc::new(|_| true),
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let client = phone(&edge, dir.path());
+    until("the host and its projects", 10, || {
+        let workspace = client.workspace();
+        edge.relay_host_connected(HOST)
+            && workspace.projects.len() == 3
+            && workspace.device(HOST).is_some_and(|d| {
+                d.online && d.capabilities.iter().any(|c| c == zeron_proto::capabilities::PULL_REQUESTS_PAGE_V1)
+            })
+    })
+    .await;
+
+    let refresh = || {
+        let client = client.clone();
+        zeron_client::runtime::run(async move {
+            client.refresh_today().await;
+            Ok(())
+        })
+    };
+    let _ = tokio::join!(refresh(), refresh(), refresh(), refresh());
+    refresh().await.unwrap();
+
+    use zeron_rpc::methods as m;
+    let asked = service.today.lock().unwrap().clone();
+    let once: std::collections::BTreeSet<_> = asked.iter().collect();
+    println!("{} questions, {} of them different", asked.len(), once.len());
+    assert_eq!(asked.len(), once.len(), "{asked:#?}");
+    let needs = client.workspace().today.pull_requests.clone();
+    assert_eq!(needs.map(|prs| prs.count), Some(2), "one repository that refuses hides no other");
+
+    let pull = || {
+        let client = client.clone();
+        zeron_client::runtime::run(async move {
+            client.refresh_today_now().await;
+            Ok(())
+        })
+    };
+    pull().await.unwrap();
+    let pulled = service.today.lock().unwrap()[asked.len()..].to_vec();
+    let of = |all: &[String], what: &str| all.iter().filter(|a| a.contains(what)).count();
+    for what in [m::GET_TODAY_RUNS, m::LIST_AGENT_ACCOUNTS, m::GET_CHANGE_REQUEST_REPOSITORY] {
+        assert_eq!(of(&pulled, what), of(&asked, what), "a pull asks for everything again: {what}");
+    }
+    assert_eq!(of(&pulled, "\"refresh\":true"), of(&asked, m::LIST_CHANGE_REQUEST_PAGE), "and GitHub, not what is kept");
+
+    service.prs_held.store(true, std::sync::atomic::Ordering::Relaxed);
+    let first = tokio::spawn(pull());
+    until("the figures, before any pull request", 5, || client.workspace().today.prompts == 3).await;
+    let second = tokio::spawn(pull());
+    until("the second pull's, while the first still waits", 5, || client.workspace().today.prompts == 4).await;
+    assert!(!first.is_finished() && !second.is_finished());
+    service.prs_held.store(false, std::sync::atomic::Ordering::Relaxed);
+    first.await.unwrap().unwrap();
+    second.await.unwrap().unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -927,15 +1168,387 @@ async fn host_rpcs_ride_the_device_relay() {
     client.shutdown();
 }
 
+async fn reachable_host(edge: &MockEdge, service: &Arc<HostService>) -> zeron_rpc::HostRelay {
+    let relay = zeron_rpc::HostRelay::spawn(
+        zeron_rpc::HostRelayConfig::new(
+            edge.edge_url(),
+            HOST,
+            Arc::new(zeron_rpc::StaticToken("t".into())),
+        ),
+        service.clone(),
+        Arc::new(|_| true),
+    );
+    while !edge.relay_host_connected(HOST) {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    relay
+}
+
+async fn read(client: &Client, path: &str) -> Vec<u8> {
+    let (client, path) = (client.clone(), path.to_owned());
+    zeron_client::runtime::run(async move { client.read_attachment(HOST, &path).await })
+        .await
+        .unwrap()
+        .to_vec()
+}
+
+/// A relaunch: the process ends without a word, so nothing is cleared.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_pr_watch_waits_for_its_hosts_presence_instead_of_dialing() {
-    async fn until(what: &str, secs: u64, mut f: impl FnMut() -> bool) {
-        let start = Instant::now();
-        while !f() {
-            assert!(start.elapsed() < Duration::from_secs(secs), "timed out waiting for {what}");
+async fn a_file_seen_before_shows_after_a_relaunch_with_no_network() {
+    let edge = MockEdge::start().await;
+    let service = Arc::new(HostService::default());
+    let relay = reachable_host(&edge, &service).await;
+    let dir = tempfile::tempdir().unwrap();
+    let page = format!(
+        "/Users/dev/.zeron/uploads/html/chat-live/{:x}.html",
+        Sha256::digest(host_page())
+    );
+    for (old, kept) in [(true, false), (false, true)] {
+        service.old.store(old, std::sync::atomic::Ordering::Relaxed);
+        *service.chart.lock().unwrap() = b"first".to_vec();
+        let client = phone(&edge, dir.path());
+        assert_eq!(read(&client, &page).await, host_page());
+        assert_eq!(read(&client, CHART).await, b"first");
+        drop(client);
+
+        service.asked.lock().unwrap().clear();
+        let client = phone(&edge, dir.path());
+        assert_eq!(read(&client, &page).await, host_page());
+        assert_eq!(*service.asked.lock().unwrap(), [], "a page never changes");
+        *service.chart.lock().unwrap() = b"second".to_vec();
+        let shown = read(&client, CHART).await;
+        assert_eq!(shown == b"first", kept, "an old host cannot say it changed");
+        let asked = |at| {
+            service
+                .asked
+                .lock()
+                .unwrap()
+                .contains(&(CHART.to_owned(), at))
+        };
+        while kept && !(asked(u64::MAX) && asked(0)) {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        while read(&client, CHART).await != b"second" {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     }
+
+    drop(relay);
+    let client = phone(&edge, dir.path());
+    assert_eq!(read(&client, CHART).await, b"second");
+    client.shutdown();
+    let mut left = std::fs::read_dir(dir.path().join("attachments")).unwrap();
+    assert!(left.next().is_none(), "signing out takes the files");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_file_is_fetched_once_for_all_who_ask_and_goes_on_without_them() {
+    let edge = MockEdge::start().await;
+    let service = Arc::new(HostService::default());
+    let _relay = reachable_host(&edge, &service).await;
+    let dir = tempfile::tempdir().unwrap();
+    let client = phone(&edge, dir.path());
+    let hold = |on: bool| *service.left.lock().unwrap() = on.then_some(0);
+    let asked = |path: &str| service.pieces_of(path);
+    let ask = async |path: &'static str| {
+        let before = asked(path).len();
+        let client = client.clone();
+        let asker = tokio::spawn(async move { client.read_attachment(HOST, path).await });
+        let start = Instant::now();
+        while asked(path).len() == before && start.elapsed() < Duration::from_millis(500) {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        asker
+    };
+
+    hold(true);
+    let gone = ask(HOST_PAGE).await;
+    let stays = ask(HOST_PAGE).await;
+    gone.abort();
+    client.on_background();
+    let before = asked(HOST_PAGE);
+    hold(false);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(
+        asked(HOST_PAGE),
+        before,
+        "nothing is asked for in the background"
+    );
+    client.on_foreground();
+    assert_eq!(**stays.await.unwrap().unwrap(), host_page());
+    let mut once = asked(HOST_PAGE);
+    once.dedup();
+    assert_eq!(asked(HOST_PAGE), once);
+
+    hold(true);
+    ask(HOST_IMAGE).await.abort();
+    hold(false);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let landed = asked(HOST_IMAGE);
+    assert_eq!(read(&client, HOST_IMAGE).await, host_image());
+    let mut again = asked(HOST_IMAGE);
+    again.retain(|piece| *piece != u64::MAX);
+    assert_eq!(again, landed, "it arrived with nobody waiting");
+
+    hold(true);
+    let asker = ask(CHART).await;
+    client.shutdown();
+    assert!(matches!(asker.await.unwrap(), Err(ClientError::Closed)));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_closed_viewer_ends_its_download_unless_a_row_waits_for_it() {
+    let edge = MockEdge::start().await;
+    let service = Arc::new(HostService::default());
+    let _relay = reachable_host(&edge, &service).await;
+    let dir = tempfile::tempdir().unwrap();
+    let client = phone(&edge, dir.path());
+    let look = |path: &str| {
+        let load = Arc::new(client.open_attachment(HOST, path, true, None));
+        let looking = load.clone();
+        (load, tokio::spawn(async move { looking.next().await }))
+    };
+
+    *service.left.lock().unwrap() = Some(6);
+    let (load, looking) = look(HOST_PAGE);
+    while load.progress().is_none_or(|part| part < 0.25) {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    load.close();
+    assert!(matches!(looking.await.unwrap(), Err(ClientError::Closed)));
+    *service.left.lock().unwrap() = None;
+    let before = service.pieces_of(HOST_PAGE);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(service.pieces_of(HOST_PAGE), before, "nobody wants it");
+
+    let (load, looking) = look(HOST_PAGE);
+    assert_eq!(**looking.await.unwrap().unwrap().unwrap(), host_page());
+    assert!(load.next().await.unwrap().is_none());
+    let all = service.pieces_of(HOST_PAGE);
+    let mut once = all.clone();
+    once.dedup();
+    assert!(
+        all.len() - once.len() <= 4,
+        "only what was on its way is fetched again: {all:?}"
+    );
+
+    *service.left.lock().unwrap() = Some(0);
+    let (load, looking) = look(HOST_IMAGE);
+    let row = tokio::spawn({
+        let client = client.clone();
+        async move { client.read_attachment(HOST, HOST_IMAGE).await }
+    });
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    load.close();
+    assert!(looking.await.unwrap().is_err());
+    *service.left.lock().unwrap() = None;
+    assert_eq!(**row.await.unwrap().unwrap(), host_image());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_projects_file_shows_again_with_no_network() {
+    let edge = MockEdge::start().await;
+    let service = Arc::new(HostService::default());
+    let first = vec![b'a'; 100_000];
+    for path in ["shots/chart.png", "docs/notes.md"] {
+        let relay = reachable_host(&edge, &service).await;
+        let dir = tempfile::tempdir().unwrap();
+        let look = |client: &Client| client.open_project_file(HOST, SPACE, path, None);
+        *service.chart.lock().unwrap() = first.clone();
+        let client = phone(&edge, dir.path());
+        assert_eq!(**look(&client).next().await.unwrap().unwrap(), first);
+        drop(client);
+
+        *service.chart.lock().unwrap() = b"second".to_vec();
+        let client = phone(&edge, dir.path());
+        let load = look(&client);
+        assert_eq!(**load.next().await.unwrap().unwrap(), first);
+        let now = load.next().await.unwrap().unwrap();
+        assert_eq!(**now, b"second"[..], "{path} changed since");
+        assert!(load.next().await.unwrap().is_none());
+        drop((client, load, relay));
+
+        let client = phone(&edge, dir.path());
+        let load = look(&client);
+        assert_eq!(**load.next().await.unwrap().unwrap(), b"second"[..]);
+        assert!(
+            load.next().await.is_err(),
+            "{path} may have changed since, and nothing says so"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_picture_shows_as_a_lighter_copy_until_somebody_looks_closer() {
+    async fn next(load: &zeron_client::attachments::FileLoad) -> Option<String> {
+        let shown = load.next().await.unwrap()?;
+        Some(String::from_utf8(shown.to_vec()).unwrap())
+    }
+    let edge = MockEdge::start().await;
+    let service = Arc::new(HostService::default());
+    let mut relay = Some(reachable_host(&edge, &service).await);
+    let screen = Some([1320, 2868]);
+    type Open = fn(&Client, Option<[u32; 2]>) -> zeron_client::attachments::FileLoad;
+    let ways: [Open; 2] = [
+        |client, fit| client.open_attachment(HOST, CHART, true, fit),
+        |client, fit| client.open_project_file(HOST, SPACE, "chart.png", fit),
+    ];
+    let dirs = [tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap()];
+    for (open, dir) in ways.iter().zip(&dirs) {
+        *service.chart.lock().unwrap() = b"large".to_vec();
+        let client = phone(&edge, dir.path());
+        let load = open(&client, screen);
+        assert_eq!(next(&load).await.unwrap(), "large in 440");
+        assert_eq!(next(&load).await.unwrap(), "large in 1320");
+        assert_eq!(next(&load).await, None);
+        let turned = open(&client, Some([2868, 1320]));
+        assert_eq!(next(&turned).await.unwrap(), "large in 1320", "the copy at hand");
+        assert_eq!(next(&turned).await.unwrap(), "large in 2868");
+        assert_eq!(next(&turned).await, None);
+        drop((load, turned, client));
+
+        *service.chart.lock().unwrap() = b"large, new".to_vec();
+        let client = phone(&edge, dir.path());
+        let load = open(&client, screen);
+        assert_eq!(next(&load).await.unwrap(), "large in 1320");
+        assert_eq!(next(&load).await.unwrap(), "large, new in 1320");
+        assert_eq!(**load.original().await.unwrap(), b"large, new"[..]);
+        assert_eq!(next(&load).await, None);
+
+        *service.chart.lock().unwrap() = b"small".to_vec();
+        let load = open(&client, screen);
+        assert_eq!(next(&load).await.unwrap(), "large, new in 1320");
+        assert_eq!(next(&load).await.unwrap(), "small");
+        let load = open(&client, screen);
+        assert_eq!(
+            next(&load).await.unwrap(),
+            "small",
+            "the copy is out of date"
+        );
+        assert_eq!(next(&load).await, None);
+        assert_eq!(**load.original().await.unwrap(), b"small"[..]);
+        *service.chart.lock().unwrap() = b"large".to_vec();
+        let load = open(&client, screen);
+        while next(&load).await.is_some() {}
+        load.original().await.unwrap();
+    }
+    relay.take();
+    for (open, dir) in ways.iter().zip(&dirs) {
+        let client = phone(&edge, dir.path());
+        let load = open(&client, screen);
+        assert_eq!(next(&load).await.unwrap(), "large in 1320");
+        assert_eq!(
+            **load.original().await.unwrap(),
+            b"large"[..],
+            "offline too"
+        );
+    }
+
+    let _relay = reachable_host(&edge, &service).await;
+    service
+        .old
+        .store(true, std::sync::atomic::Ordering::Relaxed);
+    let dir = tempfile::tempdir().unwrap();
+    let client = phone(&edge, dir.path());
+    let load = ways[0](&client, screen);
+    assert_eq!(next(&load).await.unwrap(), "large", "an older host");
+    assert_eq!(next(&load).await, None);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_open_chats_newest_pages_are_on_their_way_before_their_rows() {
+    let edge = MockEdge::start().await;
+    let _host = HostRegistry::start(&edge).await;
+    let service = Arc::new(HostService::default());
+    let _relay = reachable_host(&edge, &service).await;
+    let path = |name: &str| format!("/Users/dev/.zeron/uploads/html/chat-live/{name}.html");
+    let host_doc = LoroDoc::new();
+    let publish = |name: &str| {
+        let before = host_doc.oplog_vv();
+        let entry = serde_json::json!({ "id": name, "role": "assistant", "createdAt": 1000, "deviceId": HOST,
+            "status": "complete", "parts": [{ "kind": "tool", "id": "h1", "resolved": true, "isError": false,
+                "call": { "kind": "mcp", "server": "zeron", "tool": "html_render", "input": {} },
+                "htmlRender": { "path": path(name), "title": name, "height": 400 } }] });
+        SessionDoc::from_doc(host_doc.clone())
+            .push_message(&serde_json::from_value(entry).unwrap())
+            .unwrap();
+        host_doc.commit();
+        let update = host_doc.export(ExportMode::updates(&before)).unwrap();
+        edge.inject(CHAT, HOST, update);
+    };
+    let asked = |name: &str| service.pieces_of(&path(name)).len();
+    // (One more is what tells a host that sends as little at a time as it is asked for.)
+    let whole = 1 + host_page().len().div_ceil(24 * 1024);
+    let until = async |what: &str, done: &dyn Fn() -> bool| {
+        let start = Instant::now();
+        while !done() {
+            assert!(start.elapsed() < Duration::from_secs(10), "{what}");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    for name in ["first", "second", "third"] {
+        publish(name);
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let client = phone(&edge, dir.path());
+    await_chat(&client, CHAT).await;
+    let session = client.open_session(CHAT).unwrap();
+    session.set_view_attached(true);
+    until("the newest two", &|| {
+        asked("second") + asked("third") == 2 * whole
+    })
+    .await;
+    assert_eq!(asked("first"), 0);
+    publish("fourth");
+    until("one published meanwhile", &|| asked("fourth") == whole).await;
+    let row = client.open_attachment(HOST, &path("fourth"), false, None);
+    assert_eq!(**row.next().await.unwrap().unwrap(), host_page());
+    assert_eq!(asked("fourth"), whole, "its row finds it here");
+
+    let answer = |pieces| *service.left.lock().unwrap() = pieces;
+    answer(Some(3));
+    publish("fifth");
+    until("it began", &|| asked("fifth") == 4).await;
+    let tapped = client.clone();
+    let tapped = tokio::spawn(async move { tapped.read_attachment(HOST, HOST_IMAGE).await });
+    until("a picture is tapped", &|| {
+        !service.pieces_of(HOST_IMAGE).is_empty()
+    })
+    .await;
+    answer(Some(6));
+    assert_eq!(**tapped.await.unwrap().unwrap(), host_image());
+    let order = service.asked.lock().unwrap().clone();
+    let mut picture = order.split(|(asked, _)| asked != HOST_IMAGE);
+    let at_once = picture.find(|pieces| !pieces.is_empty()).unwrap();
+    assert_eq!(at_once.len(), 3, "the page waits: {order:?}");
+    until("the page goes on", &|| asked("fifth") == 7).await;
+
+    session.set_view_attached(false);
+    answer(None);
+    publish("sixth");
+    until("the chat goes on", &|| {
+        session.snapshot().entry("sixth").is_some()
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(asked("sixth"), 0, "nobody is in the chat");
+    assert_eq!(asked("fifth"), 7, "nor waits for what had begun");
+
+    session.set_view_attached(true);
+    until("both", &|| asked("sixth") == whole).await;
+    // (Told again, and the piece that was on its way.)
+    until("the rest of it", &|| asked("fifth") == whole + 2).await;
+    service
+        .old
+        .store(true, std::sync::atomic::Ordering::Relaxed);
+    publish("seventh");
+    until("an older host", &|| asked("seventh") == 1).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(asked("seventh"), 1, "its pieces are large");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_pr_watch_waits_for_its_hosts_presence_instead_of_dialing() {
     let pr = |client: &Client| {
         client
             .workspace()
@@ -997,6 +1610,141 @@ async fn a_pr_watch_waits_for_its_hosts_presence_instead_of_dialing() {
         "kept dialing a host that went offline"
     );
     assert_eq!(pr(&client), Some(7), "the PR left the chat with its host");
+    client.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_pull_request_watch_on_a_deleted_folder_ends_until_a_turn_runs_there() {
+    let edge = MockEdge::start().await;
+    let host = HostRegistry::start(&edge).await;
+    let service = Arc::new(HostService::default());
+    *service.folder_gone.lock().unwrap() = true;
+    let refused = || *service.refused_watches.lock().unwrap();
+    let _relay = zeron_rpc::HostRelay::spawn(
+        zeron_rpc::HostRelayConfig::new(
+            edge.edge_url(),
+            HOST,
+            Arc::new(zeron_rpc::StaticToken("t".into())),
+        ),
+        service.clone(),
+        Arc::new(|_| true),
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let client = phone(&edge, dir.path());
+    until("the watch to be refused", 10, || refused() > 0).await;
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    let in_front = refused();
+    client.on_background();
+    client.on_foreground();
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let returned = refused() - in_front;
+    eprintln!("refused: {in_front} in the first 5 s, {returned} in the 2 s after a return");
+    assert_eq!((in_front, returned), (1, 0));
+
+    host.client.set_presence(zeron_client_now() - 46_000);
+    until("the host to read offline", 10, || {
+        client.workspace().device(HOST).is_some_and(|d| !d.online)
+    })
+    .await;
+    host.client.set_presence(zeron_client_now());
+    until("a host that was away to be asked again", 5, || refused() == 2).await;
+
+    *service.folder_gone.lock().unwrap() = false;
+    host.runs(true);
+    until("the PR of the folder the turn made again", 5, || {
+        client.workspace().session(CHAT).and_then(|r| r.pull_request.clone()).map(|pr| pr.number) == Some(7)
+    })
+    .await;
+    client.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_running_chat_that_ended_while_the_phone_was_away_reads_so_on_its_return() {
+    let edge = MockEdge::start().await;
+    let host = HostRegistry::start(&edge).await;
+    host.runs(true);
+    let dir = tempfile::tempdir().unwrap();
+    let client = phone(&edge, dir.path());
+    let reads = |indicator| {
+        client.workspace().session(CHAT).is_some_and(|r| r.host_indicator == indicator)
+    };
+    until("the running chat", 10, || reads(ChatIndicator::Working)).await;
+
+    client.on_background();
+    edge.hush_registry();
+    host.runs(false);
+    tokio::time::sleep(Duration::from_millis(8_100)).await;
+    assert!(reads(ChatIndicator::Working), "the dead socket carried the change");
+    let back = Instant::now();
+    client.on_foreground();
+    until("the row to read ended", 20, || !reads(ChatIndicator::Working)).await;
+    let waited = back.elapsed();
+    eprintln!("the list was current {waited:?} after the return");
+    assert!(waited < Duration::from_secs(3), "waited {waited:?}");
+    client.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_silent_host_leaves_what_the_phone_last_knew_of_its_models() {
+    use zeron_client::model_menu::{MenuModels, MenuScope, ModelMenu, ModelProvider};
+    let edge = MockEdge::start().await;
+    let _host = HostRegistry::start(&edge).await;
+    let service = Arc::new(HostService::default());
+    let answers = |how: Models| *service.models.lock().unwrap() = how;
+    let _relay = zeron_rpc::HostRelay::spawn(
+        zeron_rpc::HostRelayConfig::new(
+            edge.edge_url(),
+            HOST,
+            Arc::new(zeron_rpc::StaticToken("t".into())),
+        ),
+        service.clone(),
+        Arc::new(|_| true),
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let client = phone(&edge, dir.path());
+    until("the host", 10, || {
+        edge.relay_host_connected(HOST)
+            && client.workspace().device(HOST).is_some_and(|d| d.online)
+    })
+    .await;
+    let open = || {
+        let scope = MenuScope { agents: true, accounts: true };
+        client.open_model_menu(HOST, vec![ModelProvider::agent("claude-code")], scope, || {})
+    };
+    let shows = |menu: &ModelMenu| {
+        let groups = menu.groups();
+        let claude = groups.iter().find(|g| g.provider == ModelProvider::agent("claude-code"));
+        claude.expect("the provider in use is always listed").models.clone()
+    };
+    let opus = |models: &MenuModels| {
+        matches!(models, MenuModels::Ready(list) if list.len() == 1 && list[0].label == "Opus 5.5")
+    };
+
+    answers(Models::Silent);
+    let asked = Instant::now();
+    let menu = open();
+    assert_eq!(shows(&menu), MenuModels::Loading, "nothing is known of a device never seen");
+    until("the not-loaded state", 12, || shows(&menu) == MenuModels::Failed(None)).await;
+    let gave_up = asked.elapsed();
+    assert!(gave_up >= Duration::from_secs(9), "gave up after {gave_up:?}");
+    answers(Models::Lists);
+    until("the late answer", 5, || opus(&shows(&menu))).await;
+    let agents: Vec<_> = menu.groups().into_iter().map(|g| g.provider.harness).collect();
+    assert_eq!(agents, ["claude-code"], "an agent the host does not offer went away");
+
+    answers(Models::Silent);
+    let asked = Instant::now();
+    let menu = open();
+    let known = shows(&menu);
+    let shown = asked.elapsed();
+    assert!(opus(&known), "{known:?}");
+    assert!(shown < Duration::from_millis(100), "the known list took {shown:?}");
+    let ask = tokio::time::timeout(Duration::from_secs(2), client.list_models(HOST, "claude-code"));
+    assert!(ask.await.is_err(), "the host answered");
+    answers(Models::Refuses);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(opus(&shows(&menu)), "a refusal took the list away");
+    eprintln!("nothing known: not loaded after {gave_up:?}; known: listed after {shown:?}");
     client.shutdown();
 }
 
@@ -1254,11 +2002,9 @@ async fn immediate_exit_after_first_send_recovers_new_chat_on_each_host_platform
             panic!()
         };
         let store = zeron_sync::DocsStore::open(dir.path()).unwrap();
-        let bytes = store
-            .load_snapshot(zeron_doc::REGISTRY_DOC_ID)
+        let saved = zeron_sync::load_registry(&store, "ios-live")
             .unwrap()
             .unwrap();
-        let saved = RegistryDoc::from_bytes(&bytes, "ios-live").unwrap();
         assert!(
             saved.chat(&chat).unwrap().is_some(),
             "{platform}: first send returned before its registry row was saved"

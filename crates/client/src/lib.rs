@@ -10,6 +10,8 @@ pub mod config;
 pub mod connectivity;
 mod crash;
 mod demo;
+pub mod device_key;
+pub mod plugins;
 pub mod error;
 pub mod handoff;
 pub mod events;
@@ -24,6 +26,7 @@ pub mod model_menu;
 pub mod model_switch;
 pub mod rpc;
 pub mod runtime;
+mod search;
 pub mod session;
 mod open_thread;
 pub mod thread_mentions;
@@ -43,9 +46,10 @@ pub use connectivity::{Connectivity, ConnectivityState, SendState};
 pub use error::ClientError;
 pub use events::{ClientEvent, ClientListener};
 pub use provider_login::{LoginProvider, ProviderLoginStart};
+pub use search::{FileHit, MessageHit, MessagePage, MessageSearch};
 pub use session::{
-    AppendHint, BusyPolicy, ComposerState, Entry, HostCapabilities, HostInfo, InputRequest,
-    LiveStatus, LocalEcho, OutgoingAttachment, PendingKind, PendingSend, QueueEditAction,
+    AppendHint, BusyPolicy, ComposerState, ControlSessions, Entry, HostCapabilities, HostInfo,
+    InputRequest, LiveStatus, LocalEcho, OutgoingAttachment, PendingKind, PendingSend, QueueEditAction,
     QueueEditFinish, QueueEditLease, QueueEditStart, QueueGate, QueueItem, QueuePrimaryAction,
     RoomState, SendOutcome, SendRequest, SessionHandle, SessionSnapshot, SkillFile, SnapshotDelta,
     SnapshotWatch, TranscriptLoad,
@@ -53,10 +57,10 @@ pub use session::{
 pub use subagents::{SubagentInfo, SubagentOrigin, SubagentSink, SubagentState, SubagentWatch};
 pub use terminal::{TerminalInfo, TerminalLink, TerminalReplies, TerminalSink, TerminalUpdate};
 pub use workspace::{
-    ContextChat, DeviceView, FrontGroup, FrontPage, HostRef, OutlineRow, ProjectRef, ProjectView,
+    ContextChat, DeviceView, FrontGroup, FrontPage, HostRef, MovedLists, OutlineRow, ProjectRef, ProjectView,
     PullRequestGroups, SearchField, SearchHit, SectionView, SessionRow, SidebarView, TaskDetail,
     TaskDraft, TaskRow, TasksPage, TodayPage, TodayPart, TodayPullRequests, TodaySlot, TodayTask,
-    TodayUsage, ThreadGroup, ThreadLine, ThreadList, ThreadMark, WorkspaceSnapshot, project_color_index, relative_time_label,
+    TodayUsage, ThreadGroup, ThreadLine, ThreadList, ThreadMark, WorkspaceChange, WorkspaceSnapshot, project_color_index, relative_time_label,
 };
 pub use zeron_term_link::remote::TerminalPath;
 

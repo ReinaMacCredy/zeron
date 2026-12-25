@@ -345,6 +345,160 @@ mod proc_table {
         None
     }
 
+    /// Whether `agent` still holds the other end of `pid`'s stdin, a socket.
+    #[cfg(target_os = "macos")]
+    pub(super) fn stdin_held_by(pid: i32, agent: i32) -> bool {
+        let Some(stdin) = unix_socket(pid, 0).filter(|end| end.peer != 0 && end.readable) else {
+            return false;
+        };
+        let size = std::mem::size_of::<libc::proc_fdinfo>();
+        let list = |fds: *mut libc::proc_fdinfo, bytes: usize| unsafe {
+            libc::proc_pidinfo(
+                agent,
+                libc::PROC_PIDLISTFDS,
+                0,
+                fds.cast(),
+                bytes as libc::c_int,
+            )
+        };
+        let wanted = list(std::ptr::null_mut(), 0).max(0) as usize / size;
+        let mut fds: Vec<libc::proc_fdinfo> = Vec::with_capacity(wanted + 64);
+        let filled = list(fds.as_mut_ptr(), fds.capacity() * size).max(0) as usize / size;
+        unsafe { fds.set_len(filled.min(fds.capacity())) };
+        fds.iter()
+            .any(|fd| unix_socket(agent, fd.proc_fd).is_some_and(|end| end.handle == stdin.peer))
+    }
+
+    #[cfg(target_os = "macos")]
+    struct UnixSocket {
+        handle: u64,
+        peer: u64,
+        readable: bool,
+    }
+
+    #[cfg(target_os = "macos")]
+    fn unix_socket(pid: i32, fd: i32) -> Option<UnixSocket> {
+        // `struct socket_fdinfo` of <sys/proc_info.h>, which libc doesn't declare.
+        const PROC_PIDFDSOCKETINFO: libc::c_int = 3;
+        const SIZE: usize = 792;
+        const SOI_SO: usize = 160;
+        const SOI_STATE: usize = 192;
+        const SOI_KIND: usize = 256;
+        const UNSI_CONN_SO: usize = 264;
+        const SOCKINFO_UN: u32 = 3;
+        const SOI_S_CANTRCVMORE: u16 = 0x20;
+        let mut info = [0u64; SIZE / 8];
+        let written = unsafe {
+            libc::proc_pidfdinfo(
+                pid,
+                fd,
+                PROC_PIDFDSOCKETINFO,
+                info.as_mut_ptr().cast(),
+                SIZE as libc::c_int,
+            )
+        };
+        if written != SIZE as libc::c_int {
+            return None;
+        }
+        let word = |at: usize| info[at / 8].to_ne_bytes();
+        let kind = u32::from_ne_bytes(word(SOI_KIND)[..4].try_into().ok()?);
+        let state = u16::from_ne_bytes(
+            word(SOI_STATE)[SOI_STATE % 8..SOI_STATE % 8 + 2]
+                .try_into()
+                .ok()?,
+        );
+        (kind == SOCKINFO_UN).then(|| UnixSocket {
+            handle: info[SOI_SO / 8],
+            peer: info[UNSI_CONN_SO / 8],
+            readable: state & SOI_S_CANTRCVMORE == 0,
+        })
+    }
+
+    /// Whether `agent` still holds the other end of `pid`'s stdin, a socket.
+    #[cfg(target_os = "linux")]
+    pub(super) fn stdin_held_by(pid: i32, agent: i32) -> bool {
+        let Some(peer) = std::fs::read_link(format!("/proc/{pid}/fd/0"))
+            .ok()
+            .and_then(|stdin| {
+                let inode = stdin
+                    .to_str()?
+                    .strip_prefix("socket:[")?
+                    .strip_suffix(']')?;
+                open_peer(inode.parse().ok()?)
+            })
+        else {
+            return false;
+        };
+        let wanted = std::path::PathBuf::from(format!("socket:[{peer}]"));
+        std::fs::read_dir(format!("/proc/{agent}/fd")).is_ok_and(|fds| {
+            fds.flatten()
+                .any(|fd| std::fs::read_link(fd.path()).is_ok_and(|target| target == wanted))
+        })
+    }
+
+    /// The inode of the unix socket connected to `inode`, unless that end was
+    /// closed or shut down. Only the kernel's sock_diag interface tells.
+    #[cfg(target_os = "linux")]
+    fn open_peer(inode: u32) -> Option<u32> {
+        use std::io::{Read as _, Write as _};
+        use std::os::fd::FromRawFd as _;
+        const NETLINK_SOCK_DIAG: libc::c_int = 4;
+        const SOCK_DIAG_BY_FAMILY: u16 = 20;
+        const UDIAG_SHOW_PEER: u32 = 4;
+        const UNIX_DIAG_PEER: u16 = 2;
+        const UNIX_DIAG_SHUTDOWN: u16 = 6;
+        const RCV_SHUTDOWN: u8 = 1;
+        const HEADERS: usize = 32;
+
+        let fd = unsafe {
+            libc::socket(
+                libc::AF_NETLINK,
+                libc::SOCK_RAW | libc::SOCK_CLOEXEC | libc::SOCK_NONBLOCK,
+                NETLINK_SOCK_DIAG,
+            )
+        };
+        if fd < 0 {
+            return None;
+        }
+        let mut diag = unsafe { std::fs::File::from_raw_fd(fd) };
+        let mut request = Vec::with_capacity(40);
+        request.extend(40u32.to_ne_bytes());
+        request.extend(SOCK_DIAG_BY_FAMILY.to_ne_bytes());
+        request.extend((libc::NLM_F_REQUEST as u16).to_ne_bytes());
+        request.extend([0; 8]);
+        request.extend([libc::AF_UNIX as u8, 0, 0, 0]);
+        request.extend(u32::MAX.to_ne_bytes());
+        request.extend(inode.to_ne_bytes());
+        request.extend(UDIAG_SHOW_PEER.to_ne_bytes());
+        request.extend([0xff; 8]);
+        diag.write_all(&request).ok()?;
+
+        let mut buf = [0u8; 4096];
+        let read = diag.read(&mut buf).ok()?;
+        let reply = &buf[..read];
+        let u16_at = |at: usize| Some(u16::from_ne_bytes(reply.get(at..at + 2)?.try_into().ok()?));
+        let u32_at = |at: usize| Some(u32::from_ne_bytes(reply.get(at..at + 4)?.try_into().ok()?));
+        if u16_at(4)? != SOCK_DIAG_BY_FAMILY || u32_at(20)? != inode {
+            return None;
+        }
+        let (mut peer, mut shutdown) = (None, None);
+        let mut at = HEADERS;
+        while let (Some(len), Some(kind)) = (u16_at(at), u16_at(at + 2)) {
+            match kind {
+                UNIX_DIAG_PEER => peer = u32_at(at + 4),
+                UNIX_DIAG_SHUTDOWN => shutdown = reply.get(at + 4).copied(),
+                _ => {}
+            }
+            at += (len as usize).max(4).next_multiple_of(4);
+        }
+        peer.filter(|peer| *peer != 0 && shutdown.is_some_and(|how| how & RCV_SHUTDOWN == 0))
+    }
+
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    pub(super) fn stdin_held_by(_pid: i32, _agent: i32) -> bool {
+        false
+    }
+
     #[cfg(target_os = "macos")]
     pub(super) fn zombie(pid: i32) -> bool {
         bsd_info(pid).is_some_and(|info| info.pbi_status == 5)
@@ -473,6 +627,17 @@ pub fn unexpected_descendants(root: u32, known: &[KnownServer]) -> Vec<String> {
                 );
                 continue;
             }
+            if entry.ppid == root && serves_the_agent(entry.pid, root, &argv) {
+                shells.push(
+                    launchers
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, (_, (program, args)))| exec_matches(&argv, program, args))
+                        .map(|(slot, _)| slot)
+                        .collect(),
+                );
+                continue;
+            }
             candidates.push((entry.pid, entry.start, argv));
         }
         let options: Vec<Vec<usize>> = shells
@@ -530,6 +695,26 @@ pub fn unexpected_descendants(root: u32, known: &[KnownServer]) -> Vec<String> {
     }
 }
 
+/// Whether a child is an MCP or language server the agent talks to, whatever
+/// launcher (`env`, `npx`, `xcrun`) its configuration started it through. Claude
+/// Code keeps a server's stdin open for as long as it runs; the shells, monitors
+/// and hooks it starts read `/dev/null` or a socket it has already closed. A shell
+/// running a command string stays reported even so: that is what a job looks like.
+#[cfg(unix)]
+fn serves_the_agent(pid: i32, agent: i32, argv: &[String]) -> bool {
+    let Some(program) = argv
+        .first()
+        .and_then(|program| std::path::Path::new(program).file_name()?.to_str())
+    else {
+        return false;
+    };
+    let runs_a_file = argv
+        .get(1)
+        .is_some_and(|script| !script.starts_with(['-', '+']));
+    (runs_a_file || !SHELLS.contains(&program.trim_start_matches('-')))
+        && proc_table::stdin_held_by(pid, agent)
+}
+
 #[cfg_attr(not(unix), allow(dead_code))]
 fn assign(
     candidate: usize,
@@ -575,8 +760,10 @@ fn exec_matches(argv: &[String], program: &str, args: &[String]) -> bool {
 }
 
 #[cfg_attr(not(unix), allow(dead_code))]
+const SHELLS: [&str; 8] = ["sh", "bash", "zsh", "dash", "ksh", "mksh", "ash", "fish"];
+
+#[cfg_attr(not(unix), allow(dead_code))]
 fn shell_exec_target(command: &str, args: &[String]) -> Option<KnownServer> {
-    const SHELLS: [&str; 8] = ["sh", "bash", "zsh", "dash", "ksh", "mksh", "ash", "fish"];
     let shell = std::path::Path::new(command).file_name()?.to_str()?;
     if !SHELLS.contains(&shell) {
         return None;
@@ -1541,6 +1728,59 @@ mod unexpected_descendants_tests {
         );
         let _ = agent.kill();
         let _ = agent.wait();
+    }
+
+    #[test]
+    fn a_child_whose_stdin_the_agent_holds_is_a_server_and_a_shell_is_not() {
+        use std::os::unix::net::UnixStream;
+        let agent = std::process::id();
+        let spawn = |program: &str, args: &[&str]| {
+            let (ours, theirs) = UnixStream::pair().unwrap();
+            let child = std::process::Command::new(program)
+                .args(args)
+                .stdin(std::os::fd::OwnedFd::from(theirs))
+                .stdout(std::process::Stdio::null())
+                .spawn()
+                .unwrap();
+            (child, ours)
+        };
+        let reported = |child: &std::process::Child| {
+            let prefix = format!("{} ", child.id());
+            unexpected_descendants(agent, &[])
+                .iter()
+                .any(|found| found.starts_with(&prefix))
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let script = dir.path().join("language-server");
+        std::fs::write(&script, "read _").unwrap();
+
+        let launched = spawn("/usr/bin/env", &["A=1", "sleep", "3611"]);
+        let language = spawn("/bin/sh", &[script.to_str().unwrap(), "--stdio"]);
+        let shell = spawn("/bin/sh", &["-c", "sleep 3612; :"]);
+        let shut = spawn("sleep", &["3613"]);
+        shut.1.shutdown(std::net::Shutdown::Write).unwrap();
+        let (closed, ours) = spawn("sleep", &["3614"]);
+        drop(ours);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while proc_table::argv(launched.0.id() as i32) != Some(argv(&["sleep", "3611"])) {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "env never handed over"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let seen = [&launched.0, &language.0, &shell.0, &shut.0, &closed].map(reported);
+        for mut child in [launched.0, language.0, shell.0, shut.0, closed] {
+            for entry in proc_table::read()
+                .iter()
+                .filter(|entry| entry.ppid == child.id() as i32)
+            {
+                unsafe { libc::kill(entry.pid, libc::SIGKILL) };
+            }
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        assert_eq!(seen, [false, false, true, true, true]);
     }
 
     #[test]

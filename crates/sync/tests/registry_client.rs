@@ -50,6 +50,7 @@ fn chat(id: &str, device_id: &str) -> Chat {
         created_by_chat_id: None,
         child_kind: None,
         watching: Vec::new(),
+        order: None,
         forked_from_chat_id: None,
         previous_harnesses: Vec::new(),
         delegation: None,
@@ -887,6 +888,7 @@ async fn a_rename_queued_while_https_holds_the_create_reaches_the_room_after_it(
     let gate = Arc::new(tokio::sync::Notify::new());
     let pushes = Arc::new(std::sync::atomic::AtomicU64::new(0));
     let doc = new_doc("dev-a");
+    joined_before(&server, &doc);
     doc.lock()
         .unwrap()
         .upsert_chat(&chat("chat-1", "dev-a"))
@@ -985,6 +987,21 @@ impl zeron_sync::registry::RegistryTransport for SlowPullTransport {
     }
 }
 
+/// A device that has the list already: `doc` at the room's first step, a row
+/// of another device.
+fn joined_before(server: &MockRegistryServer, doc: &Mutex<RegistryDoc>) {
+    let mut peer = RegistryDoc::new("dev-b");
+    peer.upsert_device(&device("dev-b")).unwrap();
+    for batch in peer.take_pushable() {
+        let body = serde_json::json!({ "batch": batch.batch, "ops": batch.ops }).to_string();
+        server.apply_push("dev-b", &body).unwrap();
+    }
+    let state: serde_json::Value = serde_json::from_str(&server.pull(0)).unwrap();
+    let rows = serde_json::from_value(state["rows"].clone()).unwrap();
+    doc.lock().unwrap().apply_state(1, false, 0, rows);
+    assert_eq!(doc.lock().unwrap().cursor(), 1);
+}
+
 fn slow_pull_transport(server: &Arc<MockRegistryServer>, gate_pulls: bool) -> SlowPullTransport {
     SlowPullTransport {
         server: server.clone(),
@@ -1003,6 +1020,7 @@ async fn an_https_pull_older_than_what_the_socket_applied_meanwhile_puts_nothing
     let server = Arc::new(MockRegistryServer::start().await);
     server.set_refuse_joins(true);
     let doc = new_doc("dev-a");
+    joined_before(&server, &doc);
     doc.lock()
         .unwrap()
         .upsert_chat(&chat("chat-1", "dev-a"))
@@ -1033,12 +1051,12 @@ async fn an_https_pull_older_than_what_the_socket_applied_meanwhile_puts_nothing
     client.nudge();
     wait_until(|| {
         let d = doc.lock().unwrap();
-        d.pending_len() == 0 && d.cursor() == 2
+        d.pending_len() == 0 && d.cursor() == 3
     })
     .await;
 
     // The old pull comes back. Before, it put the old title back and the
-    // cursor at 1.
+    // cursor at 2.
     gate.notify_one();
     wait_until(|| answered.load(std::sync::atomic::Ordering::SeqCst) == 1).await;
     tokio::time::sleep(Duration::from_millis(200)).await;
@@ -1048,8 +1066,77 @@ async fn an_https_pull_older_than_what_the_socket_applied_meanwhile_puts_nothing
             d.chat("chat-1").unwrap().unwrap().title.as_deref(),
             Some("Renamed")
         );
-        assert_eq!(d.cursor(), 2);
+        assert_eq!(d.cursor(), 3);
     }
+    client.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_device_without_a_list_downloads_it_once() {
+    let server = Arc::new(MockRegistryServer::start().await);
+    let peer = new_doc("dev-b");
+    joined_before(&server, &peer);
+    // The engine writes its own device row before it connects.
+    let doc = new_doc("dev-a");
+    doc.lock().unwrap().upsert_device(&device("dev-a")).unwrap();
+    let lists = server.whole_lists();
+    let transport = slow_pull_transport(&server, true);
+    let (gate, pulls) = (transport.gate.clone(), transport.pulls.clone());
+    let client = RegistryClient::connect_via_transport(
+        Arc::new(zeron_sync::StaticUrl(server.url())),
+        doc.clone(),
+        "dev-a",
+        zeron_sync::RegistryTuning::default(),
+        Arc::new(transport),
+    )
+    .await
+    .expect("transport clients construct immediately");
+    wait_until(|| pulls.load(std::sync::atomic::Ordering::SeqCst) == 1).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    println!("while the pull is out: {} lists", server.whole_lists() - lists);
+    assert!(!client.stats().connected, "the socket waits for the pull");
+
+    gate.notify_one();
+    wait_until(|| client.stats().connected).await;
+    assert_eq!(doc.lock().unwrap().read_devices().unwrap().len(), 2);
+    assert_eq!(server.whole_lists() - lists, 1);
+    client.shutdown().await;
+}
+
+struct DeadTransport;
+
+impl zeron_sync::registry::RegistryTransport for DeadTransport {
+    fn fetch(
+        &self,
+        _since: u64,
+    ) -> futures::future::BoxFuture<'static, Result<String, zeron_sync::SyncError>> {
+        Box::pin(async { Err(zeron_sync::SyncError::Protocol("no way through".into())) })
+    }
+
+    fn push(
+        &self,
+        _body: String,
+    ) -> futures::future::BoxFuture<'static, Result<String, zeron_sync::SyncError>> {
+        Box::pin(async { Err(zeron_sync::SyncError::Protocol("no way through".into())) })
+    }
+}
+
+#[tokio::test]
+async fn a_device_without_a_list_gets_it_over_the_socket_when_https_fails() {
+    let server = MockRegistryServer::start().await;
+    let peer = new_doc("dev-b");
+    joined_before(&server, &peer);
+    let doc = new_doc("dev-a");
+    let client = RegistryClient::connect_via_transport(
+        Arc::new(zeron_sync::StaticUrl(server.url())),
+        doc.clone(),
+        "dev-a",
+        zeron_sync::RegistryTuning::default(),
+        Arc::new(DeadTransport),
+    )
+    .await
+    .expect("transport clients construct immediately");
+    wait_until(|| doc.lock().unwrap().read_devices().unwrap().len() == 1).await;
     client.shutdown().await;
 }
 

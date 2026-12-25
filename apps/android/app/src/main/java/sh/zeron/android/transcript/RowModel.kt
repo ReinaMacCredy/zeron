@@ -68,7 +68,7 @@ class RowModel(val display: RowDisplay) {
 
     sealed interface Pass {
         data object All : Pass
-        data class Range(val from: Int, val to: Int) : Pass
+        data class Range(val from: Int, val to: Int, val alpha: Float = 1f) : Pass
         data object Chrome : Pass
     }
 
@@ -120,19 +120,20 @@ class RowModel(val display: RowDisplay) {
                 canvas.clipRect(left, -1e5f, right, 1e5f)
                 clipped = true
             }
-            drawRun(canvas, i, d, fonts, palette)
+            drawRun(canvas, i, d, fonts, palette, alpha = (pass as? Pass.Range)?.alpha ?: 1f)
             if (clipped) canvas.restore()
         }
         if (pass !is Pass.Range) drawFades(canvas, layer, d, fonts, palette)
     }
 
-    private fun drawRun(canvas: Canvas, i: Int, d: Float, fonts: StyleFonts, palette: TranscriptPalette, color: Int? = null) {
+    private fun drawRun(canvas: Canvas, i: Int, d: Float, fonts: StyleFonts, palette: TranscriptPalette, color: Int? = null, alpha: Float = 1f) {
         val run = display.runs[i]
         val paint = fonts[run.style] ?: return
         val start = run.start.toInt()
         val end = start + run.len.toInt()
         if (end > display.text.length) return
         paint.color = color ?: palette[run.color]
+        if (alpha < 1f) paint.alpha = (paint.alpha * alpha).toInt()
         canvas.drawText(display.text, start, end, run.x * d, run.baseline * d, paint)
         if (run.decoration != Decoration.NONE) {
             val y = if (run.decoration == Decoration.UNDERLINE) run.baseline + 2f else run.baseline - 5f

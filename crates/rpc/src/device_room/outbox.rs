@@ -2,7 +2,7 @@
 //! has room, not when an answer is ready: on a slow uplink a line in order of arrival put every device's
 //! acknowledgements and liveness answers behind whichever big answer came first.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex};
 
 use futures::StreamExt;
@@ -17,6 +17,8 @@ pub(super) const PIECE_BYTES: usize = 8 << 10;
 const SMALL_BYTES: usize = 4 << 10;
 /// Small answers in a row before a big one gets its next piece.
 const SMALL_RUN: u32 = 8;
+/// Big answers of one device that take turns. Each more makes all of them later.
+pub(super) const BIG_TURNS: usize = 4;
 /// Urgent frames in a row before anything else waiting gets the wire.
 const URGENT_RUN: u32 = 8;
 const WAITING_MAX: usize = 256;
@@ -26,17 +28,40 @@ const WAITING_MAX: usize = 256;
 pub(super) enum Urgent {
     Echo(String),
     Nudge(String),
+    Session(String),
+}
+
+/// The request an answer is for.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Answers {
+    pub(crate) id: u64,
+    /// One of a stream's.
+    pub(super) item: bool,
 }
 
 struct Waiting {
     frames: VecDeque<Vec<u8>>,
-    item_of: Option<u64>,
+    answers: Option<Answers>,
+    /// Its pieces say which request they are for, so other answers' may come between them.
+    named: bool,
+    begun: bool,
+}
+
+impl Waiting {
+    fn is_for(&self, id: u64) -> bool {
+        self.answers.is_some_and(|answers| answers.id == id)
+    }
 }
 
 #[derive(Default)]
 struct Lane {
     small: VecDeque<Waiting>,
     big: VecDeque<Waiting>,
+    /// Requests whose answers nobody waits for and that are not here yet, or had left already.
+    unwanted: BTreeSet<u64>,
+    /// What the device said it understands: packed answers, and pieces that name their request.
+    gzip: bool,
+    ids: bool,
 }
 
 #[derive(Default)]
@@ -81,27 +106,33 @@ impl State {
         if !lane.small.is_empty() {
             self.small_turn.push_back(conn.clone());
         }
-        if let Some(id) = waiting.item_of {
-            self.owed.remove(&(conn, id));
+        if let Some(answers) = waiting.answers.filter(|answers| answers.item) {
+            self.owed.remove(&(conn, answers.id));
         }
         waiting.frames.pop_front()
     }
 
-    /// One piece of one connection's oldest big answer: a device puts one such answer together at a time.
+    /// One piece of one connection's oldest big answer, or of its oldest few in turns when the device can tell
+    /// their pieces apart: one that can't puts one such answer together at a time.
     fn take_big(&mut self) -> Option<Vec<u8>> {
         let conn = self.big_turn.pop_front()?;
         let lane = self.lanes.get_mut(&conn)?;
         let waiting = lane.big.front_mut()?;
         let frame = waiting.frames.pop_front();
-        let sent = waiting.frames.is_empty().then_some(waiting.item_of);
-        if sent.is_some() {
+        waiting.begun = true;
+        let (named, answers) = (waiting.named, waiting.answers);
+        let sent = waiting.frames.is_empty();
+        if sent {
             lane.big.pop_front();
+        } else if named {
+            let turns = lane.big.len().min(BIG_TURNS);
+            lane.big.make_contiguous()[..turns].rotate_left(1);
         }
         if !lane.big.is_empty() {
             self.big_turn.push_back(conn.clone());
         }
-        if let Some(Some(id)) = sent {
-            self.owed.remove(&(conn, id));
+        if let Some(answers) = answers.filter(|answers| sent && answers.item) {
+            self.owed.remove(&(conn, answers.id));
         }
         frame
     }
@@ -155,6 +186,26 @@ impl Outbox {
         lock(&self.state).lanes.entry(conn.to_owned()).or_default();
     }
 
+    pub(super) fn announce(&self, conn: &str, gzip: bool, ids: bool) {
+        if let Some(lane) = lock(&self.state).lanes.get_mut(conn) {
+            (lane.gzip, lane.ids) = (gzip, ids);
+        }
+    }
+
+    pub(super) fn takes_ids(&self, conn: &str) -> bool {
+        lock(&self.state)
+            .lanes
+            .get(conn)
+            .is_some_and(|lane| lane.ids)
+    }
+
+    pub(super) fn takes_gzip(&self, conn: &str) -> bool {
+        lock(&self.state)
+            .lanes
+            .get(conn)
+            .is_some_and(|lane| lane.gzip)
+    }
+
     /// Its device has gone: nothing still waiting for it is worth the wire.
     pub(super) fn close(&self, conn: &str) {
         {
@@ -162,7 +213,7 @@ impl Outbox {
             state.lanes.remove(conn);
             state
                 .urgent
-                .retain(|(urgent, _)| !matches!(urgent, Urgent::Echo(c) if c == conn));
+                .retain(|(urgent, _)| !matches!(urgent, Urgent::Echo(c) | Urgent::Session(c) if c == conn));
             state.small_turn.retain(|c| c != conn);
             state.big_turn.retain(|c| c != conn);
             state.owed.retain(|(c, _)| c != conn);
@@ -175,17 +226,23 @@ impl Outbox {
         &self,
         conn: &str,
         frames: Vec<Vec<u8>>,
-        item_of: Option<u64>,
+        answers: Option<Answers>,
+        named: bool,
     ) -> bool {
         let mut waiting = Some(Waiting {
             frames: frames.into(),
-            item_of,
+            answers,
+            named,
+            begun: false,
         });
         let queued = self
             .until(|state| {
                 let Some(lane) = state.lanes.get_mut(conn) else {
                     return Some(false);
                 };
+                if answers.is_some_and(|answers| lane.unwanted.remove(&answers.id)) {
+                    return Some(true);
+                }
                 if lane.small.len() + lane.big.len() >= WAITING_MAX {
                     return None;
                 }
@@ -194,7 +251,7 @@ impl Outbox {
                     || waiting
                         .frames
                         .front()
-                        .is_some_and(|f| f.len() > SMALL_BYTES);
+                        .is_some_and(|f| f.len() > SMALL_BYTES || !named && super::is_piece(f));
                 let (line, turn) = if big {
                     (&mut lane.big, &mut state.big_turn)
                 } else {
@@ -209,6 +266,41 @@ impl Outbox {
             .await;
         self.moved.send_replace(());
         queued
+    }
+
+    /// Whoever asked has stopped waiting. An answer that is partly out ends with an empty last piece: the
+    /// device joins pieces until that one, and would add the next answer's to it.
+    pub(super) fn unwanted(&self, conn: &str, id: u64) {
+        {
+            let mut state = lock(&self.state);
+            let state = &mut *state;
+            let Some(lane) = state.lanes.get_mut(conn) else {
+                return;
+            };
+            if let Some(at) = lane.small.iter().position(|waiting| waiting.is_for(id)) {
+                lane.small.remove(at);
+                if lane.small.is_empty() {
+                    state.small_turn.retain(|c| c != conn);
+                }
+            } else if let Some(at) = lane.big.iter().position(|waiting| waiting.is_for(id)) {
+                if !lane.big[at].begun {
+                    lane.big.remove(at);
+                } else if let Ok(end) =
+                    super::piece(conn, super::CHUNK_LAST, lane.big[at].named.then_some(id), &[])
+                {
+                    lane.big[at].frames = [end].into();
+                }
+                if lane.big.is_empty() {
+                    state.big_turn.retain(|c| c != conn);
+                }
+            } else {
+                lane.unwanted.insert(id);
+                if lane.unwanted.len() > WAITING_MAX {
+                    lane.unwanted.pop_first();
+                }
+            }
+        }
+        self.moved.send_replace(());
     }
 
     pub(super) fn settle(&self, conn: &str, id: u64) {
@@ -256,14 +348,14 @@ impl Drop for Session {
     }
 }
 
-/// The request a stream item answers, read off the frame as [`crate::ServerFrame`] writes it.
-pub(super) fn item_of(text: &str) -> Option<u64> {
-    let rest = text.strip_prefix("{\"id\":")?;
-    let end = rest.find(|c: char| !c.is_ascii_digit())?;
-    rest[end..]
-        .starts_with(",\"item\":")
-        .then(|| rest[..end].parse().ok())
-        .flatten()
+/// Read off the frame as [`crate::ServerFrame`] writes it.
+pub(crate) fn answers(frame: &[u8]) -> Option<Answers> {
+    let rest = frame.strip_prefix(b"{\"id\":")?;
+    let end = rest.iter().position(|c| !c.is_ascii_digit())?;
+    Some(Answers {
+        id: std::str::from_utf8(&rest[..end]).ok()?.parse().ok()?,
+        item: rest[end..].starts_with(b",\"item\":"),
+    })
 }
 
 #[cfg(test)]
@@ -317,12 +409,41 @@ mod tests {
         .expect("a task still waits for room in it");
     }
 
+    /// Pieces without a request join in one buffer over there, up to the last of them.
+    #[tokio::test]
+    async fn an_answer_cut_before_its_device_spoke_of_ids_stays_whole_and_ends() {
+        use super::super::{CHUNK_LAST, decode_device_frame, pieces};
+        let outbox = Outbox::new();
+        outbox.open("c1");
+        for (id, fill) in [(1, b'a'), (2, b'b')] {
+            let frames = pieces("c1", &[fill; PIECE_BYTES * 3], CHUNK_LAST, None).unwrap();
+            let answers = super::Answers { id, item: false };
+            assert!(outbox.push("c1", frames, Some(answers), false).await);
+        }
+        let mut sent = Vec::new();
+        for at in 0..5 {
+            if at == 1 {
+                outbox.announce("c1", true, true);
+            }
+            if at == 4 {
+                outbox.unwanted("c1", 2);
+            }
+            let (header, payload) = decode_device_frame(&outbox.next().await).unwrap();
+            sent.push((header.s, payload.first().copied()));
+        }
+        let piece = |s: &str, fill: Option<u8>| (s.to_owned(), fill);
+        let (a, b) = (Some(b'a'), Some(b'b'));
+        let whole = [piece("more", a), piece("more", a), piece("last", a)];
+        assert_eq!(sent[..3], whole);
+        assert_eq!(sent[3..], [piece("more", b), piece("last", None)]);
+    }
+
     #[tokio::test]
     async fn a_device_that_floods_echoes_keeps_one_waiting_and_starves_nobody() {
         let outbox = Outbox::new();
         outbox.open("c1");
         outbox.open("c2");
-        assert!(outbox.push("c2", vec![b"answer".to_vec()], None).await);
+        assert!(outbox.push("c2", vec![b"answer".to_vec()], None, false).await);
         let flood = |n: u32| {
             for i in 0..100 {
                 outbox.urgent(Urgent::Echo("c1".into()), (n + i).to_be_bytes().to_vec());

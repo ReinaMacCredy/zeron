@@ -1,4 +1,8 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Cua AI, Inc.
+
 //! Process-exclusive and exact-window coordination for background mutations.
+
 //!
 //! macOS keyboard delivery and focus suppression are process-scoped. Two
 //! concurrent window-addressed mutations for one pid must not interleave their

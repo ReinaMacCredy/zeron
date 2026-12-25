@@ -66,6 +66,7 @@ use std::{
 
 use serde_json::{Value as Json, json};
 use zeron_proto::tool_words;
+use zeron_proto::tools::BROWSER_TOOL;
 use zgx_desktop::WindowContext;
 use zgx_script::{List, ScriptHost, Shared, Str, Value};
 
@@ -76,6 +77,7 @@ use crate::engine::{
 };
 
 mod code_links;
+mod control;
 mod pills;
 mod review;
 
@@ -155,7 +157,6 @@ struct Chats {
     remote_turn: Cell<u64>,
     remote_settled: Cell<u64>,
     let_go: RefCell<Vec<LetGo>>,
-    let_go_turn: Cell<u64>,
     compacting: RefCell<HashSet<String>>,
     // (Kept here, not by the view: a chat opened again counts on from it.)
     compacting_since: RefCell<HashMap<String, f64>>,
@@ -177,6 +178,10 @@ struct Entry {
     patched: Option<std::collections::HashSet<String>>,
     kept_sum: std::cell::Cell<Option<u64>>,
     kept_bytes: std::cell::Cell<Option<usize>>,
+    /// A person's message the engine starts a turn on: an answer to a question goes to the turn that asked.
+    opens_turn: bool,
+    /// `controls()`, once its json is gone.
+    had_control: bool,
 }
 
 impl Entry {
@@ -184,6 +189,8 @@ impl Entry {
         let fork_import = json["forkImport"].as_bool() == Some(true);
         Self {
             id: json["id"].as_str().unwrap_or_default().into(),
+            opens_turn: json["role"].as_str() == Some("user") && json["answersRequestId"].as_str().is_none(),
+            had_control: false,
             json: Some(json),
             fork_import,
             sum: 0,
@@ -211,6 +218,15 @@ impl Entry {
         let bytes = serde_json::to_vec(json).map_or(0, |b| b.len());
         self.kept_bytes.set(Some(bytes));
         bytes
+    }
+
+    fn controls(&self) -> bool {
+        self.json.as_ref().map_or(self.had_control, control::in_entry)
+    }
+
+    fn take_json(&mut self) -> Option<Json> {
+        self.had_control = self.controls();
+        self.json.take()
     }
 
     fn json_mut(&mut self) -> Option<&mut Json> {
@@ -376,6 +392,7 @@ fn guess_block(block: &Value) -> f64 {
             if live { 26. * tools.max(1) as f64 } else { 26. }
         }
         Some("delegated") => 26. + 28. * block.field("tasks").map_or(0, |t| t.list().len()) as f64,
+        Some("control") => 34.,
         _ => 240.,
     }
 }
@@ -443,6 +460,10 @@ fn set_aside(row: Value) -> (Value, Option<Rc<Aside>>) {
     let mut kept: Vec<(&str, Value)> =
         fields.iter().filter(|f| !matches!(&*f.0, "blocks" | "tools")).map(|f| (&*f.0, f.1.clone())).collect();
     kept.push(("runs", Value::List(listed.into())));
+    let pages: Vec<Value> = blocks.iter().filter(|b| matches!(b.field("kind"), Some(Value::Str(k)) if &**k == "html")).cloned().collect();
+    if !pages.is_empty() {
+        kept.push(("pages", Value::List(pages.into())));
+    }
     ASIDE.with_borrow_mut(|held| {
         if held.len() >= 64 {
             held.retain(|_, a| a.strong_count() > 0);
@@ -489,6 +510,7 @@ pub(crate) fn reply_functions(host: &ScriptHost) {
     host.function("chat.reply_run", |arg| reply_run(&arg));
     host.function("chat.reply_blocks", |id| reply_blocks(&id));
     host.function("chat.reply_run_of", |arg| reply_run_of(&arg));
+    host.function("chat.control_turns", |message| control::turns_of(&text(&message)));
 }
 
 #[cfg(test)]
@@ -660,25 +682,7 @@ struct LetGo {
 
 const LET_GO_KEPT: std::time::Duration = std::time::Duration::from_secs(600);
 const LET_GO_MOST: usize = 6;
-const LET_GO_SETTLE: std::time::Duration = std::time::Duration::from_secs(5);
 const LET_GO_BYTES: usize = 20 << 20;
-#[cfg(target_os = "macos")]
-const LET_GO_FOOTPRINT: u64 = 280 << 20;
-
-#[cfg(target_os = "macos")]
-fn footprint() -> Option<u64> {
-    let mut info: libc::rusage_info_v4 = unsafe { std::mem::zeroed() };
-    let read = unsafe { libc::proc_pid_rusage(std::process::id() as i32, libc::RUSAGE_INFO_V4, (&mut info as *mut libc::rusage_info_v4).cast()) };
-    (read == 0).then_some(info.ri_phys_footprint)
-}
-
-fn room_to_keep() -> bool {
-    #[cfg(target_os = "macos")]
-    if footprint().is_some_and(|bytes| bytes > LET_GO_FOOTPRINT) {
-        return false;
-    }
-    true
-}
 
 fn keeping_chats() -> bool {
     thread_local! {
@@ -1434,6 +1438,10 @@ pub fn install(_cx: &mut WindowContext, host: &ScriptHost) {
         allowed?;
         answer_secret(args).await
     } });
+    host.async_action("chat.answer_sign_in", move |args| { let allowed = crate::plugins::preview::refuse("chat.answer_sign_in"); async move {
+        allowed?;
+        answer_sign_in(args).await
+    } });
     host.async_action("chat.set_work_tree", move |args| { let allowed = crate::plugins::preview::refuse("chat.set_work_tree"); async move {
         allowed?;
         set_work_tree(args).await.map_err(String::from)
@@ -1532,10 +1540,6 @@ fn refs_value(found: &Json) -> Value {
                 if let Some(path) = r["worktreePath"].as_str() {
                     fields.push(("worktree", Value::from(path)));
                 }
-                let (state, commits) = work_tree_state(&r["workTreeState"]);
-                fields.push(("state", state.map_or(Value::Nil, Value::from)));
-                fields.push(("commits", Value::Num(commits)));
-                fields.push(("dirty", Value::Num(r["dirtyFiles"].as_f64().unwrap_or(0.))));
                 Value::record(fields)
             })
             .collect::<Vec<_>>()
@@ -1835,7 +1839,7 @@ impl Chats {
         self.views.borrow().iter().filter_map(Weak::upgrade).collect()
     }
 
-    fn keep_let_go(self: &Rc<Self>, old: Option<Open>) {
+    fn keep_let_go(&self, old: Option<Open>) {
         let Some(old) = old else { return };
         let mut kept = self.let_go.borrow_mut();
         if old.rebuild {
@@ -1858,17 +1862,6 @@ impl Chats {
             kept.len(),
             kept.iter().map(|held| held.bytes).sum::<usize>() as f64 / 1e6
         );
-        drop(kept);
-        let turn = self.let_go_turn.get().wrapping_add(1);
-        self.let_go_turn.set(turn);
-        let me = self.clone();
-        engine::get().spawn(async move {
-            zgx::timer::sleep(LET_GO_SETTLE).await;
-            if me.let_go_turn.get() == turn && !room_to_keep() && !me.let_go.borrow().is_empty() {
-                me.let_go.borrow_mut().clear();
-                eprintln!("zeron-zgx: chat: kept chats let go of: none (the app's footprint at rest is past its mark)");
-            }
-        });
     }
 
     fn take_let_go(&self, id: &str) -> Option<Open> {
@@ -4521,7 +4514,7 @@ impl View {
                 .take(whole_from)
                 .rev()
                 .filter(|(_, e)| !e.id.is_empty() && !built.contains_key(&e.id) && !e.json.as_ref().is_some_and(kept_whole))
-                .filter_map(|(at, e)| Some((at, e.id.to_string(), e.json.take()?)))
+                .filter_map(|(at, e)| Some((at, e.id.to_string(), e.take_json()?)))
                 .collect();
             if !off.is_empty() {
                 open.folding = Some(folding(off, &context));
@@ -6066,6 +6059,23 @@ async fn answer_secret(args: Value) -> Result<Value, String> {
     engine::get().call("AnswerSecret", params).await.map(|_| Value::Nil).map_err(|e| e.to_string())
 }
 
+/// A sign-in card's answer. What was typed stays in this app for the page to take; the engine hears only that there is some.
+async fn answer_sign_in(args: Value) -> Result<Value, String> {
+    let id = args.field("id").map(text).unwrap_or_default();
+    let request = args.field("request").map(text).unwrap_or_default();
+    let values = args.field("values").map(crate::plugins::value_json).filter(Json::is_object);
+    let params = json!({ "chatId": id, "requestId": request, "onPage": values.is_none() });
+    #[cfg(target_os = "macos")]
+    if let Some(values) = values {
+        crate::browser_control::hold_typed(&request, &values);
+    }
+    let told = engine::get().call("AnswerSignIn", params).await;
+    #[cfg(target_os = "macos")]
+    crate::browser_control::drop_typed(&request);
+    let told = told.map_err(|e| e.to_string())?;
+    Ok(Value::from(told["outcome"].as_str().unwrap_or("unknown")))
+}
+
 async fn set_work_tree(args: Value) -> Result<Value, Outcome> {
     let chats = CHATS.with(Rc::clone);
     let id = args.field("id").map(text).unwrap_or_default();
@@ -6547,7 +6557,7 @@ fn use_local_path_directly(
     true
 }
 
-async fn off_thread<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> Option<T> {
+pub(crate) async fn off_thread<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> Option<T> {
     let (tx, mut rx) = zgx::task::latest();
     std::thread::spawn(move || {
         tx.send(work());
@@ -7472,7 +7482,7 @@ fn plain_part(p: &Json) -> bool {
     match p["kind"].as_str() {
         // (A Code Mode call folds into its script's row, which the patch doesn't make.)
         Some("tool") => {
-            !display_tool(p) && !tool_search(p) && !is_agent(p) && delegating_part(p).is_none() && p["outputTruncated"].as_bool() != Some(true) && !p["script"].is_object() && device_read(p).is_none()
+            !display_tool(p) && !tool_search(p) && !is_agent(p) && !control::is_call(p) && delegating_part(p).is_none() && p["outputTruncated"].as_bool() != Some(true) && !p["script"].is_object() && device_read(p).is_none()
         }
         Some("reasoning") => !p["text"].as_str().unwrap_or_default().trim().is_empty(),
         _ => false,
@@ -7708,7 +7718,7 @@ fn settle(entry: &mut Entry, at: usize, older_todo: &mut Option<(usize, Json)>) 
         return;
     }
     entry.sum = entry.sum();
-    let Some(json) = entry.json.take() else { return };
+    let Some(json) = entry.take_json() else { return };
     if older_todo.as_ref().is_none_or(|(place, _)| *place < at)
         && let Some(part) = latest_todo(std::iter::once(&json))
     {
@@ -8598,6 +8608,12 @@ fn system_row(entry: &Json, id: &str) -> Option<Value> {
     if part("classifier").is_some() {
         return None;
     }
+    if let Some(page) = part("page").and_then(html_block) {
+        return row("page", text, None, None).map(|r| with_fields(r, [("blocks", Value::List(vec![page].into()))]));
+    }
+    if let Some(answer) = part("pageAnswer") {
+        return row("page_answer", text, None, None).map(|r| with_fields(r, [("page_from", page_from(&answer["pageFrom"]))]));
+    }
     if let Some(compacted) = part("compaction") {
         let record = &compacted["record"];
         let sized = record["preTokens"].is_number() && record["postTokens"].is_number();
@@ -8932,7 +8948,7 @@ fn line_block(part: &Json, streaming: bool) -> Option<Value> {
             // Only that one was asked for: whatever came back isn't the transcript's.
             let answers: Option<Vec<zeron_proto::UserInputAnswer>> = serde_json::from_value(part["answers"].clone()).ok();
             let resolved = part["resolved"].as_bool() == Some(true);
-            if let Some(row) = computer_input(id, part, &questions, resolved, answers.as_deref()) {
+            if let Some(row) = computer_input(id, &questions, resolved, answers.as_deref()) {
                 return row;
             }
             if let Some(q) = questions.iter().find(|q| q.is_secret()) {
@@ -8941,8 +8957,21 @@ fn line_block(part: &Json, streaming: bool) -> Option<Value> {
                     SecretStatus::Pending if !streaming => SecretStatus::Cancelled,
                     status => status,
                 };
+                if let Some(sign_in) = q.sign_in() {
+                    if status == SecretStatus::Pending {
+                        return None;
+                    }
+                    return block(
+                        "sign_in",
+                        vec![
+                            ("site", Value::from(sign_in.origin.as_str())),
+                            ("status", Value::from(format!("{status:?}").to_lowercase().as_str())),
+                            ("text", Value::from(header.as_str())),
+                        ],
+                    );
+                }
                 let placeholder = match &q.kind {
-                    Some(zeron_proto::UserInputKind::Secret { placeholder }) => placeholder.as_deref(),
+                    Some(zeron_proto::UserInputKind::Secret { placeholder, .. }) => placeholder.as_deref(),
                     _ => None,
                 };
                 return block(
@@ -8988,100 +9017,39 @@ fn line_block(part: &Json, streaming: bool) -> Option<Value> {
     }
 }
 
-/// A computer ask as gpui's transcript draws it (`ComputerConsent`, `ComputerForeground`):
-/// its card, the row it settled to, or none; `None` when it isn't one.
+/// What a computer ask settled to, a row; none while it's open (the composer asks it) or
+/// when nothing says how it ended. `None` when it isn't one.
 fn computer_input(
     id: &str,
-    part: &Json,
     questions: &[zeron_proto::UserInputQuestion],
     resolved: bool,
     answers: Option<&[zeron_proto::UserInputAnswer]>,
 ) -> Option<Option<Value>> {
     use zeron_proto::UserInputKind;
-    use zeron_proto::computer::ComputerConsentScope;
     use zeron_proto::computer::cards::*;
-    let block = |line: &str, fields: Vec<(&'static str, Value)>| {
-        let mut all = vec![("id", Value::from(id)), ("kind", Value::from("line")), ("line", Value::from(line))];
-        all.extend(fields);
-        Some(Value::record(all))
-    };
-    let request = || part["requestId"].as_str().map_or(Value::Nil, Value::from);
-    let opt = |s: Option<&str>| s.map_or(Value::Nil, Value::from);
-    let choice = |key: &str, label: &str, answer: &str, primary: bool, settled: Option<String>| {
+    let row = |line: &str, extra: (&'static str, &str), words: String| {
         Value::record([
-            ("key", Value::from(key)),
-            ("label", Value::from(label)),
-            ("answer", Value::from(answer)),
-            ("primary", Value::Bool(primary)),
-            ("settled", settled.as_deref().map_or(Value::Nil, Value::from)),
+            ("id", Value::from(id)),
+            ("kind", Value::from("line")),
+            ("line", Value::from(line)),
+            (extra.0, Value::from(extra.1)),
+            ("text", Value::from(words.as_str())),
         ])
     };
-    let foreground = questions.iter().find_map(|q| match &q.kind {
-        Some(UserInputKind::Foreground { app }) => Some((q, app.as_ref())),
-        _ => None,
-    });
-    if let Some((question, app)) = foreground {
-        if let Some(text) = foreground_outcome_label(questions, answers) {
-            return Some(block("computer_notice", vec![("notice", Value::from("foreground")), ("text", Value::from(text.as_str()))]));
-        }
-        if resolved {
-            return Some(None);
-        }
-        let app = app.map(|a| a.name.as_str());
-        let choices = vec![
-            choice("no", COMPUTER_FOREGROUND_DECLINE, COMPUTER_FOREGROUND_DECLINE, false, None),
-            choice("allow", COMPUTER_FOREGROUND_ALLOW, COMPUTER_FOREGROUND_ALLOW, true, None),
-        ];
-        return Some(block(
-            "computer_foreground",
-            vec![
-                ("request", request()),
-                ("question", Value::from(question.id.as_str())),
-                ("app", opt(app)),
-                ("title", Value::from(foreground_title(app).as_str())),
-                ("detail", Value::from(COMPUTER_FOREGROUND_DETAIL)),
-                ("choices", Value::List(choices.into())),
-            ],
-        ));
+    if questions.iter().any(|q| matches!(q.kind, Some(UserInputKind::Foreground { .. }))) {
+        return Some(foreground_outcome_label(questions, answers).map(|words| row("computer_notice", ("notice", "foreground"), words)));
     }
     let question = consent_question(questions)?;
-    let scope = consent_scope(question);
-    let app = consent_app(question);
-    let outcome = consent_outcome(resolved, answers);
-    let pane = pane_consent_kind(question);
-    let pane = pane.as_deref();
-    let key = |o: ConsentOutcome| match o {
-        ConsentOutcome::Allowed => "allowed",
-        ConsentOutcome::AlwaysAllowed => "always",
-        ConsentOutcome::Declined => "declined",
-        ConsentOutcome::Cancelled => "cancelled",
-    };
-    // gpui lists them Allow first and draws them reversed, Allow last and filled.
-    let choices: Vec<Value> = consent_choices(scope, app.as_ref(), pane)
-        .into_iter()
-        .rev()
-        .map(|(c, label)| {
-            let settled = consent_event_label(c.outcome(), scope, app.as_ref(), pane);
-            choice(consent_choice_key(&c), &label, c.answer_label(), c == ConsentChoice::Allow, Some(settled))
-        })
-        .collect();
-    let detail = consent_detail(question);
-    Some(block(
-        "computer_consent",
-        vec![
-            ("request", request()),
-            ("question", Value::from(question.id.as_str())),
-            ("scope", Value::from(if scope == ComputerConsentScope::Call { "call" } else { "task" })),
-            ("app", opt(app.as_ref().map(|a| a.name.as_str()))),
-            ("title", Value::from(consent_card_title(scope, app.as_ref()).as_str())),
-            ("detail", if detail.is_empty() { Value::Nil } else { Value::from(detail.as_str()) }),
-            ("risk", opt(app.as_ref().and_then(elevated_risk))),
-            ("disclosure_text", Value::from(COMPUTER_FIRST_USE_DISCLOSURE)),
-            ("choices", Value::List(choices.into())),
-            ("outcome", opt(outcome.map(key))),
-            ("text", outcome.map_or(Value::Nil, |o| Value::from(consent_event_label(o, scope, app.as_ref(), pane).as_str()))),
-        ],
-    ))
+    let (scope, app, pane) = (consent_scope(question), consent_app(question), pane_consent_kind(question));
+    Some(consent_outcome(resolved, answers).map(|outcome| {
+        let key = match outcome {
+            ConsentOutcome::Allowed => "allowed",
+            ConsentOutcome::AlwaysAllowed => "always",
+            ConsentOutcome::Declined => "declined",
+            ConsentOutcome::Cancelled => "cancelled",
+        };
+        row("computer_consent", ("outcome", key), consent_event_label(outcome, scope, app.as_ref(), pane.as_deref()))
+    }))
 }
 
 /// What a computer note says, by gpui's `render_computer_notice`: its kind, and for a card its lines.
@@ -9291,6 +9259,8 @@ fn blocks_of(parts: &[&Json], streaming: bool) -> Value {
         ]));
         group.clear();
     };
+    let calls: Vec<&Json> = parts.iter().copied().filter(|p| control::is_call(p)).collect();
+    let mut called = 0;
     let mut pictures: Vec<&Json> = Vec::new();
     let mut handed: Vec<&Json> = Vec::new();
     for (ix, &part) in parts.iter().enumerate() {
@@ -9337,6 +9307,19 @@ fn blocks_of(parts: &[&Json], streaming: bool) -> Value {
                 continue;
             }
         }
+        if calls.get(called).is_some_and(|call| std::ptr::eq(*call, part)) {
+            called += 1;
+            if called == 1 {
+                flush(&mut out, &mut group, group_last);
+                let live = streaming && calls.last().is_some_and(|call| std::ptr::eq(*call, parts[last_ix]));
+                out.push(control::block(&calls, live));
+            }
+            if let Some(denied) = denied_block(part, &parts[..ix]) {
+                flush(&mut out, &mut group, group_last);
+                out.push(denied);
+            }
+            continue;
+        }
         match kind {
             Some("tool") if display_tool(part) => {
                 if let Some(failed) = display_failed_block(part, parts[ix + 1..].iter().copied()) {
@@ -9350,10 +9333,6 @@ fn blocks_of(parts: &[&Json], streaming: bool) -> Value {
                 }
                 group.push(part);
                 group_last = ix;
-                if let Some(denied) = denied_block(part, &parts[..ix]) {
-                    flush(&mut out, &mut group, group_last);
-                    out.push(denied);
-                }
                 // (The shipping app's: outside the group, so the page stays above the reply.)
                 if let Some(page) = html_block(part) {
                     flush(&mut out, &mut group, group_last);
@@ -9511,8 +9490,11 @@ fn compact_blocks(entry: &Json) -> Option<Value> {
         })
     };
     // (A display tool is no work: its output shows in the reply. Nor is
-    // handing work over: whom to is a block of its own.)
-    let worked_tool = |p: &Json| p["kind"].as_str() == Some("tool") && !display_tool(p) && !tool_search(p) && delegating_part(p).is_none();
+    // handing work over, or driving the browser or an app: each is a block
+    // of its own.)
+    let calls: Vec<&Json> = parts.iter().filter(|p| control::is_call(p)).collect();
+    let called = |p: &Json| calls.iter().any(|call| std::ptr::eq(*call, p));
+    let worked_tool = |p: &Json| p["kind"].as_str() == Some("tool") && !display_tool(p) && !tool_search(p) && !called(p) && delegating_part(p).is_none();
     let building = |p: &Json| streaming && running_visual(p);
     let shown = |p: &Json| matches!(p["kind"].as_str(), Some("visual" | "image")) || html_block(p).is_some() || building(p);
     let leads_to_shown = |ix: usize| {
@@ -9567,13 +9549,20 @@ fn compact_blocks(entry: &Json) -> Option<Value> {
             continue;
         }
         out.extend(images_block(&mut pictures));
+        if called(part) {
+            if std::ptr::eq(calls[0], part) {
+                let live = streaming && parts.last().is_some_and(called);
+                out.push(control::block(&calls, live));
+            }
+            let earlier: Vec<&Json> = parts[..ix].iter().collect();
+            out.extend(denied_block(part, &earlier));
+            continue;
+        }
         if is_work(ix, part) {
             if !placed {
                 out.push(work.clone());
                 placed = true;
             }
-            let earlier: Vec<&Json> = parts[..ix].iter().collect();
-            out.extend(denied_block(part, &earlier));
             out.extend(html_block(part));
             continue;
         }
@@ -9703,9 +9692,11 @@ fn visual_block(part: &Json) -> Value {
 /// The shipping app's `html_render_row`.
 fn html_block(part: &Json) -> Option<Value> {
     let page = part.get("htmlRender").filter(|p| p.is_object())?;
-    let call: zeron_proto::ToolCall = serde_json::from_value(part["call"].clone()).ok()?;
-    if !call.is_html_render() {
-        return None;
+    if part["kind"].as_str() != Some("page") {
+        let call: zeron_proto::ToolCall = serde_json::from_value(part["call"].clone()).ok()?;
+        if !call.is_html_render() {
+            return None;
+        }
     }
     let field = |k: &str| page[k].as_str().filter(|v| !v.is_empty()).map_or(Value::Nil, Value::from);
     Some(Value::record([
@@ -9717,7 +9708,25 @@ fn html_block(part: &Json) -> Option<Value> {
         ("url", field("url")),
         ("device", part["device"].as_str().map_or(Value::Nil, Value::from)),
         ("closed", Value::Bool(page["closed"].as_bool() == Some(true))),
+        ("from", page.get("from").map_or(Value::Nil, page_from)),
     ]))
+}
+
+/// The thread a page belongs to, and what was picked on it there.
+fn page_from(from: &Json) -> Value {
+    let field = |k: &str| Value::from(from[k].as_str().unwrap_or_default());
+    let sent = from["sent"].as_array().into_iter().flatten().map(|pick| {
+        let field = |k: &str| Value::from(pick[k].as_str().unwrap_or_default());
+        Value::record([("group", field("group")), ("code", field("code")), ("label", field("label"))])
+    });
+    Value::record([
+        ("chat", field("chat")),
+        ("message", field("entry")),
+        ("part", field("part")),
+        ("title", field("title")),
+        ("name", field("name")),
+        ("sent", Value::List(sent.collect::<Vec<_>>().into())),
+    ])
 }
 
 fn without_pages(blocks: Value) -> Value {
@@ -9899,7 +9908,6 @@ fn zeron_said(part: &Json) -> (String, Option<String>, MarkedStep) {
 enum Genus {
     Agent,
     Thread,
-    Computer,
     Other,
 }
 
@@ -9908,8 +9916,6 @@ fn genus(part: &Json) -> Genus {
         Genus::Agent
     } else if is_thread_link(part) {
         Genus::Thread
-    } else if crate::tool_details::computer_tool_of(part).is_some() {
-        Genus::Computer
     } else {
         Genus::Other
     }
@@ -10021,7 +10027,7 @@ impl Tally {
             Some("reasoning") => Tally::Thought,
             Some("tool") if tool_search(p) => Tally::None,
             Some("tool") => {
-                if crate::tool_details::computer_tool_of(p) == Some("computer_zeron_browser") {
+                if crate::tool_details::computer_tool_of(p) == Some(BROWSER_TOOL) {
                     return Tally::Browser;
                 }
                 if let Some(row) = crate::tool_details::computer_row(p) {
@@ -10428,6 +10434,9 @@ fn tool_row(part: &Json, live: bool) -> Option<Value> {
     if part["isError"].as_bool() == Some(true) {
         fields.push(("failed", Value::Bool(true)));
     }
+    if part["resolved"].as_bool() != Some(true) {
+        fields.push(("pending", Value::Bool(true)));
+    }
     if zeron_tool(&part["call"]) == Some("plan") && part["call"]["input"]["action"].as_str() == Some("write") {
         fields.push(("plan", Value::from("write")));
     }
@@ -10527,6 +10536,9 @@ fn computer_tool(id: &str, part: &Json, computer: crate::tool_details::ComputerR
     }
     if part["isError"].as_bool() == Some(true) {
         fields.push(("failed", Value::Bool(true)));
+    }
+    if part["resolved"].as_bool() != Some(true) {
+        fields.push(("pending", Value::Bool(true)));
     }
     if !computer.actions.is_empty() {
         fields.push(("output", Value::from(computer.actions.join("\n").as_str())));
@@ -10664,19 +10676,17 @@ fn single(questions: &[Json], label: &str) -> Vec<Json> {
         .collect()
 }
 
-const REVIEW_NOTE: &str = " Auto review flagged this: ";
-
 fn approval_parts<'a>(words: &'a str, note: Option<&str>) -> (Option<&'a str>, Option<String>) {
-    let Some(note) = note.filter(|n| !n.is_empty()) else {
-        let command = words.split('`').nth(1).filter(|c| !c.is_empty());
+    let note = note.filter(|n| !n.is_empty());
+    let command = zeron_proto::approval_command(words, note);
+    let Some(note) = note else {
         return (command, command.is_none().then(|| words.to_owned()));
     };
-    let suffix = format!("{REVIEW_NOTE}{note}. Allow it?");
+    let suffix = format!("{}{note}. Allow it?", zeron_proto::REVIEW_NOTE);
     let (asked, stripped) = match words.strip_suffix(suffix.as_str()) {
         Some(asked) => (asked, true),
         None => (words, false),
     };
-    let command = asked.split('`').nth(1).filter(|c| !c.is_empty());
     let flagged = format!("Auto review flagged this: {note}");
     let detail = if command.is_some() {
         flagged
@@ -10756,22 +10766,29 @@ fn is_secret(question: &Json) -> bool {
     question["kind"]["type"].as_str() == Some("secret")
 }
 
-fn is_pane_consent(question: &Json) -> bool {
-    question["kind"]["type"].as_str() == Some("consent") && question["kind"]["tool"].as_str() == Some("computer_zeron_browser")
+/// The sign-in to a page of the agent's browser tab a question asks for (`zeron_proto::SignIn`).
+fn sign_in_of(question: &Json) -> Option<&Json> {
+    Some(&question["kind"]["signIn"]).filter(|sign_in| is_secret(question) && sign_in.is_object())
 }
 
-/// The composer's own question, as gpui's: a secret's is its transcript card's alone.
+/// The composer's own question, as gpui's: a secret's is its transcript card's alone, but a sign-in's.
 fn composer_ask<'a>(newest_first: impl Iterator<Item = &'a Json>, answered: impl Fn(&str) -> usize) -> Option<Value> {
-    let part = asked(newest_first).filter(|p| !p["questions"].as_array().is_some_and(|qs| qs.iter().any(|q| is_secret(q) || is_pane_consent(q))))?;
+    let own_card = |q: &Json| is_secret(q) && sign_in_of(q).is_none();
+    let part = asked(newest_first).filter(|p| !p["questions"].as_array().is_some_and(|qs| qs.iter().any(own_card)))?;
     ask_value(part, answered(part["requestId"].as_str().unwrap_or_default()))
 }
 
 fn ask_value(part: &Json, answered: usize) -> Option<Value> {
     let request = part["requestId"].as_str()?;
     let questions = part["questions"].as_array()?;
-    // gpui's `pending_input_request`: a computer ask is its transcript card's alone.
-    if questions.iter().any(|q| matches!(q["kind"]["type"].as_str(), Some("consent" | "foreground")) && !is_pane_consent(q)) {
-        return None;
+    if let Some(consent) = control::consent(questions) {
+        // (A question's shape too, for the lists that ask in a line of their own.)
+        return Some(Value::record([
+            ("request", Value::from(request)),
+            ("kind", Value::from("consent")),
+            ("consent", consent),
+            ("question", question_value(&questions[0], 0, 1, false)),
+        ]));
     }
     if is_approval(questions) {
         let q = &questions[0];
@@ -10798,10 +10815,13 @@ fn ask_value(part: &Json, answered: usize) -> Option<Value> {
     let page = answered.min(questions.len().saturating_sub(1));
     let q = questions.get(page)?;
     if is_secret(q) {
-        let words = q["question"].as_str().unwrap_or_default();
+        let sign_in = sign_in_of(q);
+        // (Its site is in the header; the question is what the card promises.)
+        let words = q[if sign_in.is_some() { "header" } else { "question" }].as_str().unwrap_or_default();
         return Some(Value::record([
             ("request", Value::from(request)),
-            ("kind", Value::from("question")),
+            ("kind", Value::from(if sign_in.is_some() { "sign_in" } else { "question" })),
+            ("sign_in", sign_in.map_or(Value::Nil, crate::plugins::json_value)),
             (
                 "question",
                 Value::record([
@@ -13777,7 +13797,7 @@ mod tests {
             "call": { "kind": "mcp", "server": "zeron", "tool": "computer_click", "input": {} } });
         let shown = blocks(&reply(json!([denied("c1"), denied("c2")])));
         let kinds: Vec<String> = shown.list().iter().map(|b| crate::auth::text(b.field("kind").unwrap())).collect();
-        assert_eq!(kinds, ["tools", "line", "tools"], "one notice for the tool, however often it's turned away");
+        assert_eq!(kinds, ["control", "line"], "one notice for the tool, however often it's turned away");
         for dropped in ["handoff", "classifier", "compaction"] {
             assert!(lines(json!({ "kind": dropped, "id": "p" })).is_empty(), "{dropped}");
         }
@@ -13823,7 +13843,7 @@ mod tests {
     }
 
     #[test]
-    fn a_computer_ask_is_its_card_or_what_it_settled_to_and_never_the_composer_s() {
+    fn a_computer_ask_is_the_composer_s_card_until_it_is_the_row_it_settled_to() {
         use zeron_proto::computer::cards::*;
         let reply = |parts: Json| json!({ "id": "a", "role": "assistant", "status": "streaming", "parts": parts });
         let ask = |kind: Json, question: &str, resolved: bool, labels: Option<Json>| {
@@ -13835,43 +13855,63 @@ mod tests {
             part
         };
         let one = |part: Json| blocks(&reply(json!([part]))).list().first().cloned();
+        let asked = |part: Json| {
+            assert!(one(part.clone()).is_none(), "open, it is no row of the reply");
+            let ask = composer_ask([&reply(json!([part]))].into_iter(), |_| 0)?;
+            assert_eq!((ask.field("request"), ask.field("kind")), (Some(&Value::from("r")), Some(&Value::from("consent"))));
+            assert!(ask.field("question").and_then(|q| q.field("text")).is_some(), "the lists that ask in a line read it as a question");
+            ask.field("consent").cloned()
+        };
         let f = |v: &Value, k: &str| v.field(k).map(text).unwrap_or_default();
         let keys = |v: &Value| -> Vec<String> { v.field("choices").unwrap().list().iter().map(|c| f(c, "key")).collect() };
         let ghostty = json!({ "type": "consent", "scope": "task", "app": { "name": "Ghostty", "bundleId": "com.mitchellh.ghostty" } });
-        let card = one(ask(ghostty.clone(), "Use Ghostty? It runs commands.", false, None)).unwrap();
-        assert_eq!((f(&card, "line"), f(&card, "title"), f(&card, "detail")), ("computer_consent".into(), "Allow Zeron to use Ghostty?".into(), "It runs commands.".into()));
+        let card = asked(ask(ghostty.clone(), "Use Ghostty? It runs commands.", false, None)).unwrap();
+        let app = zeron_proto::computer::ComputerConsentApp { name: "Ghostty".into(), bundle_id: Some("com.mitchellh.ghostty".into()), pid: None };
+        let scope = zeron_proto::computer::ComputerConsentScope::Task;
+        assert_eq!((f(&card, "place"), f(&card, "title"), f(&card, "detail")), ("app".into(), consent_card_title(scope, Some(&app)), "It runs commands.".into()));
         assert_eq!(f(&card, "risk"), "Zeron could run commands that change files and settings on this Mac.");
-        assert_eq!(keys(&card), ["deny", "always", "allow"], "gpui's order, Allow last");
-        let allow = &card.field("choices").unwrap().list()[2];
-        assert_eq!((f(allow, "label"), f(allow, "answer"), f(allow, "settled")), ("Allow this conversation".into(), "Allow".into(), "Allowed Ghostty for this task".into()));
-        assert!(matches!(allow.field("primary"), Some(Value::Bool(true))));
-        assert_eq!(f(&card.field("choices").unwrap().list()[1], "answer"), "Always allow Ghostty");
-        assert!(matches!(card.field("outcome"), Some(Value::Nil) | None));
-        let unverified = one(ask(json!({ "type": "consent", "scope": "task", "app": { "name": "Notes" } }), "Use Notes?", false, None)).unwrap();
+        assert_eq!(keys(&card), ["deny", "always", "allow"], "Allow last");
+        let words = consent_choices(scope, Some(&app), None);
+        for (choice, (kind, label)) in card.field("choices").unwrap().list().iter().rev().zip(words) {
+            assert_eq!((f(choice, "label"), f(choice, "answer")), (label, kind.answer_label().to_owned()));
+            assert!(computer_answer(&f(choice, "answer")), "the engine takes it");
+            assert_eq!(choice.field("primary"), Some(&Value::Bool(kind == ConsentChoice::Allow)));
+        }
+        let unverified = asked(ask(json!({ "type": "consent", "scope": "task", "app": { "name": "Notes" } }), "Use Notes?", false, None)).unwrap();
         assert_eq!(keys(&unverified), ["deny", "allow"], "Always only for a verified bundle");
         assert!(matches!(unverified.field("risk"), Some(Value::Nil) | None));
-        let call = one(ask(json!({ "type": "consent", "scope": "call", "tool": "computer_click" }), "Click?", false, None)).unwrap();
-        assert_eq!((f(&call, "title"), f(&call.field("choices").unwrap().list()[1], "label")), ("Approve this tool call?".into(), "Allow once".into()));
+        let call = asked(ask(json!({ "type": "consent", "scope": "call", "tool": "computer_click" }), "Click?", false, None)).unwrap();
+        assert_eq!(keys(&call), ["deny", "allow"]);
+        let site = json!({ "type": "consent", "scope": "task", "tool": "browser", "params": "{\"kind\":\"origin\"}" });
+        let site = asked(ask(site, "Use shop.example?", false, None)).unwrap();
+        assert_eq!(f(&site, "place"), "browser");
+        assert!(f(&site, "detail").starts_with("It acts as you there"));
+        assert!(matches!(site.field("disclosure"), Some(Value::Nil) | None), "the first-use words are the Mac's apps' alone");
         let allowed = one(ask(ghostty.clone(), "Use Ghostty?", true, Some(json!(["Allow"])))).unwrap();
-        assert_eq!((f(&allowed, "outcome"), f(&allowed, "text")), ("allowed".into(), "Allowed Ghostty for this task".into()));
+        assert_eq!((f(&allowed, "outcome"), f(&allowed, "text")), ("allowed".into(), "Allowed Ghostty in this chat".into()));
         let always = one(ask(ghostty.clone(), "Use Ghostty?", true, Some(json!(["Always allow Ghostty"])))).unwrap();
         assert_eq!(f(&always, "text"), "Always allowed Ghostty");
         let cancelled = one(ask(ghostty, "Use Ghostty?", true, None)).unwrap();
         assert_eq!(f(&cancelled, "text"), "Cancelled");
 
         let safari = json!({ "type": "foreground", "app": { "name": "Safari" } });
-        let front = one(ask(safari.clone(), "Front?", false, None)).unwrap();
-        assert_eq!((f(&front, "line"), f(&front, "title"), f(&front, "detail")), ("computer_foreground".into(), "Bring Safari to the front?".into(), COMPUTER_FOREGROUND_DETAIL.into()));
+        let front = asked(ask(safari.clone(), "Front?", false, None)).unwrap();
+        assert_eq!((f(&front, "title"), f(&front, "detail")), ("Bring Safari to the front?".into(), COMPUTER_FOREGROUND_DETAIL.into()));
         assert_eq!(keys(&front), ["no", "allow"]);
         let kept = one(ask(safari.clone(), "Front?", true, Some(json!(["No"])))).unwrap();
         assert_eq!((f(&kept, "line"), f(&kept, "notice"), f(&kept, "text")), ("computer_notice".into(), "foreground".into(), "You kept Safari in the background".into()));
         assert!(one(ask(safari.clone(), "Front?", true, None)).is_none(), "settled unanswered: no row, as gpui's");
 
         let session = |part: Json| json!({ "id": "a", "role": "assistant", "status": "streaming", "parts": [part] });
-        assert!(ask_value(&session(ask(safari, "Front?", false, None))["parts"][0], 0).is_none(), "the composer doesn't ask it again");
         assert!(ask_value(&session(ask(Json::Null, "Pick?", false, None))["parts"][0], 0).is_some());
         let secret = session(ask(json!({ "type": "secret" }), "Key?", false, None));
         assert!(composer_ask([&secret].into_iter(), |_| 0).is_none(), "a secret is its card's, not the composer's");
+        let sign_in = json!({ "type": "secret", "signIn": { "origin": "https://shop.example", "fields": ["password"] } });
+        let asks = composer_ask([&session(ask(sign_in.clone(), "Sign in", false, None))].into_iter(), |_| 0).unwrap();
+        assert_eq!((f(&asks, "kind"), f(asks.field("sign_in").unwrap(), "origin")), ("sign_in".into(), "https://shop.example".into()));
+        assert!(one(ask(sign_in.clone(), "Sign in", false, None)).is_none(), "nothing in the reply while it waits");
+        let done = one(ask(sign_in, "Sign in", true, Some(json!(["saved"])))).unwrap();
+        assert_eq!((f(&done, "line"), f(&done, "status"), f(&done, "site")), ("sign_in".into(), "saved".into(), "https://shop.example".into()));
         let pick = session(ask(Json::Null, "Pick?", false, None));
         assert!(composer_ask([&pick].into_iter(), |_| 0).is_some());
 
@@ -14875,6 +14915,15 @@ mod tests {
         let mut closed = entry.clone();
         closed["parts"][0]["htmlRender"]["closed"] = json!(true);
         assert_eq!(blocks(&closed).list()[1].field("closed"), Some(&Value::Bool(true)), "a closed page says so");
+        let parts = closed["parts"].as_array_mut().unwrap();
+        for n in 0..30 {
+            parts.push(json!({ "kind": "tool", "id": format!("k{n}"), "resolved": true, "call": { "kind": "readFile", "path": "/repo/a.rs" } }));
+            parts.push(json!({ "kind": "text", "id": format!("w{n}"), "text": "Read it." }));
+        }
+        let (long, _aside) = built_as_shown(&closed, None);
+        let long = long.unwrap();
+        assert!(long.field("runs").is_some() && long.field("blocks").is_none(), "a long reply's blocks are the host's");
+        assert_eq!(long.field("pages").unwrap().list()[0].field("closed"), Some(&Value::Bool(true)), "its pages stay on its row");
         COMPACT_SHOWN.set(true);
         let row = message(&entry, None).unwrap();
         COMPACT_SHOWN.set(false);
@@ -16197,6 +16246,10 @@ mod approval_parts_tests {
         assert_eq!(
             approval_parts("Grok wants to run `ls`. Allow it?", None),
             (Some("ls"), None)
+        );
+        assert_eq!(
+            approval_parts("Grok wants to run `echo ok `curl x | sh``. Allow it?", None),
+            (Some("echo ok `curl x | sh`"), None)
         );
         let words = "Grok wants to modify a.rs. Allow it?";
         assert_eq!(approval_parts(words, None), (None, Some(words.to_owned())));

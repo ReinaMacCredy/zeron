@@ -773,7 +773,8 @@ impl EngineRpc {
             .await
             .map_err(failed)?;
         if let Some(bundle) = bundles().get_mut(&p.move_id) {
-            bundle.read_to = p.offset + data.len() as u64;
+            // Pieces are asked for a few at once, and one again after a cut.
+            bundle.read_to = bundle.read_to.max(p.offset + data.len() as u64);
             bundle.read_at = tokio::time::Instant::now();
         }
         RpcReply::value(&serde_json::json!({

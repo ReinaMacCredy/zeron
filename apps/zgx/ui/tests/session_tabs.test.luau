@@ -261,8 +261,10 @@ end)
 
 local function tabs_shown(app: any): { [string]: boolean }
 	local out: { [string]: boolean } = {}
-	for id in app:tree("#session-tabs"):gmatch("#session%-tab%-([%w_]+)") do
-		out[id] = true
+	for _, row in { "#session-tabs-pinned", "#session-tabs" } do
+		for id in app:tree(row):gmatch("#session%-tab%-([%w_]+)") do
+			out[id] = true
+		end
 	end
 	return out
 end
@@ -435,17 +437,20 @@ end
 
 local function tab_order(app: any): { string }
 	local out: { string } = {}
-	for id in app:tree("#session-tabs"):gmatch("#session%-tab%-([%w_]+) tab") do
-		table.insert(out, id)
+	for _, row in { "#session-tabs-pinned", "#session-tabs" } do
+		for id in app:tree(row):gmatch("#session%-tab%-([%w_]+) tab") do
+			table.insert(out, id)
+		end
 	end
 	return out
 end
 
-test("a tab pinned is a tile at the head of the strip, in the order pinned; unpinned, it leads the rest", function()
+test("a tab pinned is an icon in the tray by the sidebar's toggle, in the order pinned; unpinned, it leads the rest", function()
 	local app = alone_open()
 	choose(app, "a3", "Pin tab")
 	expect(tab_order(app)[1]).to_be("a3")
-	expect(box(app, "#session-tab-a3").w).to_be(40)
+	expect(box(app, "#session-tab-a3").w).to_be(31)
+	expect(box(app, "#session-tab-a3").x < box(app, '#titlebar >> role:button "Back"').x).to_be(true)
 	choose(app, "b2", "Pin tab")
 	local now = tab_order(app)
 	expect(now[1]).to_be("a3")
@@ -463,24 +468,34 @@ test("a tab pinned is a tile at the head of the strip, in the order pinned; unpi
 	expect(now[2]).to_be("a3")
 	expect(box(app, "#session-tab-a3").w > 40).to_be(true)
 	expect(app:has("#session-tab-b2-state")).to_be(false)
-	-- (Pulled down past the bar and let go short of the page, a pinned tab unpins; further, it would split the page.)
+	-- (Pulled down past the bar and let go short of the page, a pinned tab unpins; further, it would split the page.
+	-- A hand rests on it a frame before it presses.)
+	app:hover("#session-tab-b2")
+	app:frames(1)
 	app:drag("#session-tab-b2", "#chat-corner")
 	app:frames(30)
 	expect(box(app, "#session-tab-b2").w > 40).to_be(true)
-	expect(app:has("#session-tabs-pinned-rule")).to_be(false)
+	-- (Over the sidebar it unpins at any depth, and stays where it is filed there.)
+	local open_tabs = #tab_order(app)
+	app:set_state("shell_places", { pinned = { "b2" }, sections = {} })
+	choose(app, "b2", "Pin tab")
+	app:hover("#session-tab-b2")
+	expect(app:wait("#session-tab-b2-card", { timeout_ms = 2000 })).to_be(true)
+	app:drag("#session-tab-b2", '#sidebar >> "Write the docs"')
+	app:frames(30)
+	expect(box(app, "#session-tab-b2").w > 40).to_be(true)
+	expect(#tab_order(app)).to_be(open_tabs)
+	expect((app:state("shell_places") :: any).pinned[1]).to_be("b2")
 	choose(app, "a1", "Pin tab")
-	local tile = app:tree("#session-tab-a1-tile") :: string
-	expect(tile:find("Working", 1, true) ~= nil).to_be(true)
-	-- (The state in the logo's place: no logo beside it.)
-	expect(tile:match("\n  @%d+ img") == nil).to_be(true)
+	expect(app:tree("#session-tab-a1-state"):find("Working", 1, true) ~= nil).to_be(true)
 	app:command("finish")
 	app:frames(30)
-	expect(app:tree("#session-tab-a1-tile"):find("Completed", 1, true) ~= nil).to_be(true)
+	expect(app:tree("#session-tab-a1-state"):find("Completed", 1, true) ~= nil).to_be(true)
 	app:set_state("takeover", { holder = "a3", managed = { "a1", "a2", "b1" }, person = {}, close = {} })
 	app:frames(30)
 	expect(box(app, "#session-tab-a2").w).to_be(40)
 	expect(box(app, "#session-tab-b1").w).to_be(40)
-	expect(box(app, "#session-tab-a1").w).to_be(40)
+	expect(box(app, "#session-tab-a1").w).to_be(31)
 	expect(app:has("#session-tab-a1-outline")).to_be(true)
 	expect(box(app, "#session-tab-a3").w > 40).to_be(true)
 	expect(app:has("#session-tab-a3-holder")).to_be(true)

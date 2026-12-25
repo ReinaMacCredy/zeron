@@ -9,6 +9,7 @@
 //!   tools than that chat has. Never deleting a chat.
 //! - Terminals and the computer are for a chat in full access only: reaching
 //!   either would step around the supervision the person chose for the chat.
+//!   The browser is for every chat: it asks the person by site itself.
 //! - A tool switched off in Settings or for the chat is refused here as well
 //!   as hidden from the listing.
 //! - A project Action runs outside the chat's sandbox, on a click or when a
@@ -41,7 +42,7 @@
 //! full access: never as the person, and never with more than a chat has.
 
 use serde_json::{Value, json};
-use zeron_proto::tools::{ToolGroup, group_live};
+use zeron_proto::tools::{BROWSER_TOOL, ToolGroup, group_live};
 use zeron_proto::{AccessMode, Chat, SandboxLevel, agent_messages, cap_access};
 use zeron_rpc::{Caller, RpcError, methods};
 
@@ -149,6 +150,11 @@ fn is_computer(method: &str) -> bool {
     matches!(method, methods::COMPUTER_ACTION | methods::CANCEL_COMPUTER_ACTION | methods::GET_COMPUTER_CATALOG)
 }
 
+/// The browser asks by site in every access mode; the catalog lists only it below full access.
+fn needs_full_access(method: &str, params: &Value) -> bool {
+    is_terminal(method) || (method == methods::COMPUTER_ACTION && params["tool"] != BROWSER_TOOL)
+}
+
 fn is_terminal(method: &str) -> bool {
     matches!(method, methods::LIST_TERMINALS | methods::OPEN_TERMINAL | methods::READ_TERMINAL | methods::SEND_TERMINAL_INPUT)
 }
@@ -191,20 +197,26 @@ impl EngineRpc {
         {
             return Err(refused(format!("no such chat: {target}")));
         }
-        if (is_terminal(method) || is_computer(method)) && !self.chat_in_full_access(chat.as_deref()) {
+        if (needs_full_access(method, &params) || (is_computer(method) && chat.is_none()))
+            && !self.chat_in_full_access(chat.as_deref())
+        {
             return Err(refused(
                 "This chat isn't in full access, so it can't use the terminal or the computer: tell the person, who can change the chat's access in Zeron",
             ));
         }
         let state = self.tool_settings_state(chat.as_deref());
         let disabled: std::collections::BTreeSet<&str> = state.disabled.iter().map(String::as_str).collect();
-        let pane = crate::computer::tools::native_browser::NAME;
         let off = match tool_switch(method, &params) {
             Some(tool) => disabled.contains(tool).then_some(tool),
-            None if method == methods::COMPUTER_ACTION && params["tool"] == pane => {
-                disabled.contains(pane).then_some(pane)
+            None if method == methods::COMPUTER_ACTION && params["tool"] == BROWSER_TOOL => {
+                disabled.contains(BROWSER_TOOL).then_some(BROWSER_TOOL)
             }
-            None if is_computer(method) => (!group_live(ToolGroup::Computer, &disabled)).then_some("computer"),
+            // The catalog and a cancel serve the browser too.
+            None if is_computer(method) => {
+                let live = group_live(ToolGroup::Computer, &disabled)
+                    || (method != methods::COMPUTER_ACTION && group_live(ToolGroup::Browser, &disabled));
+                (!live).then_some("computer")
+            }
             None if method == methods::CALL_PLUGIN_TOOL => (!group_live(ToolGroup::Plugins, &disabled)).then_some("plugins"),
             None => None,
         };
@@ -340,10 +352,12 @@ impl EngineRpc {
             )
         };
         if command {
-            let full = calling.as_ref().is_none_or(|c| {
-                c.ceiling.is_none_or(|(_, access)| access == AccessMode::FullAccess)
-            });
-            if !full {
+            if calling.is_none() {
+                return Err(refused(
+                    "This tool server has not proved which chat it runs in, so it can't run commands. Start the turn again",
+                ));
+            }
+            if ceiling.is_some_and(|(_, access)| access != AccessMode::FullAccess) {
                 return Err(refused(
                     "A command runs as the person, unconfined: only a chat with full access runs one. Ask the person to give this chat full access, or to run it themselves",
                 ));
@@ -564,6 +578,7 @@ impl EngineRpc {
 
 #[cfg(test)]
 mod tests {
+    use super::BROWSER_TOOL;
     use serde_json::{Value, json};
     use crate::registry::HarnessRegistry;
     use zeron_proto::{HarnessId, agent_messages};
@@ -692,11 +707,14 @@ mod tests {
             .await
             .unwrap();
             assert_eq!(allowed, as_from("free", method), "{method}");
-            with_caller(Caller::Agent { chat: None }, async {
+            let refused = with_caller(Caller::Agent { chat: None }, async {
                 rpc.agent_gate(method, open.clone())
             })
-            .await
-            .unwrap();
+            .await;
+            assert!(
+                matches!(&refused, Err(zeron_rpc::RpcError::Failed(m)) if m.contains("has not proved which chat")),
+                "{method}: {refused:?}"
+            );
             assert_eq!(rpc.agent_gate(method, open.clone()).unwrap(), open);
         }
         let dir = tempfile::tempdir().unwrap();
@@ -943,6 +961,7 @@ mod tests {
             json!({"op":"deleteChat", "chatId":"careful"}),
             json!({"op":"changeSidebarPin", "change":{"action":"section", "change":{"action":"delete", "id":"s1"}}}),
             json!({"op":"changeSidebarPin", "change":{"action":"pin", "sessionId":"careful"}}),
+            json!({"op":"archiveChats", "chatIds":["careful"], "archived":true}),
         ] {
             let refused = with_caller(agent("careful"), rpc.handle(methods::MUTATE, op.clone())).await;
             assert!(refused.is_err(), "{op}");
@@ -1077,16 +1096,20 @@ mod tests {
         core.registry.set_tool_settings(settings);
         assert!(gate(agent("careful"), methods::CALL_PLUGIN_TOOL, json!({})).await.is_err());
 
-        let pane = json!({"tool": crate::computer::tools::native_browser::NAME});
+        let pane = json!({"tool": BROWSER_TOOL});
         let mut settings = core.registry.tool_settings();
         settings.set_tool("computer", false);
         core.registry.set_tool_settings(settings);
         assert!(gate(agent("bold"), methods::COMPUTER_ACTION, pane.clone()).await.is_ok());
-        assert!(gate(agent("careful"), methods::COMPUTER_ACTION, pane.clone()).await.is_err());
+        assert!(gate(agent("careful"), methods::COMPUTER_ACTION, pane.clone()).await.is_ok());
+        assert!(gate(agent("careful"), methods::GET_COMPUTER_CATALOG, json!({})).await.is_ok());
+        assert!(gate(Caller::Agent { chat: None }, methods::COMPUTER_ACTION, pane.clone()).await.is_err());
         let mut settings = core.registry.tool_settings();
-        settings.set_tool(crate::computer::tools::native_browser::NAME, false);
+        settings.set_tool(BROWSER_TOOL, false);
         core.registry.set_tool_settings(settings);
-        assert!(gate(agent("bold"), methods::COMPUTER_ACTION, pane).await.is_err());
+        for chat in ["bold", "careful"] {
+            assert!(gate(agent(chat), methods::COMPUTER_ACTION, pane.clone()).await.is_err());
+        }
 
         // No proven chat: capped at the least, and it approves nothing.
         let unbound = || Caller::Agent { chat: None };

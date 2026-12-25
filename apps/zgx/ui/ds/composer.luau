@@ -53,8 +53,10 @@ local dock = require("@self/composer_dock")
 local deck = require("@self/composer_deck")
 local Compaction = require("@self/compaction")
 local limit_notice = require("@self/composer_limit")
+local HtmlCard = require("@self/html_card")
 local composer_surface = require("@self/composer_surface")
 local ask = require("@self/composer_ask")
+local ControlAsk = require("@self/control_ask")
 local AskCard = require("@self/ask_card")
 local mentions = require("@self/composer_mentions")
 local references = require("@self/references")
@@ -266,7 +268,8 @@ export type Props = {
 	on_back: (() -> ())?,
 	on_close_question: (() -> ())?,
 	approval: State<ask.Approval?>?,
-	on_approve: ((scope: "once" | "always") -> ())?,
+	-- (A consent's `scope` is its choice's answer, with which choice, and this gives a promise of it.)
+	on_approve: ((scope: string, choice: string?) -> any)?,
 	on_deny: ((change: { text: string, focus: () -> (), keep: () -> () }?) -> ())?,
 	-- Whether an approval can be given for good ("Always allow"); by
 	-- default, yes. An agent that only asks each time hides it.
@@ -302,6 +305,8 @@ export type Props = {
 	-- "full"); nil while it isn't known: every one.
 	access_modes: (() -> { string }?)?,
 	limit: (() -> any)?,
+	-- The other threads what is typed goes to: the draft picks on pages of theirs.
+	away: HtmlCard.Away?,
 	side_tab: any?,
 	pills: Node?,
 	panel: Node?,
@@ -1488,7 +1493,8 @@ return ui.component(function(props: Props): Node
 		return if props.question then props.question:get() else nil
 	end
 	local function approval(): ask.Approval?
-		return if props.approval then props.approval:get() else nil
+		local a = if props.approval then props.approval:get() else nil
+		return if a and a.choices then nil else a
 	end
 	local function asking(): boolean
 		return question() ~= nil or approval() ~= nil
@@ -1506,8 +1512,9 @@ return ui.component(function(props: Props): Node
 	local function has_cargo(): boolean
 		return #strip_cargo:get() > 0
 	end
-	local function has_limit(): boolean
-		return props.limit ~= nil and props.limit() ~= nil
+	-- (One local for both: this function is at Luau's limit of 200.)
+	local function has_notice(): boolean
+		return (props.limit ~= nil and props.limit() ~= nil) or HtmlCard.goes_away(props.away)
 	end
 	local function picked(): number
 		local n = 0
@@ -1779,7 +1786,7 @@ return ui.component(function(props: Props): Node
 	local was_open = expanded()
 	local open = ui.computed(function(): boolean
 		-- Dictating, the words land in the draft over the track.
-		if expanded() or has_cargo() or asking() or dictating() or has_limit() then
+		if expanded() or has_cargo() or asking() or dictating() or has_notice() then
 			return true
 		end
 		local text = value:get()
@@ -1804,7 +1811,7 @@ return ui.component(function(props: Props): Node
 
 	-- What is over the draft: nothing, or its measured height.
 	local head_h = ui.computed(function(): number
-		if not has_cargo() and not asking() and not has_limit() then
+		if not has_cargo() and not asking() and not has_notice() then
 			return 0
 		end
 		return head_h_seen:get()
@@ -3106,11 +3113,14 @@ return ui.component(function(props: Props): Node
 		pr = function(): number
 			return if long:get() then TOGGLE_CLEAR else 0
 		end :: any,
-		ui.show(has_limit, limit_notice.Notice {
+		ui.show(function(): boolean
+			return props.limit ~= nil and props.limit() ~= nil
+		end, limit_notice.Notice {
 			limit = function(): any
 				return if props.limit then props.limit() else nil
 			end,
 		}),
+		HtmlCard.GoesTo(props.away),
 		ui.presence(function(): string?
 			local q = question()
 			if q and q.inline then
@@ -3222,6 +3232,9 @@ return ui.component(function(props: Props): Node
 		elseif approval() then
 			return locale.s("ds.composer.placeholder.instead")
 		end
+		if HtmlCard.goes_away(props.away) then
+			return locale.s("ds.html_card.reply_there")
+		end
 		if shown_prediction() then
 			return ""
 		end
@@ -3255,6 +3268,9 @@ return ui.component(function(props: Props): Node
 
 	if props.toolbar_id then
 		composer_surface.field = field
+		composer_surface.empty = function(): boolean
+			return value:peek() == "" and #strip_cargo:peek() == 0
+		end
 		ui.effect(function()
 			local _ = pill.width, pill.height
 			local el = pill:get()
@@ -4608,6 +4624,7 @@ return ui.component(function(props: Props): Node
 					on_keep = props.compaction.on_resume_keep,
 				}
 				else nil,
+			if props.approval then ControlAsk.Over { approval = props.approval, on_answer = props.on_approve } else nil,
 		},
 		body,
 		-- Folded, what waits on the agent: a pill floating just over the

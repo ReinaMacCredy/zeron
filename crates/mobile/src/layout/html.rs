@@ -7,7 +7,7 @@ use zeron_text::WhiteSpace;
 
 use super::display::{ColorRole, DisplayBuilder, WidgetKind};
 use super::markdown::{Ctx, PText, Px, prepare_plain};
-use super::rows::place_text_lines;
+use super::rows::{place_text_lines, row_key};
 use super::style::{Family, Weight};
 use crate::visual::Rgba;
 use crate::visual::palette::{Palette, hex};
@@ -19,7 +19,6 @@ const EXPAND: f32 = 22.0;
 
 pub(crate) struct HtmlSlot {
     pub id: String,
-    pub row_key: u64,
     pub device_id: String,
     pub path: String,
     agent_height: f32,
@@ -30,15 +29,15 @@ pub(crate) struct HtmlSlot {
 #[derive(Default)]
 struct Measured {
     content: Option<f32>,
+    column: f32,
     // A page sized to its viewport would otherwise resize without end (desktop `capped`).
     capped: bool,
 }
 
 impl HtmlSlot {
-    pub fn new(id: String, row_key: u64, device_id: &str, page: &HtmlRenderRef) -> Arc<Self> {
+    pub fn new(id: String, device_id: &str, page: &HtmlRenderRef) -> Arc<Self> {
         Arc::new(Self {
             id,
-            row_key,
             device_id: device_id.to_owned(),
             path: page.path.clone(),
             agent_height: shared::clamp_height(f64::from(page.height)) as f32,
@@ -53,14 +52,23 @@ impl HtmlSlot {
             && self.agent_height == shared::clamp_height(f64::from(page.height)) as f32
     }
 
-    pub fn snapshot(&self) -> (u64, f32) {
-        let state = self.state.lock().unwrap();
-        let frame = if state.capped {
-            self.agent_height
-        } else {
-            shared::frame_height(self.agent_height, state.content)
+    /// Its frame in a column this wide.
+    pub fn snapshot(&self, column: f32) -> (u64, f32) {
+        let mut state = self.state.lock().unwrap();
+        state.column = column;
+        let frame = match state.content {
+            Some(content) if !state.capped => content.max(shared::MIN_HEIGHT as f32),
+            None => self.agent_height.min(shared::LOADING_HEIGHT),
+            Some(_) => self.agent_height,
         };
         (self.epoch.load(Ordering::Relaxed), frame)
+    }
+
+    /// The agent asked for a height at the desktop's column. A narrower one makes the same page taller,
+    /// by half as much again as the width it loses, so a tap that opens a part of it does not cap it.
+    fn asked(&self, column: f32) -> f32 {
+        let lost = (shared::COLUMN_WIDTH as f32 / column.max(1.0) - 1.0).max(0.0);
+        self.agent_height * (1.0 + 1.5 * lost)
     }
 
     pub fn set_content(&self, height: f32) -> bool {
@@ -70,7 +78,7 @@ impl HtmlSlot {
             return false;
         }
         state.content = Some(height);
-        state.capped |= shared::overflows(self.agent_height, height);
+        state.capped |= shared::overflows(self.asked(state.column), height);
         self.epoch.fetch_add(1, Ordering::Relaxed);
         true
     }
@@ -240,8 +248,15 @@ pub fn html_render_document(html: String, dark: bool, text_scale: f32) -> String
         if dark { "dark" } else { "light" }
     );
     script.push_str("window.ipc={postMessage:function(m){window.webkit.messageHandlers.zeron.postMessage(m);}};");
+    script.push_str(shared::FIT_SCRIPT);
     script.push_str(shared::SIZE_SCRIPT);
     shared::inject_bootstrap(&html, &theme_css(dark, text_scale), &script)
+}
+
+/// The key a page's row has in its chat's layout, from its card id.
+#[uniffi::export]
+pub fn page_row_key(card: String) -> u64 {
+    row_key(&card)
 }
 
 #[uniffi::export]

@@ -68,7 +68,7 @@ fn zeron_s_shortcuts_survive_plugins_coming_and_going() {
             .iter()
             .map(|id| match builtin_items.iter().find(|i| i.id() == *id) {
                 Some(item) => item.plugin().expect("a built-in loads"),
-                None => crate::plugins::Plugin { name: (*id).into(), entry: dir.join(id).join("init.luau") },
+                None => crate::plugins::Plugin { name: (*id).into(), entry: dir.join(id).join("init.luau"), replaces: Vec::new() },
             })
             .collect();
         w.app.host.set_plugins(plugins);

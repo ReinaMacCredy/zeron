@@ -80,6 +80,13 @@ from the main checkout; `scripts/heavy uninstall` turns all of it off.
   this Mac, in turn. Do not add `lockf` or `nice`: a check or test inside
   `lockf` is refused. Any other heavy command goes in turn as
   `scripts/heavy <command>`; `scripts/heavy status` shows who has the Mac.
+- Keep each turn on this Mac short. A thread's own script that calls `cargo`
+  or `xcodebuild` runs plain, not under `scripts/heavy`: those commands take
+  the turn themselves and give it back between steps. Wrap only the one heavy
+  command that is neither. The merge gate's batch and a round of several
+  threads keep their one turn. From 2026-12-22 to 12-25, 115 such scripts
+  held the Mac for 16.9 of its 36.8 busy hours, 8.8 min a turn against 2.7
+  for a single command.
 - The PC is Windows and never compiles `cfg(unix)` or
   `cfg(target_os = "macos")` code, so its green says nothing about such code.
   After changing some, check it here with the reason in `ZERON_MAC`:
@@ -99,9 +106,11 @@ from the main checkout; `scripts/heavy uninstall` turns all of it off.
 - When the PC is off, the command runs in the Mac's turn by itself. Exit 75
   from the PC means its D: drive is short of space: tell Reina.
 - One simulator at a time: booting a second waits until the first is shut down
-  or unused for 10 min, and then it is shut down for you. Name it by id in
-  `-destination` (`id=<udid>`), and shut yours down when done:
-  `xcrun simctl shutdown <udid>`.
+  or unused for 10 min, and then it is shut down for you. One exception: a job
+  that holds this Mac's turn boots beside one simulator whose
+  `xcodebuild test` waits in line for that turn, since neither could move
+  otherwise. Name it by id in `-destination` (`id=<udid>`), and shut yours
+  down when done: `xcrun simctl shutdown <udid>`.
 - `run_on_device` (device `REINAMACCREDYPC`) stays for other commands on the
   PC. It syncs the chat's own folder, not a worktree, and the PC scripts it
   runs (`./scripts/pc-cargo.ps1`, `./scripts/pc-zgx-ui.ps1`) take the same turn.

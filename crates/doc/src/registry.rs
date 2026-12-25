@@ -321,6 +321,18 @@ fn session_signal(op: &RowOp) -> (Option<&Value>, Option<&Value>) {
     (field("status"), field("lastCompletedTurn"))
 }
 
+/// Whether `batch` only says that its chats are still working ([`RegistryDoc::touch_sessions`]).
+fn is_beat(batch: &PendingBatch) -> bool {
+    batch.ops.iter().all(|op| {
+        op.kind == KIND_SESSIONS
+            && op.op == OpKind::Update
+            && op
+                .set
+                .as_ref()
+                .is_some_and(|set| set.len() == 1 && set.contains_key("updatedAt"))
+    })
+}
+
 fn chat_gates_notifications(op: &RowOp) -> bool {
     op.op != OpKind::Update
         || op.set.as_ref().is_some_and(|s| {
@@ -400,6 +412,80 @@ struct PersistedDelta {
     pending: Vec<PendingBatch>,
 }
 
+/// The rows written since they were last taken ([`RegistryDoc::take_touched`]).
+#[derive(Debug, Default)]
+pub struct Touched {
+    everything: bool,
+    rows: HashMap<String, HashSet<String>>,
+}
+
+impl Touched {
+    pub fn everything() -> Self {
+        Self {
+            everything: true,
+            rows: HashMap::new(),
+        }
+    }
+
+    pub fn is_everything(&self) -> bool {
+        self.everything
+    }
+
+    pub fn is_empty(&self) -> bool {
+        !self.everything && self.rows.is_empty()
+    }
+
+    pub fn any(&self, kind: &str) -> bool {
+        self.everything || self.rows.contains_key(kind)
+    }
+
+    /// Whether [`RegistryDoc::sidebar_preferences`] may read otherwise.
+    pub fn sidebar(&self) -> bool {
+        [KIND_PREFERENCES, KIND_SIDEBAR_PINS, "sidebarSections", "sidebarLocations"]
+            .iter()
+            .any(|kind| self.any(kind))
+    }
+
+    /// The rows of `kind` by name; none of them when it is everything.
+    pub fn ids(&self, kind: &str) -> impl Iterator<Item = &str> {
+        self.rows.get(kind).into_iter().flatten().map(String::as_str)
+    }
+
+    pub fn add(&mut self, other: &Touched) {
+        self.everything |= other.everything;
+        if self.everything {
+            self.rows.clear();
+            return;
+        }
+        for (kind, ids) in &other.rows {
+            self.rows.entry(kind.clone()).or_default().extend(ids.iter().cloned());
+        }
+    }
+
+    fn note(&mut self, kind: &str, id: &str) {
+        if self.everything {
+            return;
+        }
+        match self.rows.get_mut(kind) {
+            Some(ids) if ids.contains(id) => {}
+            Some(ids) => {
+                ids.insert(id.to_owned());
+            }
+            None => {
+                self.rows.insert(kind.to_owned(), HashSet::from([id.to_owned()]));
+            }
+        }
+    }
+}
+
+/// One save taken from a [`RegistryDoc`] and not written yet ([`RegistryDoc::take_save`]).
+pub struct RegistrySave {
+    pub bytes: Vec<u8>,
+    pub whole: bool,
+    pub generation: u64,
+    unsaved: Option<HashSet<(String, String)>>,
+}
+
 pub struct RegistryDoc {
     device_id: String,
     authoritative: HashMap<String, HashMap<String, RegistryRow>>,
@@ -411,7 +497,12 @@ pub struct RegistryDoc {
     local_writes: bool,
     generation: u64,
     cache: std::sync::Mutex<row_cache::RowCache>,
+    /// Noted once somebody has asked for them, so an engine's doc keeps none.
+    touched: Option<Touched>,
     unsaved: Option<HashSet<(String, String)>>,
+    /// Sessions of a shared beat the room refused, each until the room takes
+    /// a batch of its own ([`RegistryDoc::touch_sessions`]).
+    beats_alone: HashSet<String>,
     rows_parsed: std::sync::atomic::AtomicU64,
 }
 
@@ -428,7 +519,9 @@ impl RegistryDoc {
             local_writes: false,
             generation: 0,
             cache: std::sync::Mutex::new(row_cache::RowCache::default()),
+            touched: None,
             unsaved: Some(HashSet::new()),
+            beats_alone: HashSet::new(),
             rows_parsed: std::sync::atomic::AtomicU64::new(0),
         }
     }
@@ -438,7 +531,7 @@ impl RegistryDoc {
     }
 
     fn touch_row(&mut self, kind: &str, id: &str) {
-        self.cache_mut().touch(kind, id);
+        self.touch_overlay(kind, id);
         if let Some(unsaved) = &mut self.unsaved {
             unsaved.insert((kind.to_owned(), id.to_owned()));
         }
@@ -446,6 +539,16 @@ impl RegistryDoc {
 
     fn touch_overlay(&mut self, kind: &str, id: &str) {
         self.cache_mut().touch(kind, id);
+        if let Some(touched) = &mut self.touched {
+            touched.note(kind, id);
+        }
+    }
+
+    fn touch_overlays(&mut self) {
+        self.cache_mut().touch_all();
+        if let Some(touched) = &mut self.touched {
+            *touched = Touched::everything();
+        }
     }
 
     fn touch_ops<'a>(&mut self, ops: impl IntoIterator<Item = &'a RowOp>) {
@@ -457,7 +560,7 @@ impl RegistryDoc {
     }
 
     fn touch_everything(&mut self) {
-        self.cache_mut().touch_all();
+        self.touch_overlays();
         self.unsaved = None;
     }
 
@@ -486,6 +589,11 @@ impl RegistryDoc {
 
     pub fn pending_len(&self) -> usize {
         self.pending.len()
+    }
+
+    /// The queued writes a crash must not lose: all but the beats.
+    pub fn urgent_pending_len(&self) -> usize {
+        self.pending.iter().filter(|b| !is_beat(b)).count()
     }
 
     pub fn pending_ops_len(&self) -> usize {
@@ -577,6 +685,35 @@ impl RegistryDoc {
         self.unsaved = Some(HashSet::new());
     }
 
+    /// The bytes of the next save: the rows changed since the last one, or every row when `whole`
+    /// or when what changed isn't known. The doc counts as saved from here on, so a caller whose
+    /// write fails hands the save back to [`Self::put_back`].
+    pub fn take_save(&mut self, whole: bool) -> Result<RegistrySave, DocError> {
+        let delta = if whole { None } else { self.delta_bytes()? };
+        let (bytes, whole) = match delta {
+            Some(delta) => (delta, false),
+            None => (self.to_bytes()?, true),
+        };
+        let unsaved = self.unsaved.take();
+        self.mark_saved();
+        Ok(RegistrySave {
+            bytes,
+            whole,
+            generation: self.generation,
+            unsaved,
+        })
+    }
+
+    pub fn put_back(&mut self, save: RegistrySave) {
+        self.unsaved = match (self.unsaved.take(), save.unsaved) {
+            (Some(since), Some(mut unsaved)) => {
+                unsaved.extend(since);
+                Some(unsaved)
+            }
+            _ => None,
+        };
+    }
+
     pub fn from_saved(
         base: &[u8],
         chain: &[Vec<u8>],
@@ -629,7 +766,7 @@ impl RegistryDoc {
         for row in delta.rows {
             self.put_authoritative(row);
         }
-        self.cache_mut().touch_all();
+        self.touch_overlays();
     }
 
     pub fn from_bytes(bytes: &[u8], device_id: &str) -> Result<Self, DocError> {
@@ -765,7 +902,22 @@ impl RegistryDoc {
         }
         self.touch_ops(&refused.ops);
         self.generation += 1;
+        if is_beat(&refused) {
+            self.part_beat(refused);
+        }
         true
+    }
+
+    /// The room takes or refuses a batch whole: after a refused beat its
+    /// chats beat one by one, so that one of them stops no other.
+    fn part_beat(&mut self, refused: PendingBatch) {
+        if refused.ops.len() < 2 {
+            return;
+        }
+        for op in refused.ops {
+            self.beats_alone.insert(op.id.clone());
+            self.enqueue_ops(vec![op]);
+        }
     }
 
 
@@ -866,6 +1018,11 @@ impl RegistryDoc {
             .filter(|b| b.batch == batch)
             .flat_map(|b| b.ops.iter().cloned())
             .collect();
+        if let [op] = acked.as_slice()
+            && op.kind == KIND_SESSIONS
+        {
+            self.beats_alone.remove(&op.id);
+        }
         self.pending.retain(|b| b.batch != batch);
         self.touch_ops(&acked);
         if self.pending.len() != before {
@@ -939,11 +1096,16 @@ impl RegistryDoc {
     /// retry, and hold back the later writes to its rows until it is acked
     /// ([`PendingBatch::held`]). Returns whether it was pending.
     pub fn hold_batch(&mut self, batch: &str) -> bool {
-        let Some(b) = self.pending.iter_mut().find(|b| b.batch == batch) else {
+        let Some(at) = self.pending.iter().position(|b| b.batch == batch) else {
             return false;
         };
-        if !b.held {
-            b.held = true;
+        if is_beat(&self.pending[at]) {
+            let refused = self.pending.remove(at);
+            self.touch_ops(&refused.ops);
+            self.generation += 1;
+            self.part_beat(refused);
+        } else if !self.pending[at].held {
+            self.pending[at].held = true;
             self.generation += 1;
         }
         true
@@ -1237,10 +1399,7 @@ impl RegistryDoc {
                         })
                         .collect()
                 },
-                |id| {
-                    self.overlay_row(kind, id)
-                        .and_then(|row| self.parse_row(kind, &row, convert))
-                },
+                |id| self.reread_row(kind, id, convert),
             );
         #[cfg(test)]
         {
@@ -1668,6 +1827,20 @@ impl RegistryDoc {
         Ok(true)
     }
 
+    /// False where there is no such chat, or another lead gave it work since.
+    pub fn set_chat_order(&mut self, chat_id: &str, order: Option<&zeron_proto::Order>, by: &str) -> Result<bool, DocError> {
+        let Some(chat) = self.chat(chat_id)? else {
+            return Ok(false);
+        };
+        let newer = |now: &zeron_proto::Order| now.by != by && order.is_none_or(|order| now.at > order.at);
+        if chat.order.as_ref().is_some_and(newer) {
+            return Ok(false);
+        }
+        let value = order.map(serde_json::to_value).transpose()?.unwrap_or(Value::Null);
+        self.write(KIND_CHATS, chat_id, OpKind::Update, fields([("order", value)]));
+        Ok(true)
+    }
+
     /// Takes a thread over, hands it over, keeps it in the sidebar or puts it back. False where the
     /// change does not apply. What it worked on is dropped: its host and its lead's act on the row.
     pub fn change_thread(&mut self, chat_id: &str, change: ThreadChange) -> Result<bool, DocError> {
@@ -1706,6 +1879,42 @@ impl RegistryDoc {
             fields([("archived", json!(archived))]),
         );
         Ok(true)
+    }
+
+    /// Puts chats away with the groups they were cleared out of, or brings both back.
+    pub fn archive_chats(
+        &mut self,
+        chat_ids: &[String],
+        section_ids: &[String],
+        archived: bool,
+    ) -> Result<(), DocError> {
+        let mut ops = Vec::with_capacity(chat_ids.len());
+        for id in chat_ids {
+            if !self.row_exists(KIND_CHATS, id) {
+                continue;
+            }
+            let mut set = fields([("archived", json!(archived))]);
+            // Brought back: its owner's next turn must not put it away again.
+            if !archived
+                && let Some(mut delegation) = self.chat(id)?.and_then(|chat| chat.delegation)
+                && std::mem::take(&mut delegation.auto_archive)
+            {
+                set.insert("delegation".into(), serde_json::to_value(delegation)?);
+            }
+            ops.push(RowOp {
+                kind: KIND_CHATS.into(),
+                id: id.clone(),
+                op: OpKind::Update,
+                set: Some(set),
+                hlc: self.next_hlc(),
+                clocks: None,
+            });
+        }
+        self.enqueue_ops(ops);
+        for id in section_ids {
+            self.clear_sidebar_section(id, archived);
+        }
+        Ok(())
     }
 
     pub fn set_chat_settle(
@@ -2056,6 +2265,59 @@ impl RegistryDoc {
         Ok(())
     }
 
+    /// The new `updatedAt` of chats still working, as one batch. It replaces
+    /// the one that has not left yet, so none pile up offline. A chat with
+    /// another write queued gets a batch of its own: that write may be held
+    /// ([`PendingBatch::held`]), and what waits for it waits whole.
+    pub fn touch_sessions(&mut self, sessions: &[Session]) -> Result<(), DocError> {
+        let mut beats: BTreeMap<String, RowOp> = BTreeMap::new();
+        for session in sessions {
+            let id = &session.chat_id;
+            let row = self
+                .authoritative
+                .get(KIND_SESSIONS)
+                .and_then(|rows| rows.get(id));
+            // The room ignores, and acks, an update of a row it doesn't have.
+            if row.is_none_or(|row| row.deleted) {
+                self.upsert_session(session)?;
+                continue;
+            }
+            let at = json!(session.updated_at.timestamp_millis());
+            let op = RowOp {
+                kind: KIND_SESSIONS.to_string(),
+                id: id.clone(),
+                op: OpKind::Update,
+                set: Some(fields([("updatedAt", at)])),
+                hlc: self.next_hlc(),
+                clocks: None,
+            };
+            beats.insert(id.clone(), op);
+        }
+        let mut busy: HashSet<String> = HashSet::new();
+        self.pending.retain_mut(|batch| {
+            if !is_beat(batch) {
+                let sessions = batch.ops.iter().filter(|op| op.kind == KIND_SESSIONS);
+                busy.extend(sessions.map(|op| op.id.clone()));
+                return true;
+            }
+            if batch.in_flight {
+                return true;
+            }
+            for op in std::mem::take(&mut batch.ops) {
+                beats.entry(op.id.clone()).or_insert(op);
+            }
+            false
+        });
+        let (alone, shared): (Vec<RowOp>, Vec<RowOp>) = beats
+            .into_values()
+            .partition(|op| busy.contains(&op.id) || self.beats_alone.contains(&op.id));
+        self.enqueue_ops(shared);
+        for op in alone {
+            self.enqueue_ops(vec![op]);
+        }
+        Ok(())
+    }
+
     pub fn read_sessions(&self) -> Result<Vec<Session>, DocError> {
         let mut sessions: Vec<Session> = self
             .read_cached::<crate::workspace::RawSession, Session>(KIND_SESSIONS, Session::from);
@@ -2117,6 +2379,51 @@ impl RegistryDoc {
             sessions: self.read_sessions()?,
             tasks: self.read_tasks()?,
         })
+    }
+
+    /// What was written since the last call, for the one reader that keeps a [`WorkspaceState`]
+    /// up to date with [`RegistryDoc::reread`]. The first call says everything.
+    pub fn take_touched(&mut self) -> Touched {
+        self.touched
+            .replace(Touched::default())
+            .unwrap_or_else(Touched::everything)
+    }
+
+    /// Makes `state`, right but for the `touched` rows, what [`RegistryDoc::read_all`] says now.
+    pub fn reread(&self, state: &mut WorkspaceState, touched: &Touched) -> Result<(), DocError> {
+        if touched.everything {
+            *state = self.read_all()?;
+            return Ok(());
+        }
+        if touched.any(KIND_DEVICES) {
+            state.devices = self.read_devices()?;
+        }
+        if touched.any(KIND_SPACES) || touched.any(KIND_REPOSITORY_LOOKS) {
+            state.spaces = self.read_spaces()?;
+        }
+        if touched.any(KIND_TASKS) {
+            state.tasks = self.read_tasks()?;
+        }
+        for id in touched.ids(KIND_CHATS) {
+            let chat = self.reread_row::<crate::workspace::RawChat, _>(KIND_CHATS, id, Chat::from);
+            put_sorted(&mut state.chats, id, chat, |chat| &chat.id);
+        }
+        for id in touched.ids(KIND_SESSIONS) {
+            let session =
+                self.reread_row::<crate::workspace::RawSession, _>(KIND_SESSIONS, id, Session::from);
+            put_sorted(&mut state.sessions, id, session, |session| &session.chat_id);
+        }
+        Ok(())
+    }
+
+    fn reread_row<R: serde::de::DeserializeOwned, T>(
+        &self,
+        kind: &str,
+        id: &str,
+        convert: fn(R) -> T,
+    ) -> Option<T> {
+        self.overlay_row(kind, id)
+            .and_then(|row| self.parse_row(kind, &row, convert))
     }
 
     pub fn seed_from_workspace(&mut self, state: &WorkspaceState) -> Result<usize, DocError> {
@@ -2275,6 +2582,17 @@ impl RegistryDoc {
             self.enqueue_ops(chunk.to_vec());
         }
         Ok(count)
+    }
+}
+
+fn put_sorted<T>(rows: &mut Vec<T>, id: &str, row: Option<T>, id_of: impl Fn(&T) -> &str) {
+    match (rows.binary_search_by(|row| id_of(row).cmp(id)), row) {
+        (Ok(at), Some(row)) => rows[at] = row,
+        (Ok(at), None) => {
+            rows.remove(at);
+        }
+        (Err(at), Some(row)) => rows.insert(at, row),
+        (Err(_), None) => {}
     }
 }
 

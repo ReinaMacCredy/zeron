@@ -3,6 +3,7 @@ local Icon = require("@self/icon")
 local Mark = require("@self/mark")
 local status = require("@self/status")
 local FadeText = require("@self/fade_text")
+local Figure = require("@self/figure")
 local island = require("@self/island")
 local TitleBar = require("@self/title_bar")
 local Tile = require("@self/tile")
@@ -1062,12 +1063,11 @@ return ui.component(function(props: Props): Node
 				function(): boolean
 					return railed() and cur().status ~= nil
 				end,
-				status.StatusIcon {
-					kind = function(): status.Kind
-						return (cur().status or "working") :: status.Kind
-					end,
-					size = 16,
-				}
+				ui.presence(function(): string
+					return cur().status or "working"
+				end, function(kind: string): Node
+					return SessionRow.glyph(kind :: status.Kind, cur())
+				end)
 			),
 			ui.show(function(): boolean
 				return not railed() or cur().status == nil
@@ -4052,6 +4052,15 @@ fn layer(input:LayerInput)->vec4<f32> {
 				dnd.slid:set(dnd.slid:peek() + 1)
 			end
 		end)
+		local list_fades = edge_fades(list_offset, function(): number
+			heights:get()
+			return math.max(0, list_total - (list_view.height or 0))
+		end)
+		ui.effect(function()
+			sh:get()
+			list_fades()
+			Figure.moved()
+		end)
 		return ui.list {
 			ref = list_view,
 			w_full = true,
@@ -4066,10 +4075,8 @@ fn layer(input:LayerInput)->vec4<f32> {
 			row = function(key: string): Node
 				return build(key)
 			end,
-			fade = edge_fades(list_offset, function(): number
-				heights:get()
-				return math.max(0, list_total - (list_view.height or 0))
-			end),
+			fade = list_fades,
+			provide = { figure_room = { view = list_view, bands = list_fades } },
 			drop_when = function(payload: any): boolean
 				return type(payload) == "table" and (payload.session ~= nil or payload.section ~= nil)
 			end,

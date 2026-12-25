@@ -116,6 +116,46 @@ fn has_text(app: &mut TestApp, text: &str) -> bool {
 }
 
 #[test]
+fn only_the_app_s_own_script_calls_what_a_template_waits_for() {
+    let root = dir("own-script");
+    write(&root, "app/screens/ask.luau", r#"return ui.button { id = "own", "Own", on_click = function() ui.invoke("grant", "own") end }"#);
+    let source = r#"return ui.column { require("@app/screens/ask"), ui.slot("bar", { id = "bar" }) }"#;
+    let theirs = r#"ui.contribute("bar", ui.button { id = "theirs", "Theirs", on_click = function() ui.invoke("grant", "theirs") end })"#;
+    let (mut a, _) = app_of(&root, source, &[plugin(&root, "focus", theirs, &["ui.add"], &[], &[])], vec![]);
+    let heard: Rc<RefCell<Vec<(String, bool)>>> = Rc::default();
+    let (asking, log) = (a.host.clone(), heard.clone());
+    super::preview::on_call(move || asking.calling_script());
+    a.host.action("grant", move |who| {
+        let action = "settings.engine";
+        log.borrow_mut().push((crate::auth::text(&who), super::preview::refuse(action).is_ok()));
+    });
+    a.click("own");
+    a.click("theirs");
+    super::preview::on_call(|| None);
+    assert_eq!(*heard.borrow(), [("own".to_string(), true), ("theirs".to_string(), false)]);
+}
+
+#[test]
+fn a_plugin_replaces_only_the_screens_you_let_it() {
+    let root = dir("replaces");
+    write(&root, "app/screens/ask.luau", r#"return ui.text { "Zeron's" }"#);
+    let source = r#"return ui.column { require("@app/screens/ask") }"#;
+    let swaps = r#"ui.override { module = "@app/screens/ask", with = "./ask" }"#;
+    for (permissions, screens, swapped) in [
+        (&["ui.add"][..], &["@app/screens/ask"][..], false),
+        (&["ui.replace"][..], &["@app/screens/other"][..], false),
+        (&["ui.replace"][..], &["@app/screens/ask"][..], true),
+    ] {
+        let swap = plugin(&root, "swap", swaps, permissions, &[], screens);
+        write(&root, "plugins/swap/ask.luau", r#"return ui.text { "Swapped" }"#);
+        let (mut a, _) = app_of(&root, source, &[swap], vec![]);
+        a.frames(2);
+        assert_eq!((has_text(&mut a, "Swapped"), has_text(&mut a, "Zeron's")), (swapped, !swapped), "{}", a.tree());
+        assert_eq!(a.error().is_some(), !swapped, "refused aloud: {:?}", a.error());
+    }
+}
+
+#[test]
 fn a_plugin_places_beside_an_element() {
     let root = dir("add");
     let add = r##"

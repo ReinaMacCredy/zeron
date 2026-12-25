@@ -99,7 +99,7 @@ do
 			local status = s.status or ""
 			local before = was[id]
 			was[id] = status
-			local started = status == "working" and before ~= "working" and (before ~= nil or new(s))
+			local started = status == "working" and before ~= "working" and before ~= "input" and (before ~= nil or new(s))
 			if started and type(s.cwd) == "string" and s.cwd ~= "" then
 				zeron.service(s.device):call("turn_start", { cwd = s.cwd, chat = id }, { timeout = 120 }):after(nil, function(err: any)
 					print(`git: turn_start for {id}: {err}`)

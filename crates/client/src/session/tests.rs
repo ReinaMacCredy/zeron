@@ -5,12 +5,16 @@ use zeron_doc::{
     MessagePart, MessageRole, SessionCommandEntry, SessionCommandPayload, SessionCommandStatus,
     SessionMessageEntry,
 };
+use zeron_proto::control::ControlState;
 use zeron_proto::{UserInputKind, UserInputQuestion};
 
 use super::{Entry, SessionHandle, open_input};
 use crate::config::{ClientConfig, Credentials, DemoOptions, StreamSpeed};
 use crate::events::NullListener;
-use crate::{Client, SendRequest};
+use crate::{Client, NewSession, SendRequest, SessionTarget};
+
+#[path = "long_chat.rs"]
+mod long_chat;
 
 fn demo(computer_still: bool) -> (Client, tempfile::TempDir) {
     let dir = tempfile::tempdir().unwrap();
@@ -157,11 +161,46 @@ fn only_an_approval_that_deletes_pushes_or_changes_files_is_destructive() {
         "Approve file change",
         "Codex wants to change 2 files"
     ));
-    assert!(!destructive(
-        true,
-        "Approve command",
-        "Codex wants to run `cargo test -p zeron-mobile`. Allow it?"
-    ));
+    let command = |run: &str| {
+        destructive(true, "Approve command", &format!("Codex wants to run `{run}`. Allow it?"))
+    };
+    for run in [
+        "echo `git push`",
+        "git reset --hard HEAD~1",
+        "git -C app clean -fd",
+        "git checkout -- src/main.rs",
+        "git restore .",
+        "git stash drop",
+        "git branch -D old",
+        "mv a.txt b.txt",
+        "truncate -s 0 app.log",
+        "dd if=/dev/zero of=disk.img",
+        "sed -i '' s/a/b/ a.txt",
+        "sed -E --in-place=.bak s/a/b/ a.txt",
+        "perl -pi -e s/a/b/ a.txt",
+        "cargo test 2>&1 | tee out.log",
+        "echo hi > a.txt",
+        "echo hi >>a.txt",
+        "cargo test >& out.log",
+        "cargo test 2>/dev/null >out.log",
+        "cat <<EOF > a.txt\nhi\nEOF",
+        "psql -c 'DROP TABLE users'",
+    ] {
+        assert!(command(run), "{run}");
+    }
+    for run in [
+        "cargo test -p zeron-mobile",
+        "cargo test 2>&1 | tail -20",
+        "npm run build > /dev/null 2>&1",
+        "make -j8 &>/dev/null; echo done >&2",
+        "cargo check 2>/dev/null",
+        "dotnet test > $null",
+        "sed -n 1,5p a.txt",
+        "git status --short",
+        "git branch --show-current",
+    ] {
+        assert!(!command(run), "{run}");
+    }
     assert!(!destructive(false, "Cleanup", "Delete the old branch?"));
 }
 
@@ -308,33 +347,47 @@ fn a_consent_answer_settles_the_card_once() {
     });
 }
 
+fn control_state(session: &SessionHandle, turn: &str) -> Option<ControlState> {
+    session.snapshot().controls.get(turn).map(|control| control.state)
+}
+
 #[test]
-fn still_frames_come_from_an_online_host_only() {
+fn a_chat_on_screen_has_its_live_run_and_asks_once_for_an_older_one() {
     let runtime = crate::runtime::shared();
     let (client, _dir) = demo(true);
-    let offline = client.open_session("chat-blog").unwrap();
-    assert!(!offline.composer().host.online);
-    assert_eq!(
-        runtime.block_on(offline.computer_still_frame()).unwrap(),
-        None,
-        "an offline host is never asked (the demo would refuse the call)"
-    );
-    let session = client.open_session("chat-computer").unwrap();
+    let session = client.open_session("chat-browser").unwrap();
     wait_for("the host", || session.composer().host.online);
-    let still = runtime
-        .block_on(session.computer_still_frame())
-        .unwrap()
-        .expect("a frame");
-    assert_eq!(still.sequence, 1);
-    assert_eq!(&still.image[1..4], b"PNG");
+    session.want_control("m1");
+    assert!(session.snapshot().controls.is_empty(), "nothing is asked of a host that has not answered the watch");
+    session.set_view_attached(true);
+    wait_for("the live run", || control_state(&session, "m3") == Some(ControlState::Asking));
+    wait_for("the older run", || control_state(&session, "m1") == Some(ControlState::Done));
+    let first = runtime.block_on(session.control_picture("m1", 0)).unwrap().unwrap();
+    assert_eq!(&first[1..4], b"PNG");
+    let again = runtime.block_on(session.control_picture("m1", 0)).unwrap().unwrap();
+    assert!(Arc::ptr_eq(&first, &again), "a step's picture is fetched once");
 
-    let (client, _dir) = demo(false);
+    session.answer_consent("browser-consent-demo", "consent", "Allow").unwrap();
+    wait_for("the run", || control_state(&session, "m3") == Some(ControlState::Done));
+    let done = session.snapshot().controls["m3"].clone();
+    assert_eq!(done.steps.len(), 6);
+    assert_eq!(done.steps[2].label, "Clicked “Ceramic mug”");
+}
+
+#[test]
+fn a_turn_the_host_moved_on_from_is_never_left_running() {
+    let (client, _dir) = demo(true);
     let session = client.open_session("chat-computer").unwrap();
     wait_for("the host", || session.composer().host.online);
-    assert_eq!(
-        runtime.block_on(session.computer_still_frame()).unwrap(),
-        None
-    );
+    session.set_view_attached(true);
+    wait_for("the live run", || control_state(&session, "m1") == Some(ControlState::Running));
+    let mut next = (*session.snapshot().controls["m1"]).clone();
+    next.turn = "m9".into();
+    session.core.set_control(Some(next));
+    wait_for("both turns", || control_state(&session, "m9") == Some(ControlState::Running));
+    assert_eq!(control_state(&session, "m1"), Some(ControlState::Done));
+    session.core.set_control(None);
+    wait_for("a restarted host", || control_state(&session, "m9") == Some(ControlState::Done));
 }
 
 fn park_on_background_agent(session: &SessionHandle, held_by_subagents: bool) {
@@ -426,23 +479,16 @@ fn revoked_notes(session: &SessionHandle) -> usize {
 }
 
 #[test]
-fn stop_revokes_this_chat_once_and_ends_its_preview() {
+fn stop_ends_this_chats_run_and_not_its_turn() {
     let runtime = crate::runtime::shared();
     let (client, _dir) = demo(true);
     let session = client.open_session("chat-computer").unwrap();
     wait_for("the host", || session.composer().host.online);
-    wait_for("the fixture", || session.snapshot().transcript_len > 0);
-    let before = revoked_notes(&session);
-    assert!(runtime.block_on(session.computer_stop()).unwrap());
-    assert!(
-        !runtime.block_on(session.computer_stop()).unwrap(),
-        "nothing left to revoke"
-    );
-    wait_for("the revoked note", || revoked_notes(&session) == before + 1);
-    assert_eq!(
-        runtime.block_on(session.computer_still_frame()).unwrap(),
-        None
-    );
+    session.set_view_attached(true);
+    wait_for("the live run", || control_state(&session, "m1") == Some(ControlState::Running));
+    runtime.block_on(session.stop_control()).unwrap();
+    wait_for("the stop", || control_state(&session, "m1") == Some(ControlState::Stopped));
+    assert!(session.composer().live.turn_running);
 }
 
 #[test]
@@ -468,23 +514,14 @@ fn the_mac_page_stop_revokes_every_live_chat_on_that_mac() {
         confirm.confirm,
         Some(format!("Stop computer use on {}?", page.title))
     );
-    assert!(
-        runtime
-            .block_on(session.computer_still_frame())
-            .unwrap()
-            .is_some()
-    );
+    session.set_view_attached(true);
+    wait_for("the live run", || control_state(&session, "m1") == Some(ControlState::Running));
+    let before = revoked_notes(&session);
     runtime
         .block_on(client.host_action(&host, "mac", "stop-computer", None))
         .unwrap();
-    assert_eq!(
-        runtime.block_on(session.computer_still_frame()).unwrap(),
-        None
-    );
-    assert!(
-        !runtime.block_on(session.computer_stop()).unwrap(),
-        "the Mac page already revoked this chat"
-    );
+    wait_for("the stop", || control_state(&session, "m1") == Some(ControlState::Stopped));
+    wait_for("the revoked note", || revoked_notes(&session) == before + 1);
     let linux = client
         .workspace()
         .devices
@@ -558,3 +595,109 @@ fn terminals_and_project_actions_come_from_the_chats_host() {
     );
 }
 
+#[test]
+fn what_a_chat_keeps_of_its_messages_is_what_a_whole_reading_finds() {
+    use super::transcript::{Dirty, Tracker};
+    let (client, _dir) = demo(false);
+    let id = client.new_thread("chat-veil").unwrap();
+    let session = client.open_session(&id).unwrap();
+    let core = &session.core;
+    let step = |what: &str| {
+        core.refresh();
+        let read = || {
+            core.recompute_composer(&client.inner);
+            let messages: Vec<_> = super::lock(&core.state).tracker.entries().iter().map(|e| e.message.clone()).collect();
+            (messages, session.composer().open_input.clone(), session.background_roster())
+        };
+        let kept = read();
+        let mut whole = Tracker::new();
+        whole.refresh(core.doc().doc(), &Dirty::all());
+        let tracker = std::mem::replace(&mut super::lock(&core.state).tracker, whole);
+        let anew = read();
+        super::lock(&core.state).tracker = tracker;
+        assert!(kept.0 == anew.0, "{what}: the messages");
+        assert_eq!(kept.1, anew.1, "{what}: the question");
+        assert_eq!(kept.2, anew.2, "{what}: the roster");
+        (kept.1.map(|open| open.request_id), kept.2.agents.iter().filter(|a| a.state == zeron_proto::background::RunState::Working).count())
+    };
+    let write = |entries: &[Arc<SessionMessageEntry>]| entries.iter().for_each(|entry| core.doc().push_message(entry).unwrap());
+    write(&long_chat::transcript(20, &[]));
+    assert_eq!(step("the first copy"), (None, 0));
+    let mut state = zeron_doc::SegmentWriter::begin(core.doc(), "live", "mac", 1).unwrap().into_state();
+    let mut sync = |parts: &[MessagePart]| {
+        let mut writer = zeron_doc::SegmentWriter::resume(core.doc(), state.0, std::mem::take(&mut state.1));
+        writer.sync(parts).unwrap();
+        state = writer.into_state();
+    };
+    for batch in 0..30 {
+        sync(&long_chat::running(batch).parts);
+        assert_eq!(step("a batch"), (None, 0));
+    }
+    let agent = |status: &str| -> MessagePart {
+        serde_json::from_value(serde_json::json!({
+            "kind": "tool", "id": "agent", "resolved": status != "running", "isError": false, "subagentRef": "sub-1", "subagentStatus": status,
+            "call": { "kind": "unknown", "name": "Agent: Read the rows", "input": {} },
+        }))
+        .unwrap()
+    };
+    let mut parts = long_chat::running(30).parts;
+    parts.push(agent("running"));
+    sync(&parts);
+    assert_eq!(step("a subagent starts"), (None, 1));
+    parts.push(input("q0", false));
+    sync(&parts);
+    assert_eq!(step("a question is asked"), (Some("q0".into()), 1));
+    let at = parts.len() - 2;
+    parts[at] = agent("done");
+    sync(&parts);
+    assert_eq!(step("the subagent is done"), (Some("q0".into()), 0));
+    let answers = [zeron_proto::UserInputAnswer { question_id: "q".into(), labels: vec!["a".into()], note: None }];
+    core.doc().resolve_input("q0", Some(&answers), 2).unwrap();
+    assert_eq!(step("the question is answered"), (None, 0));
+    let mut asked = (*long_chat::transcript(1, &[])[0]).clone();
+    asked.id = "next".into();
+    write(&[Arc::new(asked)]);
+    step("the person asks on");
+    core.doc().doc().get_list("messages").delete(3, 2).unwrap();
+    core.doc().doc().commit();
+    step("two messages are removed");
+}
+
+#[test]
+#[ignore]
+fn bench_batches_into_a_long_chat() {
+    use long_chat::Clock;
+    println!("p50/p90 in us per streamed batch");
+    for (messages, others, written) in [(20, 0, 0), (68, 0, 0), (272, 0, 0), (272, 600, 0), (20, 0, 430), (272, 0, 430)] {
+        let (client, _dir) = demo(false);
+        let device_id = client.chat("chat-veil").unwrap().device_id;
+        for _ in 0..others {
+            client.create_session(NewSession { target: SessionTarget::Projectless { device_id: device_id.clone() }, config: None, branch: None, cwd: None, title: None }).unwrap();
+        }
+        let id = client.new_thread("chat-veil").unwrap();
+        let session = client.open_session(&id).unwrap();
+        let core = &session.core;
+        let entries = long_chat::transcript(messages, &[]);
+        entries.iter().for_each(|entry| core.doc().push_message(entry).unwrap());
+        let mut state = zeron_doc::SegmentWriter::begin(core.doc(), "live", "mac", 1).unwrap().into_state();
+        let start = long_chat::step_at(written);
+        core.refresh();
+        session.background_roster();
+        core.refresh();
+        let [mut refresh, mut composer, mut roster, mut again] = [(); 4].map(|_| Clock::default());
+        let decodes = super::lock(&core.state).tracker.decodes;
+        let batches = 110;
+        for step in start..start + batches {
+            let mut writer = zeron_doc::SegmentWriter::resume(core.doc(), state.0, state.1);
+            writer.sync(&long_chat::running(step).parts).unwrap();
+            state = writer.into_state();
+            refresh.time(|| core.refresh());
+            composer.time(|| core.recompute_composer(&client.inner));
+            roster.time(|| session.background_roster());
+            again.time(|| session.background_roster());
+        }
+        let decodes = super::lock(&core.state).tracker.decodes - decodes;
+        println!("{} (+{others} chats), {} parts being written", long_chat::counts(&entries), long_chat::running(start).parts.len());
+        println!("  refresh {refresh}  of it composer {composer}  roster {roster}, again {again}  decodes/batch {:.2}", decodes as f64 / batches as f64);
+    }
+}

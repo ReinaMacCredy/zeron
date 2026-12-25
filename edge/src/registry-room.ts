@@ -25,6 +25,7 @@ import {
 } from "./push-notify";
 import {
   contentFor,
+  failedRows,
   finalState,
   liveActivityPayload,
   liveRows,
@@ -870,13 +871,14 @@ export class RegistryRoom implements DurableObject {
     const config = apnsConfig(this.env);
     const sends: Array<() => Promise<void>> = [];
     for (const target of targets) {
-      const next = contentFor(target, rows);
+      const failed = failedRows(target.last, rows, (id) => this.loadRow("sessions", id), now, target.endAfter);
+      const next = contentFor(target, rows, failed);
       if (next !== null && JSON.stringify(next) === JSON.stringify(target.last)) continue;
       const stamp = Math.max(Math.floor(now / 1000), target.stamp + 1);
       let payload: ReturnType<typeof liveActivityPayload>;
       let priority: 5 | 10;
       if (next === null) {
-        payload = liveActivityPayload("end", finalState(target.last), stamp, { dismissalDate: stamp + target.endAfter });
+        payload = liveActivityPayload("end", finalState(target.last, failed, now), stamp, { dismissalDate: stamp + target.endAfter });
         priority = 10;
         this.ctx.storage.sql.exec("DELETE FROM live_activities WHERE id = ?", target.id);
       } else {

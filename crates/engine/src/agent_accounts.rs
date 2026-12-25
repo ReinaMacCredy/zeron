@@ -41,6 +41,63 @@ pub use pins::{ChatPin, PinHook, PinRunEnvironment};
 mod stores;
 mod usage;
 
+/// A sign-in's callback that came from another device, replayed on this device's own listener.
+pub(crate) async fn replay_callback(port: u16, path: &str) -> Result<RelayedCallback, EngineError> {
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+    if !path.starts_with('/')
+        || path.len() > 8 * 1024
+        || path.chars().any(|c| c.is_whitespace() || c.is_control())
+    {
+        return Err(EngineError::Other("not a sign-in callback path".into()));
+    }
+    let connect = async {
+        match tokio::net::TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, port)).await {
+            Ok(socket) => Ok(socket),
+            Err(v4) => tokio::net::TcpStream::connect((std::net::Ipv6Addr::LOCALHOST, port))
+                .await
+                .map_err(|_| v4),
+        }
+    };
+    let exchange = async {
+        let mut socket = connect.await?;
+        let request = format!(
+            "GET {path} HTTP/1.1\r\nHost: localhost:{port}\r\nConnection: close\r\n\r\n"
+        );
+        socket.write_all(request.as_bytes()).await?;
+        let mut response = Vec::new();
+        let mut buf = [0u8; 4096];
+        while response.len() < 64 * 1024 {
+            let read = socket.read(&mut buf).await?;
+            if read == 0 {
+                break;
+            }
+            response.extend_from_slice(&buf[..read]);
+            if response.windows(4).any(|w| w == b"\r\n\r\n") {
+                break;
+            }
+        }
+        Ok::<_, std::io::Error>(response)
+    };
+    let response = tokio::time::timeout(Duration::from_secs(20), exchange)
+        .await
+        .map_err(|_| EngineError::Other("the sign-in didn't answer its callback".into()))?
+        .map_err(|e| EngineError::Other(format!("couldn't reach the sign-in: {e}")))?;
+    let head = String::from_utf8_lossy(&response);
+    let status = head
+        .lines()
+        .next()
+        .and_then(|line| line.split_whitespace().nth(1))
+        .and_then(|code| code.parse::<u16>().ok())
+        .unwrap_or(0);
+    let location = head.lines().find_map(|line| {
+        let (name, value) = line.split_once(':')?;
+        name.trim()
+            .eq_ignore_ascii_case("location")
+            .then(|| value.trim().to_owned())
+    });
+    Ok(RelayedCallback { status, location })
+}
+
 const CLAUDE_CLIENT_ID: &str = "9d1c250a-e61b-44d9-88ed-5944d1962f5e";
 const CLAUDE_REDIRECT: &str = "https://console.anthropic.com/oauth/code/callback";
 const CLAUDE_SCOPES: &str = "org:create_api_key user:profile user:inference";
@@ -3881,64 +3938,12 @@ impl AgentAccounts {
         requester: &str,
         path: &str,
     ) -> Result<RelayedCallback, EngineError> {
-        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
         let port = self
             .inner
             .callback_routes
             .port_for(login_id, requester)
             .map_err(|e| EngineError::Other(e.to_string()))?;
-        if !path.starts_with('/')
-            || path.len() > 8 * 1024
-            || path.chars().any(|c| c.is_whitespace() || c.is_control())
-        {
-            return Err(EngineError::Other("not a sign-in callback path".into()));
-        }
-        let connect = async {
-            match tokio::net::TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, port)).await {
-                Ok(socket) => Ok(socket),
-                Err(v4) => tokio::net::TcpStream::connect((std::net::Ipv6Addr::LOCALHOST, port))
-                    .await
-                    .map_err(|_| v4),
-            }
-        };
-        let exchange = async {
-            let mut socket = connect.await?;
-            let request = format!(
-                "GET {path} HTTP/1.1\r\nHost: localhost:{port}\r\nConnection: close\r\n\r\n"
-            );
-            socket.write_all(request.as_bytes()).await?;
-            let mut response = Vec::new();
-            let mut buf = [0u8; 4096];
-            while response.len() < 64 * 1024 {
-                let read = socket.read(&mut buf).await?;
-                if read == 0 {
-                    break;
-                }
-                response.extend_from_slice(&buf[..read]);
-                if response.windows(4).any(|w| w == b"\r\n\r\n") {
-                    break;
-                }
-            }
-            Ok::<_, std::io::Error>(response)
-        };
-        let response = tokio::time::timeout(Duration::from_secs(20), exchange)
-            .await
-            .map_err(|_| EngineError::Other("the sign-in didn't answer its callback".into()))?
-            .map_err(|e| EngineError::Other(format!("couldn't reach the sign-in: {e}")))?;
-        let head = String::from_utf8_lossy(&response);
-        let status = head
-            .lines()
-            .next()
-            .and_then(|line| line.split_whitespace().nth(1))
-            .and_then(|code| code.parse::<u16>().ok())
-            .unwrap_or(0);
-        let location = head.lines().find_map(|line| {
-            let (name, value) = line.split_once(':')?;
-            name.trim()
-                .eq_ignore_ascii_case("location")
-                .then(|| value.trim().to_owned())
-        });
-        Ok(RelayedCallback { status, location })
+        replay_callback(port, path).await
     }
 
     fn remove_flow(&self, login_id: &str) -> Option<LoginFlow> {
@@ -9541,14 +9546,13 @@ mod tests {
     }
 
     #[cfg(target_os = "macos")]
-    static SECURITY_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    use keychain::SECURITY_TEST_LOCK;
 
     #[cfg(target_os = "macos")]
     #[tokio::test]
     async fn claude_login_falls_back_to_the_file_when_the_keychain_refuses() {
         let _lock = SECURITY_TEST_LOCK.lock().await;
         use std::os::unix::fs::PermissionsExt;
-        let _guard = keychain::SECURITY_TEST_LOCK.lock().await;
         let dir = tempfile::tempdir().unwrap();
         let security = dir.path().join("security");
         let item = dir.path().join("item-exists");

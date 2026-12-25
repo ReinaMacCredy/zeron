@@ -23,26 +23,8 @@ pub fn with_compact_entry(mut commands: Vec<SlashCommand>) -> Vec<SlashCommand> 
     commands
 }
 
-/// Mirrors `Harness::computer_tools_reachable`: no Opencode, Cursor, Pi or Antigravity.
-fn offers_computer_use(harness: HarnessId) -> bool {
-    matches!(
-        harness,
-        HarnessId::ClaudeCode
-            | HarnessId::Codex
-            | HarnessId::Devin
-            | HarnessId::Grok
-            | HarnessId::Hermes
-    )
-}
-
 /// Zeron owns `/computer-use` even where the harness advertises a native one.
-pub fn with_computer_use_entry(
-    harness: HarnessId,
-    mut commands: Vec<SlashCommand>,
-) -> Vec<SlashCommand> {
-    if !offers_computer_use(harness) {
-        return commands;
-    }
+pub fn with_computer_use_entry(mut commands: Vec<SlashCommand>) -> Vec<SlashCommand> {
     commands.retain(|c| c.name != COMPUTER_USE_COMMAND);
     commands.insert(
         0,
@@ -81,7 +63,7 @@ pub fn with_zeron_commands(
 ) -> Vec<SlashCommand> {
     commands.retain(|command| command.kind == SlashCommandKind::BuiltIn);
     let commands = match harness {
-        Some(harness) => with_computer_use_entry(harness, commands),
+        Some(_) => with_computer_use_entry(commands),
         None => commands,
     };
     let commands = with_sidechat_entry(with_compact_entry(commands));
@@ -795,33 +777,15 @@ mod tests {
     }
 
     #[test]
-    fn computer_use_is_offered_where_the_catalog_exists_and_wins_a_native_collision() {
-        let merged = with_computer_use_entry(
-            HarnessId::Codex,
-            vec![native("computer-use"), native("clear")],
-        );
+    fn computer_use_wins_a_native_collision() {
+        let merged = with_computer_use_entry(vec![native("computer-use"), native("clear")]);
         let names: Vec<&str> = merged.iter().map(|c| c.name.as_str()).collect();
         assert_eq!(names, vec!["computer-use", "clear"]);
         assert_eq!(
             merged[0].description,
             "Use Zeron Computer for this request only"
         );
-        for harness in [
-            HarnessId::Opencode,
-            HarnessId::Cursor,
-            HarnessId::Pi,
-            HarnessId::Antigravity,
-        ] {
-            assert!(
-                with_computer_use_entry(harness, vec![native("clear")])
-                    .iter()
-                    .all(|c| c.name != "computer-use")
-            );
-        }
-        let all = with_sidechat_entry(with_compact_entry(with_computer_use_entry(
-            HarnessId::ClaudeCode,
-            Vec::new(),
-        )));
+        let all = with_sidechat_entry(with_compact_entry(with_computer_use_entry(Vec::new())));
         let names: Vec<&str> = all.iter().map(|c| c.name.as_str()).collect();
         assert_eq!(names, vec!["btw", "compact", "computer-use"]);
     }

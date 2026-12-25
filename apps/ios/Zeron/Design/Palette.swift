@@ -53,7 +53,6 @@ enum Palette {
         case .codeText: dynamic(0x303035, 0xE8E8EA)
         case .codeBackground: codeBackground
         case .codeBorder: codeBorder
-        case .quoteBar: dynamic(0x5B43E8, 0x8B7CF6, alpha: 0.45)
         case .rule: hairline
         case .tableBorder: dynamic(0xE2E2E6, 0x232327)
         case .tableHeaderBackground: dynamic(0xF3F3F5, 0x121215)
@@ -99,17 +98,6 @@ enum Palette {
         case .warningWash: dynamic(0xA16207, 0xFACC15, alpha: 0.14)
         case .cyanWash: dynamic(0x0E7490, 0x22D3EE, alpha: 0.14)
         }
-    }
-}
-
-extension UIColor {
-    convenience init(hex: UInt32, alpha: CGFloat = 1) {
-        self.init(
-            red: CGFloat((hex >> 16) & 0xFF) / 255,
-            green: CGFloat((hex >> 8) & 0xFF) / 255,
-            blue: CGFloat(hex & 0xFF) / 255,
-            alpha: alpha
-        )
     }
 }
 

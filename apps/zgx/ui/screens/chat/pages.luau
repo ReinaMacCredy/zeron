@@ -4,6 +4,7 @@ local shared = require("@app/screens/chat/shared")
 local sessions = require("@account/sessions")
 local references = require("@ds/references")
 local HtmlPicks = require("@ds/html_picks")
+local HtmlCard = require("@ds/html_card")
 local store = require("@app/screens/chat/store")
 local queued = require("@app/screens/chat/queued")
 local Held = require("@app/screens/chat/held")
@@ -16,6 +17,97 @@ M.editing = ui.shared("chat.picks.editing", {} :: { [string]: string })
 -- Messages steered into a running turn (no queue row, no prompt shown yet), by chat: their picks are sent from then, not from when the transcript has them.
 local STEERED = ui.shared("chat.picks.steered", {} :: { [string]: { any } })
 local steers = 0
+
+-- A row's pages. (A long reply's blocks are the host's, but its pages stay on its row: src/chat.rs `set_aside`.)
+local function pages_in(m: any): { any }
+	if m.pages then
+		return m.pages
+	end
+	local out = {}
+	for _, b in m.blocks or {} do
+		if b.kind == "html" then
+			table.insert(out, b)
+		end
+	end
+	return out
+end
+
+-- What picks go by in a row, as words. (A small row read again is another table.)
+local function said(m: any): string
+	local out = { m.id }
+	for _, a in (if m.role == "user" then m.attachments else nil) or {} do
+		if a.kind == "pick" then
+			table.insert(out, `{a.card}|{a.group}|{a.code}`)
+		end
+	end
+	for _, b in if m.role == "user" then {} else pages_in(m) do
+		table.insert(out, `{b.title}|{b.closed}`)
+		for _, p in (if b.from then b.from.sent else nil) or {} do
+			table.insert(out, `{p.group}|{p.code}`)
+		end
+	end
+	return table.concat(out, "\n")
+end
+
+-- (The host keeps these last rows whole, so a look at them opens nothing.)
+local RECENT = 8
+type Seen = { row: any, said: string }
+local known: { of: any, n: number, recent: { [number]: Seen }, pages: { [string]: Seen }, list: { any } }? = nil
+
+local function still(k: any, messages: State<{ any }>): boolean
+	if k.of ~= messages or k.n ~= messages:len() then
+		return false
+	end
+	local function as_was(was: Seen, at: number?): boolean
+		local m: any = if at then messages:at(at) else nil
+		if m == was.row then
+			return true
+		end
+		was.row = m
+		return m ~= nil and said(m) == was.said
+	end
+	for i, was in k.recent do
+		if not as_was(was, i) then
+			return false
+		end
+	end
+	for id, was in k.pages do
+		if not as_was(was, messages:index_of("id", id)) then
+			return false
+		end
+	end
+	return true
+end
+
+-- What picks go by in a transcript: its prompts and its pages, tracked. Read whole, a long one opens every folded row, so a streamed word reads the last rows and the pages' alone, and the rest again once one of those is another.
+function M.rows(messages: State<{ any }>): { any }
+	if known and still(known, messages) then
+		return known.list
+	end
+	local n, recent, pages, list = messages:len(), {}, {}, {}
+	for i, m in messages:get() do
+		if m.role == "user" then
+			local picks = {}
+			for _, a in m.attachments or {} do
+				if a.kind == "pick" then
+					table.insert(picks, a)
+				end
+			end
+			table.insert(list, { id = m.id, role = "user", attachments = picks })
+		else
+			local found = pages_in(m)
+			if #found > 0 then
+				table.insert(list, { id = m.id, role = m.role, line = m.line, blocks = found })
+				pages[m.id] = { row = m, said = said(m) }
+			end
+		end
+		if i > n - RECENT then
+			recent[i] = { row = m, said = said(m) }
+		end
+	end
+	known = { of = messages, n = n, recent = recent, pages = pages, list = list }
+	return list
+end
 
 local function picks_in(text: string): { any }
 	local picks = {}
@@ -120,6 +212,52 @@ function M.with_queue(chat: string?, messages: { any }, except: string?): { any 
 	return out or messages
 end
 
+-- Picks sent from here to the threads other pages belong to, by page, until that thread's word on them arrives.
+local AWAY = ui.shared("chat.picks.away", {} :: { [string]: { any } })
+local function away_key(from: any): string
+	return `{from.chat}|{from.part}`
+end
+
+local function holds(list: { any }, p: any): boolean
+	for _, s in list do
+		if (s.group or "") == (p.group or "") and s.code == p.code then
+			return true
+		end
+	end
+	return false
+end
+
+local function drop_marks(key: string, gone: { any })
+	local marks, left = AWAY:peek()[key] or {}, {}
+	for _, p in marks do
+		if not holds(gone, p) then
+			table.insert(left, p)
+		end
+	end
+	if #left == #marks then
+		return
+	end
+	local all = table.clone(AWAY:peek())
+	all[key] = if #left > 0 then left else nil
+	AWAY:set(all)
+end
+
+-- From here on the card itself says what that thread was sent, and what was taken back.
+-- (Only the rows of the pages picked on: read whole, a long transcript opens every folded row at each streamed word.)
+function M.heard(messages: State<{ any }>)
+	for key, marks in AWAY:get() do
+		for _, p in marks do
+			local at = messages:index_of("id", p.message)
+			local m: any = if at then messages:at(at) else nil
+			for _, b in if m then pages_in(m) else {} do
+				if b.from and away_key(b.from) == key and #(b.from.sent or {}) > 0 then
+					drop_marks(key, b.from.sent)
+				end
+			end
+		end
+	end
+end
+
 -- (Up to a later card of the same title: what was sent there is that card's.)
 function M.sent_of(list: { any }, title: string, message: string): { list: { any }, locked: { [string]: boolean }, closed: boolean }
 	local out, locked = {}, {}
@@ -127,15 +265,27 @@ function M.sent_of(list: { any }, title: string, message: string): { list: { any
 	for _, m in list do
 		if m.id == message then
 			after = true
-			for _, b in m.blocks or {} do
-				if b.kind == "html" and b.title == title and b.closed == true then
-					closed = true
+			for _, b in pages_in(m) do
+				if b.title == title then
+					closed = closed or b.closed == true
+					local sent = if b.from then table.clone(b.from.sent or {}) else {}
+					for _, p in (if b.from then AWAY:get()[away_key(b.from)] else nil) or {} do
+						if not holds(sent, p) then
+							table.insert(sent, p)
+						end
+					end
+					for _, p in sent do
+						table.insert(out, { group = p.group or "", code = p.code, label = p.label })
+						if (p.group or "") ~= "" then
+							locked[p.group] = true
+						end
+					end
 				end
 			end
-		elseif after and m.role == "assistant" then
+		elseif after and (m.role == "assistant" or m.line == "page") then
 			local again = false
-			for _, b in m.blocks or {} do
-				if b.kind == "html" and b.title == title then
+			for _, b in pages_in(m) do
+				if b.title == title then
 					again = true
 				end
 			end
@@ -176,7 +326,7 @@ local function token(key: string, p: any): string
 	return references.add(shared.refs_key(key), { kind = "pick", name = p.label, code = if (p.group or "") ~= "" then p.code else "·", link = p.code })
 end
 
-local function staged(key: string, card: string, title: string, p: any, name: string, locked: { string }): any
+local function staged(key: string, card: string, title: string, p: any, name: string, locked: { string }, from: any?, message: string?): any
 	local group = p.group or ""
 	return {
 		id = `pick-{card}-{if group ~= "" then group else p.code}`,
@@ -190,6 +340,8 @@ local function staged(key: string, card: string, title: string, p: any, name: st
 		label = p.label,
 		groups = p.groups or {},
 		locked = locked,
+		to = from,
+		message = message,
 		shown = token(key, p),
 	}
 end
@@ -255,7 +407,7 @@ function M.take_placed(key: string): boolean
 	return was
 end
 
-function M.place(key: string, card: string, title: string, p: any, sent: { list: { any }, locked: { [string]: boolean }, closed: boolean })
+function M.place(key: string, card: string, title: string, p: any, sent: { list: { any }, locked: { [string]: boolean }, closed: boolean }, from: any?, message: string)
 	local group = p.group or ""
 	if sent.closed or (group ~= "" and sent.locked[group]) then
 		return
@@ -310,7 +462,7 @@ function M.place(key: string, card: string, title: string, p: any, sent: { list:
 				swap_token(key, it.shown, nil)
 			end
 		else
-			local it = staged(key, card, title, p, name, locked)
+			local it = staged(key, card, title, p, name, locked, from, message)
 			table.insert(list, it)
 			shared.set_cargo_of(key, list)
 			shared.put_words(key, it.shown)
@@ -320,7 +472,7 @@ end
 
 M.shown = ui.shared("chat.picks.pages", {} :: { [string]: { any } })
 
-function M.ready(chat: string, card: string, title: string, message: string, groups: { any })
+function M.ready(chat: string, card: string, title: string, message: string, groups: { any }, from: any?)
 	local all = table.clone(M.shown:peek())
 	local list: { any } = {}
 	for _, e in all[chat] or {} do
@@ -329,7 +481,7 @@ function M.ready(chat: string, card: string, title: string, message: string, gro
 		end
 	end
 	if #groups > 0 then
-		table.insert(list, { card = card, title = title, message = message, groups = groups })
+		table.insert(list, { card = card, title = title, message = message, groups = groups, from = from })
 	end
 	all[chat] = list
 	M.shown:set(all)
@@ -404,7 +556,8 @@ function M.open(chat: string?, messages: { any }, carried: { any }): { { title: 
 	end
 	local out = {}
 	for _, it in left_of(chat, messages, {}) do
-		local touched = false
+		-- (Another thread's page is its agent's to close.)
+		local touched = it.page.from ~= nil
 		for _, c in carried do
 			if c.kind == "pick" and c.card == it.page.card then
 				touched = true
@@ -422,6 +575,77 @@ function M.open(chat: string?, messages: { any }, carried: { any }): { { title: 
 	return out
 end
 
+-- The other threads the draft's picks go to, one of each, as the composer names them.
+function M.away(chat: string?): { any }
+	local out, seen = {}, {}
+	for _, it in if chat then shared.cargo_of(chat) else {} do
+		if it.kind == "pick" and it.to and not seen[it.to.chat] then
+			seen[it.to.chat] = true
+			table.insert(out, it.to)
+		end
+	end
+	return out
+end
+
+function M.drop_away(chat: string)
+	local list = {}
+	ui.batch(function()
+		for _, it in shared.peek_cargo_of(chat) do
+			if it.kind == "pick" and it.to then
+				swap_token(chat, it.shown, nil)
+			else
+				table.insert(list, it)
+			end
+		end
+		shared.set_cargo_of(chat, list)
+	end)
+end
+
+-- Sends what a draft says to other threads (`Outgoing.parts`'s `away`), each as the person's own message there; `failed` hears which thread's did not go.
+function M.send_away(parts: any, steer: boolean, failed: (e: any, chat: string) -> ())
+	for _, to in parts.away do
+		local marked = table.clone(AWAY:peek())
+		for _, p in to.picks do
+			local key = away_key(p.to)
+			local list = table.clone(marked[key] or {})
+			if not holds(list, p) then
+				table.insert(list, { group = p.group or "", code = p.code, label = p.label, message = p.message })
+			end
+			marked[key] = list
+		end
+		AWAY:set(marked)
+		store.send({ session = to.chat, message_id = store.new_id(), text = to.text, attachments = parts.attachments, appshots = parts.appshots, restores = true, steer_now = if steer then true else nil } :: any):after(function() end, function(e: any)
+			for _, p in to.picks do
+				drop_marks(away_key(p.to), { p })
+			end
+			failed(e, to.chat)
+		end)
+	end
+end
+
+-- A chat opened at a page scrolls to its card once both are laid out.
+function M.land(t: any, chat: string)
+	local at = shared.landing:peek()
+	if not at or at.chat ~= chat then
+		return
+	end
+	shared.landing:set(nil)
+	local tries = 0
+	local function place(): any
+		local ref = HtmlCard.places[at.card]
+		return ref and ref:peek()
+	end
+	local function try()
+		tries += 1
+		if t.messages:index_of("id", at.message) and (place() or tries > 20) then
+			t.go(at.message, place)
+		elseif tries < 60 then
+			ui.after(50, try)
+		end
+	end
+	ui.after(0, try)
+end
+
 function M.pages(key: () -> string?, messages: State<{ any }>, session: () -> any): any
 	local function here(): boolean
 		local s = session()
@@ -429,12 +653,13 @@ function M.pages(key: () -> string?, messages: State<{ any }>, session: () -> an
 	end
 	local function tray_shows(card: string): boolean
 		local k = key()
-		local e = if k and M.tray:get() then M.waiting(k, messages:get()) else nil
+		local e = if k and M.tray:get() then M.waiting(k, M.rows(messages)) else nil
 		return e ~= nil and e.card == card
 	end
 	-- (Its press is outside the tray and closes it: the click after goes by what the tray showed then.)
 	local pressed: { card: string, open: boolean }? = nil
 	return {
+		chat = key,
 		tray = function(card: string): { n: number, total: number, open: boolean }?
 			local k = key()
 			local page: any = nil
@@ -446,7 +671,7 @@ function M.pages(key: () -> string?, messages: State<{ any }>, session: () -> an
 			if not k or not page then
 				return nil
 			end
-			local sent = M.sent_of(M.with_queue(k, messages:get()), page.title, page.message)
+			local sent = M.sent_of(M.with_queue(k, M.rows(messages)), page.title, page.message)
 			local chosen: { [string]: boolean } = {}
 			for _, it in shared.cargo_of(k) do
 				if it.kind == "pick" and it.card == card then
@@ -490,12 +715,12 @@ function M.pages(key: () -> string?, messages: State<{ any }>, session: () -> an
 			return out
 		end,
 		sent = function(title: string, message: string): any
-			return M.sent_of(M.with_queue(key(), messages:get()), title, message)
+			return M.sent_of(M.with_queue(key(), M.rows(messages)), title, message)
 		end,
-		pick = function(card: string, title: string, message: string, p: any, focus: boolean?)
+		pick = function(card: string, title: string, message: string, p: any, focus: boolean?, from: any?)
 			local k = key()
 			if k then
-				M.place(k, card, title, p, M.sent_of(M.with_queue(k, messages:peek()), title, message))
+				M.place(k, card, title, p, M.sent_of(M.with_queue(k, messages:peek()), title, message), from, message)
 				if focus then
 					-- (A frame on: the window's focus sync has handed the clicked page the keys by then, so the field takes them back.)
 					ui.after(0, function()
@@ -507,12 +732,13 @@ function M.pages(key: () -> string?, messages: State<{ any }>, session: () -> an
 				end
 			end
 		end,
-		ready = function(card: string, title: string, message: string, groups: { any })
+		ready = function(card: string, title: string, message: string, groups: { any }, from: any?)
 			local k = key()
 			if k then
-				M.ready(k, card, title, message, groups)
+				M.ready(k, card, title, message, groups, from)
 			end
 		end,
+		open_page = shared.open_page,
 		remote = function(): boolean
 			return not here()
 		end,

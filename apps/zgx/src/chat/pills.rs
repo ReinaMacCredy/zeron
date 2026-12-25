@@ -33,6 +33,7 @@ struct Files {
 
 struct Pills {
     roster_usage: Shared,
+    roster_doing: Shared,
     shell_output: Shared,
     rpc: RefCell<Option<Rpc>>,
     docs: RefCell<HashMap<String, DocLook>>,
@@ -41,14 +42,50 @@ struct Pills {
     wanted_shells: RefCell<Vec<(String, String)>>,
 }
 
+/// One whose changes never fit would else ask for all of itself at every word.
+const ASK_WHOLE_EVERY: std::time::Duration = std::time::Duration::from_secs(10);
+
+#[derive(Default)]
 struct DocLook {
     _watch: Option<Watch>,
+    asked_whole: Option<std::time::Instant>,
     entries: Vec<Entry>,
     tokens: Option<f64>,
     spawns: Vec<Value>,
     doing: Option<String>,
     doing_part: Option<String>,
     error: Option<String>,
+}
+
+impl DocLook {
+    /// Whether what the roster and the tray show of it moved, and whether the frame fit what was held.
+    fn hear(&mut self, frame: &mut Json) -> (bool, Result<Change, ()>) {
+        let tokens = frame.get("contextUsage").and_then(|u| u["tokens"].as_f64()).or(self.tokens);
+        let mut moved = tokens != self.tokens;
+        self.tokens = tokens;
+        let applied = apply(&mut self.entries, frame);
+        if applied.is_ok() {
+            let spawns = spawns_of(&self.entries);
+            if spawns != self.spawns {
+                self.spawns = spawns;
+                moved = true;
+            }
+            let part = last_tool(&self.entries);
+            let part_id = part.and_then(|p| p["id"].as_str()).map(str::to_owned);
+            if part_id != self.doing_part {
+                let doing = part.and_then(tool_words);
+                self.doing_part = part_id;
+                moved |= doing != self.doing;
+                self.doing = doing;
+            }
+            let error = error_of(&self.entries);
+            if error != self.error {
+                self.error = error;
+                moved = true;
+            }
+        }
+        (moved, applied)
+    }
 }
 
 struct ShellLook {
@@ -61,6 +98,7 @@ pub(super) fn install(host: &ScriptHost) {
     chats.waiting_shared.borrow_mut().push(host.shared("chat.waiting", chats.waiting_value()));
     let pills = Rc::new(Pills {
         roster_usage: host.shared("chat.roster_usage", Value::record(Vec::<(&str, Value)>::new())),
+        roster_doing: host.shared("chat.roster_doing", Value::record(Vec::<(&str, Value)>::new())),
         shell_output: host.shared("chat.shell_output", Value::record(Vec::<(&str, Value)>::new())),
         rpc: RefCell::default(),
         docs: RefCell::default(),
@@ -132,58 +170,52 @@ impl Pills {
                 if self.docs.borrow().contains_key(doc) {
                     continue;
                 }
-                let weak = Rc::downgrade(self);
-                let heard = doc.clone();
-                let watch = rpc.watch("WatchDocMessages", json!({ "chatId": doc, "openingTail": true }), move |frame| {
-                    if let Some(me) = weak.upgrade() {
-                        me.heard_doc(&heard, frame);
-                    }
-                });
-                self.docs.borrow_mut().insert(doc.clone(), DocLook { _watch: Some(watch), entries: Vec::new(), tokens: None, spawns: Vec::new(), doing: None, doing_part: None, error: None });
+                let look = DocLook { _watch: Some(self.watch_doc(rpc, doc, true)), ..DocLook::default() };
+                self.docs.borrow_mut().insert(doc.clone(), look);
             }
         }
         *self.wanted_docs.borrow_mut() = docs;
         self.publish_usage();
     }
 
-    fn heard_doc(&self, doc: &str, mut frame: Json) {
-        let moved = {
+    fn watch_doc(self: &Rc<Self>, rpc: &Rpc, doc: &str, tail_first: bool) -> Watch {
+        let weak = Rc::downgrade(self);
+        let heard = doc.to_owned();
+        rpc.watch("WatchDocMessages", json!({ "chatId": doc, "openingTail": tail_first, "partPatches": true }), move |frame| {
+            if let Some(me) = weak.upgrade() {
+                me.heard_doc(&heard, frame);
+            }
+        })
+    }
+
+    fn heard_doc(self: &Rc<Self>, doc: &str, mut frame: Json) {
+        let (moved, misfit) = {
             let mut docs = self.docs.borrow_mut();
             let Some(look) = docs.get_mut(doc) else { return };
-            let tokens = frame.get("contextUsage").and_then(|u| u["tokens"].as_f64()).or(look.tokens);
-            let mut moved = tokens != look.tokens;
-            look.tokens = tokens;
-            if apply(&mut look.entries, &mut frame).is_ok() {
-                let spawns = spawns_of(&look.entries);
-                if spawns != look.spawns {
-                    look.spawns = spawns;
-                    moved = true;
-                }
-                let part = last_tool(&look.entries);
-                let part_id = part.and_then(|p| p["id"].as_str()).map(str::to_owned);
-                if part_id != look.doing_part {
-                    let doing = part.and_then(tool_words);
-                    look.doing_part = part_id;
-                    moved |= doing != look.doing;
-                    look.doing = doing;
-                }
-                let error = error_of(&look.entries);
-                if error != look.error {
-                    look.error = error;
-                    moved = true;
-                }
-            }
-            moved
+            let (moved, applied) = look.hear(&mut frame);
+            (moved, applied.is_err() && look.asked_whole.is_none_or(|at| at.elapsed() >= ASK_WHOLE_EVERY))
         };
+        if misfit
+            && let Some(rpc) = self.rpc.borrow().clone().filter(|r| !r.is_closed())
+        {
+            // (Not the tail first: what it shows stands until the whole copy, and a tail lacks its older spawns.)
+            let watch = self.watch_doc(&rpc, doc, false);
+            if let Some(look) = self.docs.borrow_mut().get_mut(doc) {
+                look._watch = Some(watch);
+                look.asked_whole = Some(std::time::Instant::now());
+            }
+        }
         if moved {
             self.publish_usage();
         }
     }
 
     fn publish_usage(&self) {
-        // Built before the set: the set's flush can run chat.roster_watch, which borrows `docs` mutably.
+        // Each built right before its set: a set's flush can run chat.roster_watch, which borrows `docs` mutably.
         let usage = usage_value(self.docs.borrow().iter().map(|(doc, look)| (doc.as_str(), look)));
         self.roster_usage.set(usage);
+        let doing = Value::record(self.docs.borrow().iter().filter_map(|(doc, look)| Some((doc.as_str(), Value::from(look.doing.as_deref()?)))));
+        self.roster_doing.set(doing);
     }
 
     fn follow_shells(self: &Rc<Self>, wanted: Vec<(String, String)>) {
@@ -226,15 +258,13 @@ impl Pills {
 }
 
 fn usage_value<'a>(docs: impl Iterator<Item = (&'a str, &'a DocLook)>) -> Value {
-    let words = |w: &Option<String>| w.as_deref().map_or(Value::Nil, Value::from);
     Value::record(docs.map(|(doc, look)| {
         (
             doc,
             Value::record([
                 ("tokens", look.tokens.map_or(Value::Nil, Value::Num)),
                 ("spawns", Value::List(look.spawns.clone().into())),
-                ("doing", words(&look.doing)),
-                ("error", words(&look.error)),
+                ("error", look.error.as_deref().map_or(Value::Nil, Value::from)),
             ]),
         )
     }))
@@ -883,6 +913,51 @@ pub(super) mod tests {
         assert_eq!(error_of(&failed).as_deref(), Some("Usage limit reached"));
         let asked = vec![Entry::new(json!({ "id": "u1", "role": "user", "parts": [] }))];
         assert_eq!(last_tool(&asked), None);
+    }
+
+    #[test]
+    fn a_part_that_does_not_fit_asks_for_the_whole_doc_once_and_keeps_what_shows() {
+        let (rpc, sent, _bell) = Rpc::recording();
+        let sent = || -> Vec<Json> { sent.try_iter().map(|f| serde_json::from_str(&f).unwrap()).collect() };
+        let entry = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("ui/activity_fixture.luau");
+        let mut made = None;
+        let _app = zgx_script::testing::TestApp::new(|runtime| {
+            let host = ScriptHost::new(runtime, entry);
+            made = Some(["usage", "doing", "shells"].map(|key| host.shared(&format!("t.{key}"), Value::Nil)));
+            host
+        });
+        let [roster_usage, roster_doing, shell_output] = made.unwrap();
+        let pills = Rc::new(Pills {
+            roster_usage,
+            roster_doing,
+            shell_output,
+            rpc: RefCell::new(Some(rpc)),
+            docs: RefCell::default(),
+            shells: RefCell::default(),
+            wanted_docs: RefCell::default(),
+            wanted_shells: RefCell::default(),
+        });
+        let doing = || pills.roster_doing.get().field("c").map(text);
+        let command = |id: &str, command: &str| json!({ "kind": "tool", "id": id, "call": { "kind": "exec", "command": command } });
+        let patch = |at: usize, part: Json| json!({ "parts": [{ "entry": "e1", "at": at, "part": part, "len": at + 1 }], "count": 1 });
+
+        pills.follow_docs(vec!["c".into()]);
+        let asked = sent();
+        assert_eq!(asked.len(), 1);
+        assert_eq!(asked[0]["params"], json!({ "chatId": "c", "openingTail": true, "partPatches": true }));
+        pills.heard_doc("c", json!({ "reset": [{ "id": "e1", "role": "assistant", "parts": [command("t1", "cargo check")] }] }));
+        pills.heard_doc("c", patch(1, command("t2", "cargo test")));
+        assert_eq!(doing().as_deref(), Some("Ran cargo test"));
+        assert!(sent().is_empty());
+
+        pills.heard_doc("c", patch(5, command("t6", "cargo build")));
+        let asked = sent();
+        assert_eq!(asked.iter().filter(|m| m["params"] == json!({ "chatId": "c", "openingTail": false, "partPatches": true })).count(), 1, "{asked:?}");
+        assert_eq!(asked.iter().filter(|m| m["cancel"] == true).count(), 1, "{asked:?}");
+        assert_eq!(doing().as_deref(), Some("Ran cargo test"));
+        pills.heard_doc("c", json!({ "reset": [{ "id": "e1", "role": "assistant", "parts": [command("t1", "cargo check"), command("t6", "cargo build")] }] }));
+        assert_eq!(doing().as_deref(), Some("Ran cargo build"));
+        assert!(sent().is_empty());
     }
 
     #[test]

@@ -275,43 +275,54 @@ local function Images(t: store.Task): Node
 	return ui.row(row)
 end
 
+-- What still uploads for each task: files added meanwhile join it, so one update holds them all.
+local uploading: { [string]: { left: number, asked: number, paths: { [number]: string } } } = {}
+
 function M.add_files(id: string, files: { any })
-	local t0 = store.find(id)
-	if not t0 then
+	if not store.find(id) or #files == 0 then
 		return
 	end
-	local t = t0 :: store.Task
-	do
-		local next = table.clone(t.images or {})
-		local left = #files
-		if left == 0 then
+	local batch = uploading[id] or { left = 0, asked = 0, paths = {} }
+	uploading[id] = batch
+	batch.left += #files
+	local function one_done()
+		batch.left -= 1
+		if batch.left > 0 then
 			return
 		end
-		local function one_done()
-			left -= 1
-			if left == 0 then
-				if #next > store.IMAGES_MAX then
-					ds.toast.show({ title = locale.s("tasks.card.images_max", { n = store.IMAGES_MAX }), tone = "warning" })
-				end
-				while #next > store.IMAGES_MAX do
-					table.remove(next)
-				end
-				store.update(t.id, { images = next })
+		uploading[id] = nil
+		local t = store.find(id)
+		if not t then
+			return
+		end
+		local next = table.clone(t.images or {})
+		for i = 1, batch.asked do
+			if batch.paths[i] then
+				table.insert(next, batch.paths[i])
 			end
 		end
-		for _, f in files do
-			local p = store.host.upload({ path = f.path })
-			if p then
-				p:after(function(path: string)
-					table.insert(next, path)
-					one_done()
-				end, function()
-					ds.toast.show({ title = locale.s("tasks.card.image_failed", { name = f.name or f.path }), tone = "danger" })
-					one_done()
-				end)
-			else
+		if #next > store.IMAGES_MAX then
+			ds.toast.show({ title = locale.s("tasks.card.images_max", { n = store.IMAGES_MAX }), tone = "warning" })
+		end
+		while #next > store.IMAGES_MAX do
+			table.remove(next)
+		end
+		store.update(id, { images = next })
+	end
+	for _, f in files do
+		batch.asked += 1
+		local slot = batch.asked
+		local p = store.host.upload({ path = f.path })
+		if p then
+			p:after(function(path: string)
+				batch.paths[slot] = path
 				one_done()
-			end
+			end, function()
+				ds.toast.show({ title = locale.s("tasks.card.image_failed", { name = f.name or f.path }), tone = "danger" })
+				one_done()
+			end)
+		else
+			one_done()
 		end
 	end
 end

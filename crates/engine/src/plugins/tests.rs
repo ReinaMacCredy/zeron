@@ -2588,6 +2588,16 @@ async fn plugins_packaged_builtin_integrity_is_rechecked_on_every_rescan() {
     assert_eq!(recovered["roots"]["builtin_integrity_failed"], false);
     assert_eq!(recovered["plugins"].as_array().unwrap().len(), 3);
 
+    // The app's own `ui/` is checked at registration, not hashed again on every rescan.
+    let ui_file = pkg.join("ui").join(zeron_update::REQUIRED_UI_FILES[0]);
+    std::fs::remove_file(&ui_file).unwrap();
+    f.plugins.rescan().await;
+    let without_ui = call(&f.plugins, methods::LIST_PLUGINS, serde_json::json!({}))
+        .await
+        .unwrap();
+    assert_eq!(without_ui["roots"]["builtin"], true);
+    std::fs::write(&ui_file, "return {}").unwrap();
+
     // 2. Editing an existing built-in file in place (same filename, same directory identity)
     //    fails SHA-256 verification on rescan AND signals builtin_integrity_failed.
     let orig_init = std::fs::read(builtins.join("git/init.luau")).unwrap();

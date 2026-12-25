@@ -220,6 +220,8 @@ impl EngineRpc {
             methods::FORGET_PROJECT => self.forget_project(params).await,
             methods::MOVE_BOT => self.move_bot(params, peer).await,
             methods::ADOPT_BOT_FILES => self.adopt_bot_files(params).await,
+            methods::PUBLISH_HTML_RENDER => self.publish_html_render(params).await,
+            methods::PAGE_NEWS => self.page_news(params).await,
             _ => Err(RpcError::UnknownMethod(method)),
         }
     }
@@ -441,30 +443,21 @@ impl EngineRpc {
         into: &Path,
     ) -> Result<(), RpcError> {
         let mut file = tokio::fs::File::create(into).await.map_err(failed)?;
-        let mut offset = 0u64;
-        while offset < bytes {
-            let reply = self
-                .forward(
-                    from_device_id,
-                    methods::READ_MOVE_BUNDLE,
-                    serde_json::json!({ "moveId": id, "offset": offset }),
-                )
-                .await?;
-            let data = match &reply {
-                RpcReply::Value(value) => value["data"]
-                    .as_str()
-                    .and_then(|data| base64::engine::general_purpose::STANDARD.decode(data).ok()),
-                _ => None,
+        let read = |offset: u64| async move {
+            let params = serde_json::json!({ "moveId": id, "offset": offset });
+            match self
+                .forward(from_device_id, methods::READ_MOVE_BUNDLE, params)
+                .await?
+            {
+                RpcReply::Value(value) => Ok(value),
+                RpcReply::Stream(_) => Ok(serde_json::Value::Null),
             }
-            .filter(|data| !data.is_empty())
-            .ok_or_else(|| {
-                failed(format!(
-                    "{} stopped sending the code.",
-                    self.device_named(from_device_id)
-                ))
-            })?;
-            file.write_all(&data).await.map_err(failed)?;
-            offset += data.len() as u64;
+        };
+        if !crate::direct_uploads::read_in_order(bytes, &mut file, read).await? {
+            return Err(failed(format!(
+                "{} stopped sending the code.",
+                self.device_named(from_device_id)
+            )));
         }
         file.flush().await.map_err(failed)
     }
@@ -773,6 +766,9 @@ impl EngineRpc {
         harness: Option<HarnessId>,
     ) -> Result<(Vec<String>, Option<String>, Option<String>, bool), RpcError> {
         self.work_device(device_id)?;
+        if let Some(previews) = &self.previews {
+            previews.warm_peer(device_id);
+        }
         let offer = serde_json::to_value(WorkOfferParams {
             source: source.cloned(),
             ensure,
@@ -983,12 +979,12 @@ impl EngineRpc {
         if p.land == Land::Keep && p.reuse {
             let checkout = self.repos.checkout_identity(&cwd).await.ok().map(|c| c.id);
             let key = keep_key(&p.to_device_id, checkout.as_deref().unwrap_or(""));
-            let sent = work::ledger(self.data_dir()).sent.get(&key).cloned().ok_or_else(|| {
-                failed("This chat's folder has not been synced to that device yet: drop sync: false.")
-            })?;
-            return RpcReply::value(&serde_json::json!({
-                "path": sent.remote_cwd, "key": key, "device": device.name,
-            }));
+            // With no copy there yet, a sync has nothing to overwrite, so go on to send one.
+            if let Some(sent) = work::ledger(self.data_dir()).sent.get(&key) {
+                return RpcReply::value(&serde_json::json!({
+                    "path": sent.remote_cwd, "key": key, "device": device.name,
+                }));
+            }
         }
         let next = match p.land {
             Land::Keep => {
@@ -1030,6 +1026,7 @@ impl EngineRpc {
             )
             .await
             .map_err(failed)?;
+            value["tree"] = serde_json::json!(tree);
             work::ledger_update(self.data_dir(), |ledger| {
                 ledger.sent.insert(
                     key.clone(),
@@ -1233,6 +1230,22 @@ impl EngineRpc {
                 }
             }
         });
+    }
+
+    pub(crate) fn connect_merge_queue(&self) {
+        let Ok(queue) = self.doc_host.merge_queue() else {
+            return;
+        };
+        let rpc = self.clone();
+        queue.connect(std::sync::Arc::new(move |method, params| {
+            let rpc = rpc.clone();
+            Box::pin(fresh(async move {
+                match rpc.handle(method, params).await? {
+                    RpcReply::Value(value) => Ok(value),
+                    RpcReply::Stream(_) => Err(failed(format!("{method} answered with a stream"))),
+                }
+            }))
+        }));
     }
 
     pub(super) async fn fetch_work(&self, params: serde_json::Value) -> Result<RpcReply, RpcError> {
