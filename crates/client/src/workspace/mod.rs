@@ -6,12 +6,13 @@
 //! written since the one before, and a rebuild redoes the list's rows that
 //! read one of those, or whose time has come ([`view::Kept`]).
 
+mod since;
 mod tasks;
 mod threads;
 mod today;
 mod view;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, RwLock};
 
@@ -22,6 +23,7 @@ use zeron_proto::{
     LimitResumes, Session, SidebarPreferences, TodayRuns,
 };
 
+pub use since::{MovedLists, WorkspaceChange};
 pub use threads::{ThreadGroup, ThreadLine, ThreadList, ThreadMark};
 pub use tasks::{ContextChat, HostRef, OutlineRow, TaskDetail, TaskDraft, TaskRow, TasksPage};
 pub(crate) use tasks::{
@@ -38,6 +40,9 @@ pub use view::{
 };
 
 use crate::{lock, read, write};
+
+/// An app asks from two threads, and drops the answer that comes second.
+const HANDED: usize = 4;
 
 /// The registry as last read.
 struct Replica {
@@ -116,6 +121,8 @@ pub(crate) struct WorkspaceStore {
     moved: Mutex<Moved>,
     replica: Mutex<Replica>,
     snapshot: RwLock<Arc<WorkspaceSnapshot>>,
+    /// The last few an app took through [`Self::since`]: its own copy is one of them.
+    handed: Mutex<VecDeque<Arc<WorkspaceSnapshot>>>,
     kept: Mutex<Kept>,
     revision: AtomicU64,
 }
@@ -138,6 +145,7 @@ impl WorkspaceStore {
             moved: Mutex::default(),
             replica: Mutex::default(),
             snapshot: RwLock::new(Arc::new(WorkspaceSnapshot::default())),
+            handed: Mutex::default(),
             kept: Mutex::default(),
             revision: AtomicU64::new(0),
         }
@@ -325,6 +333,23 @@ impl WorkspaceStore {
 
     pub(crate) fn snapshot(&self) -> Arc<WorkspaceSnapshot> {
         read(&self.snapshot).clone()
+    }
+
+    /// What moved since `revision`, or everything where that is not one handed over lately.
+    pub(crate) fn since(&self, revision: u64) -> WorkspaceChange {
+        let (old, now) = {
+            let mut handed = lock(&self.handed);
+            let now = self.snapshot();
+            let old = handed.iter().find(|taken| taken.revision == revision).cloned();
+            if handed.back().is_none_or(|last| last.revision != now.revision) {
+                handed.push_back(now.clone());
+                if handed.len() > HANDED {
+                    handed.pop_front();
+                }
+            }
+            (old.unwrap_or_default(), now)
+        };
+        WorkspaceChange::between(&old, now)
     }
 
     pub(crate) fn recompute(

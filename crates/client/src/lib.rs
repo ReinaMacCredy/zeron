@@ -57,10 +57,10 @@ pub use session::{
 pub use subagents::{SubagentInfo, SubagentOrigin, SubagentSink, SubagentState, SubagentWatch};
 pub use terminal::{TerminalInfo, TerminalLink, TerminalReplies, TerminalSink, TerminalUpdate};
 pub use workspace::{
-    ContextChat, DeviceView, FrontGroup, FrontPage, HostRef, OutlineRow, ProjectRef, ProjectView,
+    ContextChat, DeviceView, FrontGroup, FrontPage, HostRef, MovedLists, OutlineRow, ProjectRef, ProjectView,
     PullRequestGroups, SearchField, SearchHit, SectionView, SessionRow, SidebarView, TaskDetail,
     TaskDraft, TaskRow, TasksPage, TodayPage, TodayPart, TodayPullRequests, TodaySlot, TodayTask,
-    TodayUsage, ThreadGroup, ThreadLine, ThreadList, ThreadMark, WorkspaceSnapshot, project_color_index, relative_time_label,
+    TodayUsage, ThreadGroup, ThreadLine, ThreadList, ThreadMark, WorkspaceChange, WorkspaceSnapshot, project_color_index, relative_time_label,
 };
 pub use zeron_term_link::remote::TerminalPath;
 
