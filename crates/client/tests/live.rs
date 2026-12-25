@@ -567,6 +567,73 @@ async fn a_steer_with_a_picture_and_a_send_now_go_with_the_chat_while_no_call_re
     .unwrap();
 }
 
+/// All three are neither queued nor in the chat: only what took them out tells them apart.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_send_taken_back_on_another_device_is_over_and_a_lost_one_says_so_until_discarded() {
+    let edge = MockEdge::start().await;
+    let _host = HostRegistry::start(&edge).await;
+    let host = SessionDoc::init(CHAT).unwrap();
+    for id in ["rewound", "removed", "lost"] {
+        host.queue_command(&zeron_doc::SessionCommandEntry {
+            id: format!("cmd-{id}"),
+            payload: SessionCommandPayload::Steer {
+                prompt: id.into(),
+                message_id: Some(id.into()),
+            },
+            issued_by: "ios-live".into(),
+            issued_at: zeron_client_now() - 600_000,
+            based_on: None,
+            expires_at: None,
+            status: SessionCommandStatus::Applied,
+            resolution: None,
+            computer_generation: None,
+        })
+        .unwrap();
+        host.push_queued(&zeron_doc::QueuedMessage::new(id, id, "ios-live")).unwrap();
+    }
+    host.take_queued("rewound").unwrap();
+    host.push_message(&SessionMessageEntry {
+        id: "rewound".into(),
+        role: MessageRole::User,
+        parts: vec![MessagePart::Text { id: "t0".into(), text: "rewound".into() }],
+        created_at: zeron_client_now(),
+        device_id: "ios-live".into(),
+        status: Some(zeron_doc::MessageStatus::Complete),
+        continuation_of: None,
+        duration_ms: None,
+        from_chat_id: None,
+        fork_import: false,
+        answers_request_id: None,
+    })
+    .unwrap();
+    let sync = |from: &loro::VersionVector| {
+        edge.inject(CHAT, HOST, host.doc().export(ExportMode::updates(from)).unwrap());
+        host.doc().oplog_vv()
+    };
+    let queued = sync(&Default::default());
+    let dir = tempfile::tempdir().unwrap();
+    let client = phone(&edge, dir.path());
+    until("chat row", 10, || client.workspace().session(CHAT).is_some()).await;
+    let session = client.open_session(CHAT).unwrap();
+    session.set_view_attached(true);
+    until("the queue", 10, || session.composer().queue.len() == 2).await;
+    assert!(session.snapshot().pending.is_empty());
+
+    assert_eq!(host.truncate_from("rewound").unwrap(), 1);
+    assert!(host.remove_queued("removed").unwrap());
+    assert!(host.take_queued("lost").unwrap().is_some());
+    sync(&queued);
+    until("an empty queue", 10, || session.composer().queue.is_empty()).await;
+    let shown = || session.snapshot().entries.iter().map(|e| e.id.clone()).collect::<Vec<_>>();
+    assert_eq!(shown(), ["lost"], "a pick page counts what is shown as sent");
+    let pending: Vec<_> = session.snapshot().pending.iter().map(|p| (p.message_id.clone(), p.state)).collect();
+    assert_eq!(pending, [("lost".to_owned(), zeron_client::SendState::Failed)]);
+
+    assert!(session.remove_send("lost").unwrap());
+    until("the lost one to go", 10, || shown().is_empty()).await;
+    client.shutdown();
+}
+
 fn b64(bytes: &[u8]) -> String {
     const A: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::new();

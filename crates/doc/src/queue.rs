@@ -340,6 +340,7 @@ impl SessionDoc {
         };
         queue.delete(index, 1)?;
         self.commit();
+        self.cancel_sends(&[id])?;
         Ok(true)
     }
 
