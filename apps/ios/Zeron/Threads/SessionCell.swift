@@ -111,7 +111,7 @@ final class SessionCell: UICollectionViewListCell {
     private let rail = UIView()
     private let tree = TreeLineView()
     private let chip = CountChip()
-    private var vm: SessionRowVM?
+    private(set) var vm: SessionRowVM?
     private var instanceIcon: UIImage?
     private var draft = false
     private(set) var rowActions: RowActionsView?

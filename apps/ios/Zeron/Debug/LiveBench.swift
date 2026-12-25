@@ -327,6 +327,96 @@ enum LiveBench {
         }
     }
 
+    // MARK: The chat list
+
+    /// An account of a size like a real one: open chats, a shelf of settled ones, archived ones and groups. Returns the open ones.
+    @MainActor
+    private static func growAccount(_ client: CoreClient, by count: Int, like chat: String) async -> [String] {
+        guard let host = client.sessionRow(chatId: chat)?.deviceId else { return [] }
+        let config = client.sessionConfig(chatId: chat)
+        return await Task.detached {
+            var open: [String] = [], archived: [String] = []
+            let groups = (0..<16).compactMap { try? client.createSection(name: "Group \($0)") }
+            for i in 0..<count {
+                guard let id = try? client.createSession(newSession: NewSession(target: .projectless(deviceId: host), config: config, branch: nil, cwd: nil, title: "Lab \(i)")) else { continue }
+                switch i % 20 {
+                case 0..<8:
+                    open.append(id)
+                    if i % 40 < 5, !groups.isEmpty { try? client.assignSection(chatId: id, sectionId: groups[i / 40 % groups.count]) }
+                case 8..<15: try? client.setSessionSettled(chatId: id, settled: true)
+                default: archived.append(id)
+                }
+            }
+            try? client.archiveSessions(load: ArchiveLoad(threads: UInt32(archived.count), chatIds: archived, sectionIds: []), archived: true)
+            return open
+        }.value
+    }
+
+    /// `-demo -listbench [chats]`: what a change of one chat costs the main thread, with a chat open and with the list on screen.
+    @MainActor
+    static func listIfAsked(app: AppModel, router: AppRouter?) {
+        guard asked("-listbench"), let router, let client = app.client else { return }
+        Task {
+            await pause(3)
+            let count = number("-listbench") ?? 1700
+            let open = await growAccount(client, by: count, like: "chat-veil")
+            let loose = open.filter { client.sessionRow(chatId: $0)?.sectionId == nil }
+            guard loose.count > 40 else { return save(["error": "no chats"], as: "list.json") }
+            router.openSession("chat-veil")
+            await pause(6)
+            guard let view = UIApplication.shared.connectedScenes.compactMap({ ($0 as? UIWindowScene)?.keyWindow }).first else { return }
+            let busy = BusyMeter()
+            var phases: [[String: Any]] = []
+            var turn = 0
+            @MainActor func phase(_ name: String, _ changes: Int = 24, _ change: @escaping @MainActor (Int) -> Void) async {
+                let meter = LiveMeter()
+                busy.reset()
+                meter.start()
+                for _ in 0..<changes {
+                    turn += 1
+                    change(turn)
+                    await pause(0.35)
+                }
+                var report = meter.stop(name, batches: changes, list: view)
+                report["busyMs"] = (busy.busy * 1000).rounded()
+                report["longestMs"] = (busy.longest * 10_000).rounded() / 10
+                phases.append(report)
+                save(["chats": app.sessionRows.count, "phases": phases], as: "list-part.json")
+                await pause(1)
+            }
+            @MainActor func elsewhere(_ work: @escaping @Sendable () -> Void) { Task.detached { work() } }
+            let rename: @MainActor (Int) -> Void = { n in elsewhere { try? client.renameSession(chatId: loose[20 + n % 8], title: "Renamed \(n)") } }
+            let shift: @MainActor (Int) -> Void = { n in elsewhere { try? client.setSessionSettled(chatId: loose[30 + n / 2 % 8], settled: n % 2 == 0) } }
+            let own: @MainActor (Int) -> Void = { n in
+                try? client.renameSession(chatId: loose[20 + n % 8], title: "Mine \(n)")
+                app.workspaceDidChange()
+            }
+            await phase("rest") { _ in }
+            await phase("chat open, a row changes", 24, rename)
+            await phase("chat open, a row moves", 24, shift)
+            await phase("chat open, own action", 24, own)
+            if let handle = client.session(chatId: "chat-veil") {
+                _ = try? handle.send(request: SendRequest(text: "Show the streaming path again.", attachments: [], worktree: nil, busy: .queue))
+                await pause(2)
+                await phase("chat answers", 16) { _ in }
+                await phase("chat answers, a row changes", 16, rename)
+                try? handle.interrupt()
+                await pause(2)
+            }
+            let tabs = router as? MainTabController ?? (router as? UISplitViewController)?.viewController(for: .compact) as? MainTabController
+            tabs?.showDrawer()
+            await pause(2)
+            await phase("list on screen, at rest") { _ in }
+            await phase("list on screen, a row changes", 24, rename)
+            await phase("list on screen, a row moves", 24, shift)
+            let first = app.frontPage.sessions.prefix(4).map(\.id)
+            guard first.count == 4 else { return }
+            await phase("list on screen, its first row changes", 24) { n in elsewhere { try? client.renameSession(chatId: first[0], title: "First \(n)") } }
+            await phase("list on screen, its fourth row moves", 24) { n in elsewhere { try? client.setSessionSettled(chatId: first[3], settled: n % 2 == 0) } }
+            save(["chats": app.sessionRows.count, "phases": phases], as: "list.json")
+        }
+    }
+
     /// A picture of the whole page as the drawer's blur takes it.
     @MainActor
     private static func pageStill() -> Double {

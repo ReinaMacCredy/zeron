@@ -1402,6 +1402,37 @@ class SessionsViewController: SessionListController {
     }
 }
 
+#if DEBUG
+extension SessionListController {
+    /// The rows the cells on screen draw, for `ListCheck`.
+    var drawn: [Item: SessionRowVM] {
+        collectionView.indexPathsForVisibleItems.reduce(into: [:]) { out, path in
+            guard let item = dataSource.itemIdentifier(for: path) else { return }
+            out[item] = (collectionView.cellForItem(at: path) as? SessionCell)?.vm
+        }
+    }
+
+    func held(_ item: Item) -> SessionRowVM? { row(item)?.1 }
+
+    /// What stands in the list, part by part.
+    var standing: [String: String] {
+        func said(_ parts: [String: some Any]) -> String { parts.map { "\($0.key): \($0.value)" }.sorted().joined(separator: "\n") }
+        let heads = Set(dataSource.snapshot().sectionIdentifiers)
+        func rows(_ rows: [String: SessionRowVM]) -> String {
+            said(rows.mapValues { row in
+                var row = row
+                row.lastActivity = .distantPast
+                return row
+            })
+        }
+        return [
+            "items": "\(dataSource.snapshot().itemIdentifiers)", "rows": rows(sessions), "asks": rows(asks), "folders": said(folders), "folds": said(folds), "groups": said(groups),
+            "headers": said(headers.filter { heads.contains($0.key) }), "header states": said(headerStates.filter { heads.contains($0.key) }),
+        ]
+    }
+}
+#endif
+
 final class FolderViewController: SessionListController {
     private let folder: FolderRowVM
 
