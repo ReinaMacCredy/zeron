@@ -1630,6 +1630,11 @@ impl Harness for EchoAnswerHarness {
     ) -> Result<BoxStream<'static, Result<AgentEvent, HarnessError>>, HarnessError> {
         let (tx, rx) = tokio::sync::mpsc::channel::<Result<AgentEvent, HarnessError>>(16);
         tokio::spawn(async move {
+            let _ = tx
+                .send(Ok(AgentEvent::TextDelta {
+                    text: "One question.".into(),
+                }))
+                .await;
             let answers = (controls.request_input)(vec![zeron_proto::UserInputQuestion {
                 approval: false,
                 note: None,
@@ -1905,19 +1910,21 @@ async fn respond_input_resolves_pending_question() {
         command_status(&core, "cmd-answer-1"),
         Some((SessionCommandStatus::Applied, None))
     );
-    // The input part is marked resolved in the doc.
+    // The input part is marked resolved in the doc, below the words before it.
     assert!(entries(&core).iter().any(|e| {
-        e.parts.iter().any(|p| {
-            matches!(
-                p,
+        matches!(
+            &e.parts[..],
+            [
+                MessagePart::Text { text, .. },
                 MessagePart::Input {
                     resolved: true,
                     asked_at_ms: Some(_),
                     answered_at_ms: Some(_),
                     ..
-                }
-            )
-        })
+                },
+                ..
+            ] if text == "One question."
+        )
     }));
     assert_eq!(
         recorded_answers(&core),

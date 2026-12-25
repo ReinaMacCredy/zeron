@@ -12215,6 +12215,12 @@ async fn drive_run(
     let mut prepared_events = std::collections::VecDeque::new();
     let mut deferred_future_inputs: std::collections::VecDeque<(u64, AgentEvent)> =
         std::collections::VecDeque::new();
+    // A question has its own channel and can overtake words the agent wrote
+    // first. It lets through what the stream already holds, at most this long,
+    // and never past its answer.
+    const ASKED_HOLD: std::time::Duration = std::time::Duration::from_millis(100);
+    let mut asked: Vec<AgentEvent> = Vec::new();
+    let mut asked_at = tokio::time::Instant::now();
     let mut awaiting_promoted_steered = false;
     // The provider lost the conversation this run was meant to resume: the
     // reply opens by saying it starts over in a new session. The prior
@@ -12909,10 +12915,18 @@ async fn drive_run(
                     break SessionStatus::Idle;
                 }
                 Some(event) = engine_rx.recv() => {
-                    prepared_events.push_back(event);
+                    if matches!(event, AgentEvent::InputRequested { .. }) {
+                        if asked.is_empty() {
+                            asked_at = tokio::time::Instant::now();
+                        }
+                        asked.push(event);
+                    } else {
+                        prepared_events.extend(asked.drain(..));
+                        prepared_events.push_back(event);
+                    }
                     continue;
                 }
-                next = stream.next() => match next {
+                next = stream.next(), if asked.is_empty() || asked_at.elapsed() < ASKED_HOLD => match next {
                     Some(Ok(event)) => {
                         let started = matches!(event, AgentEvent::SessionStarted { .. });
                         crate::wake_trace::note_agent_event(started);
@@ -12955,6 +12969,10 @@ async fn drive_run(
                         session_id: None,
                     },
                 },
+                _ = std::future::ready(()), if !asked.is_empty() => {
+                    prepared_events.extend(asked.drain(..));
+                    continue;
+                }
                 _ = dispatch_wake.notified() => {
                     let dispatches = inner.take_auth_tool_dispatches(&chat_id, active_grant_id);
                     if !dispatches.is_empty() {
@@ -13164,6 +13182,10 @@ async fn drive_run(
                 }
             };
 
+            // Folded after the turn's end, a question would be declined unseen.
+            if matches!(raw_event, AgentEvent::Done { .. }) {
+                prepared_events.extend(asked.drain(..));
+            }
             prepared_events.extend(
                 inner
                     .prepare_generated_image(&chat_id, raw_event, &mut seen_images)
