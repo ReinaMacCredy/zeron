@@ -1,7 +1,19 @@
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
 
+use sha2::{Digest, Sha256};
+
+use crate::config::{ClientConfig, Credentials};
 use crate::lock;
+
+mod downloads;
+mod kept;
+mod pages;
+use downloads::Downloads;
+pub use downloads::FileLoad;
+pub(crate) use downloads::{Place, Remote, in_foreground, may_ask, read};
+use kept::Kept;
+pub(crate) use pages::follow_pages;
 
 pub use zeron_proto::attachment_mentions::{
     ATTACHMENT_MARKER, ATTACHMENT_ONLY_TEXT, FILE_ATTACHMENT_ONLY_TEXT, attachment_only_text,
@@ -196,27 +208,107 @@ pub fn queue_visible_text(text: &str, attachments: &[String]) -> String {
     }
 }
 
+/// What tells this content from a later one at the same path.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Revision {
+    /// There is no later one.
+    Final,
+    At(String),
+    /// An older host does not say.
+    Unsaid,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct HostFile {
+    pub bytes: Arc<Vec<u8>>,
+    pub revision: Revision,
+    /// A lighter copy of a picture, and not the file itself.
+    pub reduced: bool,
+}
+
+impl HostFile {
+    pub(crate) fn lasting(bytes: Arc<Vec<u8>>) -> Self {
+        Self {
+            bytes,
+            revision: Revision::Final,
+            reduced: false,
+        }
+    }
+}
+
+/// A page an agent published is named by its content's hash, on hosts of every age.
+pub(crate) fn named_by_content(path: &str, bytes: &[u8]) -> bool {
+    let name = path.rsplit(['/', '\\']).next().unwrap_or_default();
+    name == format!("{:x}.html", Sha256::digest(bytes))
+}
+
 pub(crate) struct AttachmentCache {
     budget: usize,
     inner: Mutex<CacheInner>,
+    kept: Option<Arc<Kept>>,
+    downloads: Downloads,
 }
 
 #[derive(Default)]
 struct CacheInner {
     bytes: usize,
-    map: HashMap<(String, String), Arc<Vec<u8>>>,
+    map: HashMap<(String, String), HostFile>,
     order: VecDeque<(String, String)>,
 }
 
 impl AttachmentCache {
-    pub(crate) fn new(budget: usize) -> Self {
+    pub(crate) fn new(budget: usize, config: &ClientConfig, credentials: &Credentials) -> Self {
+        let account = format!("{}@{}", credentials.user_id(), credentials.org_id());
         Self {
             budget,
             inner: Mutex::new(CacheInner::default()),
+            kept: (!credentials.is_demo())
+                .then(|| Arc::new(Kept::open(&config.data_dir, &account))),
+            downloads: Downloads::default(),
+        }
+    }
+
+    /// From memory or this device's disk.
+    async fn find(&self, device_id: &str, path: &str) -> Option<HostFile> {
+        if let Some(hit) = self.held(device_id, path) {
+            return Some(hit);
+        }
+        let (kept, name) = (self.kept.clone()?, format!("{device_id}\n{path}"));
+        let file = tokio::task::spawn_blocking(move || kept.get(&name))
+            .await
+            .ok()??;
+        self.hold(device_id, path, file.clone());
+        Some(file)
+    }
+
+    async fn keep(&self, device_id: &str, path: &str, file: &HostFile) {
+        self.hold(device_id, path, file.clone());
+        if let Some(kept) = self.kept.clone() {
+            let (name, file) = (format!("{device_id}\n{path}"), file.clone());
+            let _ = tokio::task::spawn_blocking(move || kept.put(&name, &file)).await;
+        }
+    }
+
+    async fn forget(&self, device_id: &str, path: &str) {
+        let key = (device_id.to_owned(), path.to_owned());
+        {
+            let mut inner = lock(&self.inner);
+            if let Some(old) = inner.map.remove(&key) {
+                inner.bytes -= old.bytes.len();
+                inner.order.retain(|k| *k != key);
+            }
+        }
+        if let Some(kept) = self.kept.clone() {
+            let name = format!("{device_id}\n{path}");
+            let _ = tokio::task::spawn_blocking(move || kept.forget(&name)).await;
         }
     }
 
     pub(crate) fn get(&self, device_id: &str, path: &str) -> Option<Arc<Vec<u8>>> {
+        self.held(device_id, path).map(|file| file.bytes)
+    }
+
+    fn held(&self, device_id: &str, path: &str) -> Option<HostFile> {
         let mut inner = lock(&self.inner);
         let key = (device_id.to_owned(), path.to_owned());
         let hit = inner.map.get(&key).cloned()?;
@@ -227,29 +319,37 @@ impl AttachmentCache {
         Some(hit)
     }
 
+    /// This device's own file on its way to a host: held, not kept.
     pub(crate) fn put(&self, device_id: &str, path: &str, data: Arc<Vec<u8>>) {
+        self.hold(device_id, path, HostFile::lasting(data));
+    }
+
+    fn hold(&self, device_id: &str, path: &str, file: HostFile) {
         let mut inner = lock(&self.inner);
         let key = (device_id.to_owned(), path.to_owned());
-        if let Some(old) = inner.map.insert(key.clone(), data.clone()) {
-            inner.bytes -= old.len();
+        inner.bytes += file.bytes.len();
+        if let Some(old) = inner.map.insert(key.clone(), file) {
+            inner.bytes -= old.bytes.len();
             if let Some(at) = inner.order.iter().position(|k| *k == key) {
                 inner.order.remove(at);
             }
         }
-        inner.bytes += data.len();
         inner.order.push_back(key);
         while inner.bytes > self.budget && inner.order.len() > 1 {
             let Some(oldest) = inner.order.pop_front() else {
                 break;
             };
             if let Some(evicted) = inner.map.remove(&oldest) {
-                inner.bytes -= evicted.len();
+                inner.bytes -= evicted.bytes.len();
             }
         }
     }
 
     pub(crate) fn clear(&self) {
         *lock(&self.inner) = CacheInner::default();
+        if let Some(kept) = &self.kept {
+            kept.clear();
+        }
     }
 }
 
@@ -292,7 +392,8 @@ mod tests {
 
     #[test]
     fn cache_evicts_oldest_over_budget() {
-        let cache = AttachmentCache::new(10);
+        let demo = Credentials::Demo(Default::default());
+        let cache = AttachmentCache::new(10, &ClientConfig::new("", ""), &demo);
         cache.put("d", "a", Arc::new(vec![0; 6]));
         cache.put("d", "b", Arc::new(vec![0; 6]));
         assert!(cache.get("d", "a").is_none());

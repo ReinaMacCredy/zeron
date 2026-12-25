@@ -34,7 +34,6 @@ class TranscriptPalette(dark: Boolean, scheme: ColorScheme) {
                 ColorRole.CODE_TEXT -> c(0x303035, 0xE8E8EA)
                 ColorRole.CODE_BACKGROUND -> c(0xFAFAFB, 0x0B0B0D)
                 ColorRole.CODE_BORDER -> c(0xE4E4E8, 0x1F1F23)
-                ColorRole.QUOTE_BAR -> accent.copy(alpha = 0.45f).toArgb()
                 ColorRole.RULE -> c(0xE2E2E6, 0x1E1E22)
                 ColorRole.TABLE_BORDER -> c(0xE2E2E6, 0x232327)
                 ColorRole.TABLE_HEADER_BACKGROUND -> c(0xF3F3F5, 0x121215)

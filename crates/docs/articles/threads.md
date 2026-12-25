@@ -76,11 +76,12 @@ When several chats work on one project, each on its own branch, one chat can tes
 - It puts the waiting branches together in a worktree of its own and runs the project's checks once for all of them. A check that fails gets a second try, then runs on the main branch too, to see whether these branches broke it.
 - It fixes conflicts and small breaks itself. A branch with a real fault goes back to its chat with the reason and the log, and the rest go on.
 - A branch that changes something you can see waits for your answer on a card. Your yes covers that branch at that commit only.
+- You can follow the queue and answer it on the [Git page](zeron://docs/git) too: its **Merge queue** card shows the batch, each check with its log, the branches sent back and why, and the commits the chat added itself. Answering there is the same answer as on the card, and each shows what the other said. No agent can answer for you, there or on the card.
 - When everything is in order, the batch is merged into the main branch on this device. Files you have not committed stay as they are: a merge that would touch one is refused. It never pushes.
 
 Zeron keeps the queue, the results and the logs, so a restart picks up where it stopped. Zeron itself, not the agent, checks that the tests passed on exactly the code being merged and that you said yes.
 
-The checks are commands such as `npm test`. The chat proposes them, and Zeron runs only the ones you allowed, on this device. To share them with the project, put them in `zeron.json`:
+The checks are commands such as `npm test`. The chat proposes them, and Zeron runs only the ones you allowed, on this device unless you allowed others. To share them with the project, put them in `zeron.json`:
 
 ```json
 {
@@ -91,7 +92,12 @@ The checks are commands such as `npm test`. The chat proposes them, and Zeron ru
 }
 ```
 
-With `paths`, a check runs only when one of those files changed. With `heavy`, one such check runs at a time. A branch that changes the checks waits until you allow the new ones. A check also gets `ZERON_PROJECT_ROOT` and `ZERON_WORKTREE_PATH`, and the project's setup action runs first in a new worktree.
+With `paths`, a check runs only when one of those files changed. With `heavy`, one such check runs at a time on each device. A branch that changes the checks waits until you allow the new ones. A check also gets `ZERON_PROJECT_ROOT` and `ZERON_WORKTREE_PATH`, and the project's setup action runs first in a new worktree.
+
+A check can run on your other devices too. Tell the chat which ones ("run the unit tests on my PC when it is free"), and allow the check again on its card, which names each device. They are yours alone, so they are not written in `zeron.json`. The check runs on a listed device that is online, [takes work](zeron://docs/devices) and has the most free memory, on exactly the code of the batch.
+
+- A device where you play a full-screen game is left alone. Windows says so; it does not tell a borderless game from a full-screen video, so both count. A Mac or a Linux computer cannot say, and is used as usual. When a game starts while a check runs there, the check stops about 20 seconds later and waits.
+- A check that finds no free device waits, and its row on the Git page says for what. A device that goes offline, or a command that ends with exit 69 or 75 ("try again later"), does not make a check red either: Zeron tries again, on another listed device if one is free. After 30 minutes the chat that runs the queue is told once.
 
 ## Stop, rename, archive, keep, mark done and group
 

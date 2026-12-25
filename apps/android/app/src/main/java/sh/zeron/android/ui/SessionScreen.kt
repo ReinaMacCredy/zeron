@@ -1,7 +1,6 @@
 package sh.zeron.android.ui
 
 import android.content.Intent
-import android.graphics.BitmapFactory
 import android.net.Uri
 import androidx.browser.customtabs.CustomTabsIntent
 import androidx.compose.animation.AnimatedVisibility
@@ -57,13 +56,14 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.graphics.ImageBitmap
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.foundation.background
@@ -80,14 +80,13 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
 import sh.zeron.android.core.AppModel
 import sh.zeron.android.design.Geist
 import sh.zeron.android.design.GeistMono
 import sh.zeron.android.transcript.Transcript
 import sh.zeron.android.transcript.TranscriptActions
 import sh.zeron.android.transcript.TranscriptState
+import sh.zeron.android.ui.session.runPicture
 import uniffi.zeron_core.ComposerState
 import uniffi.zeron_core.ConnectivityState
 import uniffi.zeron_core.SendState
@@ -125,11 +124,21 @@ fun SessionScreen(
 ) {
     val client by model.client.collectAsState()
     val core = client ?: return
-    val handle: SessionHandle = remember(chatId) { runCatching { core.openSession(chatId) }.getOrNull() } ?: run {
+    var opened by remember(chatId) { mutableStateOf(core.session(chatId)) }
+    val handle: SessionHandle = opened ?: run {
+        var slow by remember(chatId) { mutableStateOf(false) }
         LaunchedEffect(chatId) {
-            model.toast("Couldn't open session. Try again.")
-            onBack()
+            launch {
+                delay(300)
+                slow = true
+            }
+            opened = withContext(Dispatchers.IO) { runCatching { core.openSession(chatId) }.getOrNull() }
+            if (opened == null) {
+                model.toast("Couldn't open session. Try again.")
+                onBack()
+            }
         }
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { if (slow) LoadingIndicator() }
         return
     }
     val transcript = remember(chatId) { TranscriptState() }
@@ -137,6 +146,7 @@ fun SessionScreen(
     DisposableEffect(chatId) { onDispose { extras.close() } }
     val density = LocalDensity.current.density
     DisposableEffect(chatId) {
+        transcript.hideRuns(model.hiddenRuns.contains(chatId))
         transcript.engine.attach(core, chatId)
         model.row(chatId)?.deviceId?.let { transcript.setVisualSource(core, it, maxOf(2f, density)) }
         handle.setViewAttached(true)
@@ -174,7 +184,7 @@ fun SessionScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var sheet by remember { mutableStateOf<TextSheet?>(null) }
-    var viewing by remember { mutableStateOf<ImageBitmap?>(null) }
+    var opening by remember { mutableStateOf<OpenFile?>(null) }
     var claudeConfig by remember(chatId) { mutableStateOf<ConfigRequest?>(null) }
     var reviewOptions by remember(chatId) { mutableStateOf(false) }
     var findings by remember(chatId) { mutableStateOf<FindingsRequest?>(null) }
@@ -182,8 +192,8 @@ fun SessionScreen(
     var info by remember(chatId) { mutableStateOf(false) }
     var projectActions by remember(chatId) { mutableStateOf(false) }
     var limitFor by remember(chatId) { mutableStateOf<String?>(null) }
-    var stopComputer by remember(chatId) { mutableStateOf(false) }
-    var stillReceiving by remember(chatId) { mutableStateOf(false) }
+    var openRun by remember(chatId) { mutableStateOf<String?>(null) }
+    fun stopRun() = extras.launch("Couldn't reach the host. Try again.") { handle.stopControl() }
     fun openSkill(name: String, path: String?) = scope.launch {
         try {
             val file = handle.skillFile(name, path)
@@ -229,14 +239,14 @@ fun SessionScreen(
         }
     }
     val actions = remember(chatId) {
-        suspend fun load(ref: String): ImageBitmap? {
-            val device = handle.composer().host.deviceId
-            return runCatching {
-                val bytes = core.readAttachment(device, ref)
-                withContext(Dispatchers.Default) { BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap() }
-            }.getOrNull()
+        val fit = screenFit(context)
+        suspend fun load(ref: String, show: (ImageBitmap) -> Unit) {
+            val load = core.openAttachment(handle.composer().host.deviceId, ref, false, fit)
+            while (true) decodePicture(load.next() ?: break)?.let(show)
         }
-        val open: (String) -> Unit = { ref -> scope.launch { load(ref)?.let { viewing = it } } }
+        val open: (String) -> Unit = { ref ->
+            opening = OpenFile(ref.substringAfterLast('/'), ref, core.openAttachment(handle.composer().host.deviceId, ref, true, fit))
+        }
         TranscriptActions(
             openUrl = { url ->
                 val uri = Uri.parse(url)
@@ -250,16 +260,7 @@ fun SessionScreen(
                     "zeron-blob" -> uri.getQueryParameter("ref")?.let { runCatching { transcript.engine.fetchBlob(it) } }
                     "zeron-file-card" -> {
                         val path = uri.getQueryParameter("path").orEmpty()
-                        val name = uri.getQueryParameter("name").orEmpty()
-                        scope.launch {
-                            val bytes = runCatching { core.readChatFile(chatId, path) }.getOrNull()
-                            val picture = bytes?.let { withContext(Dispatchers.Default) { BitmapFactory.decodeByteArray(it, 0, it.size)?.asImageBitmap() } }
-                            when {
-                                bytes == null -> android.widget.Toast.makeText(context, "$name has no preview on the phone", android.widget.Toast.LENGTH_SHORT).show()
-                                picture != null -> viewing = picture
-                                else -> sheet = TextSheet(name, bytes.toString(Charsets.UTF_8), true, path)
-                            }
-                        }
+                        opening = OpenFile(uri.getQueryParameter("name").orEmpty(), path, core.openChatFile(chatId, path, fit))
                     }
                     else -> {
                         val pr = uniffi.zeron_core.pullRequestLink(url)
@@ -276,11 +277,12 @@ fun SessionScreen(
             openImage = open,
             openSubagent = { doc, title, running -> onOpenSubagent(chatId, doc, title, running) },
             act = { action -> if (action == "sign-in") signInTarget(model, chatId)?.let { onOpenAccounts(it, true) } },
-            loadHtml = { device, path ->
-                val key = (device.ifEmpty { extras.hostDevice }) + "\n" + path
-                htmlPages.get(key) ?: runCatching { core.readAttachment(device.ifEmpty { extras.hostDevice }, path).toString(Charsets.UTF_8) }.getOrNull()?.also { htmlPages.put(key, it) }
-            },
+            loadHtml = { device, path -> core.openAttachment(device.ifEmpty { extras.hostDevice }, path, false, null) },
             card = { action -> performCard(action) },
+            runPicture = { turn, seq -> handle.runPicture(turn, seq) },
+            openRun = { turn -> openRun = turn },
+            hideRuns = { hidden -> model.hiddenRuns.set(chatId, hidden) },
+            stopRun = { stopRun() },
             quote = { text -> quotes.tryEmit(text) },
             branchBlocked = { rewind -> runCatching { handle.branchBlocked(rewind) }.getOrNull() },
             branch = { branchOffer = it },
@@ -302,7 +304,7 @@ fun SessionScreen(
     val cloudOutOfCredits = isCloud && model.cloud.outOfCredits
     var nudges by remember { mutableIntStateOf(0) }
     LaunchedEffect(isCloud) { if (isCloud && model.cloud.info == null) model.cloud.refresh() }
-    val companions = rememberCompanions(model, chatId)
+    val companions by rememberCompanions(model, chatId)
     var companionsSheet by remember { mutableStateOf<CompanionSection?>(null) }
     var showCompanions by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
@@ -346,7 +348,6 @@ fun SessionScreen(
             which == "changes" -> changes = "Changes"
             which == "info" -> info = true
             which == "actions" -> projectActions = true
-            which == "stop" -> stopComputer = true
             which == "limit" -> limitFor = chatId
             which == "sidechat" -> openThread(null)
             which.startsWith("side-chat:") -> onOpenSideChat(which.removePrefix("side-chat:"))
@@ -363,16 +364,18 @@ fun SessionScreen(
     val headerTitle = if (parentId != null) row?.takeIf { it.hasTitle }?.title ?: childHeading(row) else composer.title
     var overflow by remember { mutableStateOf(false) }
     val roster = sh.zeron.android.ui.session.rememberRoster(model, chatId, handle, ticking = false)
-    val activity = remember(roster.value, companions, composer.review) {
-        val runs = roster.value?.agents.orEmpty()
-        sh.zeron.android.ui.session.ActivitySummary(
-            asks = companions.asking,
-            working = runs.count { it.state == uniffi.zeron_core.AgentRunState.WORKING && !it.delegated } + companions.workingThreads,
-            shells = roster.value?.shells?.size ?: 0,
-            terminals = companions.terminals.size,
-            threads = companions.yours,
-            review = composer.review?.let { it.busy || it.action == uniffi.zeron_core.ReviewChipAction.OPEN_FINDINGS } == true,
-        )
+    val activity by remember(chatId, roster) {
+        derivedStateOf {
+            val runs = roster.value?.agents.orEmpty()
+            sh.zeron.android.ui.session.ActivitySummary(
+                asks = companions.asking,
+                working = runs.count { it.state == uniffi.zeron_core.AgentRunState.WORKING && !it.delegated } + companions.workingThreads,
+                shells = roster.value?.shells?.size ?: 0,
+                terminals = companions.terminals.size,
+                threads = companions.yours,
+                review = composer.review?.let { it.busy || it.action == uniffi.zeron_core.ReviewChipAction.OPEN_FINDINGS } == true,
+            )
+        }
     }
     var shownActivity by remember(chatId) { mutableStateOf(activity) }
     if (!activity.isEmpty) shownActivity = activity
@@ -413,7 +416,6 @@ fun SessionScreen(
                             true,
                             { overflow = false },
                             listOf(
-                                listOfNotNull(if (stillReceiving) sh.zeron.android.ui.session.SessionMenuItem("Stop Computer Use", ZIcons.Stop, destructive = true) { stopComputer = true } else null),
                                 listOf(
                                     sh.zeron.android.ui.session.SessionMenuItem("New thread from this chat", ZIcons.SideChats) { newSideChat() },
                                     sh.zeron.android.ui.session.SessionMenuItem("Fork this chat", ZIcons.Fork) { fork() },
@@ -454,8 +456,8 @@ fun SessionScreen(
                 }
                 androidx.compose.material3.BadgedBox(
                     badge = {
-                        if (companions.asking > 0) {
-                            androidx.compose.material3.Badge(containerColor = warningColor(), contentColor = MaterialTheme.colorScheme.surface) { Text("${companions.asking}") }
+                        if (activity.asks > 0) {
+                            androidx.compose.material3.Badge(containerColor = warningColor(), contentColor = MaterialTheme.colorScheme.surface) { Text("${activity.asks}") }
                         } else if (activity.working > 0) {
                             androidx.compose.material3.Badge(containerColor = MaterialTheme.colorScheme.primary) { Text("${activity.working}") }
                         }
@@ -471,12 +473,6 @@ fun SessionScreen(
             LaunchedEffect(stack) { transcript.bottomInset = stack.value + 12f }
             sh.zeron.android.design.ChatBackground(model, chatId, Modifier.matchParentSize())
             Transcript(transcript, actions, Modifier.fillMaxSize())
-            sh.zeron.android.ui.session.ComputerStillPreview(
-                extras,
-                working = composer.live.turnRunning,
-                onReceiving = { stillReceiving = it },
-                modifier = Modifier.align(Alignment.TopEnd).padding(top = 12.dp, end = 12.dp),
-            )
             // Why a transcript with nothing in it has nothing in it.
             androidx.compose.animation.Crossfade(
                 EmptyNotice.of(composer.transcriptLoad),
@@ -576,7 +572,7 @@ fun SessionScreen(
         }
     }
 
-    viewing?.let { ImageViewer(it) { viewing = null } }
+    opening?.let { file -> OpenFileViewer(file, actions.openUrl) { opening = null } }
 
     claudeConfig?.let { c -> sh.zeron.android.ui.session.ClaudeConfigSheet(model, chatId, extras, c.tab, c.query, onOpenUsage = { onOpenRoute(usageRoute(handle)) }) { claudeConfig = null } }
     sh.zeron.android.ui.session.SwitchPromptDialog(extras)
@@ -596,12 +592,12 @@ fun SessionScreen(
             }
         })
     }
-    if (stopComputer) {
-        sh.zeron.android.ui.session.StopComputerDialog(composer.host.name ?: "the Mac", onDismiss = { stopComputer = false }, onStop = {
-            extras.launch("Couldn't reach the host. Try again.") {
-                model.toast(if (handle.computerStop()) "Stopped computer use" else "Computer use had already stopped")
-            }
-        })
+    openRun?.let { turn ->
+        // Read again as the transcript repaints: the run may have gone on.
+        val run = remember(turn, transcript.frame) { handle.controlRun(turn) }
+        if (run != null) {
+            sh.zeron.android.ui.session.ControlRunView(run, picture = { seq -> handle.runPicture(turn, seq) }, onStop = { stopRun() }) { openRun = null }
+        }
     }
     if (handoff) sh.zeron.android.ui.session.HandoffSheet(extras, onOpenChat = onOpenChat) { handoff = false }
     if (limitActions) {
@@ -627,7 +623,7 @@ fun SessionScreen(
             extras,
             sources = remember(transcript.frame) { transcript.frame?.sources().orEmpty() },
             onOpenChanges = { changes = it },
-            onOpenImage = { ref -> scope.launch { actions.loadImage(ref)?.let { viewing = it } ?: model.toast("Couldn't load ${ref.substringAfterLast('/')}. Try again.") } },
+            onOpenImage = actions.openImage,
         ) { info = false }
     }
     if (projectActions) sh.zeron.android.ui.session.ProjectActionsSheet(extras) { projectActions = false }
@@ -741,8 +737,6 @@ private fun TitleLine(row: uniffi.zeron_core.SessionRow?, lead: String?, host: S
         }
     }
 }
-
-private val htmlPages = android.util.LruCache<String, String>(16)
 
 private fun usageRoute(handle: SessionHandle): String =
     runCatching { handle.composer().host.name }.getOrNull()?.let { "page:usage@$it" } ?: "page:usage"

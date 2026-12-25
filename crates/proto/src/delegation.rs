@@ -72,6 +72,44 @@ pub struct DelegatedInput {
     pub message_id: Option<String>,
 }
 
+/// The work a chat was last given, as its lead keeps it: on that chat's row, written by the lead's
+/// device alone. How the work goes is for the chat's own device to say (`Delegation`, its session).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Order {
+    pub by: String,
+    pub id: String,
+    /// The message that gave the work, in the chat's own transcript.
+    pub message: String,
+    /// The lead's message it was given in.
+    pub turn: String,
+    pub title: String,
+    pub at: DateTime<Utc>,
+    #[serde(default)]
+    pub mode: DelegationMode,
+    #[serde(default)]
+    pub wake: CompletionWake,
+    /// What the lead last took note of, not how the work stands now.
+    pub seen: DelegatedStatus,
+    #[serde(default)]
+    pub saw_active: bool,
+    #[serde(default)]
+    pub before: DelegationBaseline,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settled_at: Option<DateTime<Utc>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input: Option<DelegatedInput>,
+    #[serde(default)]
+    pub delivery: DeliveryState,
+    /// The lead's message that carries the result.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub told_in: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub told_at: Option<DateTime<Utc>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub work: Option<TaskWork>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DelegatedTask {
@@ -123,6 +161,58 @@ pub struct TaskWork {
 }
 
 impl DelegatedTask {
+    /// Everything but the result, too long for a row every device holds.
+    pub fn order(&self) -> Order {
+        Order {
+            by: self.parent_chat_id.clone(),
+            id: self.task_id.clone(),
+            message: self.message_id.clone(),
+            turn: self.parent_turn_id.clone(),
+            title: self.title.clone(),
+            at: self.created_at,
+            mode: self.mode,
+            wake: self.completion_wake,
+            seen: self.status,
+            saw_active: self.saw_active,
+            before: self.baseline.clone(),
+            settled_at: self.settled_at,
+            input: self.input.clone(),
+            delivery: self.delivery_state,
+            told_in: self.delivery_message_id.clone(),
+            told_at: (self.delivery_state == DeliveryState::Acknowledged).then_some(self.updated_at),
+            work: self.work.clone(),
+        }
+    }
+
+    /// The order on a chat's row, read back.
+    pub fn of(chat: &crate::Chat, default_harness: HarnessId) -> Option<Self> {
+        let order = chat.order.clone()?;
+        Some(Self {
+            task_id: order.id,
+            parent_chat_id: order.by,
+            parent_turn_id: order.turn,
+            child_chat_id: chat.id.clone(),
+            target_device_id: chat.device_id.clone(),
+            message_id: order.message,
+            harness: chat.config.as_ref().map_or(default_harness, |c| c.harness),
+            model: chat.config.as_ref().and_then(|c| c.model.clone()),
+            title: order.title,
+            mode: order.mode,
+            status: order.seen,
+            completion_wake: order.wake,
+            delivery_state: order.delivery,
+            delivery_message_id: order.told_in,
+            baseline: order.before,
+            saw_active: order.saw_active,
+            created_at: order.at,
+            updated_at: order.told_at.or(order.settled_at).unwrap_or(order.at),
+            settled_at: order.settled_at,
+            result: None,
+            input: order.input,
+            work: order.work,
+        })
+    }
+
     pub fn is_open(&self) -> bool {
         !self.status.is_settled() && self.delivery_state != DeliveryState::Disposed
     }
@@ -242,9 +332,7 @@ pub fn unwrap_compact_bridge(
             input,
         } if server == "zeron" && tool == "zeron_call" => input.as_ref()?,
         crate::ToolCall::Unknown { name, input }
-            if ["mcp__zeron__", "zeron__", "zeron.", "zeron/"]
-                .iter()
-                .any(|p| name.strip_prefix(p) == Some("zeron_call")) =>
+            if crate::tools::own_tool(name) == Some("zeron_call") =>
         {
             input.as_ref()?
         }
@@ -302,10 +390,9 @@ fn zeron_tool(
         crate::ToolCall::Mcp { server, tool, input } if server == "zeron" => {
             unwrap_mcp(tool, input.as_ref())
         }
-        crate::ToolCall::Unknown { name, input } => ["mcp__zeron__", "zeron__", "zeron.", "zeron/"]
-            .iter()
-            .find_map(|prefix| name.strip_prefix(prefix))
-            .and_then(|tool| unwrap_mcp(tool, input.as_ref())),
+        crate::ToolCall::Unknown { name, input } => {
+            unwrap_mcp(crate::tools::own_tool(name)?, input.as_ref())
+        }
         crate::ToolCall::Exec { command } => parse_zeron_cli_call(command),
         _ => None,
     }
@@ -1366,7 +1453,7 @@ pub fn is_delegation_tool_name(tool: &str) -> bool {
 pub fn is_withheld_cli_tool_name(tool: &str) -> bool {
     is_delegation_tool_name(tool)
         || tool.starts_with("computer_")
-        || matches!(tool, "computer" | "terminal" | "html_preview")
+        || matches!(tool, "computer" | crate::tools::BROWSER_TOOL | "terminal" | "html_preview")
 }
 
 pub fn is_display_tool_name(tool: &str) -> bool {

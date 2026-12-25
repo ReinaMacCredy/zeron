@@ -191,14 +191,53 @@ impl Budget {
     }
 }
 
+/// Sockets kept free of chats that stay connected, for those just coming or going.
+const SOCKETS_IN_PASSING: usize = 4;
+
+static SOCKETS: OnceLock<usize> = OnceLock::new();
+
+/// 32 fit the 256 files macOS lets a process open, beside Git, terminals and logs.
+fn sockets_for(open_files: Option<u64>) -> usize {
+    if open_files.is_some_and(|files| files >= 4096) {
+        100
+    } else {
+        32
+    }
+}
+
+/// Called once by a process that hosts chats, before it opens the first: how
+/// many files it may have open, if that is known.
+pub fn size_for(open_files: Option<u64>) {
+    let _ = SOCKETS.set(sockets_for(open_files));
+}
+
 pub fn shared() -> &'static Arc<Budget> {
     static BUDGET: OnceLock<Arc<Budget>> = OnceLock::new();
-    BUDGET.get_or_init(|| Budget::new(32, 4, 8))
+    BUDGET.get_or_init(|| Budget::new(*SOCKETS.get_or_init(|| sockets_for(None)), 4, 8))
+}
+
+/// How many chats a host keeps connected.
+pub fn chat_slots() -> usize {
+    shared().limits[0] - SOCKETS_IN_PASSING
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sockets_follow_the_open_file_limit() {
+        assert_eq!(sockets_for(None), 32);
+        assert_eq!(sockets_for(Some(256)), 32);
+        assert_eq!(sockets_for(Some(1024)), 32);
+        assert_eq!(sockets_for(Some(10_240)), 100);
+        assert_eq!(
+            chat_slots(),
+            28,
+            "a process that never said keeps the small number"
+        );
+    }
+
     #[cfg(unix)]
     #[tokio::test(start_paused = true)]
     async fn resource_exhaustion_pauses_all_data_admission() {

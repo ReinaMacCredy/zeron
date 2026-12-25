@@ -1051,6 +1051,7 @@ mod tests {
             thread: None,
             sidechat_source_chat_id: None,
             watching: Vec::new(),
+            order: None,
             forked_from_chat_id: None,
             previous_harnesses: Vec::new(),
             delegation: None,

@@ -37,8 +37,8 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'
       - name: Development runtime projection fixtures (no downloads or audio devices)
@@ -52,44 +52,28 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: '3.12'
       - name: Split-host diagnostic fixtures (no Codex, microphone or provider)
         run: python3 -m unittest discover -s scripts/tests -p 'test_voice_remote*.py' -v
 
+  # The rest of the voice stack (voice-media, voice-session, orb, proto, harness,
+  # doc, engine, rpc, mcp) runs in core-tests (ui-tests.yml), which every change
+  # to a crate starts.
   offline-linux:
     runs-on: ubuntu-24.04
     timeout-minutes: 45
-    env:
-      CARGO_BUILD_JOBS: 2
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/linux-ci
         with:
-          components: llvm-tools-preview
-      - name: Native audio and GPUI build tools
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libasound2-dev clang libclang-dev pkg-config meson ninja-build libwayland-dev libxkbcommon-dev libxcb1-dev libxcb-shape0-dev libxcb-xfixes0-dev libx11-xcb-dev libxrandr-dev libxi-dev libxcursor-dev libx11-dev libxinerama-dev libegl1-mesa-dev libvulkan-dev libfontconfig1-dev libfreetype6-dev libssl-dev libdbus-1-dev
-      - uses: Swatinem/rust-cache@v2
-      - name: Protocol, transport and idle runtime (no provider access)
-        run: |
-          cargo test --locked -p zeron-voice-media --lib
-          cargo test --locked -p zeron-orb
-          cargo test --locked -p zeron-voice-session --lib
-          cargo test --locked -p zeron-mobile --lib voice
-          cargo test --locked -p zeron-mobile --lib orb
-          cargo test --locked -p zeron-proto voice --lib
-          cargo test --locked -p zeron-harness --lib
-          cargo test --locked -p zeron-harness --test codex --test acp
-          cargo test --locked -p zeron-doc voice --lib
-          cargo test --locked -p zeron-engine --lib voice
-          cargo test --locked -p zeron-engine --test voice_runtime
-          cargo test --locked -p zeron-engine --test device_routing
-          cargo test --locked -p zeron-rpc --test device_room
-          cargo test --locked -p zeron-mcp --lib
+          rust-cache: core
+          apt-cache: voice
+          apt-packages: libasound2-dev clang libclang-dev pkg-config cmake meson ninja-build
+      - name: Voice and orb in the mobile core
+        run: cargo test --locked -p zeron-mobile --lib -- voice orb
       - name: Native audio and WebRTC AEC3
         run: cargo test --locked -p zeron-audio --features aec --lib
 
@@ -103,7 +87,7 @@ jobs:
     env:
       CARGO_BUILD_JOBS: 2
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Compile subscription bridge without audio hardware or provider access
@@ -115,7 +99,7 @@ jobs:
         run: /usr/bin/python3 -c pass
       - name: Installed and development runtime resolution
         run: cargo test --locked -p zeron-voice-media --lib
-      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         if: runner.os == 'Windows'
         with:
           python-version: '3.12'

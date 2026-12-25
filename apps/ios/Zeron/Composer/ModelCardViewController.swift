@@ -12,6 +12,16 @@ enum ModelStars {
     }
 }
 
+final class ModelMenuRelay: ModelMenuListener, @unchecked Sendable {
+    private let changed: () -> Void
+
+    init(_ changed: @escaping () -> Void) { self.changed = changed }
+
+    func onChange() {
+        DispatchQueue.main.async { self.changed() }
+    }
+}
+
 final class ModelCardViewController: ComposerCard, UITextFieldDelegate, UITableViewDataSource, UITableViewDelegate {
     struct Access: Equatable {
         var title: String
@@ -30,7 +40,6 @@ final class ModelCardViewController: ComposerCard, UITextFieldDelegate, UITableV
         var access: Access?
         var extend: ContextExtend?
         var profiles: [ProfileRow] = []
-        var catalog: [ModelChoice] = []
     }
 
     struct Profiles {
@@ -42,7 +51,7 @@ final class ModelCardViewController: ComposerCard, UITextFieldDelegate, UITableV
     struct Row {
         enum Action {
             case pick(() -> Void)
-            case retry(@MainActor () async -> Void)
+            case retry(() -> Void)
             case menu(UIMenu)
             case none
         }
@@ -53,6 +62,7 @@ final class ModelCardViewController: ComposerCard, UITextFieldDelegate, UITableV
         var detail: String?
         var image: UIImage?
         var current = false
+        var group = ""
         var action: Action
 
         var star: String? { agent.map { "\($0)|\(id)" } }
@@ -62,10 +72,32 @@ final class ModelCardViewController: ComposerCard, UITextFieldDelegate, UITableV
         var title: String
         var harness: String
         var instance: String?
+        var loading = false
         var rows: [Row]
-
-        var key: String { "\(harness)|\(instance ?? "")" }
     }
+
+    static func groups(of menu: ModelMenu, pick: @escaping (ModelMenuGroup, ModelInfo) -> Void) -> [Group] {
+        menu.groups().map { group in
+            let harness = group.provider.harness
+            let title = group.account ?? vendor(harness)
+            let rows: [Row]
+            if group.loading {
+                rows = [.init(id: "loading", title: loadingText, action: .none)]
+            } else if let error = group.error {
+                rows = [
+                    .init(id: "failed", title: title, detail: error, image: UIImage(systemName: "exclamationmark.triangle"), action: .none),
+                    .init(id: "retry", title: profileMenuLabels().retry, image: UIImage(systemName: "arrow.clockwise"), action: .retry { menu.retry(provider: group.provider) }),
+                ]
+            } else {
+                rows = group.models.map { m in
+                    .init(id: m.id, agent: harness, title: m.label, detail: m.description, action: .pick { pick(group, m) })
+                }
+            }
+            return Group(title: title, harness: harness, instance: group.provider.instanceId, loading: group.loading, rows: rows)
+        }
+    }
+
+    private static let loadingText = "Loading models…"
 
     static func vendor(_ harness: String) -> String {
         harness == "claude-code" ? "Claude" : HarnessNames.label(harness)
@@ -82,6 +114,13 @@ final class ModelCardViewController: ComposerCard, UITextFieldDelegate, UITableV
         case head(String)
         case row(Row)
         case message(String)
+
+        var key: String {
+            switch self {
+            case let .head(text), let .message(text): text
+            case let .row(row): "\(row.group)|\(row.id)"
+            }
+        }
     }
 
     private let state: () -> State
@@ -90,15 +129,21 @@ final class ModelCardViewController: ComposerCard, UITextFieldDelegate, UITableV
     private let setExtend: (Int) -> Void
     private let accessMenu: () -> UIMenu?
     private let profiles: Profiles?
-    private let groups: @MainActor () async -> [Group]
+    private let quota: ModelQuota?
+    private let groups: () -> [Group]
 
     private var shown = State()
-    private var loaded: [Group]?
-    private var loads = 0
+    private var listing: [Group] = []
     private var filter = Filter.all
     private var items: [Item] = []
 
     private let titleLabel = UILabel()
+    private let quotaLine = QuotaLine()
+    private lazy var back = Glass.circleButton(symbol: "chevron.left", size: 40, pointSize: 15, action: UIAction { [weak self] _ in self?.showAccounts(false) })
+    /// Everything under the title, which slides aside for the accounts.
+    private let models = UIView()
+    private let accounts = AccountsPage()
+    private var onAccounts = false
     private let search = UITextField()
     private let tabs = FadingScrollView()
     private let tabRow = UIStackView()
@@ -121,18 +166,21 @@ final class ModelCardViewController: ComposerCard, UITextFieldDelegate, UITableV
     private static let foldOpen: (height: CGFloat, gap: CGFloat) = (83, 1)
     private static let foldShut: (height: CGFloat, gap: CGFloat) = (0, 9)
 
-    init(state: @escaping () -> State, setEffort: @escaping (String) -> Void, toggleFast: @escaping () -> Void, setExtend: @escaping (Int) -> Void = { _ in }, accessMenu: @escaping () -> UIMenu?, profiles: Profiles? = nil, groups: @escaping @MainActor () async -> [Group]) {
+    init(state: @escaping () -> State, setEffort: @escaping (String) -> Void, toggleFast: @escaping () -> Void, setExtend: @escaping (Int) -> Void = { _ in }, accessMenu: @escaping () -> UIMenu?, profiles: Profiles? = nil, quota: (app: AppModel, place: () -> ModelQuota.Place?)? = nil, groups: @escaping () -> [Group]) {
         self.state = state
         self.setEffort = setEffort
         self.toggleFast = toggleFast
         self.setExtend = setExtend
         self.accessMenu = accessMenu
         self.profiles = profiles
+        self.quota = quota.map { ModelQuota(app: $0.app, place: $0.place) }
         self.groups = groups
         super.init()
     }
 
     override var sheetHeight: CGFloat? { 690 }
+    private lazy var clearsKeyboard = table.bottomAnchor.constraint(lessThanOrEqualTo: view.keyboardLayoutGuide.topAnchor)
+    private lazy var held = table.heightAnchor.constraint(equalToConstant: 0)
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -141,9 +189,12 @@ final class ModelCardViewController: ComposerCard, UITextFieldDelegate, UITableV
         buildHead()
         buildFoot()
         buildList()
+        buildAccounts()
         shown = state()
         render(from: nil)
         load()
+        quota?.onChange = { [weak self] in self?.renderQuota() }
+        quota?.refresh()
     }
 
     override func viewWillLayoutSubviews() {
@@ -159,8 +210,12 @@ final class ModelCardViewController: ComposerCard, UITextFieldDelegate, UITableV
         guard next != old else { return }
         shown = next
         render(from: old)
-        relist()
-        if next.harness != old.harness || next.instance != old.instance || next.catalog != old.catalog { load() }
+        quota?.refresh()
+        load()
+    }
+
+    func modelsChanged() {
+        if isViewLoaded { load() }
     }
 
     // MARK: Head
@@ -179,6 +234,13 @@ final class ModelCardViewController: ComposerCard, UITextFieldDelegate, UITableV
         let close = Glass.circleButton(symbol: "xmark", size: 40, pointSize: 15, action: UIAction { [weak self] _ in self?.close() })
         close.accessibilityLabel = "Close"
         close.accessibilityIdentifier = "model-close"
+
+        let title = UIStackView(arrangedSubviews: [titleLabel, quotaLine])
+        title.axis = .vertical
+        back.accessibilityLabel = "Back"
+        back.accessibilityIdentifier = "model-back"
+        back.alpha = 0
+        back.isHidden = true
 
         let field = UIView()
         field.backgroundColor = Palette.controlFill
@@ -215,21 +277,31 @@ final class ModelCardViewController: ComposerCard, UITextFieldDelegate, UITableV
         }
         tabRow.translatesAutoresizingMaskIntoConstraints = false
         tabs.addSubview(tabRow)
-        for v in [grab, titleLabel, close, field, tabs] as [UIView] {
+        for v in [field, tabs] as [UIView] {
+            v.translatesAutoresizingMaskIntoConstraints = false
+            models.addSubview(v)
+        }
+        for v in [models, grab, title, back, close] as [UIView] {
             v.translatesAutoresizingMaskIntoConstraints = false
             view.addSubview(v)
         }
         let side = view.safeAreaLayoutGuide
         NSLayoutConstraint.activate([
+            models.topAnchor.constraint(equalTo: view.topAnchor),
+            models.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+            models.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            models.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             grab.topAnchor.constraint(equalTo: view.topAnchor, constant: 8),
             grab.centerXAnchor.constraint(equalTo: view.centerXAnchor),
             grab.widthAnchor.constraint(equalToConstant: 46),
             grab.heightAnchor.constraint(equalToConstant: 5),
             close.centerYAnchor.constraint(equalTo: view.topAnchor, constant: 40),
             close.trailingAnchor.constraint(equalTo: side.trailingAnchor, constant: -14),
-            titleLabel.centerYAnchor.constraint(equalTo: close.centerYAnchor),
-            titleLabel.leadingAnchor.constraint(equalTo: side.leadingAnchor, constant: 66),
-            titleLabel.trailingAnchor.constraint(equalTo: side.trailingAnchor, constant: -66),
+            back.centerYAnchor.constraint(equalTo: close.centerYAnchor),
+            back.leadingAnchor.constraint(equalTo: side.leadingAnchor, constant: 14),
+            title.centerYAnchor.constraint(equalTo: close.centerYAnchor),
+            title.leadingAnchor.constraint(equalTo: side.leadingAnchor, constant: 66),
+            title.trailingAnchor.constraint(equalTo: side.trailingAnchor, constant: -66),
             field.topAnchor.constraint(equalTo: view.topAnchor, constant: 69),
             field.leadingAnchor.constraint(equalTo: side.leadingAnchor, constant: 16),
             field.trailingAnchor.constraint(equalTo: side.trailingAnchor, constant: -16),
@@ -255,9 +327,9 @@ final class ModelCardViewController: ComposerCard, UITextFieldDelegate, UITableV
 
     private func syncTabs() {
         var wanted: [Filter] = [.starred, .all]
-        for group in loaded ?? [] where !wanted.contains(.harness(group.harness)) { wanted.append(.harness(group.harness)) }
+        for group in listing where !group.rows.isEmpty && !wanted.contains(.harness(group.harness)) { wanted.append(.harness(group.harness)) }
         if profiles != nil, !shown.profiles.isEmpty { wanted.append(.profiles) }
-        if !wanted.contains(filter), loaded != nil || filter == .profiles { filter = .all }
+        if !wanted.contains(filter) { filter = .all }
         if wanted != chips.map(\.filter) {
             chips.forEach { $0.button.removeFromSuperview() }
             chips = wanted.map { f in
@@ -301,6 +373,117 @@ final class ModelCardViewController: ComposerCard, UITextFieldDelegate, UITableV
         if let button = chips.first(where: { $0.filter == f })?.button {
             tabs.scrollRectToVisible(button.convert(button.bounds, to: tabs).insetBy(dx: -40, dy: 0), animated: !UIAccessibility.isReduceMotionEnabled)
         }
+    }
+
+    // MARK: Accounts
+
+    private func buildAccounts() {
+        accounts.isHidden = true
+        accounts.alpha = 0
+        accounts.onPick = { [weak self] in self?.use($0) }
+        accounts.onManage = { [weak self] in
+            guard let page = self?.quota?.managePage() else { return }
+            self?.present(over: page)
+        }
+        quotaLine.addAction(UIAction { [weak self] _ in self?.openQuota() }, for: .touchUpInside)
+        accounts.translatesAutoresizingMaskIntoConstraints = false
+        view.insertSubview(accounts, aboveSubview: models)
+        NSLayoutConstraint.activate([
+            accounts.topAnchor.constraint(equalTo: view.topAnchor, constant: 65),
+            accounts.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+            accounts.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            accounts.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+        ])
+    }
+
+    private func renderQuota() {
+        let now = quota?.shown(harness: shown.harness, model: shown.modelId ?? "")
+        quotaLine.isHidden = now == nil
+        guard let now else {
+            titleLabel.text = shown.model
+            return showAccounts(false)
+        }
+        accounts.show(now)
+        if onAccounts {
+            titleLabel.text = "\(now.provider) accounts"
+            return quotaLine.show(.place("on \(now.place)"))
+        }
+        titleLabel.text = shown.model
+        let offline = now.offline ? "\(now.place) is offline" : nil
+        let line: QuotaLine.Content = switch now.accounts {
+        case .ready where !now.needsSignIn: .account(plan: now.current?.plan ?? "No account in use", limit: now.current?.tightest, offline: offline)
+        case _ where now.offline: .place("\(now.place) is offline")
+        case .loading: .loading
+        case .failed: .ask("Couldn't load limits, try again")
+        case .ready: .ask("Sign in to \(now.provider)")
+        }
+        quotaLine.show(line)
+    }
+
+    private func openQuota() {
+        guard let quota, let now = quota.shown(harness: shown.harness, model: shown.modelId ?? "") else { return }
+        switch now.accounts {
+        case .loading: break
+        case .failed: quota.refresh(again: true)
+        case .ready where !now.needsSignIn: showAccounts(true)
+        case .ready: quota.signInPage(harness: shown.harness).map(present(over:))
+        }
+    }
+
+    private func showAccounts(_ on: Bool) {
+        guard on != onAccounts else { return }
+        onAccounts = on
+        view.endEditing(true)
+        let still = UIAccessibility.isReduceMotionEnabled
+        let away = CGAffineTransform(translationX: still ? 0 : view.bounds.width, y: 0)
+        let aside = CGAffineTransform(translationX: still ? 0 : view.bounds.width * -0.3, y: 0)
+        if accounts.isHidden { accounts.transform = away }
+        if models.isHidden { models.transform = aside }
+        for v in [models, accounts, back] { v.isHidden = false }
+        UIViewPropertyAnimator(duration: 0.3, controlPoint1: CGPoint(x: 0.2, y: 0.8), controlPoint2: CGPoint(x: 0.2, y: 1)) {
+            self.models.transform = on ? aside : .identity
+            self.accounts.transform = on ? .identity : away
+        }.startAnimation()
+        UIView.transition(with: titleLabel, duration: still ? 0.12 : 0.2, options: [.transitionCrossDissolve, .allowUserInteraction]) { self.renderQuota() }
+        UIView.animate(withDuration: still ? 0.12 : 0.2, delay: 0, options: [.beginFromCurrentState, .allowUserInteraction]) {
+            self.models.alpha = on ? 0 : 1
+            self.accounts.alpha = on ? 1 : 0
+            self.back.alpha = on ? 1 : 0
+        } completion: { _ in
+            guard self.onAccounts == on else { return }
+            self.models.isHidden = on
+            self.accounts.isHidden = !on
+            self.back.isHidden = !on
+            UIAccessibility.post(notification: .screenChanged, argument: self.titleLabel)
+        }
+    }
+
+    override func accessibilityPerformEscape() -> Bool {
+        guard onAccounts else { return super.accessibilityPerformEscape() }
+        showAccounts(false)
+        return true
+    }
+
+    private func use(_ account: ModelQuota.Account) {
+        let harness = shown.harness
+        Task { @MainActor [weak self] in
+            do {
+                try await self?.quota?.activate(account, harness: harness)
+                UISelectionFeedbackGenerator().selectionChanged()
+            } catch {
+                let alert = UIAlertController(title: "Couldn't switch the account", message: CloudStore.message(error), preferredStyle: .alert)
+                alert.addAction(UIAlertAction(title: "OK", style: .default))
+                self?.present(alert, animated: true)
+            }
+        }
+    }
+
+    /// A settings page on top of the sheet, which asks for the accounts again when it goes.
+    private func present(over page: UIViewController) {
+        page.navigationItem.rightBarButtonItem = UIBarButtonItem(systemItem: .done, primaryAction: UIAction { [weak page] _ in page?.dismiss(animated: true) })
+        let nav = OverSheet(rootViewController: page)
+        nav.onGone = { [weak self] in self?.quota?.refresh(again: true) }
+        present(nav, animated: true)
     }
 
     // MARK: Foot
@@ -360,7 +543,7 @@ final class ModelCardViewController: ComposerCard, UITextFieldDelegate, UITableV
         foot.translatesAutoresizingMaskIntoConstraints = false
         // The menu buttons' arrows would grow with the text size while the 36 pt controls stay.
         foot.maximumContentSizeCategory = .large
-        view.addSubview(foot)
+        models.addSubview(foot)
 
         foldHeight = fold.heightAnchor.constraint(equalToConstant: Self.foldOpen.height)
         foldGap = controls.topAnchor.constraint(equalTo: fold.bottomAnchor, constant: Self.foldOpen.gap)
@@ -400,7 +583,7 @@ final class ModelCardViewController: ComposerCard, UITextFieldDelegate, UITableV
 
     private func render(from old: State?) {
         let s = shown
-        titleLabel.text = s.model
+        renderQuota()
 
         if !s.efforts.isEmpty {
             let effort = s.effort.map { reasoningLabel(level: $0) }
@@ -503,7 +686,7 @@ final class ModelCardViewController: ComposerCard, UITextFieldDelegate, UITableV
         table.register(RowCell.self, forCellReuseIdentifier: "row")
         table.register(TextCell.self, forCellReuseIdentifier: "text")
         table.translatesAutoresizingMaskIntoConstraints = false
-        view.insertSubview(table, at: 0)
+        models.insertSubview(table, at: 0)
         view.keyboardLayoutGuide.usesBottomSafeArea = false
         let rest = table.bottomAnchor.constraint(equalTo: foot.topAnchor)
         rest.priority = .defaultHigh
@@ -512,8 +695,26 @@ final class ModelCardViewController: ComposerCard, UITextFieldDelegate, UITableV
             table.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             table.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             rest,
-            table.bottomAnchor.constraint(lessThanOrEqualTo: view.keyboardLayoutGuide.topAnchor),
         ])
+    }
+
+    // (Only for its own search: the composer's keyboard comes back under the sheet as that starts to leave.)
+    func textFieldDidBeginEditing(_ textField: UITextField) { clearsKeyboard.isActive = true }
+
+    func textFieldDidEndEditing(_ textField: UITextField) { clearsKeyboard.isActive = false }
+
+    override func viewWillAppear(_ animated: Bool) {
+        super.viewWillAppear(animated)
+        held.isActive = false
+        clearsKeyboard.isActive = search.isFirstResponder
+    }
+
+    override func viewWillDisappear(_ animated: Bool) {
+        super.viewWillDisappear(animated)
+        // (The guide runs up the sheet as it leaves the screen, and the sheet grows with the keyboard: the list keeps its size.)
+        clearsKeyboard.isActive = false
+        held.constant = table.bounds.height
+        held.isActive = true
     }
 
     func textFieldShouldReturn(_ textField: UITextField) -> Bool {
@@ -522,27 +723,21 @@ final class ModelCardViewController: ComposerCard, UITextFieldDelegate, UITableV
     }
 
     private func load() {
+        listing = groups()
         relist()
-        loads += 1
-        let load = loads
-        Task { @MainActor [weak self] in
-            guard let self else { return }
-            let found = await self.groups()
-            guard load == self.loads else { return }
-            let order = (self.loaded ?? []).map(\.key)
-            self.loaded = found.enumerated().sorted { a, b in
-                let x = order.firstIndex(of: a.element.key) ?? order.count + a.offset
-                let y = order.firstIndex(of: b.element.key) ?? order.count + b.offset
-                return x < y
-            }.map(\.element)
-            self.relist()
-        }
     }
 
     private func relist() {
         syncTabs()
+        let top = table.contentOffset.y
+        let anchor = top > 0 ? table.indexPathsForVisibleRows?.first : nil
+        let held = anchor.map { (key: items[$0.row].key, at: table.rectForRow(at: $0).minY) }
         items = listed()
         table.reloadData()
+        guard let held, let row = items.firstIndex(where: { $0.key == held.key }) else { return }
+        table.layoutIfNeeded()
+        let end = max(0, table.contentSize.height + table.adjustedContentInset.bottom - table.bounds.height)
+        table.contentOffset.y = min(end, top + table.rectForRow(at: IndexPath(row: row, section: 0)).minY - held.at)
     }
 
     private func listed() -> [Item] {
@@ -555,20 +750,23 @@ final class ModelCardViewController: ComposerCard, UITextFieldDelegate, UITableV
             let rows = profileRows().filter { matches([$0.title, $0.detail]) }
             return rows.isEmpty ? [.message("No profiles match “\(query)”")] : rows.map { .row($0) }
         }
-        guard let loaded else { return [.message("Loading models…")] }
         let stars = ModelStars.all
-        let kept: [Group] = loaded.compactMap { group in
-            if case let .harness(h) = filter, group.harness != h { return nil }
+        let wanted = listing.filter { group in
+            if case let .harness(h) = filter { group.harness == h } else { true }
+        }
+        let kept: [Group] = wanted.compactMap { group in
             var out = group
             out.rows = group.rows.filter { row in
                 if filter == .starred, row.star.map(stars.contains) != true { return false }
                 return matches([row.title, row.detail, group.title, Self.vendor(group.harness)])
             }
-            for i in out.rows.indices where out.rows[i].agent != nil {
-                out.rows[i].current = group.harness == shown.harness && group.instance == shown.instance && out.rows[i].id == shown.modelId
+            for i in out.rows.indices {
+                out.rows[i].group = "\(group.harness)|\(group.instance ?? "")"
+                out.rows[i].current = out.rows[i].agent != nil && group.harness == shown.harness && group.instance == shown.instance && out.rows[i].id == shown.modelId
             }
             return out.rows.isEmpty ? nil : out
         }
+        if kept.allSatisfy(\.loading), wanted.contains(where: \.loading) { return [.message(Self.loadingText)] }
         guard !kept.isEmpty else {
             return [filter == .starred && query.isEmpty ? .message("No starred models yet.\nTap a star to keep one here.") : query.isEmpty ? .message("No models found") : none]
         }
@@ -621,11 +819,7 @@ final class ModelCardViewController: ComposerCard, UITextFieldDelegate, UITableV
                 case let .pick(pick):
                     UISelectionFeedbackGenerator().selectionChanged()
                     pick()
-                case let .retry(retry):
-                    Task { @MainActor in
-                        await retry()
-                        self?.load()
-                    }
+                case let .retry(retry): retry()
                 case .menu, .none: break
                 }
             }
@@ -777,6 +971,15 @@ final class ModelCardViewController: ComposerCard, UITextFieldDelegate, UITableV
             star.accessibilityLabel = starred ? "Remove \(row.title) from favorites" : "Add \(row.title) to favorites"
             star.accessibilityIdentifier = "model-star-\(row.id)"
         }
+    }
+}
+
+private final class OverSheet: UINavigationController {
+    var onGone: (() -> Void)?
+
+    override func viewDidDisappear(_ animated: Bool) {
+        super.viewDidDisappear(animated)
+        if isBeingDismissed { onGone?() }
     }
 }
 

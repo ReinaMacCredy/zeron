@@ -297,7 +297,7 @@ pub(crate) fn entry(
     }
 }
 
-fn user(id: &str, at: i64, body: &str) -> SessionMessageEntry {
+pub(super) fn user(id: &str, at: i64, body: &str) -> SessionMessageEntry {
     entry(id, MessageRole::User, PHONE, at, vec![text("t0", body)])
 }
 
@@ -1022,6 +1022,26 @@ fn visuals(host: &str, now: i64) -> Vec<SessionMessageEntry> {
     ]
 }
 
+/// A chat that shows `chat-visuals`' page of options.
+fn shared_page(host: &str, now: i64) -> Vec<SessionMessageEntry> {
+    let mut out = short(
+        host,
+        now - 60_000,
+        "Have someone design the onboarding card, and let me pick here.",
+        "A thread has it. Its page shows here once it is ready.",
+    );
+    out.push(system(
+        "s1",
+        host,
+        now,
+        vec![
+            text("t0", "Agent visuals showed a page: Onboarding card, three treatments"),
+            super::pages::shared("chat-visuals", "m2", "Agent visuals"),
+        ],
+    ));
+    out
+}
+
 fn cjk(host: &str, now: i64) -> Vec<SessionMessageEntry> {
     vec![
         user(
@@ -1273,7 +1293,7 @@ fn computer(host: &str, now: i64) -> Vec<SessionMessageEntry> {
                     ComputerConsentScope::Task,
                     "Allow Computer for this task? The agent wants to use Terminal and will drive this Mac's apps until the turn ends.",
                     app("Terminal", "com.apple.Terminal"),
-                    None,
+                    Some("computer_click"),
                     None,
                 ),
             ],
@@ -1842,12 +1862,25 @@ pub(crate) fn fixture(chat_id: &str, host: &str, last_activity: i64) -> Vec<Sess
                 ["Allow", "Deny"],
             ),
         ),
+        "chat-tag" => approval(
+            host,
+            now,
+            "Tag 0.3.21 and push it.",
+            "The tag is on `release/0.3`; pushing it starts the build.",
+            (
+                "Approve command",
+                "Claude wants to run `git push origin v0.3.21`. Allow it?",
+                ["Yes", "No"],
+            ),
+        ),
         "chat-errored" => errored(host, now),
         "chat-ios-scroll" => scroll(host, now),
         "chat-home" => home(host, now),
         "chat-cjk" => cjk(host, now),
         "chat-computer" => computer(host, now),
+        super::control::CHAT => super::control::transcript(host, now),
         "chat-visuals" => visuals(host, now),
+        "chat-hermes" => shared_page(host, now),
         super::tools::CHAT => super::tools::chat(host, now),
         super::tools::READS => super::tools::reads(host, now),
         "chat-deploy" => short(

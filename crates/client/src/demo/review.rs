@@ -141,6 +141,7 @@ fn child(spec: Child<'_>) -> Chat {
         created_by_chat_id: Some(spec.owner.id.clone()),
         child_kind: None,
         watching: Vec::new(),
+        order: None,
         forked_from_chat_id: None,
         previous_harnesses: Vec::new(),
         settle: None,

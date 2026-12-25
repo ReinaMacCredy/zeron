@@ -42,6 +42,9 @@ struct Ledger {
     wake: Mutex<Option<mpsc::UnboundedSender<String>>>,
     warm: Mutex<Vec<String>>,
     warm_ended: Mutex<Vec<String>>,
+    /// How long an agent takes to say it stopped, and then for its process to go.
+    ending: Mutex<Duration>,
+    gone: AtomicUsize,
 }
 
 struct Agent {
@@ -135,6 +138,7 @@ impl Harness for Agent {
         controls.turn.set_agent_pid(*ledger.process.lock().unwrap());
         let (tx, rx) = mpsc::channel::<Result<AgentEvent, HarnessError>>(64);
         tokio::spawn(async move {
+            let _lease = controls.execution_lease.take();
             let turn = controls.turn.clone();
             let send = |event: AgentEvent| {
                 let tx = tx.clone();
@@ -238,12 +242,16 @@ impl Harness for Agent {
                     }
                     _ = controls.interrupt.cancelled() => {
                         ledger.kills.fetch_add(1, Ordering::SeqCst);
+                        let ending = *ledger.ending.lock().unwrap();
+                        tokio::time::sleep(ending).await;
                         let _ = tx.send(Ok(AgentEvent::Done {
                             status: DoneStatus::Interrupted,
                             result: None,
                             error: None,
                             session_id: None,
                         })).await;
+                        tokio::time::sleep(ending).await;
+                        ledger.gone.fetch_add(1, Ordering::SeqCst);
                         return;
                     }
                     steer = controls.steering.recv() => {
@@ -386,6 +394,33 @@ impl Rig {
 
 async fn unwatched_window() {
     tokio::time::sleep(UNWATCHED_IDLE_STOP - Duration::from_secs(5)).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_engine_ends_all_agents_at_once_and_waits_until_they_are_gone() {
+    let rig = rig(true);
+    *rig.ledger.ending.lock().unwrap() = Duration::from_secs(2);
+    for n in 0..10 {
+        let chat = format!("{CHAT}-{n}");
+        let sessions = &rig.core.sessions;
+        sessions
+            .dispatch(&chat, HarnessId::Mock, request("hello"), None)
+            .await
+            .unwrap();
+        wait_for(
+            || sessions.session_status(&chat).map(|s| s.status) == Some(SessionStatus::Idle),
+            "the turn to park",
+        )
+        .await;
+    }
+    let asked = tokio::time::Instant::now();
+    rig.core.sessions.shutdown().await;
+    assert_eq!(rig.ledger.gone.load(Ordering::SeqCst), 10);
+    assert!(
+        asked.elapsed() < Duration::from_secs(5),
+        "{:?}",
+        asked.elapsed()
+    );
 }
 
 #[tokio::test(start_paused = true)]

@@ -13,13 +13,32 @@ Enter-PcQueue "$PWD Luau UI tests $Files"
 $ram = (Get-PcMemory).Ram
 (Get-Process -Id $PID).PriorityClass = 'Idle'
 
-$rev = [regex]::Match((Get-Content "$root/apps/zgx/Cargo.toml" -Raw), '(?m)^zgx = .*git = "([^"]+)", rev = "([0-9a-f]+)"')
-$cli = "$store\$($rev.Groups[2].Value)"
-if (-not (Test-Path "$cli\bin\zgx.exe")) {
+# The revisions an exe's zgx crates were compiled from, as their source paths in it say (RUSTFLAGS below puts them there).
+function Get-ZgxRev([string]$Exe) {
+  if (-not (Test-Path $Exe)) { return }
+  $text = [Text.Encoding]::Latin1.GetString([IO.File]::ReadAllBytes($Exe))
+  [regex]::Matches($text, '(?:zgx@([0-9a-f]{40})|crates)\\zgx[\w-]*\\src\\') |
+    ForEach-Object { $_.Groups[1].Success ? $_.Groups[1].Value : 'unmarked' } | Sort-Object -Unique
+}
+
+$zgx = Get-PcZgx (Get-Content "$root/apps/zgx/Cargo.toml" -Raw)
+$cli = $zgx.Root
+$built = @(Get-ZgxRev "$cli\bin\zgx.exe")
+if (-not $built -or "$built" -eq 'unmarked') {
+  # Cargo takes the zgx crates of another revision here for this one's: from 12-22 to 12-25 each new zgx.exe held the
+  # first day's, while its folder and .crates.toml named the new one.
+  Remove-Item "$store\release" -Recurse -Force -ea 0
   $env:CARGO_TARGET_DIR = $store
   $env:LUAU_CXXFLAGS = '-DNDEBUG'
-  & "$PSScriptRoot/pc-cargo.ps1" install --locked --git $rev.Groups[1].Value --rev $rev.Groups[2].Value zgx-script --bin zgx --features 'inspect,i18n' --root $cli
+  $env:RUSTFLAGS = "--remap-path-prefix=crates=zgx@$($zgx.Rev)"
+  & "$PSScriptRoot/pc-cargo.ps1" install --force --locked --git $zgx.Git --rev $zgx.Rev zgx-script --bin zgx --features 'inspect,i18n' --root $cli
   if ($LASTEXITCODE) { exit $LASTEXITCODE }
+  $built = @(Get-ZgxRev "$cli\bin\zgx.exe")
+}
+"[pc-zgx-ui] zgx.exe was built from zgx $($built -join ', ')"
+if ("$built" -ne $zgx.Rev) {
+  "[pc-zgx-ui] apps/zgx/Cargo.toml pins $($zgx.Rev): no test ran. Move $cli away and run this again"
+  exit 1
 }
 
 $tests = @(Get-ChildItem "$root/apps/zgx/ui/tests" -Filter *.test.luau | Where-Object Name -match $Files |
@@ -28,7 +47,7 @@ if (-not $tests) { "[pc-zgx-ui] no test file matches $Files"; exit 2 }
 $count = [math]::Min([math]::Clamp([int][math]::Floor($ram / 0.8), 2, 12), $tests.Count)
 $run = "$store\shards\$PID"
 $clock = [Diagnostics.Stopwatch]::StartNew()
-$shards = foreach ($n in 0..($count - 1)) {
+foreach ($n in 0..($count - 1)) {
   $ui = "$run\$n\ui"
   robocopy "$root/apps/zgx/ui" $ui /E /XD .zgx /XF *.test.luau /NFL /NDL /NJH /NJS /NP | Out-Null
   for ($i = $n; $i -lt $tests.Count; $i += $count) {
@@ -36,11 +55,27 @@ $shards = foreach ($n in 0..($count - 1)) {
     $code = [regex]::Replace([IO.File]::ReadAllText($tests[$i]), '[\w./-]+\.luau(?=::)', { $args[0].Value.Replace('/', '\\') })
     [IO.File]::WriteAllText("$ui\tests\$($tests[$i].Name)", $code)
   }
-  Start-Process "$cli\bin\zgx.exe" 'test ui' -WorkingDirectory "$run\$n" -PassThru -WindowStyle Hidden `
-    -RedirectStandardOutput "$run\$n.out" -RedirectStandardError "$run\$n.err"
 }
-$shards | ForEach-Object { $null = $_.Handle }
-$shards | Wait-Process
+do {
+  $short = $false
+  $shards = foreach ($n in 0..($count - 1)) {
+    Start-Process "$cli\bin\zgx.exe" 'test ui' -WorkingDirectory "$run\$n" -PassThru -WindowStyle Hidden `
+      -RedirectStandardOutput "$run\$n.out" -RedirectStandardError "$run\$n.err"
+  }
+  $shards | ForEach-Object { $null = $_.Handle }
+  # A run in its own lane gives way to the engine build beside it, as the small lane does in pc-cargo.ps1.
+  while (-not $short -and ($shards | Where-Object { -not $_.HasExited })) {
+    Start-Sleep -Milliseconds 500
+    $memory = Get-PcMemory
+    $short = $global:ZeronPcLane -eq 'ui' -and ($memory.Commit -lt 3 -or $memory.Ram -lt 1)
+  }
+  if ($short) {
+    $shards | Stop-Process -Force -ea 0
+    $shards | Wait-Process -ea 0
+    '[pc-zgx-ui] stopped: the build beside it needs the memory. Starts again when there is room'
+    do { Start-Sleep 5; $memory = Get-PcMemory } until ($memory.Commit -ge 10 -and $memory.Ram -ge 5)
+  }
+} while ($short)
 
 $lines = Get-ChildItem $run -File | Get-Content
 $ok = @($lines -match '^ok ').Count

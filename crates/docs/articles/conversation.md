@@ -121,7 +121,7 @@ Text selected in a Markdown file's rendered view, in the [right pane](zeron://do
 
 ## The agent's work
 
-The agent's tool calls fold into groups. Each group's title sums up what happened, such as **Ran 3 commands · edited 2 files**, **Read 1 file · searched 2 times**, **Thought 2 times**, or **Used Safari · 1 action**. A group stays open while the agent is still working in it, then folds to its title. Click the title to open or close it. Subagent chips and **Started thread** rows stay outside the groups.
+The agent's tool calls fold into groups. Each group's title sums up what happened, such as **Ran 3 commands · edited 2 files**, **Read 1 file · searched 2 times**, or **Thought 2 times**. A group stays open while the agent is still working in it, then folds to its title. Click the title to open or close it. Subagent chips and **Started thread** rows stay outside the groups. So does what the agent does in the browser or in an app on your Mac: it has a card of its own, live while it works. See [Browser](zeron://docs/browser) and [Computer use](zeron://docs/computer-use).
 
 ![The agent's tool calls grouped under one summary](conversation-tools.jpg)
 
@@ -149,7 +149,7 @@ While the turn runs, the header sums up the work. When the turn finishes, it cha
 
 ## While the agent works
 
-Under the reply that is streaming, a working row shows a spinner, a word that changes every few seconds (**Zeroning…**, **Thinking…**, **Pondering…**, and others), how long the turn has run, and the speed in tokens per second (**· 42 tok/s**).
+Under the reply that is streaming, a working row shows a small drawing and a word for what the agent is doing, how long the turn has run, and the speed in tokens per second (**· 42 tok/s**). While a tool runs the word is **Running…**, **Reading…**, **Searching…**, **Editing…**, **Planning…**, **Delegating…**, **Calling a tool…** or **Waiting…**; while the reply itself is being written it is **Writing…**, and while a question or an approval waits for you it is **Waiting…**. While the agent thinks, the word changes every few seconds (**Zeroning…**, **Thinking…**, **Pondering…**, and others).
 
 The row can also read:
 

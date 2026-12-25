@@ -3,6 +3,7 @@
 --
 --   local out = Outgoing.parts(typed, text, carried)
 --   out.words, out.text (with its quotes, picks and comments), out.attachments,
+--   out.away (what goes to other threads whose pages it picks on),
 --   out.appshots, out.shown (the chips the prompt shows at once)
 
 local Quote = require("@ds/quote")
@@ -129,10 +130,39 @@ function M.parts(typed: string, text: string, carried: { any }, open: { { title:
 	end
 	-- (A mention of an attachment no longer attached leaves as its plain label.)
 	local words = Carried.settle(Invocations.encode(if typed ~= "" then typed else text), carried)
-	local cards = HtmlPicks.cards(chosen)
+	-- (Picks on another thread's page go there with everything else here: `Pages.send_away`.)
+	local own, away = {}, {}
+	for _, item in chosen do
+		local to = item.to
+		if not to then
+			table.insert(own, item)
+			continue
+		end
+		local there: any = nil
+		for _, a in away do
+			there = if a.chat == to.chat then a else there
+		end
+		if not there then
+			there = { chat = to.chat, picks = {} }
+			table.insert(away, there)
+		end
+		local named = table.clone(item)
+		named.card_title = to.title
+		table.insert(there.picks, named)
+	end
+	local cards = HtmlPicks.cards(own)
+	local function whole(with_picks: string): string
+		return Carried.with_chats(Comments.with_comments(Quote.with_quotes(Annotation.with_annotations(with_picks, picks), quotes), comments), chats)
+	end
+	for _, a in away do
+		a.text = whole(HtmlPicks.with_picks(words, HtmlPicks.cards(a.picks)))
+	end
 	return {
 		words = words,
-		text = Carried.with_chats(Comments.with_comments(Quote.with_quotes(Annotation.with_annotations(HtmlPicks.with_open(HtmlPicks.with_picks(words, cards), open or {}), picks), quotes), comments), chats),
+		text = whole(HtmlPicks.with_open(HtmlPicks.with_picks(words, cards), open or {})),
+		away = away,
+		-- Nothing of it is for this chat.
+		only_away = #away > 0 and #own == 0,
 		attachments = attachments,
 		appshots = Appshots.of_cargo(carried),
 		shown = shown(attachments, quotes, picks, comments, cards, chats),

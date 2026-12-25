@@ -134,6 +134,34 @@ final class AskButton: UIButton {
         if animated { Ease.run(0.16, Ease.soft, paint) } else { paint() }
     }
 
+    func confirm() {
+        let mark = UIImageView(image: UIImage(systemName: "checkmark", withConfiguration: UIImage.SymbolConfiguration(pointSize: 14, weight: .bold)))
+        mark.tintColor = ink
+        mark.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(mark)
+        NSLayoutConstraint.activate([mark.centerXAnchor.constraint(equalTo: centerXAnchor), mark.centerYAnchor.constraint(equalTo: centerYAnchor)])
+        UIView.performWithoutAnimation {
+            mark.alpha = 0
+            if !UIAccessibility.isReduceMotionEnabled { mark.transform = CGAffineTransform(scaleX: 0.4, y: 0.4) }
+            layoutIfNeeded()
+        }
+        UIView.transition(with: self, duration: 0.1, options: [.transitionCrossDissolve, .allowUserInteraction]) {
+            // (A bare .clear is SwiftUI's colour here, which UIKit does not read.)
+            self.configuration?.attributedTitle?.foregroundColor = UIColor.clear
+        }
+        // Measured after a tap: the title takes 0.17 s to go, whatever the time above.
+        Ease.run(0.08, Ease.soft, after: 0.16, { mark.alpha = 1 })
+        Ease.run(0.2, Ease.pop, after: 0.16, { mark.transform = .identity })
+    }
+
+    func shake() {
+        guard !UIAccessibility.isReduceMotionEnabled else { return }
+        let shake = CAKeyframeAnimation(keyPath: "transform.translation.x")
+        shake.values = [0, -5, 4, -2, 0]
+        shake.duration = 0.32
+        layer.add(shake, forKey: "shake")
+    }
+
     override var isHighlighted: Bool {
         didSet { if isEnabled, isHighlighted != oldValue { UIView.animate(withDuration: 0.12) { self.alpha = self.isHighlighted ? 0.7 : 1 } } }
     }

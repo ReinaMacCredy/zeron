@@ -1,4 +1,4 @@
-Computer use lets an agent see and drive the apps on your Mac: it takes screenshots, clicks, and types. It needs macOS, and nothing is driven until you authorize a Computer task.
+Computer use lets an agent see and use the apps on your Mac: it reads their windows, clicks and types while you work in others. It needs macOS and a chat at **Full access**. For web pages, agents have a browser of their own that works in every chat: see [Browser](zeron://docs/browser).
 
 ## Ask for a task
 
@@ -8,59 +8,74 @@ Type `/computer-use` followed by your task, for example:
 /computer-use open Calculator and calculate 123 × 45
 ```
 
-This turns Computer on for that one request. To give agents Computer tools on every turn, switch on **Computer control** in [Settings > This Mac > Computer use](zeron://settings/computer). It is off by default.
+This turns Computer on for that one request. To give agents Computer tools on every turn, turn on **Computer** in [Settings > Browser and computer](zeron://settings/computer). It is off by default.
 
-On a Mac, when Computer is on for the message you are writing and a Claude Code chat runs at a default effort other than Medium, a tip above the composer reads **Desktop actions are faster at Medium effort**. **Use Medium** sets this chat's effort to Medium; **Dismiss tip** hides it. Either one stops the tip for good.
+In a chat that is not at Full access, the request goes on without Computer and the chat says **Computer needs Full access**. Set the chat to Full access, then send it again.
 
-### Cards in the chat
+## Follow the work
 
-| Card | What it means |
+While the agent uses an app, its reply shows a row, **Mac app**, and under it a card with the app's window. The picture is the one from the agent's newest step, not live video. The bar under it names the step, such as "Clicking in Calculator", and a line of marks above the bar grows by one for each step.
+
+![The card of an agent using Calculator](computer-use-card.jpg)
+
+- **Hide**, the arrow at the end of the row, folds the card away and the agent goes on. The row then shows the current step, how many steps are done, and **Stop**. Later work in that chat stays hidden too, until you click **Show**.
+- When the agent is done, the bar reads **Done, 6 steps** and the card folds by itself after about two seconds, unless your pointer is on it. The row keeps the app, the steps and the time, such as **Used Calculator** and "6 steps · 21s".
+- Open a finished card and move along its marks to see each step again, with its picture.
+
+One card holds everything the agent did in one turn, in apps and in the browser. The pictures are kept on the Mac that ran it, up to 60 MB a chat, with the oldest turns making room first. Deleting the chat deletes them.
+
+On another of your computers the card shows the same pictures and has **Stop**; you take over on the Mac itself. On a phone, see [Devices and computer use on iPhone](zeron://docs/mobile-devices).
+
+## Take over, or stop it
+
+- **Take over** on the card, or a click on its picture, makes the agent wait. The card reads **You have control** until you click **Give back**. After five minutes without it the agent stops waiting and tells you what is left.
+- Click or type in the app itself and the agent pauses, with a line in the chat such as "Paused while you used Calculator". Once your input goes quiet it looks at the window again and goes on.
+- **Stop** on the card ends its use of apps, and of the browser, for that turn. The agent can still answer you. The chat's own Stop button ends the whole turn.
+- **Escape** stops every chat that is using an app or the browser on this Mac, while an agent drives an app.
+
+The agent works in the background by default. It can bring a window forward when your task asks to watch, and background input may still affect which window has focus. Two chats can use different apps at the same time; an app one chat is using is refused to the other until that turn ends.
+
+## macOS permissions
+
+Zeron needs three macOS permissions. When one is off as an agent starts, a card over the message box asks for it, such as **Turn on Input Monitoring first**, and says what it is for. **Open System Settings** takes you to its page. The agent waits, and goes on by itself once the permission is on. **Not now** leaves it off.
+
+![Zeron asks for Input Monitoring before the agent starts](computer-use-consent.jpg)
+
+- **Accessibility** to click and type in your apps.
+- **Input Monitoring** to notice when you take over.
+- **Screen Recording** to see the screen. The rest works without it: after **Not now** that chat goes on without pictures.
+
+If macOS asks to quit and reopen Zeron, say yes: the agent waits for that too.
+
+## What it asks first
+
+At Full access Zeron does not ask before each app. The agent is told to check with you right before purchases, deletions, sending messages or forms, installs, and typing sensitive data. Zeron itself asks two things, in a card over the message box:
+
+- **Bring Calculator to the front?** Some input only reaches an app that is in front. It covers your screen until the turn ends. Choose **Allow for this turn** or **No**.
+- **Let the agent use your Google Chrome profile?** The agent wants to work in your own Chrome or Edge, in the tabs you are signed in to. Choose **Allow for this task**, **Always** or **Deny**.
+
+## Notes in the chat
+
+| Note | What it means |
 | --- | --- |
-| **Computer is off for ordinary turns** | The agent tried to use the desktop, but **Computer control** is off and you did not ask with `/computer-use`. **Use for this request** puts `/computer-use` in front of your draft so the next message may use it. |
-| **Computer control is ready** | The missing permissions are now granted. Send a message and the agent picks up where it left off. |
-| **Computer control needs …** | Names the macOS permissions still missing. **Set up** opens the permission guide. |
-| **Left 2 Safari windows open** (for example) | Windows the agent opened during the turn are still open. **Show** brings that app forward. |
+| **Computer is off for ordinary turns** | The agent tried to use the desktop, but **Computer** is off and you did not ask with `/computer-use`. **Use for this request** puts `/computer-use` in front of your draft so the next message may use it. |
+| **Computer is unavailable for this turn** | The desktop could not be reached. The note says why. |
+| **Computer control needs setup** | A macOS permission or the desktop driver is not ready. The note says what to turn on. |
+| "Desktop access revoked by you" | You stopped the agent's use of apps for that turn, with **Stop** or, with "(Esc)" after it, with Escape. |
+| "Left 2 Safari windows open" (for example) | Windows the agent opened during the turn are still open. |
 
-## Permissions
+## Settings > Browser and computer
 
-Zeron needs three macOS permissions, listed under **Advanced** on the Computer use page. **Advanced** starts collapsed: click **Show** to open it (**Set up** opens it too).
+The page has a half for the browser, described in [Browser](zeron://docs/browser), and one for **Computer**. You can change it only on the Mac itself.
 
-- **Accessibility** to move the pointer, click, and type.
-- **Screen Recording** to see the windows it drives.
-- **Input Monitoring** to notice Escape and pause when you take over.
-
-The status line under **Computer control** says whether the desktop is ready. When something is missing, click **Set up** and follow the steps for each permission.
-
-## Approve the work
-
-Before the agent touches an app, the chat shows a consent card such as **Allow Zeron to use Safari?**. Choose **Allow this conversation**, **Always allow**, or **Deny**. Always-allowed apps are listed under **Always-allowed apps** in Settings, where you can remove them. Zeron may still ask **Approve this tool call?** before consequential steps.
-
-![Approving computer use for an app](computer-use-consent.jpg)
-
-## Watch and take back control
-
-A live preview shows what the agent sees and what it is doing. Its menu has **Hide for this task**, **Hide for all active tasks**, **Move to floating window**, and **Move to sidebar**. Closing the preview only hides it.
-
-To stop:
-
-- Press Escape or click in the app the agent is using to interrupt its input.
-- Click the chat's Stop button to end the turn.
-
-Only one conversation drives the desktop at a time; others show who is in control and can still watch.
-
-The agent shares your desktop and works in the background by default. It can bring a window forward when your task asks to watch, and background input may still affect which window has focus.
-
-## Settings > This Mac > Computer use
-
+- **Computer**: the switch that gives agents Computer in every chat at Full access. The line under it says whether the desktop is ready.
+- **Accessibility**, **Input Monitoring** and **Screen Recording**: each reads **On**, or has **Open System Settings**.
 - **Cursor colors**: **Stock** (the default, a monochrome pointer) or **Custom**, which adds **Fill** and **Rim** fields for hex colors such as `#ff8800`. Custom colors apply to new computer sessions.
-- **Preview**: show the live preview the first time an agent acts in a chat (on by default), **Compact** (the default) or **Large**.
-- **Placement**: **Floating card** over the transcript, or **Rail + thumbnail** (the default), a small thumbnail under the **Computer** row in the [Live state](zeron://docs/live-state) column's **Workspace** section; click it to pop out.
 - **Click sounds**: **Foreground clicks** (the default), **Foreground and background clicks**, or **Off**.
-- **Developer access**: off by default. Lets all tasks run JavaScript in their Zeron browser tabs. Page scripts can access sensitive site data. It does not enable full CDP. Agents get a tab's console errors and failed requests without it (see [Browser](zeron://docs/browser)).
-- **Getting started**: a three-step guide (**Ask for a task**, **Approve the task**, **Follow and stop**). It stays open until you click **Got it** or **Hide guide**; after that, **Show guide** brings it back.
-- **Recent Computer actions**: collapsed until you click **Show history**. It lists recent actions across chats, without read-only observations, typed text, page contents, or file paths. Each row shows the action, the app, the time, and what happened: **Effect observed**, **Sent; effect unconfirmed**, **Not sent**, **Blocked**, or **Failed**. **Refresh history** reloads it and **Load older actions** pages back, up to the latest 100.
-- **Advanced**: the macOS permissions, plus two read-only rows. **Desktop driver** shows the driver revision and whether it matches this build. **Desktop abilities**, shown once the desktop is ready, lists what the driver can do, such as screen capture, input, and window raising.
+- **Always-allowed apps**: what you answered **Always** for, such as a browser profile. Remove one and Zeron asks again.
+- **Getting started**: a three-step guide (**Ask for a task**, **Answer what it asks**, **Follow and stop**). It stays open until you click **Got it** or **Hide guide**; after that, **Show guide** brings it back.
+- **Advanced**: click **Show** for **Desktop driver**, the driver's revision and whether it matches this build.
 
-![Settings > This Mac > Computer use](computer-use-settings.jpg)
+![Settings > Browser and computer](computer-use-settings.jpg)
 
 > To show an agent a window without giving it control, use an [Appshot](zeron://docs/appshots).

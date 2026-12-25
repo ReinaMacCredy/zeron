@@ -29,6 +29,8 @@ local HOVER_FADE = "cubicBezier(.4, 0, .2, 1)"
 local REPO = "https://github.com/zeronsh/comet"
 
 local pages = ui.shared("plugins.pages", {} :: { any })
+-- (The projects whose merge queue waits for the person: src/merge_queue.rs.)
+local queue_waits = ui.shared("merge_queue.waits", {} :: { string })
 
 local function is_pulls(page: any): boolean
 	return page.plugin == "github" and page.id == "pulls"
@@ -259,6 +261,18 @@ local function git(): Node
 			route.plugin_page("git", "git")
 		end,
 		icon = "git-branch",
+		badge = ui.presence(function(): string?
+			return if #queue_waits:get() > 0 then "dot" else nil
+		end, function(_: string): Node
+			return ui.div { id = "rail-git-dot", w = 7, h = 7, rounded = "$radius.full", bg = "$zeron.tone.warning.ink" }
+		end, {
+			absolute = true,
+			right = -3,
+			top = -3,
+			pointer_events = "none",
+			enter = motion.transition({ opacity = { 0, 1 }, duration = 150 }),
+			exit = motion.transition({ opacity = 0, duration = motion.FADE }),
+		}),
 	})
 end
 

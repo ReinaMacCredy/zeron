@@ -8,7 +8,7 @@ use super::{ComputerToolContext, ComputerTools};
 use crate::backend::{ComputerError, cua_effect_name};
 pub use crate::manager::COMPUTER_APP_WINDOW_REQUIRED_CODE;
 use crate::manager::{
-    COMPUTER_APP_WINDOW_REQUIRED_MESSAGE, ComputerConsent, ComputerConsentTarget,
+    COMPUTER_APP_WINDOW_REQUIRED_MESSAGE, ComputerConsent, ComputerConsentTarget, agent_app_name,
 };
 
 pub const COMPUTER_APP_CONSENT_DENIED_CODE: &str = "app_consent_denied";
@@ -37,10 +37,7 @@ pub(super) enum ConsentRefusal {
 }
 
 pub fn app_consent_refusal_fields(app: &ComputerConsentApp) -> Value {
-    let identity = match &app.bundle_id {
-        Some(bundle_id) => format!("{} ({bundle_id})", app.name),
-        None => format!("{} (unverified app)", app.name),
-    };
+    let identity = agent_app_name(app);
     json!({
         "code": COMPUTER_APP_CONSENT_DENIED_CODE,
         "message": format!("Computer access to {identity} was denied or cancelled; no input was sent. Do not retry this app in this turn."),

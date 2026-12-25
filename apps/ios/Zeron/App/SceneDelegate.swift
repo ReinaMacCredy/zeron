@@ -2,8 +2,8 @@ import UIKit
 
 final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
     var window: UIWindow?
-    private let app = AppModel()
-    private lazy var sessionActivity = SessionActivityController(app: app)
+    private let delegate = UIApplication.shared.delegate as! AppDelegate
+    private var app: AppModel { delegate.app }
 
     func scene(
         _ scene: UIScene,
@@ -52,7 +52,7 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         }
         window.makeKeyAndVisible()
         if !args.contains("-lab") { shellShown() }
-        sessionActivity.attach()
+        delegate.sessionActivity.attach()
         if let url = connectionOptions.urlContexts.first?.url {
             DispatchQueue.main.async { [weak self] in self?.open(url) }
         }
@@ -68,6 +68,8 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         showOnboardingIfNeeded()
         #if DEBUG
         TerminalProbe.runIfAsked(app: app, router: window.rootViewController as? AppRouter)
+        LiveBench.sessionIfAsked(app: app)
+        LiveBench.openIfAsked(app: app, router: window.rootViewController as? AppRouter)
         #endif
         if let router = window.rootViewController as? AppRouter, let i = args.firstIndex(of: "-route"), i + 1 < args.count {
             let route = args[i + 1]

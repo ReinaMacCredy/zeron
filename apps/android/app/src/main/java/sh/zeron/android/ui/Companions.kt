@@ -41,6 +41,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.key
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -90,7 +91,7 @@ enum class CompanionSection(val title: String) { Agents("Agents"), Threads("Your
 
 /** A chat's threads come sorted and worded from the core, the same list on every device. */
 @Stable
-class Companions(val agents: List<SubagentRow>, val threads: ThreadList, val terminals: List<TerminalTab>) {
+data class Companions(val agents: List<SubagentRow>, val threads: ThreadList, val terminals: List<TerminalTab>) {
     private val lines get() = threads.groups.flatMap { it.lines }.flatMap { it.batch.ifEmpty { listOf(it) } }
     val workingThreads: Int get() = lines.count { !it.yours && it.mark == ThreadMark.WORKING }
     val runningAgents: Int get() = agents.count { it.chatId == null && it.state == SubagentState.RUNNING } + workingThreads
@@ -100,33 +101,29 @@ class Companions(val agents: List<SubagentRow>, val threads: ThreadList, val ter
     val isEmpty: Boolean get() = asking == 0 && yours == 0 && terminals.isEmpty()
 }
 
-internal fun askCommand(question: String): String? {
-    Regex("```[^\\n]*\\n([\\s\\S]*?)```").find(question)?.let { return it.groupValues[1].trim().ifEmpty { null } }
-    return Regex("`([^`]+)`").find(question)?.groupValues?.get(1)?.trim()?.ifEmpty { null }
-}
-
 internal fun answersInPlace(input: InputRequest): Boolean =
     !input.isApproval && input.questions.size == 1 && input.questions[0].let { !it.multiSelect && it.options.size in 1..5 }
 
+/** A state, so a screen that shows only its counts isn't composed again for each time or word that changes in the lists. */
 @Composable
-fun rememberCompanions(model: AppModel, chatId: String): Companions {
+fun rememberCompanions(model: AppModel, chatId: String): State<Companions> {
     fun load() = Companions(
         model.sessionSubagents(chatId),
         model.threads(chatId),
         model.terminals.tabs(chatId),
     )
-    var value by remember(chatId) { mutableStateOf(load()) }
+    val state = remember(chatId) { mutableStateOf(load()) }
     LaunchedEffect(chatId) {
         val dirty = Channel<Unit>(Channel.CONFLATED)
         launch { model.sessionEvents.collect { if (it == chatId) dirty.trySend(Unit) } }
         launch { model.workspace.collect { dirty.trySend(Unit) } }
         launch { model.terminals.changes.collect { if (it == chatId) dirty.trySend(Unit) } }
         for (unit in dirty) {
-            value = load()
+            state.value = load()
             delay(250)
         }
     }
-    return value
+    return state
 }
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
@@ -182,7 +179,7 @@ fun CompanionsContent(
     onReview: () -> Unit = {},
     onStopReview: () -> Unit = {},
 ) {
-    val c = rememberCompanions(model, chatId)
+    val c by rememberCompanions(model, chatId)
     val scope = rememberCoroutineScope()
     val view = LocalView.current
     var forking by remember { mutableStateOf(false) }
@@ -639,7 +636,7 @@ private fun AskCard(ask: ChildAsk, index: Int, count: Int, modifier: Modifier, o
                     androidx.compose.material3.TextButton(onClick = onOpen) { Text("Answer in its chat") }
                 }
             } else if (input.isApproval) {
-                val command = askCommand(q.question)
+                val command = q.command
                 if (command != null) {
                     Surface(shape = RoundedCornerShape(12.dp), color = chipContainer(), modifier = Modifier.fillMaxWidth()) {
                         androidx.compose.foundation.text.selection.SelectionContainer {
@@ -648,18 +645,20 @@ private fun AskCard(ask: ChildAsk, index: Int, count: Int, modifier: Modifier, o
                                 fontFamily = sh.zeron.android.design.GeistMono,
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = scheme.onSurface,
-                                maxLines = 8,
-                                overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
                             )
                         }
                     }
                 } else {
-                    Text(q.question, style = MaterialTheme.typography.bodyMedium, maxLines = 6, overflow = TextOverflow.Ellipsis)
+                    Text(q.question, style = MaterialTheme.typography.bodyMedium)
                 }
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End), verticalAlignment = Alignment.CenterVertically) {
-                    androidx.compose.material3.TextButton(onClick = { answer(q.id, "No") }, enabled = held == null || held == "No") { Busy(held == "No", "Deny") }
-                    androidx.compose.material3.Button(onClick = { answer(q.id, "Yes") }, enabled = held == null || held == "Yes") { Busy(held == "Yes", "Allow once") }
+                    if (input.destructive) {
+                        androidx.compose.material3.TextButton(onClick = onOpen) { Text("Answer in its chat") }
+                    } else {
+                        androidx.compose.material3.TextButton(onClick = { answer(q.id, "No") }, enabled = held == null || held == "No") { Busy(held == "No", "Deny") }
+                        androidx.compose.material3.Button(onClick = { answer(q.id, "Yes") }, enabled = held == null || held == "Yes") { Busy(held == "Yes", "Allow once") }
+                    }
                 }
             } else {
                 Text(q.question, style = MaterialTheme.typography.bodyMedium, maxLines = 6, overflow = TextOverflow.Ellipsis)

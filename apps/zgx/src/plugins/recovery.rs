@@ -200,7 +200,7 @@ mod tests {
     use std::path::PathBuf;
 
     fn plugin(name: &str, entry: &str) -> Plugin {
-        Plugin { name: name.into(), entry: PathBuf::from(entry) }
+        Plugin { name: name.into(), entry: PathBuf::from(entry), replaces: Vec::new() }
     }
 
     #[test]

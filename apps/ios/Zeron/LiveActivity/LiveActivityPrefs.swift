@@ -1,10 +1,6 @@
 import Foundation
 
 struct LiveActivityPrefs: Codable, Equatable {
-    enum Mode: String, Codable, CaseIterable {
-        case grouped, session
-    }
-
     enum Which: String, Codable, CaseIterable {
         case all, pinned, asking
     }
@@ -22,10 +18,7 @@ struct LiveActivityPrefs: Codable, Equatable {
     }
 
     var enabled = true
-    var mode = Mode.grouped
     var which = Which.all
-    var trailing = SessionActivityTrailing.count
-    var showStep = true
     var lockHide = false
     var alertAsk = true
     var endAfter = EndAfter.quarter
@@ -42,7 +35,34 @@ struct LiveActivityPrefs: Codable, Equatable {
         }
     }
 
-    func attributes(chatId: String?) -> SessionActivityAttributes {
-        SessionActivityAttributes(chatId: chatId, trailing: trailing, showStep: showStep, lockHide: lockHide)
+    var attributes: SessionActivityAttributes { SessionActivityAttributes(lockHide: lockHide) }
+}
+
+/// Whether the edge took this phone's push token, so the card stays current with the app closed.
+enum LiveActivityPush {
+    static let didChange = Notification.Name("LiveActivityPush.didChange")
+    private static let key = "liveActivityPushed"
+
+    /// The activity whose token the edge accepted.
+    static var accepted: String? {
+        get { UserDefaults.standard.string(forKey: key) }
+        set {
+            guard newValue != accepted else { return }
+            UserDefaults.standard.set(newValue, forKey: key)
+            NotificationCenter.default.post(name: didChange, object: nil)
+        }
     }
+
+    /// A build signed without the push entitlement never gets a token.
+    static let entitled: Bool = {
+        #if targetEnvironment(simulator)
+        return false
+        #else
+        guard let url = Bundle.main.url(forResource: "embedded", withExtension: "mobileprovision"),
+              let data = try? Data(contentsOf: url),
+              let text = String(data: data, encoding: .isoLatin1)
+        else { return true }
+        return text.contains("<key>aps-environment</key>")
+        #endif
+    }()
 }

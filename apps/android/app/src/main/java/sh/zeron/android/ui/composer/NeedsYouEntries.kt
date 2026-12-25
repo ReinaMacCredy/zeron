@@ -8,8 +8,10 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.Color
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.withContext
 import sh.zeron.android.core.AppModel
 import sh.zeron.android.design.LocalDarkTheme
 import sh.zeron.android.ui.frontRows
@@ -39,11 +41,16 @@ fun rememberOpenInputs(model: AppModel, rows: List<SessionRow>): Map<String, Inp
             sessions++
         }
     }
+    LaunchedEffect(client, rows) {
+        val c = client ?: return@LaunchedEffect
+        val cold = rows.filter { c.session(it.id) == null }.ifEmpty { return@LaunchedEffect }
+        withContext(Dispatchers.IO) { cold.forEach { runCatching { c.openSession(it.id) } } }
+        sessions++
+    }
     return remember(client, rows, sessions) {
         val c = client ?: return@remember emptyMap()
         rows.mapNotNull { row ->
-            val handle = c.session(row.id) ?: runCatching { c.openSession(row.id) }.getOrNull()
-            handle?.let { runCatching { it.composer().openInput }.getOrNull() }?.let { row.id to it }
+            c.session(row.id)?.let { runCatching { it.composer().openInput }.getOrNull() }?.let { row.id to it }
         }.toMap()
     }
 }

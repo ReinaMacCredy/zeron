@@ -2,10 +2,10 @@ import UIKit
 
 final class Toast: UIView {
     private static weak var current: Toast?
-    private let glass = Glass.surface()
+    private let glass = Glass.field()
     private var dismissWork: DispatchWorkItem?
 
-    static func show(_ text: String, action: String? = nil, in window: UIWindow?, atTop: Bool = false, above bar: UIView? = nil, handler: (() -> Void)? = nil) {
+    static func show(_ text: String, action: String? = nil, in window: UIWindow?, atTop: Bool = false, above bar: UIView? = nil, lasting: TimeInterval = 4, handler: (() -> Void)? = nil) {
         guard let window else { return }
         current?.dismiss(animated: false)
         let toast = Toast(text: text, action: action, width: window.bounds.width, handler: handler)
@@ -28,7 +28,7 @@ final class Toast: UIView {
             toast.widthAnchor.constraint(lessThanOrEqualTo: window.widthAnchor, constant: -48),
         ])
         current = toast
-        toast.present()
+        toast.present(for: lasting)
     }
 
     private static func chromeTop(in window: UIWindow) -> CGFloat {
@@ -100,17 +100,17 @@ final class Toast: UIView {
 
     required init?(coder: NSCoder) { fatalError() }
 
-    private func present() {
+    private func present(for time: TimeInterval) {
         Glass.setVisible(glass, false, animated: false)
         transform = CGAffineTransform(translationX: 0, y: 16)
         UIView.animate(withDuration: 0.4, delay: 0, usingSpringWithDamping: 0.85, initialSpringVelocity: 0) {
             self.transform = .identity
         }
         Glass.setVisible(glass, true)
-        UIAccessibility.post(notification: .announcement, argument: (glass.contentView.subviews.first?.subviews.first as? UILabel)?.text)
+        UIAccessibility.post(notification: .announcement, argument: (glass.contentView.subviews.last?.subviews.first as? UILabel)?.text)
         let work = DispatchWorkItem { [weak self] in self?.dismiss(animated: true) }
         dismissWork = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 4, execute: work)
+        DispatchQueue.main.asyncAfter(deadline: .now() + time, execute: work)
     }
 
     func dismiss(animated: Bool) {

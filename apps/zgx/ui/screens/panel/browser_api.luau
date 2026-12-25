@@ -13,6 +13,12 @@ function M.view(props: any): Node
 	return (ui :: any).webview(props)
 end
 
+-- The tab's address as the app may keep it: without its query where a sign-in was filled in, or its form led (src/browser_control.rs, `Marks`).
+function M.address(tab: string, url: string, loading: boolean): string
+	local ok, said = pcall(ui.call_sync, "browser_control.address", { tab = tab, url = url, loading = loading })
+	return if ok and type(said) == "string" then said else url
+end
+
 function M.open_externally(url: string)
 	if M.allowed(url) then
 		ui.invoke("open_url", url)

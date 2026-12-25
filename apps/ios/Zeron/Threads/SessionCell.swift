@@ -505,13 +505,37 @@ final class SectionHeaderCell: UICollectionViewListCell {
         var count: Int
         var collapsed: Bool
         var live: StatusGlyph.Kind?
+        /// Offers Archive all while its rows show.
+        var clears = false
     }
 
     static var height: CGFloat { (40 * TypeScale.factor).rounded() }
+    var onClear: (() -> Void)?
     private let title = FadingLabel()
     private let count = UILabel()
     private let chevron = UIImageView(image: UIImage(systemName: "chevron.down", withConfiguration: UIImage.SymbolConfiguration(pointSize: 11, weight: .semibold)))
     private let live = StatusGlyph()
+    private lazy var clear = {
+        var c = UIButton.Configuration.filled()
+        c.title = "Archive all"
+        c.image = UIImage(systemName: "archivebox", withConfiguration: UIImage.SymbolConfiguration(pointSize: 11, weight: .semibold))
+        c.imagePadding = 5
+        c.baseBackgroundColor = Palette.text.withAlphaComponent(0.13)
+        c.baseForegroundColor = Palette.text
+        c.cornerStyle = .capsule
+        c.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: 11, bottom: 0, trailing: 12)
+        c.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { a in
+            var a = a
+            a.font = Fonts.ui(.sansSemibold, TypeScale.size(13))
+            return a
+        }
+        let b = UIButton(configuration: c, primaryAction: UIAction { [weak self] _ in self?.onClear?() })
+        b.accessibilityIdentifier = "clear-section"
+        b.alpha = 0
+        contentView.addSubview(b)
+        return b
+    }()
+    private var offers = false
     private var shownCollapsed: Bool?
 
     override init(frame: CGRect) {
@@ -552,6 +576,10 @@ final class SectionHeaderCell: UICollectionViewListCell {
         } else {
             rotate()
         }
+        if offers != (s.clears && !s.collapsed) {
+            offers.toggle()
+            UIView.animate(withDuration: window == nil || shownCollapsed == nil ? 0 : 0.2) { self.clear.alpha = self.offers ? 1 : 0 }
+        }
         shownCollapsed = s.collapsed
         accessibilityIdentifier = "section-\(s.id)"
         accessibilityLabel = "\(s.title), \(s.count)"
@@ -570,5 +598,8 @@ final class SectionHeaderCell: UICollectionViewListCell {
         count.frame = CGRect(x: title.frame.maxX + 7, y: y, width: cw, height: h)
         live.frame = CGRect(x: count.frame.maxX + 7, y: y + h / 2 - 6, width: 12, height: 12)
         chevron.frame = CGRect(x: b.width - 20 - 16, y: y, width: 16, height: h)
+        guard offers else { return }
+        let size = CGSize(width: ceil(clear.intrinsicContentSize.width), height: (28 * TypeScale.factor).rounded())
+        clear.frame = CGRect(x: chevron.frame.minX - 8 - size.width, y: y + (h - size.height) / 2, width: size.width, height: size.height)
     }
 }

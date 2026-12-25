@@ -62,7 +62,7 @@ nightly schedule, and by manual dispatch. It runs these jobs in order:
 
 | Suite | Push to `main` |
 |---|---|
-| ZGX desktop app (`zgx-macos`, `zgx-linux`) | `apps/zgx` or crates it/plugin host builds changed |
+| ZGX desktop app (`zgx-macos`, `zgx-linux`, their `-ui` jobs, `zgx-macos-engine`) | `apps/zgx` or crates it/plugin host builds changed |
 | Linux core, Cursor, edge, installer | when their files change |
 | iOS core (Linux) | app or mobile core changed |
 | iOS simulator | with iOS core |

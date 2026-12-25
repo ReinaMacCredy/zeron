@@ -1,10 +1,13 @@
 local motion = require("@self/motion")
 local control = require("@self/control")
 
-local DURATION, STAGGER = 550, 0.3
+-- The first half of an out-quint of 550 ms: past it a digit has a tenth of a pixel left to go, at a frame each refresh.
+local DURATION, STAGGER = 275, 165
 local TRAVEL, REST_SCALE, TILT, BLUR = 0.35, 0.6, 2, 0.1
-local EASE = "outQuint"
-local TOTAL = math.ceil(DURATION * (1 + STAGGER)) + 40
+local EASE = "cubicBezier(0.36, 0.88, 0.65, 0.91)"
+local TOTAL = DURATION + STAGGER + 40
+-- A few pixels' travel: twice as many frames show nothing more, and a running chat's clock rolls every second.
+local FPS = 60
 local MAX_ROLL_BYTES = 120
 local MAX_ROLL_CHANGED = 64
 
@@ -197,6 +200,7 @@ return ui.component(function(props: { [any]: any }): Node
 						duration = DURATION,
 						delay = delay,
 						ease = EASE,
+						frameRate = FPS,
 					})
 				end,
 			})
@@ -206,7 +210,7 @@ return ui.component(function(props: { [any]: any }): Node
 			local from, to = head + 1, #w - tail
 			local n = to - from + 1
 			for i = from, to do
-				local delay = if n > 1 then (i - from) / (n - 1) * STAGGER * DURATION else 0
+				local delay = if n > 1 then (i - from) / (n - 1) * STAGGER else 0
 				table.insert(out, glyph(w, word, i, coming, delay))
 			end
 			return out
@@ -228,7 +232,7 @@ return ui.component(function(props: { [any]: any }): Node
 				end,
 				on_mount = if glide
 					then function(el)
-						anime.animate(el, { w = { width_of(r.from), width_of(r.to) }, duration = DURATION, ease = EASE })
+						anime.animate(el, { w = { width_of(r.from), width_of(r.to) }, duration = DURATION, ease = EASE, frameRate = FPS })
 					end
 					else nil,
 			}
@@ -258,7 +262,7 @@ return ui.component(function(props: { [any]: any }): Node
 						top = 0,
 						left = tail_from,
 						on_mount = function(el)
-							anime.animate(el, { left = { tail_from, tail_to() }, duration = DURATION, ease = EASE })
+							anime.animate(el, { left = { tail_from, tail_to() }, duration = DURATION, ease = EASE, frameRate = FPS })
 						end,
 					})
 				)

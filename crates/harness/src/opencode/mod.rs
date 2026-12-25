@@ -476,9 +476,6 @@ impl Harness for OpencodeHarness {
     fn id(&self) -> HarnessId {
         HarnessId::Opencode
     }
-    fn computer_tools_reachable(&self) -> bool {
-        false
-    }
     fn display_name(&self) -> &str {
         "OpenCode"
     }
@@ -537,6 +534,7 @@ impl Harness for OpencodeHarness {
             && crate::same_model_options(&live.model_options, &next.model_options)
             && live.cwd == next.cwd
             && live.access == next.access
+            && live.computer_control == next.computer_control
     }
 
     fn model_context(&self) -> Result<Option<crate::ModelContext>, HarnessError> {
@@ -3911,7 +3909,9 @@ async fn handle_bus_event(ctx: BusCtx<'_>) -> BusOutcome {
                 crate::approval::Action::Other
             };
             let auto_allowed = crate::approval::allowed_without_asking(access, action)
-                || kind.is_some_and(crate::is_zeron_report_tool);
+                || kind.and_then(zeron_proto::tools::own_tool).is_some_and(|tool| {
+                    tool == "report_progress" || crate::zeron_asks_itself(tool, false)
+                });
             let reply_key = if protocol == Protocol::V2
                 && server
                     .version

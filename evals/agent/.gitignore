@@ -1,0 +1,5 @@
+# arms/ copies private instruction files and runs/ holds transcripts; this repository is public.
+arms/
+runs/
+private/
+__pycache__/

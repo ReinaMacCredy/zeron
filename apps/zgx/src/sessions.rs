@@ -57,6 +57,13 @@
 //!   sessions.branching({ harness, device? })  whether that agent can fork
 //!                                  or rewind (`HarnessCompaction`); nil unknown
 //!   sessions.archive(id), sessions.unarchive(id)
+//!   sessions.clear_out({ group? | settled? = { id } }) (a function)
+//!                                  what clearing one of your sections, or
+//!                                  those ids off the Settled shelf, puts
+//!                                  away (crates/proto `clear_out`):
+//!                                  { main, all, idle, stop = { id } }, each
+//!                                  load { n, chats = { id }, sections = { id } }
+//!   sessions.put_away({ chats, sections, archived })  such a load, there or back
 //!   sessions.rename({ id, title })
 //!   sessions.seen(id) (an action)  its finished state seen, on every device
 //!   sessions.warm(id) (an action)  its workspace search made ready on its host
@@ -91,7 +98,7 @@ use std::{
 
 use serde_json::{Value as Json, json};
 use zeron_proto::threads::{Links, WorksFor};
-use zeron_proto::{ChatIndicator, SeenMarks, Session, SleepState};
+use zeron_proto::{Chat, ChatIndicator, SeenMarks, Session, SleepState};
 use zgx_desktop::WindowContext;
 use zgx_script::{ScriptHost, Shared, Value};
 
@@ -158,12 +165,16 @@ struct Sessions {
     watches: RefCell<Vec<Watch>>,
     listening: RefCell<Vec<lists::Listening>>,
     chats_at: RefCell<lists::Index>,
+    /// The chats something asked for, parsed, until their row changes.
+    parsed: RefCell<HashMap<String, Option<Rc<Chat>>>>,
     live_at: RefCell<lists::Index>,
     devices_at: RefCell<lists::Index>,
     live_rows: RefCell<LiveRows>,
     wakes: RefCell<Times>,
     layout: RefCell<Option<Layout>>,
     dirty_rows: RefCell<HashSet<String>>,
+    /// Something `threads::join` reads moved since it last ran.
+    threads_due: Cell<bool>,
     due: Cell<Option<i64>>,
     rows: RefCell<HashMap<String, Row>>,
     settle_after_days: Cell<u32>,
@@ -418,6 +429,8 @@ struct LiveRows {
     changed: HashSet<String>,
     all_changed: bool,
     let_go_at: Option<i64>,
+    /// A row said more than a heartbeat: `Live` leaves out some of what a thread's row shows (its background tasks by name).
+    said_more: bool,
 }
 
 impl LiveRows {
@@ -449,6 +462,8 @@ impl LiveRows {
             .collect();
         self.turns.put(chat, sessions.iter().map(|s| turn(s.updated_at)).collect());
         self.stale.put(chat, rows.iter().filter_map(|row| stale_at(row)).collect());
+        let beat = |was: &Session, now: &Session| Session { updated_at: now.updated_at, ..was.clone() } == *now;
+        self.said_more |= !self.by_chat.get(chat).is_some_and(|was| was.len() == sessions.len() && was.iter().zip(&sessions).all(|(was, now)| beat(was, now)));
         if sessions.is_empty() {
             self.by_chat.remove(chat);
         } else {
@@ -499,7 +514,7 @@ fn turn(updated: chrono::DateTime<chrono::Utc>) -> i64 {
 }
 
 fn stale_at(row: &Json) -> Option<i64> {
-    let shows = row["status"].as_str().is_some_and(|s| s != "idle") || !row["waiting"].is_null();
+    let shows = row["status"].as_str().is_some_and(|s| s != "idle") || !row["waiting"].is_null() || row["backgroundTasks"].as_array().is_some_and(|tasks| !tasks.is_empty());
     shows.then(|| row["updatedAt"].as_str().and_then(unix_seconds)).flatten().map(|updated| updated + STALE_SECS + 1)
 }
 
@@ -1011,6 +1026,18 @@ pub(crate) fn with_chats<R>(f: impl FnOnce(&Json, &dyn Fn(&str) -> Option<Sessio
     })
 }
 
+/// A chat of `with_chats`' list by its id.
+pub(crate) fn parsed(id: &str, chat: &Json) -> Option<Rc<Chat>> {
+    SESSIONS.with(|s| {
+        if let Some(kept) = s.parsed.borrow().get(id) {
+            return kept.clone();
+        }
+        let parsed = <Chat as serde::Deserialize>::deserialize(chat).ok().map(Rc::new);
+        s.parsed.borrow_mut().insert(id.to_owned(), parsed.clone());
+        parsed
+    })
+}
+
 #[cfg(test)]
 pub(crate) fn delete_action_for_tests(host: &ScriptHost) {
     delete_action(host, SESSIONS.with(Rc::clone));
@@ -1087,6 +1114,7 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
             engine::get().spawn(async move {
                 if let Some(here) = engine::local_device(&rpc).await {
                     *me.here.borrow_mut() = Some(here);
+                    me.threads_due.set(true);
                     me.publish();
                 }
                 if let Ok(answer) = rpc.call("GetSidebarSettings", json!({})).await
@@ -1167,7 +1195,9 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
             _ => Vec::new(),
         };
         let params = json!({ "ownerChatId": field("owner"), "text": field("text"), "agents": agents, "clientRequestId": field("request") });
+        let allowed = crate::plugins::preview::refuse("chat.send");
         async move {
+            allowed?;
             let back = engine::get().call(zeron_proto::compare::methods::START_COMPARE, params).await?;
             let children = back["children"].as_array().into_iter().flatten();
             let errors = children.filter_map(|c| c["error"].as_str().map(Value::from));
@@ -1200,7 +1230,9 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
     });
     host.async_action("sessions.retry_compare", move |args| {
         let params = json!({ "chatId": args.field("chat").map(text).unwrap_or_default() });
+        let allowed = crate::plugins::preview::refuse("chat.retry");
         async move {
+            allowed?;
             engine::get().call(zeron_proto::compare::methods::RETRY_COMPARE, params).await?;
             Ok(Value::Nil)
         }
@@ -1333,6 +1365,19 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
             async move { a.mutate(params).await.map_err(String::from) }
         });
     }
+    let a = s.clone();
+    host.function("sessions.clear_out", move |args| a.clear_out(&args));
+    let a = s.clone();
+    host.async_action("sessions.put_away", move |args| {
+        let a = a.clone();
+        let params = json!({
+            "op": "archiveChats",
+            "chatIds": ids_of(args.field("chats")),
+            "sectionIds": ids_of(args.field("sections")),
+            "archived": args.field("archived").is_some_and(Value::truthy),
+        });
+        async move { a.mutate(params).await.map_err(String::from) }
+    });
     let a = s.clone();
     host.async_action("sessions.rename", move |args| {
         let a = a.clone();
@@ -1528,6 +1573,7 @@ impl Sessions {
                     self.layout.borrow_mut().take();
                 }
                 self.chats_moved(&touched);
+                self.threads_due.set(true);
             }
             Slot::Devices | Slot::Live => {
                 if matches!(slot, Slot::Devices) {
@@ -1540,6 +1586,7 @@ impl Sessions {
                 let first = matches!(slot, Slot::Live) && !self.live_heard.replace(true);
                 if !first && self.shows_the_same() {
                     self.look_again();
+                    self.follow_threads();
                     return;
                 }
             }
@@ -1561,6 +1608,7 @@ impl Sessions {
                 *chats = item;
                 drop(chats);
                 self.chats_replaced();
+                self.threads_due.set(true);
             }
             Slot::Spaces => {
                 if !replace_changed(&self.spaces, item) {
@@ -1586,6 +1634,7 @@ impl Sessions {
                 // or a device quiet is looked at again from what's now known.)
                 if !first && self.shows_the_same() {
                     self.look_again();
+                    self.follow_threads();
                     return;
                 }
             }
@@ -1617,7 +1666,14 @@ impl Sessions {
             shared.set(value.clone());
         }
         self.look_again();
-        crate::threads::changed();
+        self.follow_threads();
+    }
+
+    fn follow_threads(&self) {
+        let said_more = std::mem::take(&mut self.live_rows.borrow_mut().said_more);
+        if self.threads_due.take() || said_more {
+            crate::threads::changed();
+        }
     }
 
     fn look_again(&self) {
@@ -1670,16 +1726,26 @@ impl Sessions {
         let mut rows = self.live_rows.borrow_mut();
         let mut shown = self.shown_live.borrow_mut();
         let trusted = !rows.all_changed && rows.let_go_at.is_none_or(|t| t <= now);
+        let mut moved = false;
         match self.shown_at.get().filter(|&since| since <= now && trusted) {
-            None => *shown = rows.states(at),
+            None => {
+                let states = rows.states(at);
+                moved = *shown != states;
+                *shown = states;
+            }
             Some(since) => {
                 for chat in rows.moved_since(since, now) {
-                    match rows.judge(&chat, at) {
+                    let live = rows.judge(&chat, at);
+                    moved |= live.as_ref() != shown.get(&chat);
+                    match live {
                         Some(live) => shown.insert(chat, live),
                         None => shown.remove(&chat),
                     };
                 }
             }
+        }
+        if moved {
+            self.threads_due.set(true);
         }
         rows.changed.clear();
         rows.all_changed = false;
@@ -1711,6 +1777,7 @@ impl Sessions {
 
     fn chats_replaced(&self) {
         self.chats_at.borrow_mut().forget();
+        self.parsed.borrow_mut().clear();
         self.layout.borrow_mut().take();
         let mut wakes = self.wakes.borrow_mut();
         wakes.clear();
@@ -1728,7 +1795,9 @@ impl Sessions {
         let mut at = self.chats_at.borrow_mut();
         let mut wakes = self.wakes.borrow_mut();
         let mut layout = self.layout.borrow_mut();
+        let mut parsed = self.parsed.borrow_mut();
         for id in touched {
+            parsed.remove(*id);
             let entry = at.find(rows, "id", id).map(|i| &rows[i]);
             wakes.put(id, entry.and_then(wake_at).into_iter().collect());
             if let Some(l) = layout.as_mut() {
@@ -1749,7 +1818,7 @@ impl Sessions {
             }
         }
         self.dirty_rows.borrow_mut().extend(touched.iter().map(|c| c.to_string()));
-        drop(layout);
+        drop((layout, parsed));
         if !at.covers(rows) {
             drop((wakes, at, chats));
             self.chats_replaced();
@@ -2005,6 +2074,53 @@ impl Sessions {
         }
         layout.built_at = now;
         layout.values()
+    }
+
+    fn clear_out(&self, args: &Value) -> Value {
+        use zeron_proto::clear_out::{self, Load, Standing};
+        let at = chrono::DateTime::from_timestamp(now_seconds(), 0).unwrap_or_default();
+        let live = self.live_rows.borrow();
+        let chats = self.chats.borrow();
+        let standing: Vec<Standing> = chats
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|c| !c["archived"].as_bool().unwrap_or(false))
+            .filter_map(|c| {
+                let id = c["id"].as_str().filter(|id| !system_chat(id))?;
+                let status = status_of(seen_marks(c), live.winner(id, at), at);
+                Some(Standing::new(id, Links::of_row(c).relation(), matches!(status, Some("working" | "waiting" | "input"))))
+            })
+            .collect();
+        let places = self.expected.borrow();
+        let sections: Vec<zeron_proto::SidebarSection> = places
+            .sections
+            .iter()
+            .map(|s| zeron_proto::SidebarSection {
+                id: s.id.clone(),
+                name: s.name.clone(),
+                session_ids: s.sessions.clone(),
+                collapsed: s.collapsed,
+                pinned: s.pinned,
+            })
+            .collect();
+        let ids = |list: &[String]| Value::List(list.iter().map(|id| Value::from(id.as_str())).collect());
+        let load = |l: &Load| {
+            Value::record([("n", Value::from(f64::from(l.threads))), ("chats", ids(&l.chat_ids)), ("sections", ids(&l.section_ids))])
+        };
+        let out = match args.field("group").map(text) {
+            Some(group) => clear_out::group(&group, &standing, &sections, &places.pinned),
+            None => {
+                let idle = clear_out::settled(&ids_of(args.field("settled")), &standing, &sections, &places.pinned);
+                clear_out::ClearOut { all: idle.clone(), idle, ..Default::default() }
+            }
+        };
+        Value::record([
+            ("main", out.main.as_deref().map_or(Value::Nil, Value::from)),
+            ("all", load(&out.all)),
+            ("idle", load(&out.idle)),
+            ("stop", ids(&out.stop)),
+        ])
     }
 
     async fn mutate(&self, params: Json) -> Result<Value, Outcome> {
@@ -2770,10 +2886,13 @@ fn places_of_json(value: &Json) -> Places {
     }
 }
 
+fn ids_of(list: Option<&Value>) -> Vec<String> {
+    list.map(|v| v.list().iter().map(text).collect()).unwrap_or_default()
+}
+
 fn places_of_value(value: &Value) -> Places {
-    let ids = |v: Option<&Value>| -> Vec<String> { v.map(|v| v.list().iter().map(text).collect()).unwrap_or_default() };
     Places {
-        pinned: ids(value.field("pinned")),
+        pinned: ids_of(value.field("pinned")),
         sections: value
             .field("sections")
             .map(|v| v.list())
@@ -2782,7 +2901,7 @@ fn places_of_value(value: &Value) -> Places {
             .map(|s| Section {
                 id: s.field("id").map(text).unwrap_or_default(),
                 name: s.field("name").map(text).unwrap_or_default(),
-                sessions: ids(s.field("sessions")),
+                sessions: ids_of(s.field("sessions")),
                 collapsed: s.field("collapsed").is_some_and(Value::truthy),
                 pinned: s.field("pinned").is_some_and(Value::truthy),
             })
@@ -3766,6 +3885,137 @@ mod bench {
         };
         let (small, large) = (cost(100), cost(1000));
         assert_eq!(small, large, "the work for a change grew with the list: {small} for 100 chats, {large} for 1,000");
+    }
+
+    /// `all` chats: the first `leads` of them share the next `delegated` out, half of those at work.
+    fn led(all: usize, delegated: usize, leads: usize, now: i64) -> Json {
+        let iso = super::rfc3339;
+        Json::Array(
+            (0..all)
+                .map(|i| {
+                    let mut c = json!({ "id": format!("chat-{i}"), "title": format!("Chat {i}"), "deviceId": "dev-0", "archived": false,
+                        "createdAt": iso(now - 100_000 + i as i64), "lastMessageAt": iso(now - 50_000 + i as i64), "lastMessagePreview": format!("said {i}"),
+                        "config": { "harness": "claude-code", "model": "opus", "sandbox": "workspace-write" }, "cwd": "/w", "branch": "main" });
+                    if (leads..leads + delegated).contains(&i) {
+                        c["delegation"] = json!({ "delegatedByChatId": format!("chat-{}", i % leads), "depth": 1, "anchor": "m1", "wake": "always",
+                            "status": if (i / leads) % 2 == 1 { "running" } else { "completed" }, "startedAt": iso(now - 1000) });
+                    }
+                    c
+                })
+                .collect(),
+        )
+    }
+
+    #[test]
+    fn a_frame_costs_a_join_of_every_chat_only_as_it_moves_a_thread_s_row() {
+        use crate::threads::tests as threads;
+        let now = now_seconds();
+        let mut chats = led(1700, 1000, 80, now);
+        chats[1]["watching"] = json!(["chat-80"]);
+        let s = SESSIONS.with(Rc::clone);
+        s.heard_list(Slot::Chats, &Frame::for_tests(&chats, None, "id"));
+        s.heard_list(Slot::Live, &Frame::for_tests(&json!([]), None, "chatId"));
+        threads::follow_plan(threads::plan("chat-1", &[Some("chat-81")]));
+        let word = |row: &Value, key: &str| row.field(key).filter(|v| **v != Value::Nil).map(text);
+
+        let (before, t) = (threads::joins(), std::time::Instant::now());
+        for i in 0..100 {
+            s.heard(Slot::Connectivity, json!({ "state": "connected", "chats": [{ "chatId": "chat-80", "syncState": "synced", "connected": true, "docs": i }] }));
+        }
+        println!("100 connectivity frames: {} joins, {:.0} µs a frame", threads::joins() - before, t.elapsed().as_secs_f64() * 1e4);
+        assert_eq!(threads::joins() - before, 0);
+
+        let working: Vec<String> = (0..24).map(|k| format!("chat-{}", 80 + k)).collect();
+        let doing = |i: usize| {
+            let told = working.iter().enumerate().map(|(k, id)| (id.clone(), json!({ "activity": format!("Run step {}", (i + 24 - k) / 24), "activityAt": now })));
+            json!({ "threads": told.collect::<serde_json::Map<_, _>>() })
+        };
+        threads::hear_activity(&doing(0));
+        let frames: Vec<Json> = (1..=100).map(doing).collect();
+        let mut held = threads::published();
+        let (said, t) = (threads::joins(), std::time::Instant::now());
+        for frame in &frames {
+            threads::hear_activity(frame);
+            held = threads::published().reconcile(&held);
+        }
+        println!("100 activity frames: {} joins, {:.0} µs a frame", threads::joins() - said, t.elapsed().as_secs_f64() * 1e4);
+        assert_eq!(threads::joins() - before, 0);
+
+        assert_eq!(word(&threads::row("chat-0", "chat-80"), "activity").as_deref(), Some("Run step 5"));
+        assert_eq!(word(&threads::row("chat-1", "chat-80"), "activity").as_deref(), Some("Run step 5"), "one watched from another lead says it there too");
+        threads::stand_as_joined_anew();
+        let mut left = doing(100);
+        left["threads"].as_object_mut().unwrap().remove("chat-80");
+        threads::hear_activity(&left);
+        assert_eq!(word(&threads::row("chat-0", "chat-80"), "activity"), None);
+        assert_eq!(word(&threads::row("chat-1", "chat-80"), "activity"), None);
+        threads::stand_as_joined_anew();
+
+        let held = |id: &str| s.parsed.borrow()[id].clone().unwrap();
+        let (was, other) = (held("chat-80"), held("chat-81"));
+        let t = std::time::Instant::now();
+        for i in 0..100 {
+            chats[80]["title"] = json!(format!("Named {i}"));
+            let changes = Changes { changed: vec![chats[80].clone()], removed: vec![], reordered: false };
+            s.heard_list(Slot::Chats, &Frame::for_tests(&chats, Some(&changes), "id"));
+        }
+        println!("100 changes of one chat: {:.0} µs a frame", t.elapsed().as_secs_f64() * 1e4);
+        assert_eq!(word(&threads::row("chat-0", "chat-80"), "title").as_deref(), Some("Named 99"));
+        assert!(!Rc::ptr_eq(&was, &held("chat-80")) && Rc::ptr_eq(&other, &held("chat-81")), "a chat that did not change was parsed again");
+    }
+
+    #[test]
+    fn a_thread_s_row_follows_its_session_and_the_clock_past_what_the_lists_show() {
+        use crate::threads::tests as threads;
+        let mut now = 1_900_000_000;
+        CLOCK.with(|c| c.set(Some(now)));
+        let iso = super::rfc3339;
+        let mut chats = led(3, 2, 1, now);
+        chats[1]["delegation"]["status"] = json!("running");
+        chats[2]["delegation"] = json!({ "delegatedByChatId": "chat-0", "depth": 1, "anchor": "m1", "wake": "always", "status": "completed",
+            "startedAt": iso(now - 1000), "completedAt": iso(now - 5), "autoArchive": true });
+        let lead = json!({ "chatId": "chat-0", "deviceId": "dev-0", "status": "idle", "updatedAt": iso(now), "lastTurnOutcome": { "status": "completed", "finishedAt": iso(now - 10) } });
+        let held = |label: &str, at: i64| json!({ "chatId": "chat-1", "deviceId": "dev-0", "status": "idle", "updatedAt": iso(at), "backgroundTasks": [{ "id": "b", "command": "x", "description": label, "startedAt": iso(1_900_000_000) }] });
+        let mut live = json!([lead, held("Run the tests", now)]);
+        let s = SESSIONS.with(Rc::clone);
+        s.heard_list(Slot::Chats, &Frame::for_tests(&chats, None, "id"));
+        s.heard_list(Slot::Live, &Frame::for_tests(&live, None, "chatId"));
+        threads::follow_plan(threads::plan("chat-0", &[Some("chat-1")]));
+        let on = |row: Value| row.field("background").map(Value::list).unwrap_or_default().iter().map(text).collect::<Vec<_>>();
+        assert_eq!(on(threads::row("chat-0", "chat-1")), ["Run the tests"]);
+
+        let mut hear = |row: Json| {
+            live[1] = row.clone();
+            let changes = Changes { changed: vec![row], removed: vec![], reordered: false };
+            let before = threads::joins();
+            s.heard_list(Slot::Live, &Frame::for_tests(&live, Some(&changes), "chatId"));
+            threads::joins() - before
+        };
+        assert_eq!(hear(held("Run the tests", now + 1)), 0, "a heartbeat");
+        assert_eq!(hear(held("Build the app", now + 1)), 1);
+        assert_eq!(on(threads::row("chat-0", "chat-1")), ["Build the app"]);
+
+        let reading = || threads::row("chat-0", "chat-2").field("reading").cloned();
+        assert_eq!(reading(), Some(Value::Bool(true)));
+        assert_eq!(threads::looks_again_at(), Some(now - 5 + 30 + 1));
+        assert_eq!(s.due.get(), Some(now + STALE_SECS + 1), "a held thread's session goes stale though it is idle");
+        now += 26;
+        CLOCK.with(|c| c.set(Some(now)));
+        threads::look();
+        assert_eq!(reading(), Some(Value::Bool(false)));
+        // The timer is late, as after a sleep: the next time still counts, here of a side chat from a device whose clock is ahead.
+        let mut side = led(3, 1, 1, now)[2].clone();
+        side["id"] = json!("side");
+        side["sidechatSourceChatId"] = json!("chat-0");
+        side["lastMessageAt"] = json!(iso(now + 120));
+        chats.as_array_mut().unwrap().push(side);
+        s.heard_list(Slot::Chats, &Frame::for_tests(&chats, None, "id"));
+        assert_eq!(threads::looks_again_at(), Some(now + 120 + 86_400 + 1));
+        now += 21;
+        CLOCK.with(|c| c.set(Some(now)));
+        s.publish();
+        assert_eq!(on(threads::row("chat-0", "chat-1")), [""; 0]);
+        CLOCK.with(|c| c.set(None));
     }
 
     struct Rng(u64);

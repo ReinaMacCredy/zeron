@@ -100,22 +100,6 @@ fun BranchDialog(offer: BranchOffer, onConfirm: () -> Unit, onDismiss: () -> Uni
 }
 
 @Composable
-fun StopComputerDialog(host: String, onStop: () -> Unit, onDismiss: () -> Unit) {
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("Stop computer use?") },
-        text = { Text("Zeron stops using apps on $host for this chat now. Other chats keep their access.") },
-        confirmButton = {
-            TextButton(onClick = {
-                onDismiss()
-                onStop()
-            }) { Text("Stop", color = MaterialTheme.colorScheme.error) }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
-    )
-}
-
-@Composable
 fun CompactOfferDialog(title: String, body: String, onCompact: () -> Unit, onKeep: () -> Unit, onDismiss: () -> Unit) {
     AlertDialog(
         onDismissRequest = onDismiss,

@@ -302,9 +302,14 @@ export const startAccountPurge = async (
       console.warn("account purge: error report cleanup failed", errorText(e))
     );
   }
-  await env.ACCOUNT_PURGE.create({
-    id: deletionId,
-    params: { deletionId, userId: request.userId, orgIds: [...new Set(request.orgIds)] }
-  });
+  try {
+    await env.ACCOUNT_PURGE.create({
+      id: deletionId,
+      params: { deletionId, userId: request.userId, orgIds: [...new Set(request.orgIds)] }
+    });
+  } catch (e) {
+    await userDirectoryStub(env)?.finishDeletion(deletionId, "failed", null, errorText(e));
+    throw e;
+  }
   return { deletionId };
 };

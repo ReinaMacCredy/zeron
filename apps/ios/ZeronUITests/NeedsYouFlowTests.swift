@@ -20,13 +20,7 @@ final class NeedsYouFlowTests: XCTestCase {
     }
 
     private func row(_ app: XCUIApplication, _ fragment: String) -> XCUIElement {
-        expand(app)
-        return app.cells.matching(NSPredicate(format: "identifier BEGINSWITH 'needs-you-' AND identifier CONTAINS %@", fragment)).firstMatch
-    }
-
-    private func expand(_ app: XCUIApplication) {
-        let grabber = app.buttons["Sheet Grabber"]
-        if grabber.exists, grabber.value as? String != "Full screen" { grabber.tap() }
+        app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'needs-you-chat' AND identifier CONTAINS %@", fragment)).firstMatch
     }
 
     private func scrollTo(_ element: XCUIElement, in list: XCUIElement) {
@@ -35,21 +29,30 @@ final class NeedsYouFlowTests: XCTestCase {
         }
     }
 
-    private func openSheet(_ app: XCUIApplication) -> XCUIElement {
+    private func openCard(_ app: XCUIApplication) {
         let chip = app.buttons["needs-you-chip"]
         XCTAssertTrue(chip.waitForExistence(timeout: 20))
         chip.tap()
-        let list = app.tables["needs-you-list"]
+    }
+
+    private func openList(_ app: XCUIApplication) -> XCUIElement {
+        let waiting = app.buttons["needs-you-waiting"]
+        XCTAssertTrue(waiting.waitForExistence(timeout: 5))
+        waiting.tap()
+        let list = app.scrollViews["needs-you-list"]
         XCTAssertTrue(list.waitForExistence(timeout: 5))
         return list
     }
 
-    func testAQuestionIsAnsweredFromTheChipSheet() {
+    func testAQuestionIsAnsweredFromTheChipCard() {
         let app = launch()
         XCTAssertTrue(app.buttons["needs-you-chip"].waitForExistence(timeout: 20))
         snapshot(app, "sessions-needs-you")
-        let list = openSheet(app)
-        snapshot(app, "sheet")
+        openCard(app)
+        XCTAssertTrue(app.buttons["needs-you-close"].waitForExistence(timeout: 5))
+        snapshot(app, "card")
+        let list = openList(app)
+        snapshot(app, "list")
         let picker = row(app, "chat-picker")
         scrollTo(picker, in: list)
         picker.tap()
@@ -62,14 +65,16 @@ final class NeedsYouFlowTests: XCTestCase {
         XCTAssertTrue(harness.waitForExistence(timeout: 5))
         harness.tap()
         app.buttons["question-next"].tap()
-        XCTAssertTrue(list.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["question-back"].waitForNonExistence(timeout: 5), "the next question takes its place")
+        _ = openList(app)
         XCTAssertTrue(picker.waitForNonExistence(timeout: 10))
         snapshot(app, "question-answered")
     }
 
-    func testAnApprovalIsApprovedFromTheSheet() {
+    func testAnApprovalIsApprovedFromTheCard() {
         let app = launch()
-        let list = openSheet(app)
+        openCard(app)
+        let list = openList(app)
         let approval = row(app, "chat-approve-test")
         scrollTo(approval, in: list)
         approval.tap()
@@ -77,13 +82,16 @@ final class NeedsYouFlowTests: XCTestCase {
         XCTAssertTrue(approve.waitForExistence(timeout: 5))
         snapshot(app, "approval")
         approve.tap()
+        sleep(1)
+        _ = openList(app)
         XCTAssertTrue(approval.waitForNonExistence(timeout: 10))
         snapshot(app, "approval-answered")
     }
 
     func testADestructiveApprovalIsAnsweredInItsThread() {
         let app = launch()
-        let list = openSheet(app)
+        openCard(app)
+        let list = openList(app)
         let approval = row(app, "chat-approve-push")
         scrollTo(approval, in: list)
         approval.tap()
@@ -100,9 +108,10 @@ final class NeedsYouFlowTests: XCTestCase {
         snapshot(app, "destructive-approval-answered")
     }
 
-    func testAStepQuestionIsAnsweredFromTheSheet() {
+    func testAStepQuestionIsAnsweredFromTheCard() {
         let app = launch()
-        let list = openSheet(app)
+        openCard(app)
+        let list = openList(app)
         let step = row(app, "chat-shelf-4")
         scrollTo(step, in: list)
         step.tap()
@@ -111,6 +120,8 @@ final class NeedsYouFlowTests: XCTestCase {
         snapshot(app, "step-question")
         first.tap()
         app.buttons["question-next"].tap()
+        sleep(1)
+        _ = openList(app)
         XCTAssertTrue(step.waitForNonExistence(timeout: 10))
         snapshot(app, "step-question-answered")
     }
@@ -190,6 +201,45 @@ final class NeedsYouFlowTests: XCTestCase {
         snapshot(app, "picks-sent")
     }
 
+    /// A page another thread made is answered where it shows, and its thread has the answer.
+    func testAnotherThreadsPageIsAnsweredFromHere() {
+        let app = launch("chat:chat-hermes")
+        let input = app.textViews["composer-input"]
+        XCTAssertTrue(input.waitForExistence(timeout: 20))
+        let page = app.webViews["html-render-page"]
+        let option = page.switches["B · Checklist"]
+        XCTAssertTrue(option.waitForExistence(timeout: 20))
+        for _ in 0..<10 where page.frame.minY < 200 {
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.02, dy: 0.4))
+                .press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.02, dy: 0.55)))
+        }
+        snapshot(app, "shared-page")
+        reveal(app, option)
+        option.tap()
+        let line = app.buttons["composer-goes-to-thread"]
+        XCTAssertTrue(line.waitForExistence(timeout: 5))
+        XCTAssertTrue(line.label.contains("Agent visuals"))
+        input.tap()
+        input.typeText("smaller")
+        // (The keys land late the first time a simulator shows its keyboard.)
+        expectation(for: NSPredicate(format: "value == 'smaller'"), evaluatedWith: input)
+        waitForExpectations(timeout: 10)
+        snapshot(app, "shared-goes-to")
+        app.buttons["composer-send"].tap()
+        expectation(for: NSPredicate(format: "isHittable == false"), evaluatedWith: line)
+        waitForExpectations(timeout: 10)
+        XCTAssertNotEqual(input.value as? String, "smaller", "what went leaves the composer")
+        sleep(1)
+        snapshot(app, "shared-sent")
+        let from = app.links.matching(NSPredicate(format: "label CONTAINS 'Open chat'")).firstMatch
+        let open = from.exists ? from : app.buttons.matching(NSPredicate(format: "label CONTAINS 'Open chat'")).firstMatch
+        XCTAssertTrue(open.waitForExistence(timeout: 5))
+        open.tap()
+        sleep(3)
+        snapshot(app, "shared-in-its-thread")
+        XCTAssertTrue(app.webViews["html-render-page"].exists)
+    }
+
     func testSkippingAPageClosesIt() {
         let app = launch("chat:chat-visuals")
         let input = app.textViews["composer-input"]
@@ -229,10 +279,11 @@ final class NeedsYouFlowTests: XCTestCase {
         XCTAssertTrue(shown.waitForExistence(timeout: 5))
         XCTAssertFalse(app.buttons["Select Text"].exists, "the row's context menu stays shut over a page")
         shown.tap()
-        let card = app.buttons["composer-quote"]
-        XCTAssertTrue(card.waitForExistence(timeout: 5))
-        XCTAssertTrue(card.label.hasPrefix("Quote 1, Claude Code: "), card.label)
-        snapshot(app, "quote-card")
+        let chip = app.buttons["composer-quotes"]
+        XCTAssertTrue(chip.waitForExistence(timeout: 5))
+        chip.tap()
+        sleep(1)
+        snapshot(app, "quote-chip")
     }
 
     func testAPageThatFailsToLoadOffersRetry() {

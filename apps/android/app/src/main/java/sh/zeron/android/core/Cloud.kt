@@ -254,10 +254,6 @@ class CloudStore(private val scope: CoroutineScope, private val client: () -> Co
             Agent("codex", "Codex", "codex", "openai-key", "Sign in with ChatGPT", "OpenAI API key"),
         )
 
-        val harnesses = listOf(
-            "claude-code", "codex", "cursor", "devin", "grok", "hermes", "fx", "pi", "opencode", "antigravity", "muse",
-        )
-
         const val OUT_OF_CREDITS = "Out of Cloud credits"
 
         fun message(e: Throwable): String = when (e) {

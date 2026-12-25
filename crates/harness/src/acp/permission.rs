@@ -1,5 +1,5 @@
 use serde_json::{Value, json};
-use zeron_proto::{AccessMode, ToolCall, UserInputQuestion};
+use zeron_proto::{AccessMode, REVIEW_NOTE, ToolCall, UserInputQuestion};
 
 use crate::approval::{self, Action};
 
@@ -33,8 +33,6 @@ pub(super) fn outcome(options: &[Value], allow: bool) -> Value {
         None => json!({ "outcome": { "outcome": "cancelled" } }),
     }
 }
-
-pub(super) const REVIEW_NOTE: &str = " Auto review flagged this: ";
 
 const REVIEW_REASON_MAX: usize = 300;
 

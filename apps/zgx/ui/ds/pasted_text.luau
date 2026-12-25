@@ -289,7 +289,7 @@ function M.Host(): Node
 					body(),
 				}
 			end,
-		} :: any, "menu")),
+		} :: any, "dialog")),
 	}
 end
 

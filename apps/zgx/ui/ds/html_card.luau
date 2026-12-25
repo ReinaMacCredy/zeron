@@ -2,6 +2,7 @@
 
 local Icon = require("@self/icon")
 local IconButton = require("@self/icon_button").IconButton
+local Mark = require("@self/mark")
 local control = require("@self/control")
 local locale = require("@self/locale")
 local material = require("@self/material")
@@ -11,12 +12,19 @@ local picks = require("@self/html_picks")
 
 local M = {}
 
+-- The thread a page belongs to, when this chat only shows it: its picks go there.
+export type From = { chat: string, message: string, part: string, title: string, name: string, sent: { any } }
+export type Listed = ((id: string) -> any)?
+
 export type Pages = {
 	chosen: (card: string) -> { any },
 	sent: (title: string, message: string) -> { list: { any }, locked: { [string]: boolean }, closed: boolean? },
-	pick: (card: string, title: string, message: string, p: any, focus: boolean?) -> (),
+	pick: (card: string, title: string, message: string, p: any, focus: boolean?, from: From?) -> (),
+	ready: ((card: string, title: string, message: string, groups: { any }, from: From?) -> ())?,
+	open_page: ((from: From) -> ())?,
 	remote: () -> boolean,
 	device_name: (() -> string?)?,
+	chat: (() -> string?)?,
 	tray: ((card: string) -> { n: number, total: number, open: boolean }?)?,
 	hold_tray: ((card: string) -> ())?,
 	toggle_tray: ((card: string) -> ())?,
@@ -25,6 +33,7 @@ export type Pages = {
 local MIN_H, MAX_H = 80, 2000
 -- The shipping app's MAX_LIVE_PAGES.
 local MAX_LIVE = 6
+local LOADING_HEIGHT = 320
 
 local function raw(n: number, why: string): any
 	return ui.raw(n, why)
@@ -160,10 +169,13 @@ local function web_of(e: any, id: string): any
 	return web
 end
 
-local function entry_of(key: string): any
+-- (Two chats may show one card: a fork has its source's ids. A web view stands in one place, so each chat loads its own.)
+local function entry_of(card: string, chat: string?): any
+	local first = PAGES[card]
+	local key = if first and chat and first.chat and first.chat ~= chat then `{card}@{chat}` else card
 	local e = PAGES[key]
 	if not e then
-		e = { web = nil, nonce = nil, loaded = false, html = nil, height = nil, capped = false, groups = {} }
+		e = { id = key, chat = chat, web = nil, nonce = nil, loaded = false, html = nil, height = nil, capped = false, groups = {} }
 		PAGES[key] = e
 	end
 	return e
@@ -389,6 +401,137 @@ local function tray_chip(key: string, pages: Pages?): Node
 	})
 end
 
+-- A thread by its mark and name; pressed, it opens at the page.
+function M.Thread(props: { id: string, from: From, listed: Listed, open: ((from: From) -> ())?, strong: boolean? }): Node
+	local from = props.from
+	local now = ui.computed(function(): any
+		return if props.listed then props.listed(from.chat) else nil
+	end)
+	local function name(): string
+		local c = now:get()
+		return if c then c.title else from.name
+	end
+	local mark = if props.listed then props.listed(from.chat) else nil
+	local open = props.open
+	return ui.button {
+		id = props.id,
+		label = function(): string
+			return locale.s("ds.html_card.from", { name = name() })
+		end,
+		disabled = function(): boolean
+			return open == nil or now:get() == nil
+		end,
+		h = raw(22, "Zeron's card header"),
+		px = raw(5, "the mockup's thread name"),
+		mx = raw(-5, "the mockup's thread name"),
+		gap = raw(5, "the mockup's thread name"),
+		shrink = 1,
+		min_w = 0,
+		items = "center",
+		rounded = "$zeron.corner.6",
+		bg = "#00000000",
+		hover = { bg = "$hover" },
+		on_click = function()
+			if open then
+				open(from)
+			end
+		end,
+		if mark and mark.mark then ui.div { shrink = 0, aria_hidden = true, Mark { name = mark.mark, size = 13, bare = true } } else Icon { name = "chat-round-line", size = 12, color = "$text.tertiary" },
+		ui.text {
+			name,
+			literal = true,
+			min_w = 0,
+			truncate = true,
+			text_size = "$font.size.sm",
+			weight = if props.strong then "$font.weight.medium" else nil,
+			color = "$text.primary",
+		},
+	}
+end
+
+-- The line that says the person answered a page of another thread from here.
+function M.Answered(props: { id: string, from: From, listed: Listed, open: ((from: From) -> ())? }): Node
+	local codes: { string } = {}
+	for _, p in props.from.sent or {} do
+		table.insert(codes, p.code)
+	end
+	return ui.row {
+		id = props.id,
+		class = "page-answered",
+		w_full = true,
+		min_w = 0,
+		items = "center",
+		gap = raw(6, "the mockup's sent line"),
+		text_size = "$font.size.sm",
+		color = "$text.secondary",
+		Icon { name = "check", size = 13, color = "$text.tertiary" },
+		ui.text { locale.t("ds.html_card.sent_to"), shrink = 0, wrap = false },
+		M.Thread { id = `{props.id}-open`, from = props.from, listed = props.listed, open = props.open, strong = true },
+		if #codes > 0 then ui.text { `· {table.concat(codes, ", ")}`, literal = true, shrink = 0, wrap = false } else nil,
+	}
+end
+
+-- The other threads a draft goes to, its picks being on pages of theirs.
+export type Away = { to: () -> { From }, clear: () -> (), listed: Listed, open: (from: From) -> () }
+
+function M.goes_away(away: Away?): boolean
+	return away ~= nil and #away.to() > 0
+end
+
+-- Over the draft: which threads get it, and a way to keep it here.
+function M.GoesTo(away: Away?): Node?
+	if not away then
+		return nil
+	end
+	return ui.presence(function(): string?
+		local ids = {}
+		for _, to in away.to() do
+			table.insert(ids, to.chat)
+		end
+		return if #ids > 0 then table.concat(ids, " ") else nil
+	end, function(_: string): Node
+		local threads: { any } = {}
+		for i, to in away.to() do
+			if i > 1 then
+				table.insert(threads, ui.text { locale.t("ds.html_card.and"), shrink = 0, wrap = false })
+			end
+			table.insert(threads, M.Thread { id = `composer-goes-to-{to.chat}`, from = to, listed = away.listed, open = away.open, strong = true })
+		end
+		return ui.row {
+			id = "composer-goes-to",
+			role = "status",
+			w_full = true,
+			min_w = 0,
+			h = raw(34, "the mockup's Goes to line"),
+			pt = raw(6, "the mockup's Goes to line"),
+			pl = raw(14, "the mockup's Goes to line"),
+			pr = raw(8, "the mockup's Goes to line"),
+			gap = raw(7, "the mockup's Goes to line"),
+			items = "center",
+			text_size = "$font.size.sm",
+			color = "$text.secondary",
+			ui.text { locale.t("ds.html_card.goes_to"), shrink = 0, wrap = false },
+			threads,
+			ui.div { grow = 1 },
+			IconButton {
+				id = "composer-goes-to-clear",
+				icon = "close",
+				label = locale.t("ds.html_card.clear_picks"),
+				size = "sm",
+				tone = "quiet",
+				on_click = away.clear,
+			},
+		}
+	end, {
+		w_full = true,
+		enter = { opacity = { 0, 1 }, duration = 200, ease = "outCubic" },
+		exit = { opacity = 0, duration = 120 },
+	})
+end
+
+-- Where a page stands in the window, by its card's key: a chat opened at one scrolls to it.
+M.places = {} :: { [string]: any }
+
 local function title_text(words: any): Node
 	return ui.text { words, literal = true, grow = 1, min_w = 0, truncate = true, text_size = "$font.size.sm", color = "$text.secondary" }
 end
@@ -476,7 +619,7 @@ local function Sheet(props: any, open: State<boolean>, e: any, live: any): Node
 		build = function(): Node
 			view:set("live")
 			if not live and not e.sheet_loaded and e.html then
-				e.sheet = e.sheet or web_of(e, `html:{props.key}#sheet`)
+				e.sheet = e.sheet or web_of(e, `html:{e.id or props.key}#sheet`)
 				api.load(e.sheet, e.html, e.base)
 				e.sheet_loaded, e.sheet_theme, e.sheet_shown = true, e.baked, nil
 			end
@@ -647,7 +790,7 @@ local function Sheet(props: any, open: State<boolean>, e: any, live: any): Node
 				end, { w_full = true, grow = 1, min_h = 0 }),
 			}
 		end,
-	}, "menu"))
+	}, "dialog"))
 end
 
 local function theme_now(): string
@@ -668,14 +811,17 @@ end
 
 local function Page(props: any): Node
 	local key = props.key
-	local e = entry_of(key)
+	local pages: Pages? = props.pages
+	local e = entry_of(key, if pages and pages.chat then pages.chat() else nil)
 	e.path, e.device = props.path, props.device
 	e.mounted = (e.mounted or 0) + 1
-	touch(key)
+	touch(e.id)
 	ui.on_cleanup(function()
 		e.mounted = (e.mounted or 1) - 1
 	end)
 	local status = ui.use_state(if e.loaded then "ready" elseif e.gone then "failed" else "loading")
+	-- (A card built again while its page is read is the one to hear of it.)
+	e.status = status
 	local content = ui.use_state(e.height or -1)
 	local sheet = ui.use_state(false)
 	if not e.loaded and not e.reading and not e.gone then
@@ -686,11 +832,11 @@ local function Page(props: any): Node
 			if type(got) == "table" and type(got.html) == "string" then
 				e.nonce, e.picks, e.html, e.loaded, e.baked, e.theme = got.nonce, got.picks, got.html, true, baked, baked
 				e.boot, e.base = got.boot, got.base
-				e.web = web_of(e, `html:{key}`)
+				e.web = web_of(e, `html:{e.id}`)
 				api.load(e.web, got.html, e.base)
-				status:set("ready")
+				e.status:set("ready")
 			else
-				status:set("failed")
+				e.status:set("failed")
 			end
 		end)
 	end
@@ -700,9 +846,12 @@ local function Page(props: any): Node
 		if f.overflows then
 			e.capped = true
 		end
+		-- (The agent's height can be 2000: held while the page loads, it throws the transcript off the screen.)
+		if c < 0 then
+			return math.min(f.height, LOADING_HEIGHT)
+		end
 		return if e.capped then f.agent else f.height
 	end)
-	local pages: Pages? = props.pages
 	local function chosen(): { any }
 		return if pages then pages.chosen(key) else {}
 	end
@@ -750,7 +899,7 @@ local function Page(props: any): Node
 				if #p.groups > 0 then
 					e.groups = p.groups
 				end
-				pages.pick(key, props.title, props.message, p, focus)
+				pages.pick(key, props.title, props.message, p, focus, props.from)
 			end
 		end
 	end
@@ -781,7 +930,7 @@ local function Page(props: any): Node
 		if type(value.ready) == "table" then
 			e.groups = groups_of(value.ready, true)
 			if pages and pages.ready then
-				pages.ready(key, props.title, props.message, e.groups)
+				pages.ready(key, props.title, props.message, e.groups, props.from)
 			end
 			e.shown = nil
 			e.theme = retheme(e.web, e.theme)
@@ -847,13 +996,31 @@ local function Page(props: any): Node
 	sheet_props.sheet_heard = sheet_heard
 	sheet_props.sheet_navigated = navigated(true)
 	sheet_props.open_out = open_out
+	local card_ref = ui.ref()
+	M.places[key] = card_ref
+	ui.on_cleanup(function()
+		if M.places[key] == card_ref then
+			M.places[key] = nil
+		end
+	end)
+	local from: From? = props.from
 	return ui.column {
+		ref = card_ref,
 		id = `html-card-{key}`,
 		class = "html-card",
 		w_full = true,
 		gap = raw(6, "Zeron's card"),
 		header {
-			Icon { name = "global", size = 12, color = "$text.tertiary" },
+			if from
+				then ui.row {
+					shrink = 1,
+					min_w = 0,
+					items = "center",
+					gap = raw(6, "Zeron's card header"),
+					M.Thread { id = `html-card-from-{key}`, from = from, listed = props.chat_of, open = if pages then pages.open_page else nil },
+					ui.text { "/", shrink = 0, text_size = "$font.size.sm", color = "$text.tertiary", aria_hidden = true },
+				}
+				else Icon { name = "global", size = 12, color = "$text.tertiary" },
 			title_text(props.title),
 			ui.show(function(): boolean
 				return sent().closed == true

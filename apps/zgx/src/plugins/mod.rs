@@ -59,17 +59,19 @@ const RESERVED: &[&str] = &["templates", "zeron", "app"];
 
 const SIDEBAR: &[&str] = &["#sidebar", "#shell-sidebar", ".session-row", "hook:sidebar.sessions"];
 
-pub const OWN_ACTIONS: &[&str] = &["result", "ack", "send", "menus", "toast", "problem", "open_tab", "add_page", "github_watch", "github_call", "commit_message", "store_set", "setting_status", "open_url", "notify", "cost", "run", "db", "service_call", "agents", "menu_run", "compose_comment", "uncompose_comment", "draft", "draft_of", "file", "block"];
+pub const OWN_ACTIONS: &[&str] = &["result", "ack", "send", "menus", "toast", "problem", "open_tab", "add_page", "github_watch", "github_call", "commit_message", "store_set", "setting_status", "open_url", "notify", "cost", "run", "db", "service_call", "agents", "merge_queue", "menu_run", "compose_comment", "uncompose_comment", "draft", "draft_of", "file", "block"];
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Plugin {
     pub name: String,
     pub entry: PathBuf,
+    /// Zeron's screens the person let it replace: its code there runs as Zeron's own script.
+    pub replaces: Vec<String>,
 }
 
 impl Plugin {
     pub fn script(&self) -> Script {
-        Script::file(self.name.clone(), self.entry.clone()).limits(crate::plugin_limits())
+        Script::file(self.name.clone(), self.entry.clone()).limits(crate::plugin_limits()).overrides(&self.replaces)
     }
 }
 
@@ -140,6 +142,9 @@ impl Item {
     pub fn change(&self) -> Vec<String> {
         self.list(&self.json["ui"]["change"])
     }
+    fn replaces(&self) -> Vec<String> {
+        if self.may("ui.replace") { self.list(&self.json["ui"]["replace"]) } else { Vec::new() }
+    }
     pub fn may(&self, permission: &str) -> bool {
         self.status() == "on" && self.permissions().iter().any(|p| p == permission)
     }
@@ -152,7 +157,7 @@ impl Item {
         if entry.contains("..") || entry.starts_with('/') {
             return None;
         }
-        Some(Plugin { name: self.id().into(), entry: snapshot.join(entry) })
+        Some(Plugin { name: self.id().into(), entry: snapshot.join(entry), replaces: self.replaces() })
     }
 }
 
@@ -1401,6 +1406,8 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost, uses_live_entry: bool)
     });
     *bridge.me.borrow_mut() = Rc::downgrade(&bridge);
     BRIDGE.with(|b| *b.borrow_mut() = Rc::downgrade(&bridge));
+    let weak = Rc::downgrade(&bridge);
+    preview::on_call(move || weak.upgrade()?.host.calling_script());
     bridge.actions();
 
     let weak = Rc::downgrade(&bridge);
@@ -2173,9 +2180,9 @@ impl Bridge {
         let active = authoritative_items(&self.items.borrow());
         let mut out: Vec<Value> = active
             .iter()
-            .filter(|i| loaded.iter().any(|p| p.name == i.id()) && i.may("ui.replace"))
-            .flat_map(|i| i.json["ui"]["replace"].as_array().cloned().unwrap_or_default())
-            .filter_map(|m| m.as_str().map(Value::from))
+            .filter(|i| loaded.iter().any(|p| p.name == i.id()))
+            .flat_map(|i| i.replaces())
+            .map(|module| Value::from(module.as_str()))
             .collect();
         out.extend(
             self.overlay
@@ -3310,6 +3317,38 @@ impl Bridge {
                         })));
                     }
                     Ok(json_value(value))
+                }
+            }
+        });
+        // The person's own merge decisions: Zeron's Git page alone, never a
+        // plugin an agent could write and install.
+        own.async_action("merge_queue", {
+            let (me, plugin) = (me.clone(), plugin.clone());
+            move |asked| {
+                let ours = me.upgrade().and_then(|b| b.item(&plugin)).is_some_and(|i| i.builtin() && i.id() == "git");
+                async move {
+                    if !ours {
+                        return Err("not_allowed: the merge queue is Zeron's own Git page's".to_string());
+                    }
+                    let asked = value_json(&asked);
+                    let space = asked["space"].as_str().filter(|s| !s.is_empty()).ok_or("bad_args: which project")?;
+                    let (method, params) = match asked["op"].as_str() {
+                        Some("get") => ("GetMergeQueue", json!({ "spaceId": space, "seen": asked["seen"] })),
+                        Some("answer") if asked["answer"].is_object() => {
+                            let mut params = asked["answer"].clone();
+                            params["spaceId"] = json!(space);
+                            ("AnswerMergeQueue", params)
+                        }
+                        _ => return Err("bad_args: get, or answer with what".to_string()),
+                    };
+                    let reply = call(method, params).await.map_err(|e| {
+                        if e.contains("unknown method") {
+                            "old_engine: This device's Zeron is from before the merge queue page".to_string()
+                        } else {
+                            e
+                        }
+                    })?;
+                    Ok(json_value(&reply))
                 }
             }
         });

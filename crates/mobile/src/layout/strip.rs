@@ -39,6 +39,8 @@ pub(crate) enum Rule {
 pub(crate) enum Item {
     Icon { name: String, color: ColorRole },
     Text(PText),
+    /// Words a light keeps passing over.
+    Live(PText),
     Pill { label: PText, url: String },
     Hint { title: String, text: String },
 }
@@ -152,7 +154,7 @@ fn item_size(item: &Item, px: Px, width: f32) -> (f32, f32) {
     let icon = d(px, ICON);
     match item {
         Item::Icon { .. } | Item::Hint { .. } => (icon, icon),
-        Item::Text(t) => {
+        Item::Text(t) | Item::Live(t) => {
             let natural = t.p.max_content_width().ceil();
             if natural <= width {
                 (natural, t.lh)
@@ -239,6 +241,10 @@ fn paint_item(item: &Item, slot: &Slot, x: f32, y: f32, px: Px, o: &mut DisplayB
         }
         Item::Text(t) => {
             place_text(t, sx, sy, slot.w + 1.0, Some(o));
+        }
+        Item::Live(t) => {
+            place_text(t, sx, sy, slot.w + 1.0, Some(o));
+            o.widget(WidgetKind::Shimmer, (sx, sy, slot.w, slot.h), None);
         }
         Item::Pill { label, url } => {
             o.fill(sx, sy, slot.w, slot.h, d(px, 6.0), ColorRole::ToolBadge);
@@ -371,7 +377,7 @@ pub(crate) fn heap_bytes(s: &Strip) -> usize {
     s.items
         .iter()
         .map(|item| match item {
-            Item::Text(t) => t.p.heap_bytes(),
+            Item::Text(t) | Item::Live(t) => t.p.heap_bytes(),
             Item::Pill { label, url } => label.p.heap_bytes() + url.len(),
             Item::Hint { text, .. } => text.len(),
             Item::Icon { .. } => 0,

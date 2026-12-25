@@ -181,7 +181,7 @@ fun TabletShell(
 fun InspectorPageContent(model: AppModel, shell: TabletShellState, chatId: String, page: InspectorPage) {
     when (page) {
         is InspectorPage.Companions -> Column(Modifier.fillMaxSize()) {
-            val c = rememberCompanions(model, chatId)
+            val c by rememberCompanions(model, chatId)
             val title = model.row(chatId)?.let { if (it.parentChatId != null) childHeading(it) else it.title } ?: "Session"
             Row(Modifier.fillMaxWidth().statusBarsPadding().padding(start = 20.dp, end = 12.dp, top = 8.dp, bottom = 4.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {

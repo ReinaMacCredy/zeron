@@ -325,7 +325,7 @@
         window_id: this.windowId,
         screenshot_id: this.screenshotId,
       });
-      call("computer_drag", { from: point(from), to: point(to), window_id: this.windowId });
+      call("computer_drag", { from: point(from), to: point(to), window_id: this.windowId, include_screenshot: false });
       action("drag", this.appName);
     }
 
@@ -363,7 +363,7 @@
 
     selectText(elementIndex, text, options) {
       const opts = options || {};
-      const args = { window_id: this.windowId, ref: elementIndex, text };
+      const args = { window_id: this.windowId, ref: elementIndex, text, include_screenshot: false };
       if (opts.prefix !== undefined) args.prefix = opts.prefix;
       if (opts.suffix !== undefined) args.suffix = opts.suffix;
       if (opts.selectionType !== undefined) args.selection = opts.selectionType;
@@ -386,12 +386,13 @@
         window_id: this.windowId,
         ref: elementIndex,
         action: String(name),
+        include_screenshot: false,
       });
       action("perform_action", this.appName, name);
     }
 
     paste(text, options) {
-      const args = { window_id: this.windowId, text: String(text) };
+      const args = { window_id: this.windowId, text: String(text), include_screenshot: false };
       if (options && options.format) args.format = options.format;
       call("computer_paste", args);
       action("paste", this.appName, text);

@@ -23,7 +23,8 @@ val buildCore by tasks.registering(Exec::class) {
     val skip = skipCore
     workingDir = repoRoot
     commandLine("bash", "scripts/android/build-core.sh", coreOut.path)
-    environment("ANDROID_NDK_HOME", ndk)
+    // (The configuration cache would otherwise run this with the environment of the build that stored the entry.)
+    doFirst { setEnvironment(System.getenv() + ("ANDROID_NDK_HOME" to ndk)) }
     onlyIf { !skip || libs.walkTopDown().none { it.name == "libzeron_mobile.so" } }
 }
 

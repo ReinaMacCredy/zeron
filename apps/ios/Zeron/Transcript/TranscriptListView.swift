@@ -83,7 +83,12 @@ final class TranscriptListView: UIScrollView, RowViewDelegate, UIScrollViewDeleg
     private var visuals: [String: VisualView] = [:]
     private var pages: [(id: String, view: HtmlPageView)] = []
     private let maxPages = 6
-    var htmlLoader: ((_ deviceId: String, _ path: String) async throws -> String)?
+    private var runs: [String: ControlPictureView] = [:]
+    var runPicture: ((_ turn: String, _ seq: UInt32) async -> UIImage?)?
+    var onRunOpen: ((_ turn: String, _ source: UIView) -> Void)?
+    var onRunHidden: ((Bool) -> Void)?
+    var onRunStop: (() -> Void)?
+    var htmlLoader: ((_ deviceId: String, _ path: String) -> FileLoad?)?
     var pagePicks: PagePicks?
     private var menuGestures: [UIGestureRecognizer] = []
     private var memoryObserver: NSObjectProtocol?
@@ -140,10 +145,10 @@ final class TranscriptListView: UIScrollView, RowViewDelegate, UIScrollViewDeleg
     private var edited: (visual: VisualView, room: () -> CGRect)?
     var editsVisual: Bool { edited != nil }
     /// An attachment's picture, for an image chip opened full size.
-    var imageFetcher: ((String) async -> UIImage?)?
+    var imageFetcher: ((String) -> FileLoad?)?
     var onLink: ((URL) -> Bool)?
     var textFetcher: ((String) async -> String?)?
-    var fileFetcher: ((String) async throws -> Data)?
+    var fileFetcher: ((String) -> FileLoad?)?
 
     private struct OwnTurn {
         var key: UInt64?
@@ -305,7 +310,7 @@ final class TranscriptListView: UIScrollView, RowViewDelegate, UIScrollViewDeleg
             textScale = scale
             engine.setViewport(width: Float(layoutWidth), textScale: Float(scale))
         }
-        layoutRows()
+        TranscriptPerf.time(.layout) { layoutRows() }
         refreshRunway()
         reportDistance()
     }
@@ -376,6 +381,10 @@ final class TranscriptListView: UIScrollView, RowViewDelegate, UIScrollViewDeleg
     }
 
     func apply(_ frame: LayoutFrame) {
+        TranscriptPerf.time(.apply) { show(frame) }
+    }
+
+    private func show(_ frame: LayoutFrame) {
         let state = Signposts.transcript.beginInterval("apply-frame")
         let t0 = CACurrentMediaTime()
         defer {
@@ -396,8 +405,11 @@ final class TranscriptListView: UIScrollView, RowViewDelegate, UIScrollViewDeleg
         if old == nil || old?.rowCount() == 0 {
             ToolRailView.quietUntil = CACurrentMediaTime() + 0.8
         }
-        let animation = rowAnimation(old: old, new: frame)
+        let pressed = pendingFold
+        var animation = rowAnimation(old: old, new: frame)
+        let folds = pressed != nil && pendingFold == nil
         let height = contentHeight(for: frame)
+        let grown = height - contentSize.height
         if contentSize.height != height || contentSize.width != layoutWidth {
             contentSize = CGSize(width: layoutWidth, height: height)
         }
@@ -405,8 +417,12 @@ final class TranscriptListView: UIScrollView, RowViewDelegate, UIScrollViewDeleg
             refollows = false
             if distanceFromBottom < 70 { setFollowing(true) }
         }
-        if first {
+        let catchesUp = following && !isTracking && !folds && runwayHeight == nil
+            && (frame.catchingUp() || old?.catchingUp() == true || grown > bounds.height)
+        if first || catchesUp {
             for i in 0..<frame.rowCount() { if let p = frame.placement(index: i) { knownKeys.insert(p.key) } }
+            stopSpring()
+            animation = nil
             contentOffset.y = startsAtTop ? -adjustedContentInset.top : maxOffsetY
         } else if following {
             if let old, old.width() != frame.width() {
@@ -433,6 +449,11 @@ final class TranscriptListView: UIScrollView, RowViewDelegate, UIScrollViewDeleg
             pendingFold = nil
             return UIViewPropertyAnimator(duration: Motion.fold, curve: .easeOut)
         }
+        let folded = visible.contains { key, view in
+            guard view.kind == .control, let a = height(old, key), let b = height(new, key) else { return false }
+            return a != b
+        }
+        if folded { return UIViewPropertyAnimator(duration: Motion.card, timingParameters: Motion.cardCurve) }
         let grew = visible.contains { key, view in
             view.kind == .tools && (height(new, key) ?? 0) > (height(old, key) ?? .greatestFiniteMagnitude)
         }
@@ -450,7 +471,7 @@ final class TranscriptListView: UIScrollView, RowViewDelegate, UIScrollViewDeleg
         }
         let y0 = contentOffset.y - overscan
         let y1 = contentOffset.y + bounds.height + overscan
-        let placements = frame.rowsIn(y0: Float(y0), y1: Float(y1))
+        let placements = rows(of: frame, Float(y0), Float(y1))
         var seen = Set<UInt64>(minimumCapacity: placements.count)
         let width = frame.width()
         for p in placements {
@@ -473,7 +494,8 @@ final class TranscriptListView: UIScrollView, RowViewDelegate, UIScrollViewDeleg
                cache[ModelKey(key: p.key, version: p.version, width: width)] == nil {
                 upgradeAsync(p, frame: frame)
             } else if stale {
-                view.configure(model(for: p, frame: frame), kind: p.kind)
+                let model = model(for: p, frame: frame)
+                TranscriptPerf.time(.configure) { view.configure(model, kind: p.kind) }
                 view.uploadProgress = uploadProgress
                 if !knownKeys.contains(p.key) {
                     knownKeys.insert(p.key)
@@ -481,6 +503,8 @@ final class TranscriptListView: UIScrollView, RowViewDelegate, UIScrollViewDeleg
                     UIView.animate(withDuration: 0.28, delay: 0, options: [.curveEaseOut, .allowUserInteraction]) { view.alpha = 1 }
                 }
             }
+            let near = max(0, y0 - CGFloat(p.y))
+            view.near = near...max(near, min(CGFloat(p.height), y1 - CGFloat(p.y)))
             let rect = CGRect(x: 0, y: CGFloat(p.y), width: layoutWidth, height: CGFloat(p.height))
             if view.frame != rect {
                 if animation != nil, !view.frame.isEmpty, !stale || view.key == p.key {
@@ -493,13 +517,15 @@ final class TranscriptListView: UIScrollView, RowViewDelegate, UIScrollViewDeleg
         for (key, view) in visible where !seen.contains(key) {
             visible[key] = nil
             view.isHidden = true
+            view.lifted = false
+            view.near = nil
             view.layer.removeAllAnimations()
             view.alpha = 1
             pool.append(view)
         }
         let badges = placeMarks(frame)
         if let animation, !moves.isEmpty {
-            for (view, _) in moves where view.kind == .tools { view.clipsToBounds = true }
+            for (view, _) in moves where view.kind == .tools || view.kind == .control { view.clipsToBounds = true }
             animation.addAnimations {
                 for (view, rect) in moves { view.frame = rect }
                 for (badge, origin) in badges { badge.frame.origin = origin }
@@ -511,6 +537,19 @@ final class TranscriptListView: UIScrollView, RowViewDelegate, UIScrollViewDeleg
             for (badge, origin) in badges { badge.frame.origin = origin }
         }
         prefetch(frame: frame, around: y0...y1)
+    }
+
+    /// The rows around the last look. A scroll asks for nearly the same ones at every frame, and each question to the core
+    /// copies all of them.
+    private var around: (frame: LayoutFrame, from: Float, to: Float, rows: [RowPlacement])?
+
+    private func rows(of frame: LayoutFrame, _ y0: Float, _ y1: Float) -> ArraySlice<RowPlacement> {
+        if around.map({ $0.frame !== frame || y0 < $0.from || y1 > $0.to }) ?? true {
+            let room = Float(bounds.height) * 1.5 + 600
+            around = (frame, y0 - room, y1 + room, TranscriptPerf.time(.rowsIn) { frame.rowsIn(y0: y0 - room, y1: y1 + room) })
+        }
+        guard let rows = around?.rows, let first = rows.firstIndex(where: { $0.y + $0.height > y0 }) else { return [] }
+        return rows[first...].prefix { $0.y < y1 }
     }
 
     private func placeMarks(_ frame: LayoutFrame) -> [(badge: UIView, origin: CGPoint)] {
@@ -543,18 +582,62 @@ final class TranscriptListView: UIScrollView, RowViewDelegate, UIScrollViewDeleg
         guard let frame = current, let place = quote.place, let i = frame.indexOf(key: place.key), let p = frame.placement(index: i),
               let display = frame.display(index: i), quote.stands(in: display)
         else { return }
+        go(to: p, display, still: UIAccessibility.isReduceMotionEnabled, flash: true)
+    }
+
+    enum Landing { case missing, opening, landed }
+    private var openedFold: UInt64?
+
+    /// Lands on a message a search found. Words folded away with the work open first, and the next frame has them.
+    func land(on place: MessagePlace, flash: Bool) -> Landing {
+        guard let frame = current, let i = frame.rowSaying(entryId: place.entry, words: place.words),
+              let p = frame.placement(index: i), let display = frame.display(index: i) else { return .missing }
+        if p.kind == .tools, display.widgets.contains(where: { $0.kind == .chevron(expanded: false) }) {
+            if openedFold != p.key {
+                openedFold = p.key
+                engine.toggle(key: p.key)
+            }
+            return .opening
+        }
+        openedFold = nil
+        go(to: p, display, still: true, flash: flash)
+        return .landed
+    }
+
+    /// The soft edge under the title follows a scroll, and a jump is none: words stood crisp behind the clock.
+    func stirEdgeEffect() {
+        contentOffset.y -= 1
+        // (Undone in the same frame, it would be no scroll either.)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in
+            guard let self, !isDragging else { return }
+            contentOffset.y += 1
+        }
+    }
+
+    private func go(to p: RowPlacement, _ display: RowDisplay, still: Bool, flash: Bool) {
         heldKey = nil
         let top = adjustedContentInset.top
         let target = max(-top, min(maxOffsetY, CGFloat(p.y) - top - 58))
         let far = target - contentOffset.y
-        let still = UIAccessibility.isReduceMotionEnabled
         if abs(far) > 1 {
             if target < maxOffsetY - 1 { releaseFollow() }
             // A long way off: start one screen short instead of racing past everything between.
             if abs(far) > bounds.height * 2, !still { contentOffset.y = target - (far > 0 ? bounds.height : -bounds.height) }
             setContentOffset(CGPoint(x: contentOffset.x, y: target), animated: !still)
         }
+        guard flash else { return }
         marks.flash(CGRect(x: 0, y: CGFloat(p.y) + QuoteMarks.lineTop(display, fonts) - 5, width: layoutWidth, height: 0).insetBy(dx: 8, dy: 0), bottom: CGFloat(p.y + p.height) + 5, in: self, after: abs(far) > 1 && !still ? 0.25 : 0)
+    }
+
+    /// Puts an agent's page under the header; false while the transcript has no such row yet.
+    func reveal(page card: String) -> Bool {
+        guard let frame = current, let i = frame.indexOf(key: pageRowKey(card: card)), let p = frame.placement(index: i) else { return false }
+        heldKey = nil
+        let top = adjustedContentInset.top
+        let target = max(-top, min(maxOffsetY, CGFloat(p.y) - top - 12))
+        if target < maxOffsetY - 1 { releaseFollow() }
+        contentOffset.y = target
+        return true
     }
 
     private func model(for p: RowPlacement, frame: LayoutFrame) -> RowModel {
@@ -595,9 +678,9 @@ final class TranscriptListView: UIScrollView, RowViewDelegate, UIScrollViewDeleg
                 guard let self else { return }
                 self.inflight.remove(k)
                 self.store(model, for: k)
-                if let view = self.visible[p.key], let current = self.current,
+                if let view = self.visible[p.key], let current = self.current, current.width() == k.width,
                    let i = current.indexOf(key: p.key), current.placement(index: i)?.version == p.version {
-                    view.configure(model, kind: p.kind)
+                    TranscriptPerf.time(.configure) { view.configure(model, kind: p.kind) }
                     view.uploadProgress = self.uploadProgress
                     if !self.quotes.isEmpty { self.setNeedsLayout() }
                 }
@@ -612,9 +695,10 @@ final class TranscriptListView: UIScrollView, RowViewDelegate, UIScrollViewDeleg
             ? [(band.upperBound, band.upperBound + ahead), (band.lowerBound - ahead / 2, band.lowerBound)]
             : [(band.lowerBound - ahead, band.lowerBound), (band.upperBound, band.upperBound + ahead / 2)]
         var todo: [RowPlacement] = []
+        let width = frame.width()
         for (a, b) in ranges where b > 0 {
-            for p in frame.rowsIn(y0: Float(a), y1: Float(b)) {
-                let k = ModelKey(key: p.key, version: p.version, width: frame.width())
+            for p in rows(of: frame, Float(a), Float(b)) {
+                let k = ModelKey(key: p.key, version: p.version, width: width)
                 if cache[k] == nil, !inflight.contains(k) {
                     inflight.insert(k)
                     todo.append(p)
@@ -734,14 +818,13 @@ final class TranscriptListView: UIScrollView, RowViewDelegate, UIScrollViewDeleg
                 }
                 return
             }
-            Task { @MainActor [weak self, weak view, weak vc] in
-                guard let image = await self?.imageFetcher?(reference), let view, let vc else { return }
-                vc.present(ImageViewer(image: image, source: view), animated: true)
+            if let load = imageFetcher?(reference) {
+                vc.present(ImageViewer(load: load, source: view), animated: true)
             }
             return
         }
         if url.scheme == "zeron-file-card" {
-            FilePreviewController.open(url, from: vc, fetch: fileFetcher)
+            FileOpenController.open(url, from: vc, source: view, load: fileFetcher)
             return
         }
         if url.scheme == "zeron-badge" {
@@ -781,9 +864,10 @@ final class TranscriptListView: UIScrollView, RowViewDelegate, UIScrollViewDeleg
             return
         }
         if url.scheme == "zeron-chat" {
-            guard let id = URLComponents(url: url, resolvingAgainstBaseURL: false)?
-                .queryItems?.first(where: { $0.name == "id" })?.value
-            else { return }
+            let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+            let value = { (name: String) in items.first { $0.name == name }?.value }
+            guard let id = value("id") else { return }
+            PageLanding.next = value("page").flatMap { page in value("entry").map { PageLanding(chatId: id, card: "\($0)#html-\(page)") } }
             if let onOpenChat {
                 onOpenChat(id)
             } else {
@@ -806,6 +890,12 @@ final class TranscriptListView: UIScrollView, RowViewDelegate, UIScrollViewDeleg
 
     func rowView(_ view: RowView, imageFor reference: String, into imageView: UIImageView) {
         imageLoader?(reference, imageView)
+    }
+
+    func rowView(_ view: RowView, openImage reference: String, from imageView: UIImageView) {
+        let load = imageFetcher?(reference)
+        guard imageView.image != nil || load != nil, let vc = findViewController() else { return }
+        vc.present(ImageViewer(image: imageView.image, load: load, source: imageView), animated: true)
     }
 
     func rowView(_ view: RowView, perform action: CardAction) {
@@ -840,7 +930,7 @@ final class TranscriptListView: UIScrollView, RowViewDelegate, UIScrollViewDeleg
             pages.append(live)
             return live.view
         }
-        let page = HtmlPageView(source: pageSource(deviceId: deviceId, path: path))
+        let page = HtmlPageView(load: htmlLoader?(deviceId, path))
         page.onHeight = { [weak self] height in self?.engine.setHtmlHeight(id: id, height: Float(height)) }
         page.openURL = { [weak self, weak page] url in
             guard let self, let row = page?.superview as? RowView else { return }
@@ -857,7 +947,7 @@ final class TranscriptListView: UIScrollView, RowViewDelegate, UIScrollViewDeleg
 
     func rowView(_ view: RowView, expandPage title: String, id: String, deviceId: String, path: String) {
         guard let vc = findViewController() else { return }
-        let sheet = HtmlSheetViewController(title: title, html: pageSource(deviceId: deviceId, path: path)) { [weak self, weak view] url in
+        let sheet = HtmlSheetViewController(title: title, load: htmlLoader?(deviceId, path)) { [weak self, weak view] url in
             guard let self, let view else { return }
             self.rowView(view, open: url)
         }
@@ -868,16 +958,33 @@ final class TranscriptListView: UIScrollView, RowViewDelegate, UIScrollViewDeleg
         vc.present(nav, animated: true)
     }
 
-    private func pageQuote(row key: UInt64) -> ((String) -> Void)? {
-        onQuote.map { quote in { quote(Quote(text: $0, user: false, whole: false, place: .init(key: key, words: nil))) } }
+    func rowView(_ view: RowView, pictureFor stage: ControlStage) -> UIView {
+        let turn = stage.turn
+        let live = runs[turn] ?? {
+            let live = ControlPictureView()
+            live.load = { [weak self] seq in await self?.runPicture?(turn, seq) }
+            live.addAction(UIAction { [weak self, weak live] _ in
+                guard let live else { return }
+                self?.onRunOpen?(turn, live)
+            }, for: .touchUpInside)
+            runs[turn] = live
+            return live
+        }()
+        live.show(stage)
+        return live
     }
 
-    private func pageSource(deviceId: String, path: String) -> () async throws -> String {
-        let loader = htmlLoader
-        return {
-            guard let loader else { throw CancellationError() }
-            return try await loader(deviceId, path)
-        }
+    func rowView(_ view: RowView, foldRun open: Bool, live: Bool) {
+        pendingFold = nil
+        guard live else { return engine.toggle(key: view.key) }
+        engine.setControlHidden(hidden: open)
+        onRunHidden?(open)
+    }
+
+    func rowViewStopRun(_ view: RowView) { onRunStop?() }
+
+    private func pageQuote(row key: UInt64) -> ((String) -> Void)? {
+        onQuote.map { quote in { quote(Quote(text: $0, whole: false, place: .init(key: key, words: nil))) } }
     }
 
     // A page and a visual's field keep their own long press (text selection and its menu, "Quote in reply" among them):
@@ -922,18 +1029,18 @@ extension TranscriptListView: UIContextMenuInteractionDelegate {
                 let image = UIImage(systemName: "text.quote")
                 if !block.isEmpty {
                     actions.append(UIAction(title: user ? "Quote message" : "Quote this paragraph", image: image) { _ in
-                        onQuote(Quote(text: block, user: user, whole: false, place: .init(key: model.display.key, words: block)))
+                        onQuote(Quote(text: block, whole: false, place: .init(key: model.display.key, words: block)))
                     })
                 }
                 if message != block {
                     actions.append(UIAction(title: user ? "Quote whole message" : "Quote whole reply", image: image) { _ in
-                        onQuote(Quote(text: message, user: user, whole: true, place: blocks.first.map { .init(key: $0.key, words: $0.text) }))
+                        onQuote(Quote(text: message, whole: true, place: blocks.first.map { .init(key: $0.key, words: $0.text) }))
                     })
                 }
             }
             if !message.isEmpty {
                 actions.append(UIAction(title: "Select Text", image: UIImage(systemName: "character.cursor.ibeam")) { [weak self] _ in
-                    self?.presentSelection(message, blocks: blocks, user: user)
+                    self?.presentSelection(message, blocks: blocks)
                 })
             }
             if let offer = frame.branch(index: index) {
@@ -962,10 +1069,16 @@ extension TranscriptListView: UIContextMenuInteractionDelegate {
         let params = UIPreviewParameters()
         params.backgroundColor = Palette.background
         params.visiblePath = UIBezierPath(roundedRect: row.bounds.insetBy(dx: 8, dy: 0), cornerRadius: 16)
+        row.lifted = true
         return UITargetedPreview(view: row, parameters: params)
     }
 
-    private func presentSelection(_ text: String, blocks: [MessageBlock], user: Bool) {
+    func contextMenuInteraction(_ interaction: UIContextMenuInteraction, willEndFor configuration: UIContextMenuConfiguration, animator: (any UIContextMenuInteractionAnimating)?) {
+        let lower: () -> Void = { [weak self] in self?.visible.values.forEach { $0.lifted = false } }
+        if let animator { animator.addCompletion(lower) } else { lower() }
+    }
+
+    private func presentSelection(_ text: String, blocks: [MessageBlock]) {
         guard let vc = findViewController() else { return }
         let sheet = SelectTextViewController(text: text)
         if let onQuote {
@@ -982,7 +1095,7 @@ extension TranscriptListView: UIContextMenuInteractionDelegate {
                     }
                     start += length + 2
                 }
-                onQuote(Quote(text: selected, user: user, whole: false, place: place))
+                onQuote(Quote(text: selected, whole: false, place: place))
             }
         }
         vc.present(UINavigationController(rootViewController: sheet), animated: true)
@@ -1095,9 +1208,6 @@ final class BadgeCardViewController: UIViewController {
         let box = UIView()
         box.backgroundColor = Palette.chip
         box.layer.cornerRadius = 8
-        let rule = UIView()
-        rule.backgroundColor = Palette.accent.withAlphaComponent(0.35)
-        rule.layer.cornerRadius = 1
         let location = UILabel()
         location.font = Fonts.ui(.mono, 11)
         location.textColor = Palette.tertiary
@@ -1108,16 +1218,12 @@ final class BadgeCardViewController: UIViewController {
         body.textColor = Palette.text
         body.numberOfLines = 0
         body.text = row.body
-        for v in [rule, location, body] {
+        for v in [location, body] {
             v.translatesAutoresizingMaskIntoConstraints = false
             box.addSubview(v)
         }
         NSLayoutConstraint.activate([
-            rule.leadingAnchor.constraint(equalTo: box.leadingAnchor, constant: 8),
-            rule.topAnchor.constraint(equalTo: box.topAnchor, constant: 8),
-            rule.bottomAnchor.constraint(equalTo: box.bottomAnchor, constant: -8),
-            rule.widthAnchor.constraint(equalToConstant: 2),
-            location.leadingAnchor.constraint(equalTo: rule.trailingAnchor, constant: 8),
+            location.leadingAnchor.constraint(equalTo: box.leadingAnchor, constant: 10),
             location.trailingAnchor.constraint(equalTo: box.trailingAnchor, constant: -10),
             location.topAnchor.constraint(equalTo: box.topAnchor, constant: 8),
             body.leadingAnchor.constraint(equalTo: location.leadingAnchor),

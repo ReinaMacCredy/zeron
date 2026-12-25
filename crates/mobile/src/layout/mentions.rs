@@ -10,6 +10,7 @@ use zeron_proto::{ChatIndicator, DelegationStatus, HarnessId, ToolCall};
 use zeron_text::WhiteSpace;
 
 use super::display::{ColorRole, DisplayBuilder, LinkHit, WidgetKind};
+use super::facts::Spawn;
 use super::markdown::{Ctx, PText, Px, place_text, prepare_plain};
 use super::rows::{Content, RowCore, RowKind, next_version, place_text_lines, row_key};
 use super::seams::{brand_icon, model_label};
@@ -94,7 +95,6 @@ pub struct Mentions {
     kids: HashMap<String, Kid>,
     names: Vec<(String, String)>,
     names_sig: u64,
-    sig: u64,
 }
 
 fn target_of(reference: &str, kind: Kind) -> String {
@@ -200,23 +200,41 @@ pub(crate) fn private_link(url: &str) -> bool {
     url.starts_with("zeron-chat:") || url.starts_with("zeron-agent:")
 }
 
-/// What a laid-out piece drew as chips: it is laid out again once a mark or their room changed.
+/// What a laid-out piece drew as chips: it is laid out again once a mark, a chat or agent it names, or their room changed.
 #[derive(Default, Clone)]
 pub(crate) struct Drawn {
     pub chips: bool,
     pub marks: Vec<(String, String)>,
+    kids: Vec<(String, u64)>,
 }
 
 impl Drawn {
-    pub fn current(&self, workspace: Option<&WorkspaceSnapshot>) -> bool {
+    pub fn current(
+        &self,
+        workspace: Option<&WorkspaceSnapshot>,
+        mentions: Option<&Mentions>,
+    ) -> bool {
         self.marks
             .iter()
             .all(|(id, mark)| chat_mark(workspace, id) == *mark)
+            && self
+                .kids
+                .iter()
+                .all(|(target, sig)| mentions.map_or(0, |m| m.kid_sig(target)) == *sig)
     }
 
     pub fn add(&mut self, other: &Drawn) {
         self.chips |= other.chips;
         self.marks.extend_from_slice(&other.marks);
+        self.kids.extend_from_slice(&other.kids);
+    }
+
+    /// The piece shows `target` as `mentions` has it, or would once it has it.
+    pub fn kid(&mut self, target: &str, mentions: &Mentions) {
+        if private_link(target) {
+            self.kids
+                .push((target.to_owned(), mentions.kid_sig(target)));
+        }
     }
 }
 
@@ -252,7 +270,7 @@ pub(crate) fn joined_links(runs: &[InlineRun]) -> Option<Vec<InlineRun>> {
     Some(out)
 }
 
-fn chat_state(delegation: Option<DelegationStatus>, indicator: ChatIndicator) -> State {
+pub(super) fn chat_state(delegation: Option<DelegationStatus>, indicator: ChatIndicator) -> State {
     if delegation == Some(DelegationStatus::Failed) {
         return State::Failed;
     }
@@ -273,7 +291,7 @@ fn sub_state(status: Option<SubagentStatus>) -> Option<State> {
     }
 }
 
-fn subagent_kind(call: &ToolCall) -> Option<String> {
+pub(super) fn subagent_kind(call: &ToolCall) -> Option<String> {
     let (ToolCall::Unknown { input, .. } | ToolCall::Mcp { input, .. }) = call else {
         return None;
     };
@@ -306,15 +324,10 @@ impl Mentions {
         names.sort();
         let mut nh = std::collections::hash_map::DefaultHasher::new();
         names.hash(&mut nh);
-        let mut sorted: Vec<(&String, &Kid)> = kids.iter().collect();
-        sorted.sort_by(|a, b| a.0.cmp(b.0));
-        let mut h = std::collections::hash_map::DefaultHasher::new();
-        sorted.hash(&mut h);
         Self {
             kids,
             names,
-            names_sig: nh.finish(),
-            sig: h.finish() | 1,
+            names_sig: nh.finish() | 1,
         }
     }
 
@@ -322,7 +335,7 @@ impl Mentions {
         client: &zeron_client::Client,
         chat_id: &str,
         harness: Option<HarnessId>,
-        entries: &[Arc<SessionMessageEntry>],
+        spawns: &[Spawn],
     ) -> Self {
         let mut kids = Vec::new();
         for row in client.workspace().children(chat_id) {
@@ -367,34 +380,23 @@ impl Mentions {
             ));
         }
         let mut seen = HashSet::new();
-        for entry in entries {
-            for part in &entry.parts {
-                let MessagePart::Tool {
-                    call,
-                    subagent_ref: Some(doc),
-                    subagent_status,
-                    ..
-                } = part
-                else {
-                    continue;
-                };
-                if !call.is_subagent_spawn() || doc.is_empty() || !seen.insert(doc.clone()) {
-                    continue;
-                }
-                let model = call.subagent_model();
-                kids.push((
-                    doc.clone(),
-                    Kid {
-                        kind: Kind::Subagent,
-                        title: call.subagent_title(),
-                        state: sub_state(*subagent_status),
-                        meta: joined(subagent_kind(call), model.map(|m| said_model(harness, m))),
-                        last: None,
-                        mark: Some(brand_icon(harness, model)),
-                        limited: false,
-                    },
-                ));
+        for spawn in spawns {
+            if !seen.insert(&spawn.doc) {
+                continue;
             }
+            let model = spawn.model.as_deref();
+            kids.push((
+                spawn.doc.clone(),
+                Kid {
+                    kind: Kind::Subagent,
+                    title: spawn.title.clone(),
+                    state: sub_state(spawn.status),
+                    meta: joined(spawn.kind.clone(), model.map(|m| said_model(harness, m))),
+                    last: None,
+                    mark: Some(brand_icon(harness, model)),
+                    limited: false,
+                },
+            ));
         }
         Self::new(kids)
     }
@@ -403,8 +405,13 @@ impl Mentions {
         self.kids.is_empty()
     }
 
-    pub fn sig(&self) -> u64 {
-        self.sig
+    fn kid_sig(&self, target: &str) -> u64 {
+        let Some((_, kid)) = self.of(target) else {
+            return 0;
+        };
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        kid.hash(&mut h);
+        h.finish() | 1
     }
 
     pub fn names_sig(&self) -> u64 {
@@ -498,22 +505,23 @@ impl Mentions {
         sole(named.as_deref().unwrap_or(runs), |t| self.of(t).is_some())
     }
 
-    pub fn mentioned(&self, text: &str) -> HashSet<String> {
+    fn mentioned(&self, text: &str, drawn: &mut Drawn) -> HashSet<String> {
         let mut out = HashSet::new();
         if text.is_empty() || !self.may_name(text) {
             return out;
         }
         let tree = zeron_markdown::parser::parse_full(text);
         for top in &tree.blocks {
-            self.mentioned_in(&top.block, &mut out);
+            self.mentioned_in(&top.block, &mut out, drawn);
         }
         out
     }
 
-    fn mentioned_in(&self, block: &Block, out: &mut HashSet<String>) {
-        let links = |runs: &[InlineRun], out: &mut HashSet<String>| {
-            for r in runs {
-                if let Some((reference, _)) = r.style.link.as_deref().and_then(|l| self.of(l)) {
+    fn mentioned_in(&self, block: &Block, out: &mut HashSet<String>, drawn: &mut Drawn) {
+        let mut links = |runs: &[InlineRun], out: &mut HashSet<String>| {
+            for link in runs.iter().filter_map(|r| r.style.link.as_deref()) {
+                drawn.kid(link, self);
+                if let Some((reference, _)) = self.of(link) {
                     out.insert(reference.to_owned());
                 }
             }
@@ -526,12 +534,12 @@ impl Mentions {
             Block::Heading { runs, .. } => links(runs, out),
             Block::List { items, .. } => {
                 for b in items.iter().flatten() {
-                    self.mentioned_in(b, out);
+                    self.mentioned_in(b, out, drawn);
                 }
             }
             Block::BlockQuote { children } => {
                 for b in children {
-                    self.mentioned_in(b, out);
+                    self.mentioned_in(b, out, drawn);
                 }
             }
             _ => {}
@@ -548,7 +556,11 @@ impl Mentions {
         Some((kid.title.clone(), kid.url(reference), icon, end))
     }
 
-    pub(crate) fn folded(&self, entry: &SessionMessageEntry) -> Option<SessionMessageEntry> {
+    pub(crate) fn folded(
+        &self,
+        entry: &SessionMessageEntry,
+        drawn: &mut Drawn,
+    ) -> Option<SessionMessageEntry> {
         if self.is_empty()
             || entry.role != MessageRole::Assistant
             || entry.status == Some(MessageStatus::Streaming)
@@ -559,7 +571,7 @@ impl Mentions {
             .parts
             .iter()
             .filter_map(|p| match p {
-                MessagePart::Text { text, .. } => Some(self.mentioned(text)),
+                MessagePart::Text { text, .. } => Some(self.mentioned(text, drawn)),
                 _ => None,
             })
             .flatten()
@@ -616,6 +628,22 @@ impl Mentions {
                 .collect(),
             ..entry.clone()
         })
+    }
+}
+
+#[cfg(test)]
+impl Mentions {
+    pub fn with_state(&self, id: &str, state: State) -> Self {
+        let one = |(k, kid): (&String, &Kid)| {
+            (
+                k.clone(),
+                Kid {
+                    state: if k == id { Some(state) } else { kid.state },
+                    ..kid.clone()
+                },
+            )
+        };
+        Self::new(self.kids.iter().map(one).collect())
     }
 }
 

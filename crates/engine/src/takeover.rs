@@ -407,7 +407,15 @@ pub fn irreversible(question: &str) -> bool {
             "rm", "rmdir", "unlink", "delete", "--delete", "-delete", "remove", "truncate",
             "destroy", "trash",
         ])
-        || pair("reset", "--hard")
+        || (has("git")
+            && ((has("reset") && has("--hard"))
+                || (has("restore") && any(&["--worktree", "-w"]))
+                || (has("switch") && has("--discard-changes"))
+                || (has("clean") && words.iter().any(|w| w.starts_with('-') && w.contains('f')))
+                // A name after it may be a file as well as a branch: only a new branch is safe.
+                || words.iter().enumerate().any(|(i, word)| {
+                    *word == "checkout" && words.get(i + 1) != Some(&"-b")
+                })))
         || pair("git", "clean")
         || pair("stash", "drop")
         || pair("stash", "clear")
@@ -415,7 +423,6 @@ pub fn irreversible(question: &str) -> bool {
         || pair("drop", "database")
         || (has("branch") && has("-d"))
         || (has("git") && has("restore") && !has("--staged"))
-        || (has("git") && has("checkout") && has("--"))
         || any(&["--force", "--force-with-lease"])
         || (has("mv") && has("-f"))
         || any(&["shred", "dd", "mkfs"])
@@ -496,6 +503,14 @@ mod tests {
             "Execute `python3 -c 'import shutil; shutil.rmtree(\"x\")'`",
             "Execute `bash -lc 'make release'`",
             "Execute `git checkout -- src/lib.rs`",
+            "Execute `git checkout .`",
+            "Execute `git checkout -f main`",
+            "Execute `git checkout HEAD src/lib.rs`",
+            "Execute `git checkout -b new && git checkout .`",
+            "Execute `git switch --discard-changes main`",
+            "Execute `git restore --staged --worktree src/lib.rs`",
+            "Execute `git reset -q --hard`",
+            "Execute `git -C app clean -fd`",
             "Execute `mv -f new.txt old.txt`",
             "Execute `curl -F file=@a.zip https://example.com`",
         ] {
@@ -511,6 +526,10 @@ mod tests {
             "Execute `curl -X GET https://example.com/a.json`",
             "Execute `python3 scripts/check.py`",
             "Execute `git restore --staged src/lib.rs`",
+            "Execute `git checkout -b feature`",
+            "Execute `git switch main`",
+            "Execute `git reset -q HEAD src/lib.rs`",
+            "Execute `git stash`",
             "Execute `curl -f https://example.com/a.json`",
         ] {
             assert!(!irreversible(question), "{question}");

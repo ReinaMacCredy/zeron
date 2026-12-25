@@ -102,18 +102,18 @@ pub(crate) fn before_send(method: &str, params: &Value) -> anyhow::Result<()> {
 /// Dropping a future after down may leave browser input held. Preserve that
 /// uncertainty even on task cancellation or panic instead of acknowledging a
 /// clean drain when the enclosing operation lease drops.
-struct PendingRelease {
+pub(crate) struct PendingRelease {
     control: Option<Arc<InputControl>>,
 }
 
 impl PendingRelease {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             control: INPUT_CONTROL.try_with(Arc::clone).ok(),
         }
     }
 
-    fn resolved(&mut self) {
+    pub(crate) fn resolved(&mut self) {
         self.control = None;
     }
 }

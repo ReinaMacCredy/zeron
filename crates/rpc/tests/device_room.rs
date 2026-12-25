@@ -37,6 +37,14 @@ struct RelayState {
     largest_host_message: usize,
     /// Bytes a second the relay takes from the host: its uplink. 0 is no limit.
     host_uplink: u64,
+    dials: usize,
+    /// This many of the next clients join a room that never hears them.
+    deaf_dials: usize,
+    /// Each client loses its socket with its first call after the dial's own check.
+    cuts_with_a_call: bool,
+    /// The host's socket is dead and the room has not noticed, so the next one takes its place without a word to the
+    /// clients (edge/src/device-room.ts, webSocketClose).
+    host_lost_unnoticed: bool,
 }
 
 struct FakeRelay {
@@ -82,6 +90,18 @@ impl FakeRelay {
 
     fn set_blackhole_host_bound(&self, on: bool) {
         self.state.lock().expect("lock").blackhole_host_bound = on;
+    }
+
+    fn cut_clients(&self) {
+        for client in self.state.lock().expect("lock").clients.values() {
+            let _ = client.send(Out::Close);
+        }
+    }
+
+    fn lose_host_unnoticed(&self) {
+        let mut st = self.state.lock().expect("lock");
+        st.host_lost_unnoticed = true;
+        let _ = st.host.as_ref().expect("host connected").send(Out::Close);
     }
 
     fn nudge(&self, chat_id: &str) {
@@ -144,6 +164,8 @@ async fn handle_socket(stream: tokio::net::TcpStream, state: Arc<Mutex<RelayStat
 
     let (mut sink, mut ws_stream) = ws.split();
     let (tx, mut rx) = mpsc::unbounded_channel::<Out>();
+    let mut deaf = false;
+    let mut asked = 0;
     {
         let mut st = state.lock().expect("lock");
         if is_host {
@@ -152,6 +174,9 @@ async fn handle_socket(stream: tokio::net::TcpStream, state: Arc<Mutex<RelayStat
             }
             st.host = Some(tx.clone());
         } else {
+            st.dials += 1;
+            deaf = st.deaf_dials > 0;
+            st.deaf_dials = st.deaf_dials.saturating_sub(1);
             st.clients.insert(conn_id.clone(), tx.clone());
         }
     }
@@ -190,7 +215,12 @@ async fn handle_socket(stream: tokio::net::TcpStream, state: Arc<Mutex<RelayStat
             st.largest_host_message = st.largest_host_message.max(bytes.len());
         }
         if !is_host {
-            if st.blackhole_host_bound {
+            if st.blackhole_host_bound || deaf {
+                continue;
+            }
+            asked += usize::from(header.k == "rpc");
+            if st.cuts_with_a_call && asked > 1 {
+                let _ = tx.send(Out::Close);
                 continue;
             }
             match &st.host {
@@ -234,7 +264,9 @@ async fn handle_socket(stream: tokio::net::TcpStream, state: Arc<Mutex<RelayStat
 
     {
         let mut st = state.lock().expect("lock");
-        if is_host {
+        if is_host && st.host_lost_unnoticed {
+            st.host_lost_unnoticed = false;
+        } else if is_host {
             if st.host.as_ref().is_some_and(|h| h.same_channel(&tx)) {
                 st.host = None;
             }
@@ -280,6 +312,17 @@ impl Drop for StreamGuard {
     }
 }
 
+/// Two-byte characters that gzip shrinks by a quarter, so that a big answer stays one on the wire.
+fn noise(bytes: usize) -> String {
+    let mut state = 1u32;
+    std::iter::repeat_with(|| {
+        state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        char::from_u32(0x100 + (state >> 22)).unwrap()
+    })
+    .take(bytes / 2)
+    .collect()
+}
+
 #[async_trait]
 impl RpcService for TestService {
     async fn handle(&self, method: &str, params: serde_json::Value) -> Result<RpcReply, RpcError> {
@@ -290,7 +333,7 @@ impl RpcService for TestService {
             )),
             "Big" => {
                 let bytes = params.get("bytes").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
-                Ok(RpcReply::Value(serde_json::json!("é".repeat(bytes / 2))))
+                Ok(RpcReply::Value(serde_json::json!(noise(bytes))))
             }
             "Count" => {
                 let n = params.get("n").and_then(|v| v.as_u64()).unwrap_or(0);
@@ -316,7 +359,7 @@ impl RpcService for TestService {
                         rx.changed().await.ok()?;
                         let n = *rx.borrow_and_update();
                         let at = started.elapsed().as_millis() as u64;
-                        Some((serde_json::json!({ "n": n, "at": at, "fill": "x".repeat(bytes) }), rx))
+                        Some((serde_json::json!({ "n": n, "at": at, "fill": noise(bytes) }), rx))
                     })
                     .boxed(),
                 ))
@@ -513,6 +556,23 @@ async fn token_rotation_does_not_interrupt_a_live_peer_link() {
     assert_eq!(echoed["params"]["after"], "refresh");
 }
 
+struct NearAtHand;
+
+#[async_trait]
+impl zeron_rpc::DirectWay for NearAtHand {
+    async fn call(
+        &self,
+        _: &str,
+        method: &str,
+        _: &serde_json::Value,
+    ) -> Option<Result<serde_json::Value, RpcError>> {
+        if method == "Hangs" {
+            std::future::pending::<()>().await;
+        }
+        Some(Ok(serde_json::json!(method)))
+    }
+}
+
 #[tokio::test]
 async fn sign_out_closes_cached_peer_links() {
     let relay = FakeRelay::start().await;
@@ -531,11 +591,20 @@ async fn sign_out_closes_cached_peer_links() {
         .await
         .expect("link is live before sign-out");
 
+    links.set_direct(Arc::new(NearAtHand));
+    let file = async |method: &str| {
+        let answer = links.call_direct("dev-a", method, &serde_json::Value::Null);
+        tokio::time::timeout(Duration::from_secs(5), answer).await
+    };
+    assert!(file("Answered").await.unwrap().is_some());
+
     // More than the cache's channel holds between two looks, as a phone's rooms coming back at once do.
     for _ in 0..8 {
         zeron_sync::wake::notify_online();
     }
-    token.clear();
+    let (under_way, ()) = tokio::join!(file("Hangs"), async { token.clear() });
+    assert_eq!(under_way.unwrap().map(|_| ()), None, "the direct way ends too");
+    assert!(file("Answered").await.unwrap().is_none());
 
     tokio::time::timeout(Duration::from_secs(5), async {
         loop {
@@ -640,6 +709,14 @@ async fn host_offline_fails_fast_and_cools_down() {
     };
     assert!(err.to_string().contains("backing off"), "got: {err}");
 
+    // Whoever gives up early takes neither the dial nor its cooldown from the others.
+    let others = cache(&relay.edge_url());
+    assert!(tokio::time::timeout(Duration::from_millis(200), others.client("dev-a")).await.is_err());
+    let Err(err) = others.client("dev-a").await else {
+        panic!("there is no host")
+    };
+    assert!(err.to_string().contains("backing off after 1"), "got: {err}");
+
     let service = TestService::new("host-a");
     let _host = HostRelay::spawn(relay_config(&relay.edge_url(), 100), service, noop_nudge());
     relay.wait_host_connected().await;
@@ -652,6 +729,128 @@ async fn host_offline_fails_fast_and_cools_down() {
             .expect("echo")["host"],
         "host-a"
     );
+}
+
+async fn back_after_a_drop(relay: &FakeRelay, lost_dials: usize) -> Duration {
+    // The limits of the shipping app.
+    let token = Arc::new(StaticToken("test-user".into()));
+    let links = LinkCache::new(LinkCacheConfig::new(relay.edge_url(), token));
+    let client = links.client("dev-a").await.expect("dials");
+    let _watch = client.subscribe("Never", serde_json::json!({})).await.expect("a watch");
+    let mut ups = links.link_ups();
+    ups.borrow_and_update();
+    relay.state.lock().unwrap().deaf_dials = lost_dials;
+    relay.cut_clients();
+    let dropped = std::time::Instant::now();
+    tokio::time::timeout(Duration::from_secs(20), ups.changed())
+        .await
+        .expect("nobody dialed again")
+        .unwrap();
+    let back = dropped.elapsed();
+    println!("back {back:?} after a drop, with {lost_dials} dials lost");
+    let client = links.client("dev-a").await.expect("the link");
+    assert!(client.call("Echo", serde_json::json!(1)).await.is_ok());
+    back
+}
+
+#[tokio::test]
+async fn a_dropped_link_in_use_is_dialed_again_at_once_and_a_lost_dial_costs_seconds() {
+    let relay = FakeRelay::start().await;
+    let service = TestService::new("host-a");
+    let _host = HostRelay::spawn(relay_config(&relay.edge_url(), 100), service, noop_nudge());
+    relay.wait_host_connected().await;
+
+    let back = back_after_a_drop(&relay, 0).await;
+    assert!(back < Duration::from_secs(1), "back after {back:?}");
+    let back = back_after_a_drop(&relay, 1).await;
+    assert!(back < Duration::from_secs(5), "back after {back:?} with the first dial lost");
+}
+
+#[tokio::test]
+async fn a_lost_redial_is_followed_by_one_to_a_device_that_is_there_or_waited_for() {
+    use zeron_rpc::PeerLiveness::{self, Dark, Live, Unknown};
+    let dials = async |later: PeerLiveness, waited_for: bool| {
+        let relay = FakeRelay::start().await;
+        let service = TestService::new("host-a");
+        let _host = HostRelay::spawn(relay_config(&relay.edge_url(), 100), service, noop_nudge());
+        relay.wait_host_connected().await;
+        let there = Arc::new(Mutex::new(Live));
+        let reads = there.clone();
+        let mut config = LinkCacheConfig::new(relay.edge_url(), Arc::new(StaticToken("t".into())));
+        config.liveness = Some(Arc::new(move |_: &str| *reads.lock().unwrap()));
+        let links = LinkCache::new(config);
+        let client = links.client("dev-a").await.expect("dials");
+        client.call("Echo", serde_json::json!(1)).await.expect("in use");
+
+        relay.state.lock().unwrap().deaf_dials = 1;
+        relay.cut_clients();
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        if waited_for {
+            let links = links.clone();
+            tokio::spawn(async move { links.client("dev-a").await.map(|_| ()) });
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+        *there.lock().unwrap() = later;
+        tokio::time::sleep(Duration::from_secs(4)).await;
+        relay.state.lock().unwrap().dials
+    };
+    let dials = tokio::join!(
+        dials(Live, false),
+        dials(Unknown, false),
+        dials(Unknown, true),
+        dials(Dark, true),
+    );
+    assert_eq!(dials, (3, 2, 3, 2), "the first, the one that was lost, and what followed it");
+}
+
+#[tokio::test]
+async fn a_room_that_drops_every_link_is_not_dialed_without_end() {
+    let relay = FakeRelay::start().await;
+    let service = TestService::new("host-a");
+    let _host = HostRelay::spawn(relay_config(&relay.edge_url(), 100), service, noop_nudge());
+    relay.wait_host_connected().await;
+    relay.state.lock().unwrap().cuts_with_a_call = true;
+
+    let links = cache(&relay.edge_url());
+    let mut ups = links.link_ups();
+    // As the app's watches do, which start again with each link that comes up.
+    let uses = async {
+        loop {
+            let client = links.client("dev-a").await.expect("dials");
+            ups.borrow_and_update();
+            let _ = client.call("Echo", serde_json::json!(1)).await;
+            ups.changed().await.unwrap();
+        }
+    };
+    let used: Result<(), _> = tokio::time::timeout(Duration::from_secs(2), uses).await;
+    assert!(used.is_err());
+    let dials = relay.state.lock().unwrap().dials;
+    assert_eq!(dials, 2, "the first, and one by itself");
+}
+
+#[tokio::test]
+async fn a_dial_nobody_waits_for_opens_no_link_once_all_were_closed() {
+    let relay = FakeRelay::start().await;
+    let _host = HostRelay::spawn(
+        relay_config(&relay.edge_url(), 100),
+        TestService::new("host"),
+        noop_nudge(),
+    );
+    relay.wait_host_connected().await;
+    let links = cache(&relay.edge_url());
+    for still_asks in [false, true] {
+        relay.state.lock().unwrap().deaf_dials = 1;
+        let asking = links.clone();
+        let asked = tokio::spawn(async move { asking.client("dev-a").await.map(|_| ()) });
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        if !still_asks {
+            asked.abort();
+        }
+        links.close_all();
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        let open = relay.state.lock().unwrap().clients.len();
+        assert_eq!(open, usize::from(still_asks));
+    }
 }
 
 #[tokio::test]
@@ -901,12 +1100,12 @@ async fn a_slow_host_uplink_carries_small_answers_past_big_ones_and_only_the_new
 
     let started = std::time::Instant::now();
     let mut watch = watcher
-        .subscribe("Newest", serde_json::json!({ "bytes": 60_000 }))
+        .subscribe("Newest", serde_json::json!({ "bytes": 80_000 }))
         .await
         .expect("watch");
     let big = tokio::spawn({
         let reader = reader.clone();
-        async move { reader.call("Big", serde_json::json!({ "bytes": 1_200_000 })).await }
+        async move { reader.call("Big", serde_json::json!({ "bytes": 1_600_000 })).await }
     });
     let watched = tokio::spawn(async move {
         let (mut last, mut stalest) = (0, 0);
@@ -929,7 +1128,7 @@ async fn a_slow_host_uplink_carries_small_answers_past_big_ones_and_only_the_new
     // About 0.9 s of either is what the loopback's own buffers hold.
     assert!(slowest < Duration::from_millis(1_800), "an acknowledgement waited {slowest:?} behind the big answers");
     assert!(stalest < 2_000, "a watch showed a value {stalest} ms old");
-    assert_eq!(big.await.unwrap().expect("whole").as_str().unwrap().len(), 1_200_000);
+    assert_eq!(big.await.unwrap().expect("whole").as_str().unwrap().len(), 1_600_000);
 }
 
 #[tokio::test]
@@ -1046,6 +1245,72 @@ async fn a_client_that_cant_reassemble_keeps_its_link_when_a_reply_is_too_big() 
 
     let echoed = raw_call(&mut old, 3, "Echo", serde_json::json!(1)).await;
     assert_eq!(echoed["ok"]["params"], 1);
+}
+
+#[tokio::test]
+async fn clients_hear_of_a_new_host_session_the_room_says_nothing_about() {
+    let relay = FakeRelay::start().await;
+    let _host = HostRelay::spawn(
+        relay_config(&relay.edge_url(), 100),
+        TestService::new("host"),
+        noop_nudge(),
+    );
+    relay.wait_host_connected().await;
+    let links = cache(&relay.edge_url());
+    let client = links.client("dev-a").await.unwrap();
+    let mut watch = client
+        .subscribe_scoped("Never", serde_json::json!({}))
+        .await
+        .unwrap();
+    let mut older = raw_client(&relay, "older-client").await;
+    raw_call(&mut older, 1, "Echo", serde_json::json!(1)).await;
+
+    relay.lose_host_unnoticed();
+    let ended = tokio::time::timeout(Duration::from_secs(5), watch.recv()).await;
+    assert!(ended.expect("the watch ends, to be asked again").is_none());
+    let again = links.client("dev-a").await.unwrap();
+    assert!(again.call("Echo", serde_json::json!(2)).await.is_ok());
+
+    // An app from before reads past the word, and its link goes on.
+    let WsMessage::Binary(word) = older.next().await.unwrap().unwrap() else {
+        panic!("a frame");
+    };
+    assert_eq!(decode_device_frame(&word).unwrap().0.k, "session");
+    let echoed = raw_call(&mut older, 2, "Echo", serde_json::json!(3)).await;
+    assert_eq!(echoed["ok"]["params"], 3);
+}
+
+#[tokio::test]
+async fn a_client_from_before_packed_answers_gets_the_pieces_it_knows() {
+    let relay = FakeRelay::start().await;
+    let _host = HostRelay::spawn(relay_config(&relay.edge_url(), 100), TestService::new("host"), noop_nudge());
+    relay.wait_host_connected().await;
+    let mut old = raw_client(&relay, "old-client").await;
+    for (id, method, params) in [
+        (1, methods::LIST_HARNESSES, serde_json::json!({ "readinessProbe": true })),
+        (2, "Big", serde_json::json!({ "bytes": 100_000 })),
+    ] {
+        let request = serde_json::json!({ "id": id, "method": method, "params": params });
+        let header = DeviceFrameHeader::new("rpc.chunks", "rpc");
+        let frame = encode_device_frame(&header, request.to_string().as_bytes()).unwrap();
+        old.send(WsMessage::Binary(frame)).await.unwrap();
+    }
+    let mut joined = Vec::new();
+    loop {
+        let message = tokio::time::timeout(Duration::from_secs(10), old.next()).await.unwrap().unwrap().unwrap();
+        let (header, payload) = decode_device_frame(&message.into_data()).unwrap();
+        if header.k != "rpc-chunk" {
+            continue;
+        }
+        joined.extend(payload);
+        match header.s.as_str() {
+            "more" => {}
+            "last" => break,
+            other => panic!("it does not know {other}"),
+        }
+    }
+    let reply: serde_json::Value = serde_json::from_slice(&joined).unwrap();
+    assert_eq!(reply["ok"], noise(100_000));
 }
 
 #[tokio::test(flavor = "multi_thread")]

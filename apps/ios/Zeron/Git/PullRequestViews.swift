@@ -340,14 +340,7 @@ final class PrSkeletonCell: UITableViewCell {
     func show(_ index: Int) {
         width.constant = [250, 200, 270, 210, 180][index % 5]
         accessibilityIdentifier = "pr-loading"
-        contentView.layer.removeAllAnimations()
-        guard !UIAccessibility.isReduceMotionEnabled else { return }
-        let pulse = CABasicAnimation(keyPath: "opacity")
-        pulse.toValue = 0.45
-        pulse.duration = 0.7
-        pulse.autoreverses = true
-        pulse.repeatCount = .infinity
-        contentView.layer.add(pulse, forKey: "pulse")
+        contentView.breathe()
     }
 
     override func didMoveToWindow() {
@@ -415,23 +408,25 @@ final class PrEmptyCell: UITableViewCell {
 
 final class PrSegments: UIView {
     private let thumb = UIView()
+    private let titles: [String]
+    private var counts: [Int: Int] = [:]
     private var buttons: [UIButton] = []
     private(set) var selected = 0
     var onSelect: ((Int) -> Void)?
 
-    init(_ titles: [String]) {
+    init(_ titles: [String], name: String = "pr") {
+        self.titles = titles
         super.init(frame: .zero)
         backgroundColor = Palette.controlFill
         layer.cornerRadius = 18
-        accessibilityIdentifier = "pr-tabs"
+        accessibilityIdentifier = name + "-tabs"
         thumb.backgroundColor = PaneChip.fill
         thumb.layer.cornerRadius = 15
         thumb.isUserInteractionEnabled = false
         addSubview(thumb)
         for (i, title) in titles.enumerated() {
             let button = UIButton(type: .custom)
-            button.setTitle(title, for: .normal)
-            button.accessibilityIdentifier = "pr-tab-\(title.lowercased())"
+            button.accessibilityIdentifier = "\(name)-tab-\(title.lowercased())"
             button.addAction(UIAction { [weak self] _ in self?.select(i) }, for: .touchUpInside)
             buttons.append(button)
             addSubview(button)
@@ -453,11 +448,19 @@ final class PrSegments: UIView {
         onSelect?(i)
     }
 
+    /// How many there are behind a tab, after its name.
+    func count(_ i: Int, _ n: Int?) {
+        guard counts[i] != n else { return }
+        counts[i] = n
+        paint()
+    }
+
     private func paint() {
         for (i, button) in buttons.enumerated() {
             let on = i == selected
-            button.titleLabel?.font = Fonts.ui(on ? .sansSemibold : .sansMedium, 14)
-            button.setTitleColor(on ? Palette.text : Palette.secondary, for: .normal)
+            let words = NSMutableAttributedString(string: titles[i], attributes: [.font: Fonts.ui(on ? .sansSemibold : .sansMedium, 14), .foregroundColor: on ? Palette.text : Palette.secondary])
+            if let n = counts[i] { words.append(NSAttributedString(string: "  \(n)", attributes: [.font: Fonts.ui(.sansMedium, 12), .foregroundColor: Palette.tertiary])) }
+            button.setAttributedTitle(words, for: .normal)
             button.accessibilityTraits = on ? [.button, .selected] : .button
         }
     }

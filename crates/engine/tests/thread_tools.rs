@@ -1306,14 +1306,13 @@ async fn a_peer_that_is_starting_holds_its_slot_without_holding_other_starts() {
 async fn summary_rpc_reads_a_bounded_preview_without_a_transcript_watch() {
     let rig = rig(Duration::from_millis(1));
     let handle = rig.core.doc_host.open("lead").unwrap();
-    handle
-        .doc()
-        .push_message(&zeron_doc::SessionMessageEntry {
-            id: "long".into(),
+    let say = |doc: &zeron_doc::SessionDoc, id: &str, text: String| {
+        doc.push_message(&zeron_doc::SessionMessageEntry {
+            id: id.into(),
             role: MessageRole::User,
             parts: vec![zeron_doc::MessagePart::Text {
                 id: "body".into(),
-                text: "界".repeat(100_000),
+                text,
             }],
             created_at: 0,
             device_id: "dev-a".into(),
@@ -1325,6 +1324,8 @@ async fn summary_rpc_reads_a_bounded_preview_without_a_transcript_watch() {
             duration_ms: None,
         })
         .unwrap();
+    };
+    say(handle.doc(), "long", "界".repeat(100_000));
     let client = zeron_rpc::memory_client(rig.core.rpc_service());
     let summary = client
         .call(
@@ -1337,6 +1338,44 @@ async fn summary_rpc_reads_a_bounded_preview_without_a_transcript_watch() {
     assert_eq!(summary["lastRole"], "user");
     assert_eq!(summary["lastText"], format!("{}…", "界".repeat(120)));
     assert!(summary.to_string().len() < 500);
+
+    // A closed chat hosted here is answered from the store and stays closed,
+    // until the store holds an update its snapshot lacks.
+    let store = rig.core.doc_host.store();
+    rig.core
+        .workspace
+        .create_chat("closed", Some("space-tt"), None, None, None)
+        .unwrap();
+    let closed = zeron_doc::SessionDoc::init("closed").unwrap();
+    say(&closed, "first", "first".into());
+    store
+        .save_snapshot_with_cursor("closed", &closed.export_snapshot().unwrap(), 0, 2)
+        .unwrap();
+    let saved = closed.doc().oplog_vv();
+    let last_text = || async {
+        let summary = client
+            .call(
+                zeron_rpc::methods::GET_THREAD_SUMMARY,
+                serde_json::json!({"chatId": "closed"}),
+            )
+            .await
+            .unwrap();
+        summary["lastText"].as_str().unwrap().to_owned()
+    };
+    assert_eq!([last_text().await, last_text().await], ["first", "first"]);
+    assert!(!rig.core.doc_host.sync_statuses().iter().any(|(id, _)| id == "closed"));
+    say(&closed, "second", "second".into());
+    let update = closed.doc().export(loro::ExportMode::updates(&saved)).unwrap();
+    store.journal_chat_inbox("closed", &update).unwrap();
+    assert_eq!(last_text().await, "second");
+    rig.core.doc_host.open("closed").unwrap().doc().push_message(&{
+        let mut third = closed.read_entries().unwrap().pop().unwrap();
+        third.id = "third".into();
+        third.parts = vec![zeron_doc::MessagePart::Text { id: "body".into(), text: "third".into() }];
+        third
+    })
+    .unwrap();
+    assert_eq!(last_text().await, "third", "an open chat answers with what it holds now");
 
     // Another device's chat with no copy here: an empty summary, and no
     // copy is made or synced for the list.
@@ -1468,6 +1507,18 @@ async fn search_rpc_finds_prose_by_any_term_and_ranks_by_terms_matched() {
         found["threads"][2]["matched"],
         serde_json::json!(["testmem5"])
     );
+    // A phone asks as a peer that proves no device.
+    let phone = zeron_rpc::with_caller(
+        zeron_rpc::Caller::Peer { device: None },
+        zeron_rpc::RpcService::handle(
+            &*rig.core.rpc_service(),
+            zeron_rpc::methods::SEARCH_THREADS,
+            serde_json::json!({ "chatIds": ["peer"], "terms": ["testmem5"], "limit": 1, "hits": 1 }),
+        ),
+    )
+    .await;
+    let Ok(zeron_rpc::RpcReply::Value(phone)) = phone else { panic!("a phone is answered") };
+    assert_eq!(phone["threads"][0]["hits"][0]["entryId"], "p1");
 
     let search = |terms: &'static str, subagents: bool| {
         client.call(
@@ -2409,7 +2460,7 @@ async fn a_delegated_child_names_its_own_profile_never_the_owners() {
 }
 
 #[tokio::test]
-async fn a_finished_child_wakes_its_idle_owner_once_and_task_status_acknowledges() {
+async fn a_finished_child_wakes_its_idle_owner_once_and_only_its_owner_reads_it() {
     let rig = rig(Duration::from_millis(5));
     let view = rig
         .core
@@ -2442,13 +2493,13 @@ async fn a_finished_child_wakes_its_idle_owner_once_and_task_status_acknowledges
     );
     let d = delegation(&rig.core, &child);
     assert_eq!(d.status, zeron_proto::DelegationStatus::Completed);
-    assert_eq!(d.delivery, Some(zeron_proto::DelegationDelivery::Disposed));
+    let told = order(&rig.core, &child).expect("the work it was given");
+    assert_eq!(told.delivery, zeron_proto::DeliveryState::Acknowledged);
 
     let read = rig
         .core
         .doc_host
-        .task_status("lead", &child, true)
-        .await
+        .task_status("lead", &child)
         .unwrap();
     assert_eq!(read.work_state, "result_available");
     assert_eq!(read.status, "completed");
@@ -2456,8 +2507,7 @@ async fn a_finished_child_wakes_its_idle_owner_once_and_task_status_acknowledges
     assert!(
         rig.core
             .doc_host
-            .task_status("someone-else", &child, true)
-            .await
+            .task_status("someone-else", &child)
             .is_err(),
         "only the owner reads its task"
     );
@@ -2564,10 +2614,15 @@ async fn an_archived_owner_gets_no_wake_and_stays_archived() {
         "the child to finish",
     )
     .await;
-    assert_eq!(
-        delegation(&rig.core, &child).delivery,
-        Some(zeron_proto::DelegationDelivery::Disposed)
-    );
+    wait_for(
+        || {
+            order(&rig.core, &child)
+                .is_some_and(|order| order.delivery == zeron_proto::DeliveryState::Disposed)
+        },
+        "its result to be let go",
+    )
+    .await;
+    assert!(wakes(&rig.core, "lead").is_empty());
     assert!(rig.core.workspace.chat("lead").unwrap().unwrap().archived);
     assert_eq!(queue_len(&rig.core, "lead"), 0);
     rig.core.shutdown().await;
@@ -2590,23 +2645,14 @@ async fn a_never_wake_child_finishes_without_waking_its_idle_owner() {
         "the child to finish",
     )
     .await;
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    assert_eq!(
-        delegation(&rig.core, &child).delivery,
-        Some(zeron_proto::DelegationDelivery::Disposed)
-    );
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    assert_eq!(order(&rig.core, &child), None, "its owner waits for nothing");
     assert_eq!(queue_len(&rig.core, "lead"), 0);
-    assert!(
-        !entries(&rig.core, "lead")
-            .iter()
-            .any(|e| e.from_chat_id.as_deref() == Some(child.as_str())),
-        "no wake for a never-wake child"
-    );
+    assert!(entries(&rig.core, "lead").is_empty(), "no wake for a never-wake child");
     let read = rig
         .core
         .doc_host
-        .task_status("lead", &child, false)
-        .await
+        .task_status("lead", &child)
         .unwrap();
     assert_eq!(read.summary.as_deref(), Some("noted"));
     rig.core.shutdown().await;
@@ -3171,10 +3217,8 @@ fn wakes(core: &EngineCore, chat_id: &str) -> Vec<String> {
         .collect()
 }
 
-fn completed_wake(child: &str, title: &str, reply: &str) -> String {
-    format!(
-        "Delegated task {child} (\"{title}\") completed.\n\n<agent-response>\n{reply}\n</agent-response>\n\nUse task_status with taskId {child} to read the result. Zeron archives a finished child when your turn ends; to leave one for the person to look at, call set_thread with its threadId and `keep`, one line saying why."
-    )
+fn order(core: &EngineCore, chat_id: &str) -> Option<zeron_proto::Order> {
+    core.workspace.chat(chat_id).unwrap().unwrap().order
 }
 
 fn prompts_equal(rig: &Rig, text: &str) -> usize {
@@ -3244,8 +3288,7 @@ async fn a_finished_child_sent_more_work_runs_again_and_wakes_its_owner_with_onl
     let read = rig
         .core
         .doc_host
-        .task_status("lead", &child, true)
-        .await
+        .task_status("lead", &child)
         .unwrap();
     assert_eq!(
         (read.status, read.work_state, read.summary),
@@ -3338,22 +3381,17 @@ async fn a_never_wake_child_runs_again_unannounced_and_a_cancelled_one_stays_can
         "both runs to end",
     )
     .await;
-    tokio::time::sleep(Duration::from_millis(700)).await;
+    tokio::time::sleep(Duration::from_millis(1500)).await;
     let quiet_done = delegation(&rig.core, &quiet);
     assert_eq!(quiet_done.status, zeron_proto::DelegationStatus::Completed);
-    assert_eq!(
-        quiet_done.delivery,
-        Some(zeron_proto::DelegationDelivery::Disposed)
-    );
+    assert_eq!(order(&rig.core, &quiet), None);
     assert_eq!(
         delegation(&rig.core, &stopped),
         cancelled,
         "a cancelled task never re-opens"
     );
     assert!(
-        !entries(&rig.core, "lead")
-            .iter()
-            .any(|e| e.from_chat_id.as_deref() == Some(quiet.as_str())),
+        !wakes(&rig.core, "lead").iter().any(|wake| wake.contains(quiet.as_str())),
         "a never-wake child re-opens without a wake"
     );
     assert_eq!(queue_len(&rig.core, "lead"), 0);
@@ -3408,8 +3446,7 @@ async fn a_cancelled_child_resumed_by_its_owner_runs_again_and_wakes_it() {
     let read = rig
         .core
         .doc_host
-        .task_status("lead", &child, false)
-        .await
+        .task_status("lead", &child)
         .unwrap();
     assert_eq!(
         (delegation(&rig.core, &child).status, read.status),
@@ -3659,8 +3696,7 @@ async fn resolving_findings_checks_the_owner_the_review_the_ids_and_the_notes() 
     let view = serde_json::to_value(
         rig.core
             .doc_host
-            .task_status("lead", &review, false)
-            .await
+            .task_status("lead", &review)
             .unwrap(),
     )
     .unwrap();
@@ -3688,8 +3724,7 @@ async fn resolving_findings_checks_the_owner_the_review_the_ids_and_the_notes() 
     let plain_view = serde_json::to_value(
         rig.core
             .doc_host
-            .task_status("lead", &plain, false)
-            .await
+            .task_status("lead", &plain)
             .unwrap(),
     )
     .unwrap();
@@ -3792,11 +3827,22 @@ async fn an_agent_started_review_names_its_findings_on_the_wake() {
     wait_for(|| !reminders(&rig).is_empty(), "the wake with its reminder").await;
     wait_for(|| idle(&rig.core, "lead"), "the wake turn").await;
     let named = reminders(&rig);
-    assert!(named[0].starts_with(&format!(
-        "Delegated task {review} (\"review the diff\") completed.\n\n<agent-response>\n{}\n</agent-response>",
-        REVIEW_REPLY.trim()
-    )));
-    assert!(named[0].contains("to resolve: F1, F2, F3."));
+    let task = order(&rig.core, &review).expect("the lead waits for it").id;
+    let told = wakes(&rig.core, "lead");
+    let (notice, body) = zeron_proto::delegation::wake_notice(&told[0]).unwrap();
+    assert_eq!((&notice.tasks[0].task_id, &notice.tasks[0].chat_id), (&task, &review));
+    assert!(body.contains("Unwrap panics"), "{body}");
+    assert!(named[0].contains("to resolve: F1, F2, F3."), "{}", named[0]);
+    rig.core
+        .doc_host
+        .resolve_review_findings(
+            serde_json::from_value(serde_json::json!({
+                "ownerChatId": "lead", "taskId": task, "findings": [{ "id": "F1", "outcome": "fixed" }],
+            }))
+            .unwrap(),
+        )
+        .expect("the id its wake names is the review's too");
+    assert!(delegation(&rig.core, &review).finding_outcomes.contains_key("F1"));
     queue_human_run(&rig.core, "lead", "c1", "m1");
     wait_for(
         || prompts_with(&rig, "human prompt").len() == 1,
@@ -4177,14 +4223,14 @@ async fn a_child_that_cannot_start_fails_the_delegation() {
         .read_chats()
         .unwrap()
         .into_iter()
-        .filter_map(|chat| chat.delegation)
+        .filter(|chat| chat.delegation.is_some())
         .collect();
     assert_eq!(failed.len(), 1);
-    assert_eq!(failed[0].status, zeron_proto::DelegationStatus::Failed);
     assert_eq!(
-        failed[0].delivery,
-        Some(zeron_proto::DelegationDelivery::Disposed)
+        failed[0].delegation.as_ref().unwrap().status,
+        zeron_proto::DelegationStatus::Failed
     );
+    assert_eq!(failed[0].order, None, "nobody waits for work that never started");
     rig.core.shutdown().await;
 }
 
@@ -4349,6 +4395,7 @@ fn a_child_revived_after_a_crash_settles_from_its_revived_run() {
 /// Opens an `html_render` call, hands the test its run secret, and settles
 /// the call once the test has published through the engine.
 struct PublishingHarness {
+    prompts: Arc<Mutex<Vec<String>>>,
     secret: Arc<Mutex<Option<String>>>,
     release: Arc<tokio::sync::Notify>,
     input: serde_json::Value,
@@ -4379,6 +4426,12 @@ impl Harness for PublishingHarness {
         request: RunRequest,
         _controls: RunControls,
     ) -> Result<BoxStream<'static, Result<AgentEvent, HarnessError>>, HarnessError> {
+        let run = {
+            let mut prompts = self.prompts.lock().unwrap();
+            prompts.push(request.prompt.clone());
+            prompts.len()
+        };
+        let part = if run == 1 { "tc-html".to_owned() } else { format!("tc-html-{run}") };
         *self.secret.lock().unwrap() = request.mcp.as_ref().and_then(|server| {
             server.env.get(zeron_rpc::COMPUTER_RUN_SECRET_ENV).cloned()
         });
@@ -4396,7 +4449,7 @@ impl Harness for PublishingHarness {
                     assistant_message_id: "a-html".into(),
                 },
                 AgentEvent::ToolCall {
-                    id: "tc-html".into(),
+                    id: part.clone(),
                     call: zeron_proto::ToolCall::Mcp {
                         server: "zeron".into(),
                         tool: "html_render".into(),
@@ -4410,7 +4463,7 @@ impl Harness for PublishingHarness {
             release.notified().await;
             for event in [
                 AgentEvent::ToolResult {
-                    id: "tc-html".into(),
+                    id: part,
                     is_error: false,
                     output: None,
                     diff: None,
@@ -4444,6 +4497,7 @@ async fn a_published_page_lands_on_its_tool_part_and_leaves_with_the_chat() {
     let secret = Arc::new(Mutex::new(None));
     let release = Arc::new(tokio::sync::Notify::new());
     let rig = rig_on(Arc::new(PublishingHarness {
+        prompts: Arc::default(),
         secret: secret.clone(),
         release: release.clone(),
         input: serde_json::json!({ "html": "<p>chart</p>", "title": "Chart", "height": 420 }),
@@ -4550,6 +4604,113 @@ async fn a_published_page_lands_on_its_tool_part_and_leaves_with_the_chat() {
 }
 
 #[tokio::test]
+async fn a_page_shown_in_the_chat_that_asked_stays_one_page_in_both() {
+    use zeron_doc::MessagePart;
+    use zeron_rpc::{RpcReply, RpcService, methods};
+    let prompts: Arc<Mutex<Vec<String>>> = Arc::default();
+    let secret = Arc::new(Mutex::new(None));
+    let release = Arc::new(tokio::sync::Notify::new());
+    let html = "<div data-zeron-group-label=\"Place\"><button data-zeron-pick=\"A1\" data-zeron-group=\"A\">Top</button></div>";
+    let rig = rig_on(Arc::new(PublishingHarness {
+        prompts: prompts.clone(),
+        secret: secret.clone(),
+        release: release.clone(),
+        input: serde_json::json!({ "html": html, "title": "Round 1", "height": 420 }),
+    }));
+    let core = &rig.core;
+    core.sessions.set_ipc_port(1);
+    core.workspace
+        .create_chat_from("quota", Some("space-tt"), None, None, None, Some("lead"))
+        .expect("the thread lead opened");
+    queue_human_run(core, "quota", "cmd-1", "msg-1");
+    wait_for(|| secret.lock().unwrap().is_some(), "the run secret").await;
+    let run = secret.lock().unwrap().take().unwrap();
+    let rpc = core.rpc_service();
+    let call = async |method: &str, params: serde_json::Value| match rpc.handle(method, params).await {
+        Ok(RpcReply::Value(value)) => value,
+        Ok(_) => panic!("{method} answers once"),
+        Err(error) => panic!("{method}: {error}"),
+    };
+    let shown = call(
+        methods::PUBLISH_HTML_RENDER,
+        serde_json::json!({ "chatId": "quota", "runSecret": run, "html": html, "title": "Round 1", "height": 420, "inOpener": true }),
+    )
+    .await;
+    assert!(shown["message"].as_str().unwrap().contains("It also shows in"));
+    release.notify_one();
+    let card = |title: &str| {
+        entries(core, "lead").iter().flat_map(|e| e.parts.clone()).find_map(|part| match part {
+            MessagePart::Page { html_render, .. } if html_render.title == title => Some(html_render),
+            _ => None,
+        })
+    };
+    wait_for(|| card("Round 1").is_some(), "the page in the chat that asked").await;
+    let page = card("Round 1").unwrap();
+    let from = page.from.clone().unwrap();
+    assert_eq!((from.chat.as_str(), from.part.as_str(), page.groups.as_slice()), ("quota", "tc-html", ["A".to_owned()].as_slice()));
+    assert_ne!(page.path, shown["htmlRender"]["path"], "the chat keeps its own copy");
+    assert!(std::path::Path::new(&page.path).exists());
+    assert_eq!(prompts.lock().unwrap().len(), 1, "showing it starts no turn");
+
+    // The answer waits behind a running turn, and the chat's agent hears of it before it is delivered.
+    queue_human_run(core, "quota", "cmd-busy", "msg-busy");
+    wait_for(|| prompts.lock().unwrap().len() == 2, "a turn of the thread").await;
+    call(
+        methods::QUEUE_MESSAGE,
+        serde_json::json!({ "chatId": "quota", "text": "smaller\n\nĐã chọn trong \"Round 1\":\nA = A1 (Top)" }),
+    )
+    .await;
+    wait_for(|| card("Round 1").is_some_and(|p| p.from.unwrap().sent.len() == 1), "the answer on the card").await;
+    let answered = || {
+        entries(core, "lead").iter().flat_map(|e| e.parts.clone()).any(|part| {
+            matches!(part, MessagePart::PageAnswer { page_from, .. } if page_from.sent[0].code == "A1")
+        })
+    };
+    assert!(!answered());
+    secret.lock().unwrap().take();
+    queue_human_run(core, "lead", "cmd-2", "msg-2");
+    wait_for(|| prompts.lock().unwrap().len() == 3, "the chat's next turn").await;
+    let told = prompts.lock().unwrap()[2].clone();
+    assert!(told.contains("The person answered the page \"Round 1\"") && told.contains("A = A1 (Top)"), "{told}");
+    wait_for(|| secret.lock().unwrap().is_some(), "the chat's run secret").await;
+    let run = secret.lock().unwrap().clone().unwrap();
+    let copy = serde_json::json!({ "chatId": "lead", "runSecret": run, "html": format!("{html}\n"), "title": "Prices", "height": 420 });
+    let Err(copied) = rpc.handle(methods::PUBLISH_HTML_RENDER, copy).await else {
+        panic!("a copy of the thread's open page is refused");
+    };
+    assert!(copied.to_string().contains(r#"{"thread":"quota","title":"Round 1"}"#), "{copied}");
+    release.notify_one();
+    wait_for(|| prompts.lock().unwrap().len() == 4, "the thread's turn on the answer").await;
+    wait_for(answered, "the line that says she answered").await;
+    release.notify_one();
+    release.notify_one();
+
+    // The chat has heard all there is of round 1, so closing it ends the link as round 2 arrives.
+    secret.lock().unwrap().take();
+    queue_human_run(core, "quota", "cmd-3", "msg-3");
+    wait_for(|| secret.lock().unwrap().is_some(), "the next run's secret").await;
+    let run = secret.lock().unwrap().take().unwrap();
+    call(
+        methods::PUBLISH_HTML_RENDER,
+        serde_json::json!({ "chatId": "quota", "runSecret": run, "html": html, "title": "Round 2", "height": 420, "close": ["Round 1"], "inOpener": true }),
+    )
+    .await;
+    release.notify_one();
+    wait_for(|| card("Round 2").is_some(), "the page that takes the first one's place").await;
+    assert!(card("Round 1").unwrap().closed);
+
+    let turns = prompts.lock().unwrap().len();
+    let closed = call(methods::CLOSE_PICK_PAGE, serde_json::json!({ "chatId": "lead", "title": "Round 2" })).await;
+    assert_eq!(closed["closed"], 1);
+    let closed_there = || {
+        entries(core, "quota").iter().flat_map(|e| e.parts.clone()).filter(|p| p.html_page().is_some_and(|p| p.closed)).count() == 2
+    };
+    wait_for(closed_there, "the close in the page's own thread").await;
+    assert_eq!(prompts.lock().unwrap().len(), turns, "closing it wakes no chat");
+    core.shutdown().await;
+}
+
+#[tokio::test]
 async fn a_page_file_shown_by_path_is_read_in_the_chats_folder_and_lands_on_its_part() {
     use zeron_rpc::RpcService;
     let folder = tempfile::tempdir().unwrap();
@@ -4558,6 +4719,7 @@ async fn a_page_file_shown_by_path_is_read_in_the_chats_folder_and_lands_on_its_
     let secret = Arc::new(Mutex::new(None));
     let release = Arc::new(tokio::sync::Notify::new());
     let rig = rig_on(Arc::new(PublishingHarness {
+        prompts: Arc::default(),
         secret: secret.clone(),
         release: release.clone(),
         input: serde_json::json!({ "path": "out/tray.html", "title": "Tray", "height": 420 }),
@@ -6179,11 +6341,14 @@ async fn a_step_thread_runs_again_for_its_step_only_while_the_step_is_open() {
         "the early-marked thread to finish",
     )
     .await;
-    assert_eq!(
-        delegation(core, &early).delivery,
-        Some(zeron_proto::DelegationDelivery::Disposed),
-        "a step marked while its thread runs wakes nobody when it finishes"
-    );
+    wait_for(
+        || {
+            order(core, &early)
+                .is_some_and(|order| order.delivery == zeron_proto::DeliveryState::Disposed)
+        },
+        "the result of a step marked while its thread runs to be let go",
+    )
+    .await;
     let marked = run_step(core, &steps[0]).await;
     let open = run_step(core, &steps[1]).await;
     for thread in [&marked, &open] {

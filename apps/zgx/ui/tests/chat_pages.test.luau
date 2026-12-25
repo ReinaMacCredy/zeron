@@ -35,6 +35,7 @@ local PATHS = {
 	[PICTURES] = "/u/html/s2/pictures.html",
 	[ROUND1] = "/u/html/s2/round1.html",
 	[ROUND2] = "/u/html/s2/round2.html",
+	["page-s1-t9-t9-html"] = "/u/html/s2/round1.html",
 }
 
 local function seeded(app: any, which: string?)
@@ -113,8 +114,8 @@ test("pages: a card shows its globe, title and expand over the page, its frame a
 	expect(app:tree(card)).to_contain('"Khung app"')
 	expect(app:has(`#html-card-expand-{FRAME}`)).to_be(true)
 	local page = `#html-page-{FRAME}`
-	-- Before the page says, the agent's height.
-	expect((box_of(app, page, page) :: any).h).to_be(600)
+	-- Before the page says, a small height, so a tall one doesn't throw the transcript off the screen.
+	expect((box_of(app, page, page) :: any).h).to_be(320)
 	post(app, FRAME, { height = 420 })
 	expect((box_of(app, page, page) :: any).h).to_be(420)
 	-- Within the drift it fits; past it, the agent's height for good.
@@ -229,6 +230,13 @@ test("picks: a page's groups left show as a pill over the composer; its tray ope
 	expect(app:has("#pills-picks")).to_be(false)
 	ready(app)
 	expect(app:tree("#pills-picks")).to_contain("Khung app · 3 groups left")
+	-- (A fork's cards have the source's ids; a web view stands in one place, so the fork loads its own.)
+	app:command("pages_fork")
+	app:command("go_s1")
+	settle(app)
+	expect(string.find(table.concat(app:state("page_loaded"), "\n"), `html:{FRAME}@s1|`, 1, true) ~= nil).to_be(true)
+	app:command("go_s2")
+	settle(app)
 	pick(app, "A2")
 	expect(app:tree("#pills-picks")).to_contain("2 groups left")
 	app:click("#pills-picks")
@@ -765,6 +773,64 @@ test("picks: a page skipped for a newer one rides the next message as open until
 	send(app, "next")
 	expect(string.find(app:state("calls"), `send:s2:next\n\n{OPEN_PAGES}`, 1, true)).to_be(nil)
 	expect(app:state("calls")).to_contain("send:s2:next")
+end)
+
+test("picks: what is picked on another thread's page goes to that thread with the words, the composer saying so first; this chat's own picks stay here", function()
+	local app = mount("chat_fixture.luau")
+	seeded(app, "pages_seed_shared")
+	local SHARED = "page-s1-t9-t9-html"
+	expect(app:text(`#html-card-from-{SHARED}`)).to_contain("Long chat")
+	expect(app:has("#composer-goes-to")).to_be(false)
+	local groups = { { code = "A", name = "Placement" }, { code = "B", name = "Accounts" } }
+	local function answer(code: string)
+		post(app, SHARED, { pick = { group = string.sub(code, 1, 1), code = code, label = `Option {code}`, groups = groups } })
+	end
+	answer("A1")
+	expect(app:text("#composer-goes-to")).to_contain("Goes to")
+	app:click("#composer-goes-to-clear")
+	settle(app)
+	expect(app:has("#composer-goes-to")).to_be(false)
+	expect(picked_any(app)).to_be(false)
+	answer("A1")
+	send(app, "smaller")
+	local THERE = 'send:s1:A1 smaller\n\nĐã chọn trong "Round 1":\nA = A1 (Option A1)\nChưa chọn: B (Accounts)'
+	expect(app:state("calls")).to_contain(THERE)
+	expect(string.find(app:state("calls"), "send:s2:", 1, true)).to_be(nil)
+	expect(app:has("#composer-goes-to")).to_be(false)
+	-- (Locked at once, before the thread's own word on it is back.)
+	expect(last_run(app, SHARED)).to_contain('"locked":["A"]')
+	-- Its word is what counts from then on: an answer taken back there is open again here.
+	local function says(sent: string)
+		app:set_state("page_sent", sent)
+		app:command("page_sent")
+		settle(app)
+	end
+	says("A1")
+	expect(last_run(app, SHARED)).to_contain('"locked":["A"]')
+	says("")
+	expect(string.find(last_run(app, SHARED), '"locked":["A"]', 1, true)).to_be(nil)
+	-- A message for two threads that reaches one: only the other's part comes back.
+	local function times(words: string): number
+		local n, at = 0, 1
+		while true do
+			local _, to = string.find(app:state("calls"), words, at, true)
+			if not to then
+				return n
+			end
+			n, at = n + 1, to + 1
+		end
+	end
+	local B2, A2 = '\n\nĐã chọn trong "Round 1":\nB = B2 (Option B2)', '\n\nĐã chọn trong "Khung app":\nA = A2 (Nổi sát đỉnh)'
+	pick(app, "A2")
+	answer("B2")
+	app:command("send_fails")
+	send(app, "bigger")
+	expect({ times(B2), times(A2) }).to_equal({ 1, 1 })
+	expect(app:text("#composer-goes-to")).to_contain("Goes to")
+	expect(draft(app)).to_contain("bigger")
+	expect(string.find(draft(app), token("A2"), 1, true)).to_be(nil)
+	send(app, "")
+	expect({ times(B2), times(A2) }).to_equal({ 2, 1 })
 end)
 
 test("picks: Skip this page in the tray closes the page it shows, not just its tray, for good; a page's title chip shows that page there", function()
