@@ -1778,7 +1778,7 @@ async fn a_silent_host_leaves_what_the_phone_last_knew_of_its_models() {
     let known = shows(&menu);
     let shown = asked.elapsed();
     assert!(opus(&known), "{known:?}");
-    assert!(shown < Duration::from_millis(100), "the known list took {shown:?}");
+    assert!(shown < gave_up / 2, "the known list took {shown:?}, as if it waited for the host");
     let ask = tokio::time::timeout(Duration::from_secs(2), client.list_models(HOST, "claude-code"));
     assert!(ask.await.is_err(), "the host answered");
     answers(Models::Refuses);
