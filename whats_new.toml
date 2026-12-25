@@ -70,6 +70,9 @@ text = "On iPhone, Search finds what was said in a thread, not only its name: ta
 text = "On iPhone, a tile on More grows into its page and the page shrinks back into the tile, by the back button or a swipe from anywhere on it. Pages that wait for a computer show their shape first."
 
 [[entry.improvements]]
+text = "On iPhone, More has Plugins: the plugins, skills and MCP servers of any of your computers, in three tabs. Turn them on and off, allow a plugin, install one from a link, connect a service and sign in to it, read a skill, try it in a new chat or uninstall it, all from the phone. The first time, a computer may ask you to sign in once more, so that it knows the phone."
+
+[[entry.improvements]]
 text = "On iPhone and iPad, a picture you copied pastes straight into the message, from the Paste menu or from the suggestion above the keyboard."
 
 [[entry.improvements]]
