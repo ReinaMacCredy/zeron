@@ -323,6 +323,7 @@ pub(super) fn subagent_row(sub: &Value, tool: &Value, at: Value, recent: bool) -
         ("title", field("title")),
         ("status", field("status")),
         ("model", field("model")),
+        ("label", field("label")),
         ("kind", field("kind")),
         ("agent", field("agent")),
         ("reasoning", field("reasoning")),

@@ -335,15 +335,9 @@ fn curated_catalog(harness: &str) -> Arc<[ModelInfo]> {
 
 fn curated_label(id: &str, catalog: &[ModelInfo]) -> Option<String> {
     let id_norm = norm(id);
-    if let Some(exact) = catalog.iter().find(|m| norm(&m.id) == id_norm) {
-        return Some(exact.label.clone());
-    }
-    if id_norm.is_empty() || !id_norm.chars().all(|c| c.is_ascii_alphabetic()) {
-        return None;
-    }
     catalog
         .iter()
-        .find(|m| norm(&m.id).contains(&id_norm))
+        .find(|m| norm(&m.id) == id_norm)
         .map(|m| m.label.clone())
 }
 
@@ -415,6 +409,10 @@ pub fn model_label(harness: &str, model_id: &str) -> String {
     }
     learned_label(harness, model_id)
         .or_else(|| curated_label(model_id, &curated_catalog(harness)))
+        .or_else(|| {
+            matches!(harness, "claude-code" | "mock")
+                .then(|| zeron_proto::model_catalog::claude::label_from_id(model_id))?
+        })
         .unwrap_or_else(|| model_id.to_owned())
 }
 
@@ -564,6 +562,16 @@ mod tests {
             model_label("claude-code", "claude-opus-5-5[1m]"),
             "Opus 5.5"
         );
+        for (id, label) in [
+            ("claude-sonnet-5-6", "Sonnet 5.6"),
+            ("claude-opus-9-1[1m]", "Opus 9.1"),
+            ("claude-haiku-4-5-20251001", "Haiku 4.5"),
+            ("sonnet", "Sonnet"),
+            ("opus[1m]", "Opus"),
+            ("claude-opus-5-6-tuned", "claude-opus-5-6-tuned"),
+        ] {
+            assert_eq!(model_label("claude-code", id), label);
+        }
         assert_eq!(model_label("codex", "gpt-5.6-terra"), "GPT-5.6-Terra");
         assert!(
             fallback_models("claude-code")[0]

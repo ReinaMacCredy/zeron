@@ -924,6 +924,15 @@ fn running_subagent_shows_a_spinner_after_its_spawn_resolves() {
     assert_eq!(icon(&frame_with(spawn_with(SubagentStatus::Done, haiku), codex)).as_deref(), Some("mark-claude-code"), "the model's maker wins");
     assert_eq!(icon(&frame_with(spawn(SubagentStatus::Done), codex)).as_deref(), Some("mark-codex"), "no model: the chat's harness");
     assert_eq!(icon(&frame_for(SubagentStatus::Done)).as_deref(), Some("tool-bot"), "neither: the bot");
+    let claude = Some(zeron_proto::HarnessId::ClaudeCode);
+    for (model, label) in [("claude-sonnet-5-6", "Sonnet 5.6"), ("sonnet", "Sonnet")] {
+        let part = spawn_with(SubagentStatus::Done, Some(serde_json::json!({ "model": model })));
+        let tag = super::tools::spawn_tag(claude, match &part {
+            MessagePart::Tool { call, .. } => call,
+            _ => unreachable!(),
+        });
+        assert_eq!(tag.as_deref(), Some(label), "the row's trailing tag");
+    }
     // The whole card opens the child's transcript, by its doc.
     let done = frame_for(SubagentStatus::Done);
     let display = done.display(1).unwrap();

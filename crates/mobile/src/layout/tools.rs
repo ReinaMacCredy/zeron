@@ -242,7 +242,7 @@ fn tool_icon(call: &ToolCall) -> &'static str {
     }
 }
 
-fn spawn_tag(harness: Option<HarnessId>, call: &ToolCall) -> Option<String> {
+pub(super) fn spawn_tag(harness: Option<HarnessId>, call: &ToolCall) -> Option<String> {
     if let Some(model) = call.subagent_model() {
         return Some(model_label(harness, model));
     }
