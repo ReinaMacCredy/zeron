@@ -54,6 +54,4 @@ luau: a picture that can't be read is the gallery glyph and says it couldn't be 
 luau: Choose folder keeps the dialog's folder, and Shuffle shows with one
 engine: the_tool_server_reaches_its_tools_with_the_token_it_is_given
 engine: a_client_outside_zeron_binds_a_hidden_chat_and_acts_as_it
-harness: acp::tests::a_sign_in_into_its_own_home_reads_that_homes_method
-harness: omp::sessions::tests::resolves_title_prefixed_files_by_index_and_by_search
 mcp: ui_driver::tests::a_loopback_app_is_alive_while_it_listens_and_gets_its_token_before_each_request
