@@ -67,6 +67,10 @@ const idMovedBy = (scenes: number, prefix: string, from = CARD_SCENES): string =
   }
 };
 
+afterEach(() => {
+  vi.useRealTimers();
+});
+
 describe("claiming a username", () => {
   it("gives a signed-in user a name and a card from their id", async () => {
     await signUp("user_claim1");
@@ -553,10 +557,6 @@ describe("a card over time", () => {
 });
 
 describe("V3 BETA", () => {
-  afterEach(() => {
-    vi.useRealTimers();
-  });
-
   const SECOND = 1000;
   const HOUR = 3_600_000;
   const V3 = { id: "v3-beta", name: "V3 BETA", icon: null };
