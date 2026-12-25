@@ -137,7 +137,16 @@ pub(crate) async fn files_tree(
         let all = [&SEE_EVERY_EDIT[..], args].concat();
         printed(args[0], &git_fed(cwd, &all, &env, input).await?)
     };
-    if overlooked {
+    // Set by the checkout git was told to overlook in whole, or whose sparse rules leave files out.
+    let args = [
+        "config",
+        "--type=bool",
+        "--get-regexp",
+        "^core\\.(ignorestat|sparsecheckout)$",
+    ];
+    let settings =
+        String::from_utf8_lossy(&git_output(cwd, &args, &[]).await?.stdout).to_lowercase();
+    if overlooked || settings.contains("core.ignorestat true") {
         let files = overlooked_files(cwd, &env).await?;
         if !files.is_empty() {
             for mark in ["--no-assume-unchanged", "--no-skip-worktree"] {
@@ -145,12 +154,17 @@ pub(crate) async fn files_tree(
             }
         }
     }
-    run(&["add", "-A", ":/"], &[]).await?;
+    let add: &[&str] = if settings.contains("core.sparsecheckout true") {
+        &["add", "-A", "--sparse", ":/"]
+    } else {
+        &["add", "-A", ":/"]
+    };
+    run(add, &[]).await?;
     run(&["write-tree"], &[]).await
 }
 
-/// The files git was told to overlook, each ended by a NUL. Those that aren't in the folder are
-/// left out: a sparse checkout marks them.
+/// The files git was told to overlook, each ended by a NUL. A file skipped and not in the folder is
+/// left out: a sparse checkout marks those.
 pub(crate) async fn overlooked_files(
     cwd: &Path,
     env: &[(&str, &str)],
@@ -160,10 +174,11 @@ pub(crate) async fn overlooked_files(
     printed(args[0], &listed)?;
     let mut files = Vec::new();
     for entry in listed.stdout.split(|byte| *byte == 0) {
-        let [b'a'..=b'z' | b'S', b' ', path @ ..] = entry else {
+        let [mark @ (b'a'..=b'z' | b'S'), b' ', path @ ..] = entry else {
             continue;
         };
-        if cwd.join(path_argument(path)).symlink_metadata().is_ok() {
+        let skipped = mark.eq_ignore_ascii_case(&b's');
+        if !skipped || cwd.join(path_argument(path)).symlink_metadata().is_ok() {
             files.extend_from_slice(path);
             files.push(0);
         }
@@ -206,7 +221,10 @@ async fn refuse_lfs(repo: &Path, tree: &str) -> Result<(), EngineError> {
     }
 }
 
-async fn gitlinks(repo: &Path, tree: &str) -> Result<BTreeMap<String, String>, EngineError> {
+pub(crate) async fn gitlinks(
+    repo: &Path,
+    tree: &str,
+) -> Result<BTreeMap<String, String>, EngineError> {
     let listing = git(repo, &["ls-tree", "-r", "-z", "--full-tree", tree], &[]).await?;
     Ok(listing
         .split('\0')

@@ -660,23 +660,33 @@ pub async fn changed(cwd: &Path) -> Result<bool, EngineError> {
     .is_empty())
 }
 
-/// A tree holds only the commit a submodule is at, not the edits inside it.
-async fn submodules_edited(cwd: &Path) -> Result<bool, EngineError> {
-    if !cwd.join(".gitmodules").exists() {
-        return Ok(false);
+/// Whether the folder holds exactly `tree`. A tree has only the commit each submodule is at, so
+/// those are compared with their own.
+async fn holds_only(cwd: &Path, tree: &str, scratch: &Path) -> Result<bool, EngineError> {
+    let mut folders = vec![(cwd.to_path_buf(), tree.to_string())];
+    while let Some((folder, tree)) = folders.pop() {
+        if tree_of(&folder, scratch).await? != tree {
+            return Ok(false);
+        }
+        for (path, commit) in chat_move::gitlinks(&folder, &tree).await? {
+            let submodule = folder.join(path);
+            if !submodule.join(".git").exists() {
+                if std::fs::read_dir(&submodule).is_ok_and(|mut files| files.next().is_some()) {
+                    return Ok(false);
+                }
+                continue;
+            }
+            if git(&submodule, &["rev-parse", "HEAD"], &[]).await? != commit {
+                return Ok(false);
+            }
+            let spec = format!("{commit}^{{tree}}");
+            folders.push((
+                submodule.clone(),
+                git(&submodule, &["rev-parse", &spec], &[]).await?,
+            ));
+        }
     }
-    let args = [
-        "status",
-        "--porcelain=v2",
-        "--ignore-submodules=none",
-        "--untracked-files=normal",
-    ];
-    let status = git(cwd, &args, &[]).await?;
-    Ok(status
-        .lines()
-        .filter(|line| line.starts_with(['1', '2', 'u']))
-        .filter_map(|line| line.split(' ').nth(2))
-        .any(|sub| sub.starts_with('S') && sub.contains(['M', 'U'])))
+    Ok(true)
 }
 
 pub async fn release(
@@ -693,7 +703,7 @@ pub async fn release(
     if !path.is_dir() {
         return Ok(());
     }
-    if tree_of(path, scratch).await? != fetched_tree || submodules_edited(path).await? {
+    if !holds_only(path, fetched_tree, scratch).await? {
         return Err(failed(
             "That folder changed after its work was fetched, so it stays as it is.",
         ));
@@ -1091,16 +1101,21 @@ mod tests {
     async fn a_late_edit_that_git_overlooks_keeps_the_jobs_folder() {
         let rig = rig().await;
         dirty_feature(&rig.here).await;
-        let lib = rig.root.join("lib");
-        run(
-            &rig.root,
-            &["clone", "--quiet", &rig.there.to_string_lossy(), "lib"],
-        )
-        .await;
+        let lib = rig.root.join("lib").to_string_lossy().to_string();
+        let there = rig.there.to_string_lossy().to_string();
+        run(&rig.root, &["clone", "--quiet", &there, &lib]).await;
         let scratch = rig.root.join("scratch.index");
-        for (n, case) in ["assumed", "skipped", "same second", "submodule"]
-            .into_iter()
-            .enumerate()
+        for (n, case) in [
+            "assumed",
+            "assumed, then deleted",
+            "skipped",
+            "outside the sparse rules",
+            "in a submodule",
+            "assumed in a submodule",
+            "committed in an ignored submodule",
+        ]
+        .into_iter()
+        .enumerate()
         {
             let id = format!("work-{n}");
             let package = pack(&rig.here, &rig.bundle, &id, Some(&[]), MAX_WORK_BYTES)
@@ -1110,62 +1125,62 @@ mod tests {
                 .await
                 .unwrap();
             let path = PathBuf::from(&landed.path);
-            let mut late = path.join("edited.txt");
-            match case {
-                "assumed" => {
-                    run(&path, &["update-index", "--assume-unchanged", "edited.txt"]).await;
+            let mut folder = path.clone();
+            if case.contains("submodule") {
+                let allow = "protocol.file.allow=always";
+                run(&path, &["-c", allow, "submodule", "add", &lib, "lib"]).await;
+                if case.contains("ignored") {
+                    let ignore = ["config", "-f", ".gitmodules", "submodule.lib.ignore", "all"];
+                    run(&path, &ignore).await;
+                    run(&path, &["add", ".gitmodules"]).await;
                 }
-                "skipped" => {
-                    run(&path, &["update-index", "--skip-worktree", "edited.txt"]).await;
-                }
-                "same second" => {
-                    std::fs::write(&late, "third\n").unwrap();
-                    run(&path, &["add", "edited.txt"]).await;
-                }
-                _ => {
-                    let from = lib.to_string_lossy();
-                    let allow = "protocol.file.allow=always";
-                    run(
-                        &path,
-                        &["-c", allow, "submodule", "--quiet", "add", &from, "lib"],
-                    )
-                    .await;
-                    late = path.join("lib").join("edited.txt");
-                }
+                run(&path, &["commit", "--quiet", "-m", "lib"]).await;
+                folder = path.join("lib");
             }
-            let fetched = if case == "same second" {
-                run(&path, &["write-tree"]).await
+            let late = folder.join("second.txt");
+            if case.starts_with("assumed") {
+                run(
+                    &folder,
+                    &["update-index", "--assume-unchanged", "second.txt"],
+                )
+                .await;
+            } else if case == "skipped" {
+                run(&folder, &["update-index", "--skip-worktree", "second.txt"]).await;
+            } else if case.contains("sparse") {
+                run(&path, &["sparse-checkout", "set", "--no-cone", "/kept.txt"]).await;
+                assert!(!late.exists());
+            }
+            let fetched = tree_of(&path, &scratch).await.unwrap();
+            assert!(
+                holds_only(&path, &fetched, &scratch).await.unwrap(),
+                "{case}: nothing changed yet"
+            );
+            if case.contains("deleted") {
+                std::fs::remove_file(&late).unwrap();
             } else {
-                tree_of(&path, &scratch).await.unwrap()
-            };
-            std::fs::write(&late, "later\n").unwrap();
-            if case == "same second" {
-                let next = pack(&path, &rig.bundle, "next", Some(&[]), MAX_WORK_BYTES)
-                    .await
-                    .unwrap();
-                let sent = format!("{}:edited.txt", next.snapshot);
-                assert_eq!(run(&path, &["show", &sent]).await, "later");
+                std::fs::write(&late, "later\n").unwrap();
             }
-            let released = release(
-                &rig.repos,
-                &rig.there,
-                &path,
-                &landed.place,
-                &fetched,
-                &scratch,
-            )
-            .await;
+            if case.contains("committed") {
+                run(&folder, &["commit", "--quiet", "-am", "later"]).await;
+            }
+            let place = &landed.place;
+            let released = release(&rig.repos, &rig.there, &path, place, &fetched, &scratch).await;
             assert!(released.is_err(), "{case}: the edit was not seen");
-            assert!(late.exists(), "{case}: the folder is gone");
+            assert!(path.exists(), "{case}: the folder is gone");
         }
+    }
 
+    #[tokio::test]
+    async fn a_main_checkout_with_an_overlooked_edit_is_not_borrowed() {
+        let rig = rig().await;
+        dirty_feature(&rig.here).await;
         std::fs::write(rig.there.join("kept.txt"), "kept as it was\n").unwrap();
         run(
             &rig.there,
             &["update-index", "--assume-unchanged", "kept.txt"],
         )
         .await;
-        let package = pack(&rig.here, &rig.bundle, "work-9", Some(&[]), MAX_WORK_BYTES)
+        let package = pack(&rig.here, &rig.bundle, "work-1", Some(&[]), MAX_WORK_BYTES)
             .await
             .unwrap();
         let landed = land_job(&rig.repos, &rig.there, &rig.bundle, &package, false)

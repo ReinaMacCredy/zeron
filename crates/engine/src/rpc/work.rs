@@ -107,6 +107,9 @@ struct ReleaseWorkParams {
     job_id: Option<String>,
     #[serde(default)]
     release: bool,
+    /// The work that came back. An older device leaves it out: the last pack counts then.
+    #[serde(default)]
+    tree: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -690,7 +693,7 @@ impl EngineRpc {
         if p.release
             && let Some(id) = &p.job_id
             && let Some(job) = work::ledger(self.data_dir()).jobs.get(id).cloned()
-            && let Some(tree) = &job.packed_tree
+            && let Some(tree) = p.tree.as_ref().or(job.packed_tree.as_ref())
         {
             let scratch = work::kept_root(self.data_dir()).join(format!("{id}.index"));
             Box::pin(work::release(
@@ -1053,13 +1056,12 @@ impl EngineRpc {
         RpcReply::value(&value)
     }
 
-    async fn release_sent(&self, key: &str, sent: &Sent, pack_id: &str, release: bool) {
-        let reply = Box::pin(self.forward(
-            &sent.device_id,
-            methods::RELEASE_WORK,
-            serde_json::json!({ "workId": pack_id, "jobId": sent.work_id, "release": release }),
-        ))
-        .await;
+    async fn release_sent(&self, key: &str, sent: &Sent, pack_id: &str, tree: &str, release: bool) {
+        let job = &sent.work_id;
+        let params = serde_json::json!({
+            "workId": pack_id, "jobId": job, "release": release, "tree": tree,
+        });
+        let reply = Box::pin(self.forward(&sent.device_id, methods::RELEASE_WORK, params)).await;
         if matches!(&reply, Ok(RpcReply::Value(value)) if value["released"] == true) {
             let _ = work::ledger_update(self.data_dir(), |ledger| ledger.sent.remove(key));
         }
@@ -1107,7 +1109,7 @@ impl EngineRpc {
             return Err(failed("That device answered with a stream."));
         };
         let packed: Packed = serde_json::from_value(value).map_err(failed)?;
-        let done = |release: bool| self.release_sent(key, &sent, &id, release);
+        let done = |release: bool| self.release_sent(key, &sent, &id, &packed.tree, release);
         if packed.tree == sent.tree
             && (packed.package.tip == sent.tip || packed.package.tip == sent.snapshot)
         {
