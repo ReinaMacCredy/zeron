@@ -575,7 +575,8 @@ enum Msg {
     Visual,
     FetchBlob(String),
     Blob(String, rows::Blob),
-    Folder(String, Option<(Vec<(String, Option<u64>)>, bool)>),
+    /// The chat's folder as it was asked, one in it, and what that lists.
+    Folder(String, String, Option<(Vec<(String, Option<u64>)>, bool)>),
     Outside(String, Option<u64>),
     HtmlHeight { id: String, height: f32 },
     ControlHidden(bool),
@@ -968,9 +969,11 @@ impl Worker {
                             dirty = true;
                         }
                     }
-                    Msg::Folder(dir, listed) => {
-                        self.builder.known.folder(dir, listed);
-                        dirty = true;
+                    Msg::Folder(cwd, dir, listed) => {
+                        if self.builder.known.cwd == cwd {
+                            self.builder.known.folder(dir, listed);
+                            dirty = true;
+                        }
                     }
                     Msg::Outside(path, size) => {
                         self.builder.known.outside(path, size);
@@ -1054,6 +1057,7 @@ impl Worker {
         self.builder.runs = old.runs;
         self.builder.runs.restyle();
         self.builder.known = old.known;
+        self.builder.file_scope = old.file_scope;
     }
 
     fn is_open(&self, key: u64) -> bool {

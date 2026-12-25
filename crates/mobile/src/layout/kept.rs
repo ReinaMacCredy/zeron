@@ -16,7 +16,6 @@ struct Kept {
     text: Arc<TextSystem>,
     labels_rev: u64,
     zone: i32,
-    cwd: Option<String>,
     /// The rows name its styles by their place in its table.
     typo: Typography,
     cache: WidthCache,
@@ -24,10 +23,6 @@ struct Kept {
     math: MathSettings,
     math_failures: MathFailures,
     frame: Arc<LayoutFrame>,
-}
-
-fn cwd_of(source: &Source) -> Option<String> {
-    source.client.client().chat(source.handle.chat_id())?.cwd
 }
 
 impl Worker {
@@ -45,7 +40,6 @@ impl Worker {
         if !Arc::ptr_eq(&kept.text, &self.text)
             || kept.labels_rev != zeron_client::catalog::labels_rev()
             || kept.zone != super::seams::zone()
-            || kept.cwd != cwd_of(source)
         {
             return;
         }
@@ -79,7 +73,6 @@ impl Worker {
             text: self.text,
             labels_rev: self.labels_rev,
             zone: self.zone,
-            cwd: cwd_of(&source),
             typo: self.typo,
             cache: self.cache,
             builder: self.builder,

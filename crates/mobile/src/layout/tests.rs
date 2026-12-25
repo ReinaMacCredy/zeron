@@ -2729,10 +2729,10 @@ fn mention_titles_match_whole_words_and_take_their_quotes() {
 fn files_a_reply_names_are_cards_once_their_folder_lists_them() {
     use files::{Ask, FileScope};
     let asked: Arc<Mutex<Vec<String>>> = Arc::default();
-    let scope = || {
+    let scope = |cwd: &str| {
         let asked = asked.clone();
         Some(Arc::new(FileScope {
-            cwd: "/work/atlas".into(),
+            cwd: cwd.into(),
             ask: Box::new(move |ask| {
                 asked.lock().unwrap().push(match ask {
                     Ask::Folder(dir) => format!("folder:{dir}"),
@@ -2754,7 +2754,7 @@ fn files_a_reply_names_are_cards_once_their_folder_lists_them() {
     ]
     .join("\n\n");
     let input = |streaming: bool| TranscriptInput {
-        files: scope(),
+        files: scope("/work/atlas"),
         ..debug_input(vec![DebugEntry { id: "a".into(), user: false, text: reply.clone(), streaming }], streaming)
     };
     let shown = |f: &LayoutFrame| {
@@ -2780,11 +2780,14 @@ fn files_a_reply_names_are_cards_once_their_folder_lists_them() {
     );
 
     let listed = |names: &[(&str, u64)]| Some((names.iter().map(|(n, s)| ((*n).to_owned(), Some(*s))).collect(), true));
-    w.builder.known.folder("".into(), listed(&[("checkout-latency-report.md", 4100), ("checkout-latency.csv", 5200), ("notes.txt", 8)]));
-    w.builder.known.folder("shots".into(), listed(&[("shots/chart.png", 81_000)]));
-    w.builder.known.outside("/tmp/scratch/My Notes/plan.md".into(), Some(12));
-    w.builder.known.outside("/tmp/scratch/page.html".into(), Some(54_000));
-    w.builder.known.outside("/tmp/scratch/gone.css".into(), None);
+    let answer = |w: &mut Worker| {
+        w.builder.known.folder("".into(), listed(&[("checkout-latency-report.md", 4100), ("checkout-latency.csv", 5200), ("notes.txt", 8)]));
+        w.builder.known.folder("shots".into(), listed(&[("shots/chart.png", 81_000)]));
+        w.builder.known.outside("/tmp/scratch/My Notes/plan.md".into(), Some(12));
+        w.builder.known.outside("/tmp/scratch/page.html".into(), Some(54_000));
+        w.builder.known.outside("/tmp/scratch/gone.css".into(), None);
+    };
+    answer(&mut w);
     let frame = w.pass();
     let (text, links) = shown(&frame);
     let paths: Vec<&str> = links.iter().map(|l| l.split_once("path=").unwrap().1).collect();
@@ -2812,6 +2815,15 @@ fn files_a_reply_names_are_cards_once_their_folder_lists_them() {
     let mut again = asked.lock().unwrap().split_off(5);
     again.sort();
     assert_eq!(again, asks, "and asks for all of it again");
+    w.set_scale(1.2);
+    w.pass();
+    assert_eq!(asked.lock().unwrap().len(), 5, "another text size asks for nothing");
+    w.input = TranscriptInput { files: scope("/work/atlas-2"), ..input(false) };
+    let (_, links) = shown(&w.pass());
+    assert!(links.is_empty(), "a chat moved to another folder knows none of its files: {links:?}");
+    answer(&mut w);
+    let (text, _) = shown(&w.pass());
+    assert!(text.iter().any(|t| t.starts_with("atlas-24 files")), "{text:?}");
 
     let r = |target: &str| files::resolve(target, "/work/atlas").map(|p| (p.path, p.outside));
     assert_eq!(r("src/a.rs:12:3"), Some(("src/a.rs".into(), false)));

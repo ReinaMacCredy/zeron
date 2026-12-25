@@ -335,7 +335,7 @@ pub(crate) struct RowBuilder {
     kept_before: HashMap<String, Kept>,
     chip_room: f32,
     pub(crate) known: super::files::Known,
-    file_scope: Option<Arc<super::files::FileScope>>,
+    pub(crate) file_scope: Option<Arc<super::files::FileScope>>,
     file_entries: HashSet<String>,
     pub(crate) document: Option<(u64, Vec<Placed>)>,
 }
@@ -391,7 +391,10 @@ impl RowBuilder {
             self.blobs.clear();
             self.blob_rows.clear();
         }
-        if let (None, Some(scope)) = (&self.file_scope, &input.files) {
+        if let Some(scope) = &input.files
+            && !self.known.enter(&scope.cwd)
+            && self.file_scope.is_none()
+        {
             self.known.ask_again(scope);
         }
         self.file_scope = input.files.clone();
@@ -1280,7 +1283,7 @@ impl RowBuilder {
                 .get(bi)
                 .filter(|(b, core)| same && (Arc::ptr_eq(b, block) || b.block == block.block) && core.copy_text == copy)
                 .filter(|(_, core)| match (plan, &core.content) {
-                    (FilePlan::Card(lead, files), Content::Files(card)) => card.sig == super::files::sig(lead.is_some(), files),
+                    (FilePlan::Card(lead, files), Content::Files(card)) => card.sig == super::files::sig(lead.is_some(), files, &self.known.cwd),
                     (FilePlan::Merged, Content::Merged) => true,
                     (FilePlan::Words, content) => !matches!(content, Content::Files(_) | Content::Merged),
                     _ => false,
