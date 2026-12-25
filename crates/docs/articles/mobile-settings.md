@@ -11,7 +11,7 @@ Open **Settings** > **Devices** and tap a Mac. Its page lists:
 - **Providers**, **Agent profiles**, **Routing** and **Tools**, below.
 - **Code review**: the default **Reviewer** and the **Review instructions**. See [Code review](zeron://docs/review).
 - **Limits**: **Auto-resume after usage limits**, so chats on that Mac continue on their own when a limit resets.
-- **Stop computer use** stops every chat on that Mac from using apps (see [Devices and computer use on iPhone](zeron://docs/mobile-devices)).
+- **Stop computer use** stops every chat on that Mac from using the browser and apps (see [Devices and computer use on iPhone](zeron://docs/mobile-devices)).
 
 ## Providers and instances
 

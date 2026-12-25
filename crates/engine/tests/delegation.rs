@@ -97,7 +97,7 @@ async fn play(
             kind: prompt.starts_with("consent").then(|| zeron_proto::UserInputKind::Consent {
                 scope: zeron_proto::computer::ComputerConsentScope::Call,
                 app: None,
-                tool: Some("computer_zeron_browser".into()),
+                tool: Some("browser".into()),
                 params: None,
             }),
             action: None,

@@ -76,6 +76,10 @@ class TranscriptActions(
     val quote: ((String) -> Unit)? = null,
     val branchBlocked: suspend (rewind: Boolean) -> String? = { null },
     val branch: (uniffi.zeron_core.BranchOffer) -> Unit = {},
+    val runPicture: suspend (turn: String, seq: UInt) -> androidx.compose.ui.graphics.ImageBitmap? = { _, _ -> null },
+    val openRun: (turn: String) -> Unit = {},
+    val hideRuns: (Boolean) -> Unit = {},
+    val stopRun: () -> Unit = {},
 )
 
 private const val OVERSCAN = 700f

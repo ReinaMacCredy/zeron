@@ -297,7 +297,7 @@ pub(crate) fn entry(
     }
 }
 
-fn user(id: &str, at: i64, body: &str) -> SessionMessageEntry {
+pub(super) fn user(id: &str, at: i64, body: &str) -> SessionMessageEntry {
     entry(id, MessageRole::User, PHONE, at, vec![text("t0", body)])
 }
 
@@ -1293,7 +1293,7 @@ fn computer(host: &str, now: i64) -> Vec<SessionMessageEntry> {
                     ComputerConsentScope::Task,
                     "Allow Computer for this task? The agent wants to use Terminal and will drive this Mac's apps until the turn ends.",
                     app("Terminal", "com.apple.Terminal"),
-                    None,
+                    Some("computer_click"),
                     None,
                 ),
             ],
@@ -1878,6 +1878,7 @@ pub(crate) fn fixture(chat_id: &str, host: &str, last_activity: i64) -> Vec<Sess
         "chat-home" => home(host, now),
         "chat-cjk" => cjk(host, now),
         "chat-computer" => computer(host, now),
+        super::control::CHAT => super::control::transcript(host, now),
         "chat-visuals" => visuals(host, now),
         "chat-hermes" => shared_page(host, now),
         super::tools::CHAT => super::tools::chat(host, now),

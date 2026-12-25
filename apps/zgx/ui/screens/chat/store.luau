@@ -293,6 +293,11 @@ function M.answer_secret(id: string, request: string, secret: string?): any
 	return ui.call("chat.answer_secret", { id = id, request = request, secret = secret })
 end
 
+-- `values`: what was typed on a sign-in card, for the page alone; nil, the person signs in on the page itself.
+function M.answer_sign_in(id: string, request: string, values: any?): any
+	return ui.call("chat.answer_sign_in", { id = id, request = request, values = values })
+end
+
 -- Whether the chat's planner can hand a plan over (a promise); `on` turns the tool on first.
 function M.tandem_tool(chat: string?, on: boolean?): any
 	return ui.call("chat.tandem_tool", { id = chat, on = on })

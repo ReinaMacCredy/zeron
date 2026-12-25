@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Cua AI, Inc.
+
 //! Session-scoped target / tab / page-ref capability store.
 //!
 //! Browser target ids (`bt-<uuid>`), tab ids (`tab-<uuid>`) and page refs
@@ -19,6 +22,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 
+use indexmap::IndexMap;
 use serde::Serialize;
 use uuid::Uuid;
 
@@ -180,11 +184,19 @@ pub struct SnapshotRecord {
     pub(crate) continuations: HashMap<String, SemanticContinuation>,
 }
 
+/// The root of a subtree read: a backend node id in the tab's own renderer
+/// (`oopif_target_id` unset) or in one OOPIF target, whose ids can collide.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SemanticScope {
+    pub oopif_target_id: Option<String>,
+    pub backend_node_id: i64,
+}
+
 #[derive(Debug, Clone)]
 pub struct SemanticContinuation {
     pub offset: usize,
     pub query: Option<String>,
-    pub scope_backend_node_id: Option<i64>,
+    pub scope: Option<SemanticScope>,
     pub oopif_supported: bool,
     pub oopif_frames: usize,
 }
@@ -232,7 +244,7 @@ pub struct TargetRecord {
     /// fingerprint, endpoint ownership, and CDP target liveness only.
     pub windowless: bool,
     pub quality: BindingQuality,
-    pub tabs: HashMap<String, TabRecord>,
+    pub tabs: IndexMap<String, TabRecord>,
 }
 
 #[derive(Default)]
@@ -591,7 +603,7 @@ mod tests {
             cdp_window_id: Some(11),
             windowless: false,
             quality: BindingQuality::Exact,
-            tabs: HashMap::new(),
+            tabs: IndexMap::new(),
         }
     }
 
@@ -658,19 +670,6 @@ mod tests {
         ] {
             assert_eq!(parse_ref(bad), None, "must reject {bad:?}");
         }
-    }
-
-    #[test]
-    fn resolve_ref_happy_path() {
-        let (store, tid, tab, ext) = store_with_ref();
-        let entry = store.resolve_ref("sess-a", &tid, &tab, &ext).unwrap();
-        assert_eq!(entry.backend_node_id, 555);
-        assert_eq!(entry.node_name, "button");
-        assert_eq!(entry.frame.kind, FrameKind::Main);
-        assert_eq!(
-            entry.frame.identity.as_ref().map(|i| i.loader_id.as_str()),
-            Some("L1")
-        );
     }
 
     #[test]

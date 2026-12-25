@@ -10,6 +10,7 @@
 
 mod cards;
 mod command_cards;
+mod control;
 pub mod display;
 mod document;
 mod facts;
@@ -28,7 +29,7 @@ mod tools;
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Instant;
@@ -41,6 +42,9 @@ use zeron_text::WidthCache;
 
 use display::{DisplayBuilder, MathFace, RowDisplay};
 use markdown::{Ctx, MathFailures, MathSettings, Px};
+pub(crate) use cards::sign_in_site;
+pub(crate) use control::control_run;
+pub use control::{ControlRun, ControlRunStep, ControlStage, ControlStill};
 pub use html::html_render_document;
 pub(crate) use rows::draft_chips;
 pub use rows::{PendingUser, RowKind, TranscriptInput};
@@ -573,6 +577,7 @@ enum Msg {
     Folder(String, Option<(Vec<(String, Option<u64>)>, bool)>),
     Outside(String, Option<u64>),
     HtmlHeight { id: String, height: f32 },
+    ControlHidden(bool),
     Shutdown,
 }
 
@@ -686,6 +691,11 @@ impl TranscriptView {
         if height.is_finite() && height >= 0.0 {
             self.send(Msg::HtmlHeight { id, height });
         }
+    }
+
+    /// This chat's live runs show as one line until the person opens one.
+    pub fn set_control_hidden(&self, hidden: bool) {
+        self.send(Msg::ControlHidden(hidden));
     }
 
     /// The live visual behind a `WidgetKind::Visual` (by its visual id).
@@ -821,6 +831,7 @@ pub(crate) fn debug_input(entries: Vec<DebugEntry>, working: bool) -> Transcript
         catching_up: false,
         working_since_ms: None,
         token_rate: None,
+        controls: Default::default(),
         compaction: None,
         streaming: working,
         input_answers: Default::default(),
@@ -848,6 +859,7 @@ pub(crate) struct Worker {
     listener: Option<Arc<dyn LayoutListener>>,
     visuals: Option<Arc<crate::visual::VisualHub>>,
     fetch: Option<Box<dyn Fn(String) + Send>>,
+    ask_run: Option<Box<dyn Fn(String) + Send>>,
 }
 
 impl Worker {
@@ -871,13 +883,23 @@ impl Worker {
             listener: Some(listener),
             visuals,
             fetch: None,
+            ask_run: None,
         }
     }
 
     fn run(mut self, rx: Receiver<Msg>) {
-        while let Ok(first) = rx.recv() {
-            let (mut dirty, mut read) = (false, false);
-            for msg in std::iter::once(first).chain(rx.try_iter()) {
+        loop {
+            let first = match self.builder.runs.fold {
+                Some((_, at)) => rx.recv_timeout(at.saturating_duration_since(Instant::now())),
+                None => rx.recv().map_err(|_| RecvTimeoutError::Disconnected),
+            };
+            let mut dirty = matches!(first, Err(RecvTimeoutError::Timeout)) && self.fold_run();
+            let mut read = false;
+            let first = match first {
+                Err(RecvTimeoutError::Disconnected) => return,
+                first => first.ok(),
+            };
+            for msg in first.into_iter().chain(rx.try_iter()) {
                 match msg {
                     Msg::Shutdown => return,
                     Msg::Input(input) => {
@@ -885,7 +907,11 @@ impl Worker {
                         dirty = true;
                         read = false;
                     }
-                    Msg::Follow(source) => self.source = Some(source),
+                    Msg::Follow(source) => {
+                        let handle = source.handle.clone();
+                        self.ask_run = Some(Box::new(move |turn| handle.want_control(&turn)));
+                        self.source = Some(source);
+                    }
                     Msg::Snapshot(seat, snap) => {
                         if let Some(source) = self.source.as_mut().filter(|source| source.seat == seat) {
                             source.snap = Some(snap);
@@ -945,15 +971,11 @@ impl Worker {
                             dirty = true;
                         }
                     }
+                    Msg::ControlHidden(hidden) => {
+                        dirty |= std::mem::replace(&mut self.builder.runs.hidden, hidden) != hidden;
+                    }
                     Msg::Toggle(key) => {
-                        if !self.builder.expanded.remove(&key) && !self.builder.collapsed.remove(&key) {
-                            if self.is_open(key) {
-                                self.builder.collapsed.insert(key);
-                            } else {
-                                self.builder.expanded.insert(key);
-                            }
-                        }
-                        self.builder.invalidate(key);
+                        self.toggle(key);
                         dirty = true;
                     }
                 }
@@ -974,6 +996,24 @@ impl Worker {
         }
     }
 
+    fn toggle(&mut self, key: u64) {
+        let folded = self.builder.runs.fold.take_if(|(folds, _)| *folds == key).is_some();
+        if !folded && !self.builder.expanded.remove(&key) && !self.builder.collapsed.remove(&key) {
+            if self.is_open(key) {
+                self.builder.collapsed.insert(key);
+            } else {
+                self.builder.expanded.insert(key);
+            }
+        }
+        self.builder.invalidate(key);
+    }
+
+    fn fold_run(&mut self) -> bool {
+        let Some((key, _)) = self.builder.runs.fold.take() else { return false };
+        self.builder.invalidate(key);
+        true
+    }
+
     fn set_math(&mut self, math: MathSettings) -> bool {
         if math == self.math {
             return false;
@@ -990,6 +1030,8 @@ impl Worker {
         self.builder.detail_open = old.detail_open;
         self.builder.visual_slots = old.visual_slots;
         self.builder.html_slots = old.html_slots;
+        self.builder.runs = old.runs;
+        self.builder.runs.restyle();
         self.builder.known = old.known;
     }
 
@@ -1002,6 +1044,7 @@ impl Worker {
                 rows::Content::Tools(t) => t.expanded,
                 rows::Content::User(u) => u.expanded,
                 rows::Content::Strip(s) => s.open == Some(true),
+                rows::Content::Control(c) => c.open == Some(true),
                 _ => false,
             })
     }
@@ -1029,6 +1072,10 @@ impl Worker {
         let wants = std::mem::take(&mut self.builder.wants);
         if let Some(fetch) = &self.fetch {
             wants.into_iter().for_each(fetch);
+        }
+        let turns = std::mem::take(&mut self.builder.runs.wanted);
+        if let Some(ask) = &self.ask_run {
+            turns.into_iter().for_each(ask);
         }
         let px = Px(self.typo.scale);
         let mut rows = Vec::with_capacity(placed.len());

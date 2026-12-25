@@ -273,6 +273,11 @@ bapi.view = function(props: any): Node
 		},
 	}
 end
+-- (As src/browser_control.rs answers for a tab whose page had a sign-in filled in.)
+local web_filled = ui.state("test_web_filled", false)
+bapi.address = function(_tab: string, url: string): string
+	return if web_filled:peek() then string.match(url, "^[^?#]*") or url else url
+end
 bapi.open_externally = function(url: string)
 	web_note(`external:{url}`)
 end

@@ -361,6 +361,7 @@ impl ComputerTools {
                 } else {
                     TurnCallKind::Observation
                 },
+                name,
             )),
             _ => None,
         };
@@ -462,6 +463,7 @@ impl ComputerTools {
                     availability,
                     Some(ComputerAvailability::PermissionRequired { .. })
                 ),
+                &[],
             );
         }
         let payload = value.payload();

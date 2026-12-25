@@ -418,10 +418,6 @@ impl Fake {
                 return refused(&mut write).await;
             }
             self.write("key");
-            self.write(&format!(
-                "observation-budget-{}",
-                std::env::var("SYNARA_CUA_FOREGROUND_OBSERVATION_MS").unwrap_or_default()
-            ));
             reply(
                 &mut write,
                 options.action_result.clone().unwrap_or_else(|| json!({})),

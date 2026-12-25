@@ -25,6 +25,9 @@ function M.set_files(on: boolean)
 	if not id then
 		return
 	end
+	if not on and M.files:peek() then
+		require("@app/screens/panel/stage").panel_closes()
+	end
 	local now = table.clone(M.panels:peek())
 	now[id] = if on then true else nil
 	M.panels:set(now)

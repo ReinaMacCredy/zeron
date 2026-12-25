@@ -91,6 +91,8 @@ object ZIcons {
     val Wallet = R.drawable.zi_wallet
     val Key = R.drawable.zi_key_minimalistic
     val Globe = R.drawable.zi_global
+    val Pointer = R.drawable.zi_computer_cursor
+    val Person = R.drawable.zi_lucide_user_round
     val GitHub = R.drawable.zi_github
     val Zeron = R.drawable.zi_zeron
     val Menu = R.drawable.zi_menu

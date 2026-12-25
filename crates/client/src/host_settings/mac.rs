@@ -127,7 +127,7 @@ pub(super) async fn page(client: &Client, device_id: &str) -> Result<Page> {
             RowKind::Action { destructive: true },
         )
         .subtitle(Some(
-            "Every chat on this Mac stops using apps now".to_owned(),
+            "Every chat on this Mac stops using apps and the browser now".to_owned(),
         ));
         stop.actions.push(RowAction {
             id: "stop-computer".into(),
