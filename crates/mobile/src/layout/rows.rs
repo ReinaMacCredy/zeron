@@ -6,7 +6,7 @@ use zeron_doc::parts::MessagePart;
 use zeron_doc::parts::MessageStatus;
 use zeron_client::workspace::WorkspaceSnapshot;
 use zeron_doc::schema::{MessageRole, SessionMessageEntry};
-use zeron_markdown::parser::{Block, IncrementalParser, TopBlock};
+use zeron_markdown::parser::{Block, IncrementalParser, InlineRun, InlineStyle, TopBlock};
 use zeron_proto::computer::cards::{computer_notice, consent_question, is_control_denied};
 use zeron_proto::computer::presentation::computer_call;
 use zeron_proto::tools::BROWSER_TOOL;
@@ -19,7 +19,7 @@ use super::file_icons::file_icon_asset;
 use super::facts::{Facts, FactsMemo};
 use super::markdown::geom::PARA_GAP;
 use super::mentions::Drawn;
-use super::markdown::{Ctx, PBlock, PText, Px, place, place_stack, place_text, prepare_block, prepare_plain};
+use super::markdown::{Ctx, PBlock, PText, Px, TextKind, place, place_stack, place_text, prepare_block, prepare_plain, prepare_runs};
 use super::seams::{self, Chats};
 use super::strip::{Strip, place_strip};
 use super::style::{Family, TYPE, Weight};
@@ -1047,6 +1047,16 @@ impl RowBuilder {
                                 });
                                 continue;
                             }
+                            if !*resolved
+                                && let [question] = questions.as_slice()
+                                && let Some(command) = zeron_proto::approval_command(&question.question, None)
+                            {
+                                rows.push(Placed { core: Arc::new(asked_row(ctx, &entry.id, id, &question.question, command)), gap });
+                                if command.contains('\n') {
+                                    rows.push(Placed { core: Arc::new(asked_code_row(ctx, &entry.id, id, command)), gap: Gap::Block });
+                                }
+                                continue;
+                            }
                             use zeron_proto::view::InputOutcome;
                             let (text, white_space) = match zeron_proto::view::input_outcome(questions, *resolved, answers.as_deref()) {
                                 InputOutcome::Pending => (questions.first().map_or("Awaiting your answer…".to_owned(), |q| q.question.clone()), WhiteSpace::Normal),
@@ -1773,6 +1783,39 @@ pub(crate) fn chip_row(ctx: &mut Ctx, entry_id: &str, part_id: &str, icon: &'sta
             text: prepare_plain(ctx, text, style, lh, if color == ColorRole::Danger { ColorRole::Danger } else { ColorRole::TextSecondary }, white_space),
         }),
         copy_text: text.to_owned(),
+    }
+}
+
+/// An approval's line while it waits: its command in the box code has in prose, one of several lines in `asked_code_row`.
+fn asked_row(ctx: &mut Ctx, entry_id: &str, part_id: &str, words: &str, command: &str) -> RowCore {
+    let lead = words.split('`').next().unwrap_or_default();
+    let mut runs = vec![InlineRun { text: lead.to_owned(), style: InlineStyle::default() }];
+    if !command.contains('\n') {
+        runs.push(InlineRun { text: command.to_owned(), style: InlineStyle { code: true, ..InlineStyle::default() } });
+    }
+    RowCore {
+        key: row_key(&format!("{entry_id}#{part_id}")),
+        version: next_version(),
+        kind: RowKind::Chip,
+        entry_id: Arc::from(entry_id),
+        content: Content::Chip(Chip {
+            icon: "questionmark.bubble",
+            color: ColorRole::Accent,
+            text: prepare_runs(ctx, &runs, TextKind::Asked, true),
+        }),
+        copy_text: words.to_owned(),
+    }
+}
+
+fn asked_code_row(ctx: &mut Ctx, entry_id: &str, part_id: &str, command: &str) -> RowCore {
+    let block = Block::CodeBlock { language: None, code: command.to_owned() };
+    RowCore {
+        key: row_key(&format!("{entry_id}#{part_id}.command")),
+        version: next_version(),
+        kind: RowKind::Markdown,
+        entry_id: Arc::from(entry_id),
+        content: Content::Block(prepare_block(ctx, &block, 0, false)),
+        copy_text: command.to_owned(),
     }
 }
 
