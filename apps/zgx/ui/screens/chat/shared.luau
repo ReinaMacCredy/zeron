@@ -1609,6 +1609,10 @@ local asked_work: { [string]: boolean } = {}
 ui.effect(function()
 	local now = sessions.now:get()
 	local known = sessions.work:get()
+	-- With no device known yet no child reads as away, and each is looked at once.
+	if #(now.devices or {}) == 0 then
+		return
+	end
 	for parent, list in now.children or {} do
 		local away: { string } = {}
 		for _, c in list do
