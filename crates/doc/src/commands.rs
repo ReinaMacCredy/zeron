@@ -57,14 +57,6 @@ impl SessionCommandPayload {
             SessionCommandPayload::RespondInput { .. } => SessionCommandKind::RespondInput,
         }
     }
-
-    pub fn message_id(&self) -> Option<&str> {
-        match self {
-            SessionCommandPayload::Run { message_id, .. } => Some(message_id),
-            SessionCommandPayload::Steer { message_id, .. } => message_id.as_deref(),
-            _ => None,
-        }
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]

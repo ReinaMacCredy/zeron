@@ -52,7 +52,7 @@ use transcript::{Dirty, Tracker};
 
 use crate::attachments;
 use crate::client::ClientInner;
-use crate::connectivity::{ConnectivityState, SendState, UNDELIVERED_GRACE_MS, send_state};
+use crate::connectivity::{ConnectivityState, SendState, send_state};
 use crate::error::{ClientError, Result};
 use crate::{lock, now_ms, read, write};
 
@@ -1187,7 +1187,7 @@ fn held_reasons(commands: &[SessionCommandEntry]) -> HashMap<&str, &str> {
     commands
         .iter()
         .filter(|c| c.status == SessionCommandStatus::Applied)
-        .filter_map(|c| Some((c.payload.message_id()?, c.resolution.as_deref()?)))
+        .filter_map(|c| Some((command_message(&c.payload)?, c.resolution.as_deref()?)))
         .collect()
 }
 
@@ -1207,6 +1207,14 @@ fn follow_wishes(st: &mut CoreState) {
         }
         None => false,
     });
+}
+
+fn command_message(payload: &SessionCommandPayload) -> Option<&str> {
+    match payload {
+        SessionCommandPayload::Run { message_id, .. } => Some(message_id),
+        SessionCommandPayload::Steer { message_id, .. } => message_id.as_deref(),
+        _ => None,
+    }
 }
 
 fn upload_label(item: &QueuedMessage) -> String {
@@ -1304,7 +1312,6 @@ fn derive_pending(
         first_issued: i64,
         live: bool,
         dead: bool,
-        taken: bool,
     }
     let mut order: Vec<String> = Vec::new();
     let mut attempts: HashMap<String, Attempt> = HashMap::new();
@@ -1344,20 +1351,14 @@ fn derive_pending(
                 first_issued: command.issued_at,
                 live: false,
                 dead: false,
-                taken: false,
             }
         });
         attempt.live |= live;
         attempt.dead |= dead;
-        attempt.taken |= command.status == SessionCommandStatus::Applied;
     }
     let mut next = Vec::with_capacity(order.len() + st.held.len());
     for message_id in order {
         let attempt = &attempts[&message_id];
-        // The host had it in the queue or the chat, and it is in neither: somebody took it back.
-        if attempt.taken && now - attempt.first_issued > UNDELIVERED_GRACE_MS {
-            continue;
-        }
         if degraded && attempt.live {
             st.grace_started.insert(message_id.clone(), now);
         }
@@ -2967,19 +2968,13 @@ mod setup_placeholder_tests {
         // Taken by the host and held there: the queue shows it and says why, not "Not delivered".
         st.commands[0].status = SessionCommandStatus::Applied;
         st.commands[0].resolution = Some("held until the turn ends".into());
-        let message = st.commands[0].payload.message_id().unwrap().to_owned();
+        let message = command_message(&st.commands[0].payload).unwrap().to_owned();
         st.queue = vec![QueuedMessage::new(message.clone(), "Hello", "mac")];
         derive_pending(&mut st, "phone", false, false, late);
         assert!(st.pending.is_empty());
         let held = held_reasons(&st.commands).get(message.as_str()).copied();
         let row = queue_item(&st.queue[0], "phone", &HashSet::new(), &HostCapabilities::default(), held);
         assert_eq!(row.waits_label.as_deref(), Some("Held until the turn ends"));
-        let queue = std::mem::take(&mut st.queue);
-        derive_pending(&mut st, "phone", false, false, 1_001);
-        assert_eq!(st.pending[0].state, SendState::Sending, "off the queue, not in the chat yet");
-        derive_pending(&mut st, "phone", false, false, late);
-        assert!(st.pending.is_empty(), "taken back, not lost");
-        st.queue = queue;
 
         let wished = |st: &mut CoreState, mark, edited_at| {
             st.queue[0].send_now = mark;

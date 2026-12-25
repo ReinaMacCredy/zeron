@@ -1017,8 +1017,6 @@ impl SessionDoc {
         else {
             return Ok(0);
         };
-        let gone: Vec<&str> = raw[ix..].iter().filter_map(|v| v.get("id")?.as_str()).collect();
-        self.cancel_taken(&gone)?;
         let len = raw.len() - ix;
         messages.delete(ix, len)?;
         self.commit();
@@ -1695,18 +1693,6 @@ impl SessionDoc {
                 .ok_or_else(|| DocError::Schema("status not a string".into()))?,
         )?;
         self.commit();
-        Ok(())
-    }
-
-    /// The host had taken these messages and they are taken back: who sent one no longer waits for it.
-    pub(crate) fn cancel_taken(&self, messages: &[&str]) -> Result<(), DocError> {
-        for command in self.read_commands()? {
-            if command.status == SessionCommandStatus::Applied
-                && command.payload.message_id().is_some_and(|id| messages.contains(&id))
-            {
-                self.set_command_status(&command.id, SessionCommandStatus::Cancelled, None)?;
-            }
-        }
         Ok(())
     }
 
@@ -5214,7 +5200,7 @@ mod tests {
             id: "c1".into(),
             payload: SessionCommandPayload::Steer {
                 prompt: "focus".into(),
-                message_id: Some("m1".into()),
+                message_id: None,
             },
             issued_by: "dev-b".into(),
             issued_at: 10,
@@ -5231,16 +5217,6 @@ mod tests {
         assert_eq!(commands.len(), 1);
         assert_eq!(commands[0].status, SessionCommandStatus::Applied);
         assert_eq!(commands[0].payload, entry.payload);
-
-        let status = || doc.read_commands().unwrap()[0].status;
-        doc.push_queued(&crate::queue::QueuedMessage::new("m1", "focus", "dev-b")).unwrap();
-        assert!(doc.remove_queued("m1").unwrap());
-        assert_eq!(status(), SessionCommandStatus::Cancelled, "taken back out of the queue");
-        doc.set_command_status("c1", SessionCommandStatus::Applied, None).unwrap();
-        doc.push_message(&user_entry("m0", "stays")).unwrap();
-        doc.push_message(&user_entry("m1", "focus")).unwrap();
-        assert_eq!(doc.truncate_from("m1").unwrap(), 1);
-        assert_eq!(status(), SessionCommandStatus::Cancelled, "the chat went back to before it");
     }
 
     #[test]

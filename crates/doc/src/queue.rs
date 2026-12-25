@@ -334,7 +334,6 @@ impl SessionDoc {
     }
 
     pub fn remove_queued(&self, id: &str) -> Result<bool, DocError> {
-        self.cancel_taken(&[id])?;
         let queue = self.doc().get_movable_list("queue");
         let Some(index) = index_of(&queue, id) else {
             return Ok(false);
