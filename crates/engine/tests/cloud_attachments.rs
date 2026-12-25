@@ -182,7 +182,9 @@ async fn serve(mut stream: tokio::net::TcpStream, state: Arc<Mutex<EdgeState>>) 
     if let Some(delay) = delay {
         tokio::time::sleep(delay).await;
     }
-    let (status, reply, sum) = if path.contains("/attachments/") || path.contains("--sub--") {
+    let (status, reply, sum) = if path.contains("/attachments/")
+        || (path.starts_with("/blob/") && path.contains("--sub--"))
+    {
         let mut s = state.lock().unwrap();
         s.log.push((method.clone(), path.clone()));
         if !bearer {
