@@ -487,27 +487,36 @@ local function mark_of(mark: (() -> string?)?): Node?
 		right = 0,
 		pointer_events = false,
 		aria_hidden = true,
+		bg = "$zeron.diff.comment_wash",
 		opacity = function(): number
-			return if mark() then 1 else 0
+			return if mark() == "lit" then 1 else 0
 		end,
-		bg = function(): string
-			return if mark() == "lit" then "$zeron.diff.comment_wash" else "#00000000"
-		end,
-		ui.div {
-			class = "diff-mark-bar",
-			absolute = true,
-			left = 0,
-			top = 0,
-			bottom = 0,
-			w = ui.raw(2, "a comment's bar at the line's start"),
-			bg = "$accent",
-			opacity = function(): number
-				return if mark() == "lit" then 1 else 0.55
-			end,
-		},
 	}
 end
 M.mark_of = mark_of
+
+local DOT = 6
+-- A commented line's dot, in the slot its + takes under the pointer.
+local function dot_of(mark: (() -> string?)?, covered: () -> boolean): Node?
+	if not mark then
+		return nil
+	end
+	return ui.div {
+		class = "diff-mark-dot",
+		absolute = true,
+		left = (Inline.SLOT - DOT) / 2,
+		top = (M.LINE_H - DOT) / 2,
+		w = DOT,
+		h = DOT,
+		rounded = "$radius.full",
+		pointer_events = false,
+		aria_hidden = true,
+		bg = "$accent",
+		opacity = function(): number
+			return if mark() and not covered() then 1 else 0
+		end,
+	}
+end
 
 local function add_props(base: { [string]: any }, extra: { [string]: any }?, dragging: State<boolean>): { [string]: any }
 	if not extra then
@@ -538,22 +547,25 @@ local DiffLine = ui.component(function(props: { line: Line, narrow: boolean?, on
 	local l = props.line
 	local wash = if l.kind == "+" then "$zeron.tone.success.wash" elseif l.kind == "-" then "$zeron.tone.danger.wash" else nil
 	local ink = if l.kind == "+" then "$zeron.diff.added" elseif l.kind == "-" then "$zeron.diff.removed" else "$text.tertiary"
+	local function adding(): boolean
+		return over:get() or dragging:get()
+	end
 	local slot: { [any]: any } = {
 		w = Inline.SLOT,
 		h = M.LINE_H,
 		shrink = 0,
 		items = "center",
 		justify = "center",
+		relative = true,
 		if props.on_comment
-			then ui.show(function()
-				return over:get() or dragging:get()
-			end, Inline.Add(add_props({
+			then ui.show(adding, Inline.Add(add_props({
 				label = if l.new
 					then locale.s("ds.git.comment_on_line", { n = tostring(l.new) })
 					else locale.s("ds.git.comment_on_old_line", { n = tostring(l.old) }),
 				on_click = props.on_comment,
 			}, props.slot, dragging) :: any))
 			else nil,
+		dot_of(props.mark, adding),
 	}
 	local numbers: { Node } = { ui.div(slot) }
 	if props.narrow then
@@ -649,20 +661,26 @@ local SplitLine = ui.component(function(props: { pair: Pair, left_runs: { Run }?
 	local dragging = ui.use_state(false)
 	local p = props.pair
 	local r = p.right
+	local function adding(): boolean
+		return over:get() or dragging:get()
+	end
+	local dot = dot_of(props.mark, function(): boolean
+		return r ~= nil and adding()
+	end)
 	local slot_props: { [any]: any } = {
 		w = Inline.SLOT,
 		h = M.LINE_H,
 		shrink = 0,
 		items = "center",
 		justify = "center",
+		relative = true,
 		if props.on_comment and r
-			then ui.show(function()
-				return over:get() or dragging:get()
-			end, Inline.Add(add_props({
+			then ui.show(adding, Inline.Add(add_props({
 				label = locale.s("ds.git.comment_on_line", { n = tostring(r.new or "") }),
 				on_click = props.on_comment,
 			}, props.slot, dragging) :: any))
 			else nil,
+		if r then dot else nil,
 	}
 	local slot = ui.div(slot_props)
 	local function said(l: Line?): string
@@ -681,7 +699,7 @@ local SplitLine = ui.component(function(props: { pair: Pair, left_runs: { Run }?
 				over:set(inside)
 			end
 			else nil,
-		half(p.left, "left", props.left_runs, props.wrap, ui.div { w = Inline.SLOT, shrink = 0 }),
+		half(p.left, "left", props.left_runs, props.wrap, ui.div { w = Inline.SLOT, h = M.LINE_H, shrink = 0, relative = true, if r then nil else dot }),
 		ui.div { w = 1, shrink = 0, bg = "$zeron.settings.rule", aria_hidden = true },
 		half(r, "right", props.right_runs, props.wrap, slot),
 		mark_of(props.mark),

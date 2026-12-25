@@ -2462,14 +2462,39 @@ return ui.component(function(props: Props): Node
 				local marks = if props.marks then props.marks() else nil
 				for k, r in win.rows do
 					if not r.spacer and not r.more then
-						number_at(c, r.line, x, (k - 1) * LINE + LINE / 2, "$text.tertiary")
-						-- (An edit's changes: a bar by the lines it added, a tick where it removed some.)
-						if marks and marks.added[tostring(r.line)] then
-							c:rect(1, (k - 1) * LINE + 2, 3, LINE - 4, "$zeron.diff.added")
-						end
+						number_at(c, r.line, x, (k - 1) * LINE + LINE / 2, if marks and marks.added[tostring(r.line)] then "$zeron.diff.added" else "$text.tertiary")
+						-- (Where an edit removed lines: a tick.)
 						if marks and marks.removed[tostring(r.line)] then
 							c:rect(1, (k - 1) * LINE - 1, 7, 2, "$zeron.diff.removed")
 						end
+					end
+				end
+			end,
+		}
+	end
+	-- An edit's added lines: a wash over the whole line, as in its diff.
+	local function added_lines(): Node
+		return ui.canvas {
+			absolute = true,
+			left = 0,
+			right = 0,
+			top = function(): number
+				return placed:get().row * LINE
+			end,
+			h = function(): number
+				return math.max(1, placed:get().count) * LINE
+			end,
+			pointer_events = "none",
+			draw = function(c, w, _h)
+				built:get()
+				local win = view.win
+				local marks = (props.marks :: () -> EditMarks.Marks?)()
+				if not win or not marks then
+					return
+				end
+				for k, r in win.rows do
+					if not r.spacer and marks.added[tostring(r.line)] then
+						c:rect(0, (k - 1) * LINE, w, LINE, "$zeron.tone.success.wash")
 					end
 				end
 			end,
@@ -2492,7 +2517,8 @@ return ui.component(function(props: Props): Node
 				end
 				local k = view:row_of(line) - win.first_row
 				if k >= 0 and k < #win.rows then
-					number_at(c, line, numbers_end(w), k * LINE + LINE / 2, "$text.secondary")
+					local marks = if props.marks then props.marks() else nil
+					number_at(c, line, numbers_end(w), k * LINE + LINE / 2, if marks and marks.added[tostring(line)] then "$zeron.diff.added" else "$text.secondary")
 				end
 			end,
 		}
@@ -2719,6 +2745,7 @@ return ui.component(function(props: Props): Node
 					end
 				end,
 				theme_watch(),
+				if props.marks then added_lines() else nil,
 				gutter(),
 				ui.div {
 					absolute = true,
