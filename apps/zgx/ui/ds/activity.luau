@@ -2,6 +2,7 @@ local tree_line = require("@self/tree_line")
 local control = require("@self/control")
 local Icon = require("@self/icon")
 local FadeText = require("@self/fade_text")
+local Figure = require("@self/figure")
 local status = require("@self/status")
 local ToolDetail = require("@self/tool_detail")
 local Markdown = require("@self/markdown")
@@ -38,6 +39,8 @@ export type Tool = {
 	call_raw: string?,
 	prose: boolean?,
 	live: boolean?,
+	-- Called, its answer not in yet.
+	pending: boolean?,
 	added: number?,
 	removed: number?,
 	failed: boolean?,
@@ -772,7 +775,7 @@ local function script_row(
 			justify = "center",
 			color = "$text.secondary",
 			ui.show(running, function(): Node
-				return status.StatusIcon { kind = "working", size = GLYPH_SIZE }
+				return Figure.Beating { name = GLYPH.script, size = GLYPH_SIZE }
 			end, function(): Node
 				return Icon { name = GLYPH.script, size = GLYPH_SIZE }
 			end),
@@ -867,7 +870,7 @@ local function script_row(
 							local list = kids:get()
 							return #list > 0 and list[#list].id ~= k.id
 						end, function(): boolean
-							return running() and cur:get().live == true
+							return running() and cur:get().pending == true
 						end)
 					end, {
 						key = function(k: Tool): string
@@ -1037,7 +1040,7 @@ local function row(
 							else ui.show(
 								running,
 								function(): Node
-									return status.StatusIcon { kind = "working", size = GLYPH_SIZE }
+									return Figure.Beating { name = GLYPH[t.kind], size = GLYPH_SIZE }
 								end,
 								function(): Node
 									return Icon {
@@ -1776,18 +1779,19 @@ return ui.component(function(props: Props): Node
 				end
 			end
 			local last: Tool = t
+			local function now(): Tool
+				local cur = item:get()
+				if type(cur) == "table" then
+					last = cur
+				end
+				return last
+			end
 			local function made(): Node
-				return row(function(): Tool
-					local cur = item:get()
-					if type(cur) == "table" then
-						last = cur
-					end
-					return last
-				end, function(): boolean
+				return row(now, function(): boolean
 					return place() < last_branch:get()
 				end, function(): boolean
-					return live() and place() == count:get()
-				end, props.open_subagent, props.thought, props.key, resized, place() < count:peek(), props.open_file, props.pictures, props.file_opens, live, props.plan)
+					return live() and (now().pending == true or t.kind == "script" and place() == count:get())
+				end, props.open_subagent, props.thought, props.key, resized, place() < count:peek() and t.pending ~= true, props.open_file, props.pictures, props.file_opens, live, props.plan)
 			end
 			if arriving[id] then
 				arriving[id] = nil
@@ -1868,29 +1872,15 @@ return ui.component(function(props: Props): Node
 					shrink = 0,
 					items = "center",
 					justify = "center",
-					if working
-						then ui.show(
-							live,
-							status.StatusIcon { kind = "working", size = LOADER },
-							ui.div {
-								w = 12,
-								h = 12,
-								items = "center",
-								justify = "center",
-								color = "$text.tertiary",
-								rotate = motion.spring(chevron_open, { from = 0, to = 90, stiffness = 380, damping = 30 }),
-								Icon { name = "alt-arrow-right", size = 12 },
-							}
-						)
-						else ui.div {
-							w = 12,
-							h = 12,
-							items = "center",
-							justify = "center",
-							color = "$text.tertiary",
-							rotate = motion.spring(chevron_open, { from = 0, to = 90, stiffness = 380, damping = 30 }),
-							Icon { name = "alt-arrow-right", size = 12 },
-						},
+					ui.div {
+						w = 12,
+						h = 12,
+						items = "center",
+						justify = "center",
+						color = "$text.tertiary",
+						rotate = motion.spring(chevron_open, { from = 0, to = 90, stiffness = 380, damping = 30 }),
+						Icon { name = "alt-arrow-right", size = 12 },
+					},
 				},
 				FadeText { title, roll = working, glide = false, grow = 1, text_size = "$font.size.sm" },
 			}

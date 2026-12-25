@@ -13,6 +13,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -76,7 +77,7 @@ fun ControlPicture(state: TranscriptState, stage: ControlStage, palette: Transcr
                     when {
                         image == null -> ZIcon(if (stage.app) ZIcons.Monitor else ZIcons.Globe, null, Modifier.size(28.dp), tint = Color(palette[ColorRole.TEXT_TERTIARY]))
                         // An app's window shows whole; a page fills the width from its top.
-                        stage.app -> Image(image, null, Modifier.fillMaxSize().padding(14.dp), contentScale = ContentScale.Fit)
+                        stage.app -> Image(image, null, Modifier.padding(14.dp).aspectRatio(image.width.toFloat() / image.height).clip(RoundedCornerShape(8.dp)))
                         else -> Image(image, null, Modifier.fillMaxSize(), alignment = Alignment.TopCenter, contentScale = ContentScale.FillWidth)
                     }
                 }

@@ -4,6 +4,7 @@ pub mod chat_client;
 pub mod chat_persistence;
 pub mod chat_export;
 pub mod chat_relay;
+mod chat_text;
 pub mod chat_frames;
 pub mod dial;
 mod held_sends;

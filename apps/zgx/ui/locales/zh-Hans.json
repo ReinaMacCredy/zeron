@@ -157,6 +157,17 @@
       "waking_cloud": "正在唤醒 Cloud 机器",
       "consulting": "正在咨询顾问",
       "rate": "· {n} tok/s",
+      "doing": {
+        "running": "运行",
+        "reading": "阅读",
+        "searching": "搜索",
+        "editing": "编辑",
+        "delegating": "分派任务",
+        "writing": "撰写",
+        "calling": "调用工具",
+        "planning": "规划",
+        "waiting": "等待"
+      },
       "words": {
         "zeroning": "归零",
         "thinking": "思考",
@@ -1124,7 +1135,8 @@
       "approval": "批准",
       "close": "关闭而不回答",
       "close_esc": "关闭而不回答 · Esc",
-      "multi": "选择一个或多个选项。"
+      "multi": "选择一个或多个选项。",
+      "more": "下面还有"
     },
     "composer_cargo": {
       "remove": "移除 {name}",
@@ -1625,7 +1637,8 @@
         "offline": "离线",
         "signed_out": "未登录",
         "failed": "代理未接收",
-        "missing": "问题已不存在"
+        "missing": "问题已不存在",
+        "missing_approval": "批准请求已不存在"
       },
       "reasoning": {
         "minimal": "最低",
@@ -7442,6 +7455,7 @@
     "memory": "记忆",
     "memory_line": "{n, plural, other {# 条笔记}} · MEMORY.md",
     "memory_save": "保存",
+    "memory_read_failed": "无法打开笔记：{reason}",
     "home": {
       "placeholder": "给{name}发消息…",
       "more": "展开",
@@ -7457,6 +7471,7 @@
       "title": "设置 Bot",
       "saved": "已保存",
       "saving": "正在保存…",
+      "save_failed": "无法保存：{reason}",
       "name": "名称",
       "agent": "智能体",
       "model": "模型",
@@ -7500,6 +7515,8 @@
       "days_hint": "不选择则每天运行。",
       "need_prompt": "请写下 Bot 要做什么。",
       "need_time": "请按 HH:MM 填写时间。",
+      "failed": "无法更改定时任务",
+      "add_failed": "无法添加定时任务：{reason}",
       "runs_on": "这些计划任务在 {device} 上运行，而不是在这台电脑上。"
     },
     "days": {

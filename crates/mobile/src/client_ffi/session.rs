@@ -200,6 +200,8 @@ pub struct UserInputQuestion {
     pub id: String,
     pub header: String,
     pub question: String,
+    /// The whole command an approval asks about; none when its words have to be shown instead.
+    pub command: Option<String>,
     pub options: Vec<String>,
     pub multi_select: bool,
     pub prefill: Option<String>,
@@ -264,6 +266,8 @@ impl From<&zc::InputRequest> for InputRequest {
                     id: q.id.clone(),
                     header: q.header.clone(),
                     question: q.question.clone(),
+                    // Without the reviewer's reason: a flagged command shows its sentence, which says why.
+                    command: zeron_proto::approval_command(&q.question, None).map(str::to_owned),
                     options: q.options.clone(),
                     multi_select: q.multi_select,
                     prefill: q.prefill.clone(),

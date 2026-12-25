@@ -2228,7 +2228,6 @@ impl EngineRpc {
                 current: p.default_branch.as_deref() == Some(name.as_str()),
                 name,
                 worktree_path: None,
-                ..Default::default()
             })
             .collect();
         RpcReply::value(&refs)
@@ -8669,17 +8668,11 @@ impl EngineRpc {
             }
             methods::LIST_REFS => {
                 let p: RepoPathParams = parse_params(params)?;
-                let repo_path = std::path::Path::new(&p.repo_path);
-                let mut refs = self
+                let refs = self
                     .repos
-                    .refs(repo_path)
+                    .refs(std::path::Path::new(&p.repo_path))
                     .await
                     .map_err(|e| RpcError::Failed(e.to_string()))?;
-                if let Some(work_trees) = self.sessions.work_trees()
-                    && let Err(error) = work_trees.annotate_refs(repo_path, &mut refs).await
-                {
-                    tracing::debug!(%error, "listRefs: worktree states unavailable");
-                }
                 RpcReply::value(&refs)
             }
             methods::LIST_GIT_HISTORY => {
@@ -10044,6 +10037,29 @@ impl EngineRpc {
                     let text = serde_json::to_string(&diff)
                         .map_err(|e| RpcError::Failed(e.to_string()))?;
                     return RpcReply::value(&serde_json::json!({ "text": text }));
+                }
+                // So is a finished subagent's transcript. While it runs the edge is asked: the apps
+                // take any answer from here as the whole transcript and stop following it.
+                if let Some((chat, part)) = p.blob_ref.split_once('/')
+                    && part.split_once("--sub--").is_some_and(|(source, _)| source == chat)
+                    && matches!(self.workspace.chat(chat), Ok(Some(_)))
+                    && self.workspace.is_host(chat)
+                {
+                    let (host, doc_id) = (self.doc_host.clone(), part.to_owned());
+                    let entries =
+                        tokio::task::spawn_blocking(move || host.transcript_entries(&doc_id))
+                            .await
+                            .map_err(|e| RpcError::Failed(e.to_string()))?
+                            .unwrap_or_default();
+                    let ended = entries.last().is_some_and(|e| {
+                        e.role == zeron_doc::MessageRole::Assistant
+                            && e.status != Some(zeron_doc::MessageStatus::Streaming)
+                    });
+                    if ended {
+                        let text = serde_json::to_string(&entries)
+                            .map_err(|e| RpcError::Failed(e.to_string()))?;
+                        return RpcReply::value(&serde_json::json!({ "text": text }));
+                    }
                 }
                 let text = self
                     .doc_host

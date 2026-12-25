@@ -13,13 +13,32 @@ Enter-PcQueue "$PWD Luau UI tests $Files"
 $ram = (Get-PcMemory).Ram
 (Get-Process -Id $PID).PriorityClass = 'Idle'
 
+# The revisions an exe's zgx crates were compiled from, as their source paths in it say (RUSTFLAGS below puts them there).
+function Get-ZgxRev([string]$Exe) {
+  if (-not (Test-Path $Exe)) { return }
+  $text = [Text.Encoding]::Latin1.GetString([IO.File]::ReadAllBytes($Exe))
+  [regex]::Matches($text, '(?:zgx@([0-9a-f]{40})|crates)\\zgx[\w-]*\\src\\') |
+    ForEach-Object { $_.Groups[1].Success ? $_.Groups[1].Value : 'unmarked' } | Sort-Object -Unique
+}
+
 $zgx = Get-PcZgx (Get-Content "$root/apps/zgx/Cargo.toml" -Raw)
 $cli = $zgx.Root
-if (-not (Test-Path "$cli\bin\zgx.exe")) {
+$built = @(Get-ZgxRev "$cli\bin\zgx.exe")
+if (-not $built -or "$built" -eq 'unmarked') {
+  # Cargo takes the zgx crates of another revision here for this one's: from 12-22 to 12-25 each new zgx.exe held the
+  # first day's, while its folder and .crates.toml named the new one.
+  Remove-Item "$store\release" -Recurse -Force -ea 0
   $env:CARGO_TARGET_DIR = $store
   $env:LUAU_CXXFLAGS = '-DNDEBUG'
-  & "$PSScriptRoot/pc-cargo.ps1" install --locked --git $zgx.Git --rev $zgx.Rev zgx-script --bin zgx --features 'inspect,i18n' --root $cli
+  $env:RUSTFLAGS = "--remap-path-prefix=crates=zgx@$($zgx.Rev)"
+  & "$PSScriptRoot/pc-cargo.ps1" install --force --locked --git $zgx.Git --rev $zgx.Rev zgx-script --bin zgx --features 'inspect,i18n' --root $cli
   if ($LASTEXITCODE) { exit $LASTEXITCODE }
+  $built = @(Get-ZgxRev "$cli\bin\zgx.exe")
+}
+"[pc-zgx-ui] zgx.exe was built from zgx $($built -join ', ')"
+if ("$built" -ne $zgx.Rev) {
+  "[pc-zgx-ui] apps/zgx/Cargo.toml pins $($zgx.Rev): no test ran. Move $cli away and run this again"
+  exit 1
 }
 
 $tests = @(Get-ChildItem "$root/apps/zgx/ui/tests" -Filter *.test.luau | Where-Object Name -match $Files |

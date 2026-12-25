@@ -33,6 +33,7 @@ export type Pages = {
 local MIN_H, MAX_H = 80, 2000
 -- The shipping app's MAX_LIVE_PAGES.
 local MAX_LIVE = 6
+local LOADING_HEIGHT = 320
 
 local function raw(n: number, why: string): any
 	return ui.raw(n, why)
@@ -789,7 +790,7 @@ local function Sheet(props: any, open: State<boolean>, e: any, live: any): Node
 				end, { w_full = true, grow = 1, min_h = 0 }),
 			}
 		end,
-	}, "menu"))
+	}, "dialog"))
 end
 
 local function theme_now(): string
@@ -844,6 +845,10 @@ local function Page(props: any): Node
 		local f = api.frame(props.height, if c >= 0 then c else nil)
 		if f.overflows then
 			e.capped = true
+		end
+		-- (The agent's height can be 2000: held while the page loads, it throws the transcript off the screen.)
+		if c < 0 then
+			return math.min(f.height, LOADING_HEIGHT)
 		end
 		return if e.capped then f.agent else f.height
 	end)

@@ -2,6 +2,7 @@ import { env, introspectWorkflow, runInDurableObject, SELF } from "cloudflare:te
 import { beforeAll, describe, expect, it } from "vitest";
 import migrationSql from "../../migrations/0001_errors.sql?raw";
 import { signCookiePayload, type AdminSession } from "../../src/admin-auth";
+import { ensureAccountPurge } from "../../src/account-purge";
 import { handleAdminDashboard } from "../../src/admin-ui";
 import type { Env } from "../../src/env";
 
@@ -279,5 +280,16 @@ describe("admin account deletion", () => {
     });
     expect(again.status).toBe(200);
     expect(await again.json()).toMatchObject({ deletionId, alreadyRunning: true });
+  });
+
+  it("starts the purge again after its workflow could not be created", async () => {
+    const request = { userId: newId("user"), orgIds: [], source: "self" as const, requestedBy: "self" };
+    const down = { create: () => Promise.reject(new Error("workflows are down")) } as unknown as Env["ACCOUNT_PURGE"];
+    await expect(ensureAccountPurge({ ...adminEnv, ACCOUNT_PURGE: down }, request)).rejects.toThrow("workflows are down");
+
+    await using purges = await introspectWorkflow(env.ACCOUNT_PURGE);
+    expect(await ensureAccountPurge(adminEnv, request)).toMatchObject({ existing: false });
+    const [instance] = await purges.get();
+    await instance!.waitForStatus("complete");
   });
 });

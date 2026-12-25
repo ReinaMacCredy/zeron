@@ -32,12 +32,18 @@ Agent tabs share the pane's sign-ins, so the agent sees the sites you are signed
 
 While the agent works, its reply shows a row, **Browser** and the site, and under it a card with the page itself, live, at the size of the card. The agent's cursor moves to each thing it acts on. The bar under the page names the step, such as "Clicking “Add to cart”", and a line of marks above the bar grows by one for each step. What the agent types never shows in a step.
 
+![A chat's browser card while the agent places an order](browser-live-card.jpg)
+
 The page is in one place at a time, and moving it never reloads it:
 
 - **Hide**, the arrow at the end of the row, folds the card away and the agent goes on. The row then shows the current step, how many steps are done, and **Stop**. Later work in that chat stays hidden too, until you click **Show**.
 - **Open in panel**, beside it, moves the page to the right pane, with the address and the other tabs. **Show in chat**, on the row and in the page's toolbar, brings it back. Closing the pane puts the page back where it was: in the card, or hidden.
 
+![The agent's page in the right pane, with its step under it](browser-card-panel.jpg)
+
 When the agent is done, the bar reads **Done, 6 steps** and the card folds by itself after about two seconds, unless your pointer is on it. The row keeps the site, the steps and the time, such as **Used shop.example** and "6 steps · 21s". Open it again and move along the marks to see each step with its picture. The pictures are kept with the chat on the Mac that ran it, and are deleted with it.
+
+![A finished card at its fourth step](browser-card-replay.jpg)
 
 ### Take over, or stop it
 
@@ -52,9 +58,13 @@ Each question shows on a card over the message box, also while the page is hidde
 - **Uploads.** **Let the agent upload to shop.example?** names the files and the page, and **Allow once** covers that one upload. The files must be in the chat's folder, at most 10 files and 25 MB a call.
 - **Downloads.** A download is saved into the chat's folder, in `downloads` unless the agent names another folder. One file can be up to 200 MB, and a chat holds at most 5 downloads and 500 MB that the agent has not collected yet. A download from a site the chat has not allowed asks first. In a Supervised chat every download asks before it is saved, and a read-only chat saves none.
 
+![Zeron asks before an agent uses a new site](browser-site-question.jpg)
+
 ### Signing in to a site
 
 When a page asks for a sign-in, Zeron shows its own card, such as **Sign in to shop.example** or, when the page already has your account, **Password for shop.example**. Type on the card and click **Fill in**. Zeron types it into that page only, and only while the page is still the one that asked. What you type goes straight from the card to the page: it is not in the chat, not in a file, and the agent learns only that the fields are filled. A one-time code gets a card of its own, **Code for shop.example**.
+
+![The password card over the message box, and the page it is for](browser-sign-in-card.jpg)
 
 - **Sign in on the page** opens the page in the right pane and gives you control. Use it for a passkey, a captcha or a button such as "Sign in with Google", then click **Give back**.
 - **Not now** leaves the page as it is, and the agent does not ask for that site again in the same turn.
@@ -77,6 +87,8 @@ A chat calls the browser itself, so it does not need a child chat for the web. W
 ## Annotate
 
 Click **Annotate** in the toolbar, or press Cmd+Shift+I, to point at parts of a loaded page. The page reads **Point at an element, or drag a region**: click an element to pick it, or drag a box around an area. Hold Shift to pick more than one, up to 24. Escape finishes without picking.
+
+![Two picks on a page, and their chips in the message box](browser-annotate.jpg)
 
 Each pick gets a number on the page and a chip in the message box. The chip carries the page's title and address and what the element is: its place in the page, its text, its HTML and its main styles, with values that look like secrets taken out. Describe the change in the message box; the page's own scripts cannot change your words there. Nothing is sent until you send the message.
 

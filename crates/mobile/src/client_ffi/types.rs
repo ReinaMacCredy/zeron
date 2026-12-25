@@ -1090,17 +1090,17 @@ impl TryFrom<ChatConfig> for zc::ChatConfig {
 }
 
 impl ChatConfig {
-    /// The phone's record has no raw sandbox value, and None for access or plan keeps the
-    /// chat's own.
+    /// The phone's record has no raw sandbox value and no Auto, and None for access or plan
+    /// keeps the chat's own.
     pub(crate) fn over(self, existing: Option<zc::ChatConfig>) -> CoreResult<zc::ChatConfig> {
-        let keep_mode = self.access.is_none();
+        let access = self.access;
         let keep_plan = self.plan.is_none();
         let mut config: zc::ChatConfig = self.try_into()?;
         if let Some(existing) = existing {
             if config.sandbox == existing.sandbox && config.unrecognized_sandbox.is_none() {
                 config.unrecognized_sandbox = existing.unrecognized_sandbox.clone();
             }
-            if keep_mode {
+            if access.is_none_or(|access| access == existing.access.into()) {
                 config.access = existing.access;
             }
             if keep_plan {
@@ -1270,7 +1270,6 @@ impl From<RepoRef> for zc::rpc::RepoRef {
             name: r.name,
             current: r.current,
             worktree_path: r.worktree_path,
-            ..Default::default()
         }
     }
 }
@@ -1438,6 +1437,15 @@ mod tests {
             ..existing.clone()
         };
         assert!(unsaid.over(Some(planning)).unwrap().plan);
+
+        let auto = zc::ChatConfig {
+            access: zeron_proto::AccessMode::AutoReview,
+            ..existing.clone()
+        };
+        let mut remodelled = ChatConfig::from(&auto);
+        remodelled.model = Some("sonnet".into());
+        let remodelled = remodelled.over(Some(auto)).unwrap();
+        assert_eq!(remodelled.access, zeron_proto::AccessMode::AutoReview);
 
         let changed = ChatConfig {
             profile_id: Some("reviewer".into()),

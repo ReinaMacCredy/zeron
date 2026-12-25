@@ -157,6 +157,17 @@
       "waking_cloud": "Waking the Cloud machine",
       "consulting": "Consulting advisor",
       "rate": "· {n} tok/s",
+      "doing": {
+        "running": "Running",
+        "reading": "Reading",
+        "searching": "Searching",
+        "editing": "Editing",
+        "delegating": "Delegating",
+        "writing": "Writing",
+        "calling": "Calling a tool",
+        "planning": "Planning",
+        "waiting": "Waiting"
+      },
       "words": {
         "zeroning": "Zeroning",
         "thinking": "Thinking",
@@ -1124,7 +1135,8 @@
       "approval": "Approval",
       "close": "Close without answering",
       "close_esc": "Close without answering · Esc",
-      "multi": "Select one or more options."
+      "multi": "Select one or more options.",
+      "more": "More below"
     },
     "composer_cargo": {
       "remove": "Remove {name}",
@@ -1625,7 +1637,8 @@
         "offline": "Offline",
         "signed_out": "Signed out",
         "failed": "The agent didn't take it",
-        "missing": "The question has gone"
+        "missing": "The question has gone",
+        "missing_approval": "The approval has gone"
       },
       "reasoning": {
         "minimal": "Minimal",
@@ -7442,6 +7455,7 @@
     "memory": "Memory",
     "memory_line": "{n, plural, one {# note} other {# notes}} · MEMORY.md",
     "memory_save": "Save",
+    "memory_read_failed": "Couldn't open the note: {reason}",
     "home": {
       "placeholder": "Message {name}…",
       "more": "Show more",
@@ -7457,6 +7471,7 @@
       "title": "Set up bot",
       "saved": "Saved",
       "saving": "Saving…",
+      "save_failed": "Couldn't save: {reason}",
       "name": "Name",
       "agent": "Agent",
       "model": "Model",
@@ -7500,6 +7515,8 @@
       "days_hint": "With none picked it runs every day.",
       "need_prompt": "Write what the bot should do.",
       "need_time": "Write the time as HH:MM.",
+      "failed": "Couldn't change the schedule",
+      "add_failed": "Couldn't add the schedule: {reason}",
       "runs_on": "These run on {device}, not on this computer."
     },
     "days": {

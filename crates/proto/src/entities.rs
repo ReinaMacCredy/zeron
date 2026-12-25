@@ -2042,14 +2042,6 @@ pub struct RepoRef {
     pub current: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub worktree_path: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub work_tree_state: Option<WorkTreeState>,
-    #[serde(default, skip_serializing_if = "is_zero")]
-    pub dirty_files: u32,
-}
-
-fn is_zero(n: &u32) -> bool {
-    *n == 0
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

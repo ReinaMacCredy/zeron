@@ -149,7 +149,7 @@ While the turn runs, the header sums up the work. When the turn finishes, it cha
 
 ## While the agent works
 
-Under the reply that is streaming, a working row shows a spinner, a word that changes every few seconds (**Zeroning…**, **Thinking…**, **Pondering…**, and others), how long the turn has run, and the speed in tokens per second (**· 42 tok/s**).
+Under the reply that is streaming, a working row shows a small drawing and a word for what the agent is doing, how long the turn has run, and the speed in tokens per second (**· 42 tok/s**). While a tool runs the word is **Running…**, **Reading…**, **Searching…**, **Editing…**, **Planning…**, **Delegating…**, **Calling a tool…** or **Waiting…**; while the reply itself is being written it is **Writing…**, and while a question or an approval waits for you it is **Waiting…**. While the agent thinks, the word changes every few seconds (**Zeroning…**, **Thinking…**, **Pondering…**, and others).
 
 The row can also read:
 

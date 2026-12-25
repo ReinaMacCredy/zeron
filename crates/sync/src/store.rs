@@ -149,7 +149,7 @@ const MAINTENANCE_YIELD_BUSY_TIMEOUT: Duration = Duration::from_millis(50);
 const SLEEP_FLUSH_MAINTENANCE_WAIT: Duration = Duration::from_secs(5);
 const INCREMENTAL_VACUUM_PAGES: i64 = 256;
 
-fn is_sqlite_busy(err: &rusqlite::Error) -> bool {
+pub(crate) fn is_sqlite_busy(err: &rusqlite::Error) -> bool {
     matches!(
         err,
         rusqlite::Error::SqliteFailure(inner, _)
@@ -438,7 +438,8 @@ pub struct DocsStore {
     loaded: Mutex<std::collections::HashMap<String, LoadedBase>>,
     delta_merges: std::sync::atomic::AtomicU64,
     heads_indexed: std::sync::atomic::AtomicBool,
-    path: PathBuf,
+    pub(crate) path: PathBuf,
+    pub(crate) chat_text: Mutex<Option<Connection>>,
     seal: crate::store_recovery::Seal,
     recovery: Option<crate::store_recovery::Recovery>,
     sync_jobs_changed: tokio::sync::watch::Sender<u64>,
@@ -524,6 +525,7 @@ impl DocsStore {
             heads_indexed: std::sync::atomic::AtomicBool::new(heads_indexed),
             path,
             seal,
+            chat_text: Mutex::new(None),
             recovery,
             sync_jobs_changed: tokio::sync::watch::Sender::new(0),
             outbox_changed: tokio::sync::watch::Sender::new(0),
@@ -827,6 +829,19 @@ impl DocsStore {
         store_blocking(|| {
             Ok(self.conn().query_row(
                 "SELECT EXISTS(SELECT 1 FROM chat_outbox WHERE doc_id=?1 AND needs_checkpoint=1)",
+                params![doc_id],
+                |row| row.get(0),
+            )?)
+        })
+    }
+
+    /// Whether the store holds updates of this chat that its snapshot may lack.
+    pub fn has_waiting_updates(&self, doc_id: &str) -> Result<bool, StoreError> {
+        store_blocking(|| {
+            Ok(self.conn().query_row(
+                "SELECT EXISTS(SELECT 1 FROM chat_outbox WHERE doc_id=?1)
+                 OR EXISTS(SELECT 1 FROM chat_inbox WHERE doc_id=?1)
+                 OR EXISTS(SELECT 1 FROM chat_inbox WHERE doc_id=?1 || '#parked')",
                 params![doc_id],
                 |row| row.get(0),
             )?)
@@ -1511,6 +1526,15 @@ impl DocsStore {
     }
 
     pub fn peek_doc(&self, doc_id: &str) -> Result<Option<loro::LoroDoc>, StoreError> {
+        Ok(self.peek_stored(doc_id)?.map(|(doc, _)| doc))
+    }
+
+    /// The stored document, and the key its text is kept under.
+    #[allow(clippy::type_complexity)]
+    pub fn peek_stored(
+        &self,
+        doc_id: &str,
+    ) -> Result<Option<(loro::LoroDoc, Option<Vec<u8>>)>, StoreError> {
         store_blocking(|| {
             let mut conn = self.snap_conn();
             let read = conn.transaction()?;
@@ -1534,7 +1558,7 @@ impl DocsStore {
                     break;
                 }
             }
-            Ok(Some(doc))
+            Ok(Some((doc, crate::chat_text::key_of(&base, &deltas))))
         })
     }
 
@@ -1702,10 +1726,10 @@ impl DocsStore {
     }
 
     fn delete_snapshot_blocking(&self, doc_id: &str) -> Result<(), StoreError> {
-        let _waiter = OutboxWaiterGuard::enter(&self.outbox_gate);
-        self.retry_conn(|conn| {
+        let waiter = OutboxWaiterGuard::enter(&self.outbox_gate);
+        let deleted = self.retry_conn(|conn| {
             let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-            tx.execute("DELETE FROM snapshots WHERE doc_id = ?1", params![doc_id])?;
+            let deleted = tx.execute("DELETE FROM snapshots WHERE doc_id = ?1", params![doc_id])?;
             self.replace_base(&tx, doc_id)?;
             tx.execute("DELETE FROM chat_outbox WHERE doc_id = ?1", params![doc_id])?;
             tx.execute(
@@ -1720,8 +1744,13 @@ impl DocsStore {
                 "DELETE FROM chat_outbox_initialized WHERE doc_id = ?1",
                 params![doc_id],
             )?;
-            tx.commit()
+            tx.commit()?;
+            Ok(deleted)
         })?;
+        drop(waiter);
+        if deleted > 0 {
+            self.forget_chat_text(doc_id);
+        }
         self.bases
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -1992,7 +2021,7 @@ impl DocsStore {
         })
     }
 
-    fn snap_conn(&self) -> TimedMutexGuard<'_, Connection> {
+    pub(crate) fn snap_conn(&self) -> TimedMutexGuard<'_, Connection> {
         self.snap_conn.lock()
     }
 
@@ -2040,9 +2069,9 @@ struct StoredBase {
 }
 
 #[derive(Debug, Clone)]
-struct Delta {
-    ordinal: i64,
-    bytes: Vec<u8>,
+pub(crate) struct Delta {
+    pub(crate) ordinal: i64,
+    pub(crate) bytes: Vec<u8>,
     cursor: u64,
     base_saved_at: i64,
     seq: i64,

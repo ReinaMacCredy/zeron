@@ -12,6 +12,7 @@
 LOCK="${ZERON_HEAVY_LOCK:-/tmp/zeron-heavy.lock}"
 STATE="${ZERON_HEAVY_STATE:-$HOME/.local/state/zeron-heavy}"
 SIM_IDLE_MIN="${ZERON_SIM_IDLE_MIN:-10}"
+LINE_LIMIT_MIN="${ZERON_LINE_LIMIT_MIN:-60}"
 SELF="$(realpath "${BASH_SOURCE[0]}")"
 SCRIPTS="${SELF%/*}"
 NAME="${0##*/}"
@@ -75,6 +76,13 @@ alive() {
   return 1
 }
 
+# A job's file, read into the caller's since, state, dir, what and mark.
+job_read() {
+  since='' state='' dir='' what='' mark=''
+  { IFS=$'\t' read -r since state dir what <"$1"; } 2>/dev/null || return
+  case "$what" in *$'\t'limit) mark=limit what=${what%$'\t'limit} ;; esac
+}
+
 # A job stopped while it waited leaves its file in left/, where the same command finds its place again.
 drop() {
   local state
@@ -85,12 +93,12 @@ drop() {
 
 # When the same command, stopped in the last 15 min, came from this folder; now when there was none.
 came() { # what
-  local file since state dir what found first again
+  local file since state dir what mark found first again
   first="$(date +%s)"
   for file in "$STATE"/jobs/*; do [ ! -e "$file" ] || alive "$file" || drop "$file"; done
   find "$STATE/left" -type f -mmin +15 -delete
   for file in "$STATE"/left/*; do
-    { IFS=$'\t' read -r since state dir what <"$file"; } 2>/dev/null || continue
+    job_read "$file" || continue
     [ "$dir" = "$PWD" ] && [ "$what" = "$1" ] && [ "$since" -lt "$first" ] && { first="$since"; found="$file"; again="$state"; }
   done
   [ -z "$found" ] || rm -f "$found"
@@ -99,12 +107,12 @@ came() { # what
 }
 
 jobs_list() {
-  local file since state dir what now
+  local file since state dir what mark now
   now="$(date +%s)"
   for file in "$STATE"/jobs/*; do
     [ -e "$file" ] || continue
     alive "$file" || { drop "$file"; continue; }
-    IFS=$'\t' read -r since state dir what <"$file"
+    job_read "$file"
     printf '  %-7s %3d min  %s: %s\n' "$state" $(((now - since) / 60)) "${dir##*/}" "${what:0:110}"
   done
 }
@@ -117,13 +125,17 @@ queue() {
   held && exec "$@"
   mkdir -p "$STATE/jobs" "$STATE/left"
   local what="${ZERON_MAC:+($ZERON_MAC) }${*##*/}"
-  printf '%s\twaiting\t%s\t%s\n' "$(came "$what")" "$PWD" "$what" >"$STATE/jobs/$$"
+  printf '%s\twaiting\t%s\t%s\tlimit\n' "$(came "$what")" "$PWD" "$what" >"$STATE/jobs/$$"
   if ! /usr/bin/lockf -k -s -t 0 "$LOCK" true; then
     say "waiting for this Mac's turn (stopped before it comes? the same command within 15 min keeps its place):"
     jobs_list >&2
   fi
   # (lockf lets its waiters in by no order, so only the first in line waits on it.)
-  while ! first; do sleep "${ZERON_LINE_POLL:-3}"; done
+  while ! first; do
+    # (Moved or deleted with the work it was for: nobody is left to use what this job builds.)
+    [ -d "$PWD" ] || { say "this job's folder is gone, so it leaves the line"; rm -f "$STATE/jobs/$$"; exit 1; }
+    sleep "${ZERON_LINE_POLL:-3}"
+  done
   exec /usr/bin/lockf -k "$LOCK" "$SELF" --run "$$" "$@"
 }
 
@@ -132,34 +144,50 @@ queue() {
 # cargo jobs of 85 min in all waited 28 h behind turns of up to 47 min each.
 # (The main checkout itself, apart from .maestro/, goes with them: since 2026-12-24 everything lands on main
 # first and is built there once, on its warm caches.)
-place() { # when it came, folder, pid, command
+# None of the others waits for them past $LINE_LIMIT_MIN min: one that has goes before them, the oldest first, and
+# they have the turn after it, so the gate still moves. On 2026-12-25 an iOS build had waited 261 min behind 24
+# turns of the gate and main and 26 cargo commands.
+place() { # when it came, folder, pid, command, its mark, now, whether a job past the limit went last
+  local class
   case "$2/" in
-    */.maestro/worktree/batch/* | */.maestro/worktree/round-*/*) printf '0%012d%07d' "$1" "$3"; return ;;
+    */.maestro/worktree/batch/* | */.maestro/worktree/round-*/*) class=2 ;;
     "${SCRIPTS%/scripts}"/.maestro/*) ;;
-    "${SCRIPTS%/scripts}"/*) printf '0%012d%07d' "$1" "$3"; return ;;
+    "${SCRIPTS%/scripts}"/*) class=2 ;;
   esac
-  case "$4" in cargo\ * | \(*\)\ cargo\ *) printf '1%012d%07d' "$1" "$3" ;; *) printf '2%012d%07d' "$1" "$3" ;; esac
+  if [ -z "$class" ]; then
+    case "$4" in cargo\ * | \(*\)\ cargo\ *) class=4 ;; *) class=5 ;; esac
+    # (Only a job marked "limit": one that came before this rule still yields to the gate, and if the gate
+    # yielded to it too, neither would move.)
+    if [ "$5" = limit ] && [ $(($6 - $1)) -ge $((LINE_LIMIT_MIN * 60)) ]; then
+      class=1
+      [ -z "$7" ] || class=3
+    fi
+  fi
+  printf '%s%012d%07d' "$class" "$1" "$3"
 }
 
 # Whether no other job waits in a better place than this one.
 first() {
-  local file since state dir what mine
-  IFS=$'\t' read -r since state dir what <"$STATE/jobs/$$"
-  mine="$(place "$since" "$dir" "$$" "$what")"
+  local file since state dir what mark mine now past
+  now="$(date +%s)"
+  [ ! -e "$STATE/past-limit" ] || past=1
+  job_read "$STATE/jobs/$$"
+  mine="$(place "$since" "$dir" "$$" "$what" "$mark" "$now" "$past")"
   for file in "$STATE"/jobs/*; do
-    state=''
-    { IFS=$'\t' read -r since state dir what <"$file"; } 2>/dev/null
-    [ "$state" = waiting ] && [[ "$(place "$since" "$dir" "${file##*/}" "$what")" < "$mine" ]] || continue
+    job_read "$file"
+    [ "$state" = waiting ] && [[ "$(place "$since" "$dir" "${file##*/}" "$what" "$mark" "$now" "$past")" < "$mine" ]] || continue
     alive "$file" && return 1
     drop "$file"
   done
 }
 
 run() {
-  local job="$STATE/jobs/$1" again="$STATE/again/$1" left="$STATE/left/$1" start since code
+  local job="$STATE/jobs/$1" again="$STATE/again/$1" left="$STATE/left/$1" start since state dir what mark code
   shift
   start="$(date +%s)"
-  since="$(cut -f1 "$job" 2>/dev/null)"
+  job_read "$job"
+  # (Written before the file says running: whoever is next in line reads both.)
+  case "$(place "${since:-$start}" "$dir" 0 "$what" "$mark" "$start")" in 1*) : >"$STATE/past-limit" ;; *) rm -f "$STATE/past-limit" ;; esac
   printf '%s\trunning\t%s\t%s\n' "$start" "$PWD" "${*##*/}" >"$job"
   # (A trial on a lock of its own doesn't have the Mac's turn, so it clears nothing on the real RAM disk.)
   [ -n "${ZERON_HEAVY_LOCK:-}" ] && [ -z "${ZERON_RAM_MOUNT:-}" ] || "$SCRIPTS/ram-target.sh" --room "$PWD"
@@ -276,25 +304,70 @@ sim_close() {
   rm -f "$STATE/sims/$1"
 }
 
+# Taken, and its boot does not show yet: a simulator is listed as booted some seconds after its boot begins.
+# The claim stands on the time written in it until its owner finds it up or shuts it down, a minute at most:
+# an xcodebuild test may wait long in line before it boots.
+sim_pending() {
+  local since
+  { read -r since <"$STATE/sims/$1"; } 2>/dev/null
+  [ -n "$since" ] && [ $(($(date +%s) - since)) -lt 60 ]
+}
+
 # Takes the Mac's one simulator. One that Zeron's Device panel booted is not counted and never shut down.
 sim_claim() {
-  local id="$1" on other busy said
+  local id="$1" busy said turn
   mkdir -p "$STATE/sims"
-  while :; do
-    on="$(booted)"
-    busy=''
-    for other in $on; do
-      [ "$other" = "$id" ] || [ ! -e "$STATE/sims/$other" ] && continue
-      if sim_in_use "$other"; then busy="$other"; else sim_close "$other"; fi
-    done
-    [ -z "$busy" ] && break
+  held && turn=held
+  # (One caller looks and takes at a time: two that looked in the same seconds each found the Mac free.)
+  while busy="$(/usr/bin/lockf -k "$STATE/sims.lock" "$SELF" --take "$id" "$turn")" && [ -n "$busy" ]; do
     [ -n "$said" ] || say "waiting for simulator $busy: one at a time on this Mac. It frees when shut down or idle $SIM_IDLE_MIN min"
     said=1
     sleep 10
   done
-  case "$on" in *"$id"*) sim_touch "$id" ;; *) touch "$STATE/sims/$id" ;; esac
   /usr/bin/lockf -k -s -t 0 "$STATE/reaper.lock" true &&
     /usr/bin/perl -MPOSIX -e 'exit if fork; setsid; exec @ARGV' /usr/bin/lockf -k -s -t 0 "$STATE/reaper.lock" "$SELF" --reap </dev/null >/dev/null 2>&1
+}
+
+# Whether a job that waits in this Mac's line names the simulator.
+sim_queued() {
+  local file state what
+  for file in "$STATE"/jobs/*; do
+    state=''
+    { IFS=$'\t' read -r _ state _ what <"$file"; } 2>/dev/null
+    [ "$state" = waiting ] || continue
+    case "$what" in *"$1"*) alive "$file" && return 0 ;; esac
+  done
+  return 1
+}
+
+# One look, alone under sims.lock: takes the simulator, or names the one in the way.
+take() { # id, whether the caller holds the Mac's turn
+  local id="$1" turn="$2" on file other busy beside
+  on="$(booted)"
+  # (Its own and up already: it waits for no other. Two that each had one up waited for each other's for good.)
+  case "$on" in *"$id"*) [ ! -f "$STATE/sims/$id" ] || { : >"$STATE/sims/$id"; return; } ;; esac
+  for file in "$STATE"/sims/*; do
+    other="${file##*/}"
+    [ -e "$file" ] && [ "$other" != "$id" ] || continue
+    case "$on" in
+      *"$other"*)
+        # (A job in line for the turn this caller holds keeps its simulator up until it has run, so waiting
+        # for that one never ends: it stays, and the caller's boots beside it. One such, so two up at most.)
+        if [ -n "$turn" ] && [ -z "$beside" ] && sim_queued "$other"; then beside="$other"
+        elif sim_in_use "$other"; then busy="$other"
+        else sim_close "$other" >/dev/null; fi
+        ;;
+      *) sim_pending "$other" && busy="$other" ;;
+    esac
+  done
+  [ -z "$busy" ] || { echo "$busy"; return; }
+  [ -z "$beside" ] || say "simulator $beside stays up beside this one: its job waits in line for this Mac's turn"
+  case "$on" in *"$id"*) ;; *) date +%s >"$STATE/sims/$id" ;; esac
+}
+
+# Alone under sims.lock: the mark of a simulator that is down goes once its claim is over.
+sim_drop() {
+  case "$(booted)" in *"$1"*) ;; *) sim_pending "$1" || rm -f "$STATE/sims/$1" ;; esac
 }
 
 reap() {
@@ -304,7 +377,8 @@ reap() {
     for file in "$STATE"/sims/*; do
       [ -e "$file" ] || exit 0
       id="${file##*/}"
-      case "$on" in *"$id"*) ;; *) rm -f "$file"; continue ;; esac
+      # (Its mark goes under sims.lock, on a look of its own: this look is seconds old, and a claim may be on its way in.)
+      case "$on" in *"$id"*) ;; *) sim_pending "$id" || /usr/bin/lockf -k "$STATE/sims.lock" "$SELF" --drop "$id"; continue ;; esac
       sim_in_use "$id" || { sim_close "$id"; record sim - - 0 "shut down idle simulator $id"; }
     done
   done
@@ -348,7 +422,11 @@ case "$NAME" in
     case "${1:-}" in
       simctl)
         sim_touch "$@"
-        case "${2:-}" in boot | bootstatus) [ -t 0 ] || [ "$(repo)" != zeron ] || sim_claim "$3" ;; esac
+        case "${2:-}" in
+          boot | bootstatus) [ -t 0 ] || [ "$(repo)" != zeron ] || sim_claim "$3" ;;
+          # (Shut down, its claim is over: a time left in the mark would hold the next caller for the rest of the minute.)
+          shutdown) [ ! -f "$STATE/sims/${3:-}" ] || : >"$STATE/sims/$3" ;;
+        esac
         exec /usr/bin/xcrun "$@"
         ;;
       xcodebuild) NAME=xcodebuild; shift ;;
@@ -364,6 +442,8 @@ case "$NAME" in
     case "${1:-}" in
       --run) shift; run "$@" ;;
       --reap) reap ;;
+      --take) shift; take "$@" ;;
+      --drop) shift; sim_drop "$@" ;;
       status) status ;;
       install | uninstall) link "$1" ;;
       '') sed -n '2,8s/^# *//p' "$SELF" ;;

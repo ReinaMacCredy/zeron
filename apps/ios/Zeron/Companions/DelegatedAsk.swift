@@ -21,7 +21,7 @@ struct DelegatedAsk: Equatable {
         destructive = input.destructive
         let text = q.question.isEmpty ? q.header : q.question
         if input.isApproval {
-            code = Self.backticked(text)
+            code = q.command
             words = code == nil ? text : nil
             options = []
         } else {
@@ -30,13 +30,5 @@ struct DelegatedAsk: Equatable {
             let few = input.questions.count == 1 && !q.multiSelect && !q.options.isEmpty && q.options.count <= 5
             options = few ? q.options : []
         }
-    }
-
-    static func backticked(_ text: String) -> String? {
-        guard let open = text.firstIndex(of: "`") else { return nil }
-        let rest = text[text.index(after: open)...]
-        guard let close = rest.firstIndex(of: "`") else { return nil }
-        let code = rest[..<close].trimmingCharacters(in: .whitespacesAndNewlines)
-        return code.isEmpty ? nil : code
     }
 }

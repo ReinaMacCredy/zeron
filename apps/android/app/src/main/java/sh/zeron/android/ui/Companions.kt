@@ -101,11 +101,6 @@ data class Companions(val agents: List<SubagentRow>, val threads: ThreadList, va
     val isEmpty: Boolean get() = asking == 0 && yours == 0 && terminals.isEmpty()
 }
 
-internal fun askCommand(question: String): String? {
-    Regex("```[^\\n]*\\n([\\s\\S]*?)```").find(question)?.let { return it.groupValues[1].trim().ifEmpty { null } }
-    return Regex("`([^`]+)`").find(question)?.groupValues?.get(1)?.trim()?.ifEmpty { null }
-}
-
 internal fun answersInPlace(input: InputRequest): Boolean =
     !input.isApproval && input.questions.size == 1 && input.questions[0].let { !it.multiSelect && it.options.size in 1..5 }
 
@@ -641,7 +636,7 @@ private fun AskCard(ask: ChildAsk, index: Int, count: Int, modifier: Modifier, o
                     androidx.compose.material3.TextButton(onClick = onOpen) { Text("Answer in its chat") }
                 }
             } else if (input.isApproval) {
-                val command = askCommand(q.question)
+                val command = q.command
                 if (command != null) {
                     Surface(shape = RoundedCornerShape(12.dp), color = chipContainer(), modifier = Modifier.fillMaxWidth()) {
                         androidx.compose.foundation.text.selection.SelectionContainer {
@@ -650,14 +645,12 @@ private fun AskCard(ask: ChildAsk, index: Int, count: Int, modifier: Modifier, o
                                 fontFamily = sh.zeron.android.design.GeistMono,
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = scheme.onSurface,
-                                maxLines = 8,
-                                overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
                             )
                         }
                     }
                 } else {
-                    Text(q.question, style = MaterialTheme.typography.bodyMedium, maxLines = 6, overflow = TextOverflow.Ellipsis)
+                    Text(q.question, style = MaterialTheme.typography.bodyMedium)
                 }
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End), verticalAlignment = Alignment.CenterVertically) {
                     if (input.destructive) {

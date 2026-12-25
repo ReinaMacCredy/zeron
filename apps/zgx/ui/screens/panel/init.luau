@@ -108,7 +108,7 @@ type BrowserModule = {
 	open_find: (tab: state.Tab) -> (),
 	focus_address: (tab: state.Tab) -> boolean,
 	close: (tab: state.Tab) -> (),
-	agent_line: (id: string) -> Node,
+	agent_has: (id: string) -> boolean,
 	Browser: (props: { key: string, tab: string, project: any?, session: any?, open_url: ((url: string) -> ())? }) -> Node,
 }
 local Browser: BrowserModule? = nil
@@ -1206,9 +1206,14 @@ M.Panel = ui.component(function(props: Props): Node
 			return if tab.kind == "terminal"
 			then Icon { name = "terminal", size = 14 }
 			elseif tab.kind == "browser" then ui.presence(function(): string
+					if Browser and Browser.agent_has(id) then
+						return "agent"
+					end
 					return if Browser then Browser.icon(tab) or "" else ""
 				end, function(path: string): Node
-					if path == "" then
+					if path == "agent" then
+						return ui.div { color = "$accent", Icon { name = "computer-cursor", size = 14 } }
+					elseif path == "" then
 						return Icon { name = "global", size = 14 }
 					end
 					return ui.image { src = path, w = 14, h = 14, fit = "contain", rounded = "$radius.sm" }
@@ -1435,9 +1440,6 @@ M.Panel = ui.component(function(props: Props): Node
 					return hovered:get() and not is_active()
 				end),
 				make_tile(),
-				if tab.kind == "browser" and Browser then Browser.agent_line(id) else ui.show(function(): boolean
-					return false
-				end, ui.div {}),
 				ui.presence(function(): string
 					return if renaming:get() == id then "rename" else "title"
 				end, function(which: string): Node
