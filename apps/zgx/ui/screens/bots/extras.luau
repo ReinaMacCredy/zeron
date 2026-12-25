@@ -191,7 +191,7 @@ local Schedules = ui.component(function(props: { bot: () -> store.Bot }): Node
 		end, function(err: any)
 			ui.batch(function()
 				making:set(false)
-				said:set(sessions.work_words(err))
+				said:set(locale.s("bots.schedule.add_failed", { reason = sessions.work_words(err) }))
 			end)
 		end)
 	end
@@ -332,7 +332,7 @@ local Memory = ui.component(function(props: { bot: () -> store.Bot }): Node
 				end
 			end, function(err: any)
 				if asked == mine then
-					said:set(sessions.work_words(err))
+					said:set(locale.s("bots.memory_read_failed", { reason = sessions.work_words(err) }))
 				end
 			end)
 		end
@@ -353,7 +353,7 @@ local Memory = ui.component(function(props: { bot: () -> store.Bot }): Node
 			end, function(err: any)
 				ui.batch(function()
 					saving:set(false)
-					said:set(sessions.work_words(err))
+					said:set(locale.s("bots.editor.save_failed", { reason = sessions.work_words(err) }))
 				end)
 			end)
 		end
