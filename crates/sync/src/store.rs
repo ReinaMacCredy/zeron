@@ -1138,11 +1138,11 @@ impl DocsStore {
                 if current != Some(saved_at) {
                     return Ok(false);
                 }
+                let seq = next_delta_seq(&tx, "snapshot_deltas", doc_id, saved_at)?;
                 tx.execute(
                     "INSERT INTO snapshot_deltas (doc_id, bytes, cursor, base_saved_at, seq)
-                     VALUES (?1, ?2, ?3, ?4, (SELECT COALESCE(MAX(seq), 0) + 1 FROM snapshot_deltas
-                                              WHERE doc_id = ?1 AND base_saved_at = ?4))",
-                    params![doc_id, bytes, cursor as i64, saved_at],
+                     VALUES (?1, ?2, ?3, ?4, ?5)",
+                    params![doc_id, bytes, cursor as i64, saved_at, seq],
                 )?;
                 self.invalidate_failed_publication(&tx, doc_id)?;
                 tx.commit()?;
@@ -1239,11 +1239,10 @@ impl DocsStore {
                 if current != Some(saved_at) {
                     return Ok(false);
                 }
+                let seq = next_delta_seq(&tx, "row_deltas", doc_id, saved_at)?;
                 tx.execute(
-                    "INSERT INTO row_deltas (doc_id, bytes, base_saved_at, seq)
-                     VALUES (?1, ?2, ?3, (SELECT COALESCE(MAX(seq), 0) + 1 FROM row_deltas
-                                          WHERE doc_id = ?1 AND base_saved_at = ?3))",
-                    params![doc_id, bytes, saved_at],
+                    "INSERT INTO row_deltas (doc_id, bytes, base_saved_at, seq) VALUES (?1, ?2, ?3, ?4)",
+                    params![doc_id, bytes, saved_at, seq],
                 )?;
                 tx.commit()?;
                 Ok(true)
@@ -1895,6 +1894,32 @@ struct Delta {
     cursor: u64,
     base_saved_at: i64,
     seq: i64,
+}
+
+/// MAX(seq) walks the bytes of every earlier row, so it is only the way out when the newest row
+/// is of another base or was written before `seq` existed.
+fn next_delta_seq(
+    conn: &Connection,
+    table: &str,
+    doc_id: &str,
+    saved_at: i64,
+) -> rusqlite::Result<i64> {
+    let newest: Option<(i64, i64)> = conn
+        .query_row(
+            &format!("SELECT base_saved_at, seq FROM {table} WHERE doc_id = ?1 ORDER BY ordinal DESC LIMIT 1"),
+            params![doc_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?;
+    match newest {
+        None => Ok(1),
+        Some((base, seq)) if base == saved_at && seq > 0 => Ok(seq + 1),
+        Some(_) => conn.query_row(
+            &format!("SELECT COALESCE(MAX(seq), 0) + 1 FROM {table} WHERE doc_id = ?1 AND base_saved_at = ?2"),
+            params![doc_id, saved_at],
+            |row| row.get(0),
+        ),
+    }
 }
 
 fn load_deltas(conn: &Connection, doc_id: &str) -> Result<Vec<Delta>, StoreError> {
