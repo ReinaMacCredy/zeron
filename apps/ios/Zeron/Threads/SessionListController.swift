@@ -1190,7 +1190,7 @@ class SessionsViewController: SessionListController {
         if !pinned.isEmpty {
             out.append(("pinned", "Pinned", [], pinned.map { ActivityList.decorate($0, now: now) }))
         }
-        var rows = app.frontPage.sessions + app.frontPage.groups.flatMap(\.sessions)
+        var rows = app.frontPage.sessions + app.frontPage.groups.flatMap(\.sessions) + app.frontPage.settled
         var groupOf: [String: String] = [:]
         rows = rows.filter(onDevice)
         for f in app.frontPage.folders where f.id != "pinned" && tree?.elsewhere(f.id) != true {
