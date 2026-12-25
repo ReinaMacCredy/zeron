@@ -568,6 +568,8 @@ mod tests {
         let root = tmp.join("repo");
         std::fs::create_dir_all(&root).expect("repo dir");
         git(&root, &["init", "-b", "main"]).await;
+        // (Git's background upkeep after the commit puts a lock among the objects for a moment.)
+        git(&root, &["config", "maintenance.auto", "false"]).await;
         std::fs::write(root.join("a.txt"), "one\ntwo\n").expect("write a.txt");
         git(&root, &["add", "."]).await;
         git(&root, &["commit", "-m", "initial"]).await;
@@ -668,17 +670,21 @@ mod tests {
             .expect("git cat-file spawns");
         assert!(!plain.status.success());
 
-        assert_eq!(store_dirs(&data_dir).len(), 1);
+        // A dropped snapshot's store is deleted in the background, the turn diff's own among them.
+        let stores_left = async |count: usize| {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            while store_dirs(&data_dir).len() != count {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "expected {count} snapshot stores: {:?}",
+                    store_dirs(&data_dir)
+                );
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        };
+        stores_left(1).await;
         drop(turn);
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-        while !store_dirs(&data_dir).is_empty() {
-            assert!(
-                std::time::Instant::now() < deadline,
-                "snapshot store was not deleted: {:?}",
-                store_dirs(&data_dir)
-            );
-            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-        }
+        stores_left(0).await;
     }
 
     #[tokio::test]

@@ -617,7 +617,7 @@ async fn an_engine_restart_mid_warm_leaves_nothing_and_the_send_still_runs() {
     );
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn one_being_written_is_never_stopped_and_one_abandoned_always_is() {
     let rig = rig(true);
     rig.core
