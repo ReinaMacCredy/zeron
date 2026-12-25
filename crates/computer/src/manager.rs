@@ -126,6 +126,7 @@ pub use browser_profile::{
     COMPUTER_BROWSER_PROFILE_CONSENT_PARAMS, COMPUTER_BROWSER_PROFILE_CONSENT_TOOL,
     COMPUTER_PANE_CONSENT_TOOL,
 };
+pub(crate) use consent_app::agent_app_name;
 pub use consent_app::{
     COMPUTER_APP_CONSENT_REQUIRED_CODE, COMPUTER_APP_WINDOW_REQUIRED_CODE,
     COMPUTER_APP_WINDOW_REQUIRED_MESSAGE,
@@ -225,6 +226,9 @@ pub trait ComputerManagerSeams: Send + Sync {
     }
 
     fn note(&self, _chat_id: &str, _text: &str) {}
+
+    /// The person used the app the agent drives, or the agent has read it again since.
+    fn person_touched_app(&self, _chat_id: &str, _touched: bool) {}
 }
 
 pub struct DefaultComputerManagerSeams;

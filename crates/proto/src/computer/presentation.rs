@@ -1,4 +1,5 @@
 use crate::ToolCall;
+use crate::tools::BROWSER_TOOL;
 use serde_json::{Map, Value};
 
 pub const COMPUTER_TOOL_TITLES: &[(&str, &str)] = &[
@@ -48,7 +49,7 @@ pub const COMPUTER_TOOL_TITLES: &[(&str, &str)] = &[
     ("computer_browser_download", "Download a file"),
     ("computer_browser_pointer", "Use the pointer in the browser"),
     ("computer_browser_press", "Press Enter in the browser"),
-    ("computer_zeron_browser", "Use the Zeron browser"),
+    (BROWSER_TOOL, "Use the browser"),
     ("computer", "Use the computer"),
 ];
 
@@ -69,9 +70,14 @@ pub fn computer_tool_name(candidate: &str) -> Option<&'static str> {
             normalized.push('_');
         }
     }
+    // "browser" is a common word: another tool's name may end in it.
+    if normalized == BROWSER_TOOL || normalized.ends_with("zeron_browser") {
+        return Some(BROWSER_TOOL);
+    }
     COMPUTER_TOOL_TITLES
         .iter()
         .map(|(name, _)| *name)
+        .filter(|name| *name != BROWSER_TOOL)
         .find(|name| {
             normalized == *name
                 || normalized
@@ -751,12 +757,28 @@ pub fn computer_action_label(
             pick("Performing", "Performed")
         ),
         "computer_list_apps" => "List Mac apps".to_owned(),
-        "computer_zeron_browser" => zeron_browser_label(args, done),
+        BROWSER_TOOL => zeron_browser_label(args, done),
         _ => describe_computer_call(tool, Some(args)),
     }
 }
 
 const ZERON_BROWSER_TARGET_MAX: usize = 60;
+const NAMED_KEYS: [&str; 14] = [
+    "Enter",
+    "Tab",
+    "Escape",
+    "Backspace",
+    "Delete",
+    "ArrowUp",
+    "ArrowDown",
+    "ArrowLeft",
+    "ArrowRight",
+    "Home",
+    "End",
+    "PageUp",
+    "PageDown",
+    "Space",
+];
 
 /// Names the element by the call's `label`, never by `text`: what was typed can be a credential.
 fn zeron_browser_label(args: &Map<String, Value>, done: bool) -> String {
@@ -777,6 +799,18 @@ fn zeron_browser_label(args: &Map<String, Value>, done: bool) -> String {
             page.as_deref().unwrap_or("a page")
         ),
         "state" => pick("Reading the page", "Read the page").to_owned(),
+        "back" => pick("Going back", "Went back").to_owned(),
+        "forward" => pick("Going forward", "Went forward").to_owned(),
+        "reload" => pick("Reloading the page", "Reloaded the page").to_owned(),
+        "close" => pick("Closing a tab", "Closed a tab").to_owned(),
+        "wait" => pick("Waiting for the page", "Waited for the page").to_owned(),
+        "dialog" => pick(
+            "Answering the page's message",
+            "Answered the page's message",
+        )
+        .to_owned(),
+        "upload" => pick("Adding a file", "Added a file").to_owned(),
+        "download" => pick("Saving a download", "Saved a download").to_owned(),
         "click" => match target {
             Some(target) => format!("{} “{target}”", pick("Clicking", "Clicked")),
             None => pick("Clicking in the page", "Clicked in the page").to_owned(),
@@ -784,6 +818,15 @@ fn zeron_browser_label(args: &Map<String, Value>, done: bool) -> String {
         "type" => match target {
             Some(target) => format!("{} into “{target}”", pick("Typing", "Typed")),
             None => pick("Typing into a field", "Typed into a field").to_owned(),
+        },
+        "select" => match target {
+            Some(target) => format!("{} in “{target}”", pick("Choosing", "Chose")),
+            None => pick("Choosing from a menu", "Chose from a menu").to_owned(),
+        },
+        // One letter at a time may spell what was typed, so only a named key is named.
+        "press" => match text(args, "key").filter(|key| NAMED_KEYS.contains(key)) {
+            Some(key) => format!("{} {key}", pick("Pressing", "Pressed")),
+            None => pick("Pressing a key", "Pressed a key").to_owned(),
         },
         "scroll" => {
             let up = number(args, "delta_y").is_some_and(|dy| dy < 0.0);
@@ -794,6 +837,9 @@ fn zeron_browser_label(args: &Map<String, Value>, done: bool) -> String {
             )
         }
         "screenshot" => pick("Taking a screenshot", "Took a screenshot").to_owned(),
+        "sign_in" | "sign_in_offer" => {
+            pick("Asking you to sign in", "Asked you to sign in").to_owned()
+        }
         "evaluate" => pick("Running a page script", "Ran a page script").to_owned(),
         "diagnostics" => pick("Reading page diagnostics", "Read page diagnostics").to_owned(),
         _ => pick("Using the browser", "Used the browser").to_owned(),
@@ -1236,15 +1282,35 @@ mod tests {
     }
 
     #[test]
-    fn the_zeron_browser_tool_has_a_title() {
-        let call = ToolCall::Unknown {
-            name: "mcp__zeron__computer_zeron_browser".into(),
+    fn the_browser_tool_is_known_by_every_spelling_and_its_old_name() {
+        let named = |name: &str| ToolCall::Unknown {
+            name: name.into(),
             input: Some(json!({ "action": "navigate" })),
         };
-        assert_eq!(computer_call(&call).unwrap().tool, "computer_zeron_browser");
-        assert_eq!(describe(&call), "Use the Zeron browser");
+        for name in [
+            "mcp__zeron__browser",
+            "zeron__browser",
+            "zeron_browser",
+            "zeron/browser",
+            "mcp__zeron__computer_zeron_browser",
+            "zeron__computer_zeron_browser",
+        ] {
+            assert_eq!(
+                computer_call(&named(name)).unwrap().tool,
+                "browser",
+                "{name}"
+            );
+        }
+        for name in ["browser", "mcp__other__browser", "zeron__open_browser"] {
+            assert!(computer_call(&named(name)).is_none(), "{name}");
+        }
+        assert_eq!(
+            computer_call(&named("zeron__computer")).unwrap().tool,
+            "computer"
+        );
+        assert_eq!(describe(&named("mcp__zeron__browser")), "Use the browser");
         let label = |args: Value, done: bool| {
-            computer_action_label("computer_zeron_browser", args.as_object(), None, done)
+            computer_action_label("browser", args.as_object(), None, done)
         };
         let typed =
             json!({ "action": "type", "ref": "e3", "label": "Username", "text": "tomsmith" });
@@ -1300,7 +1366,19 @@ mod tests {
             "Scrolling up"
         );
         assert_eq!(
-            label(json!({ "action": "wait" }), false),
+            label(
+                json!({ "action": "select", "ref": "e6", "label": "Quantity", "value": "3" }),
+                false
+            ),
+            "Choosing in “Quantity”"
+        );
+        let press = |key: &str| label(json!({ "action": "press", "key": key }), true);
+        assert_eq!(
+            (press("Enter").as_str(), press("h").as_str()),
+            ("Pressed Enter", "Pressed a key")
+        );
+        assert_eq!(
+            label(json!({ "action": "steps" }), false),
             "Using the browser"
         );
     }

@@ -8,8 +8,9 @@ use zeron_client::{Entry, NewSession, PendingKind, PendingSend, SendRequest, Sen
 use zeron_doc::schema::SessionMessageEntry;
 use zeron_doc::workspace::WorkspaceState;
 use zeron_proto::ChatIndicator;
+use zeron_proto::control::ControlState;
 
-use super::tests::{text_system, worker};
+use super::tests::{browser_part, browser_run, text_system, worker};
 use super::*;
 use crate::client_ffi::CoreClient;
 use crate::picks::{Pages, pick_pages};
@@ -241,6 +242,8 @@ struct Look {
     width: f32,
     scale: f32,
     math: bool,
+    /// A live run is one line.
+    hidden: bool,
     told_first: bool,
 }
 
@@ -248,6 +251,7 @@ impl Look {
     fn tell(self, view: &mut Worker) {
         view.set_scale(self.scale);
         view.width = self.width;
+        view.builder.runs.hidden = self.hidden;
     }
 }
 
@@ -286,6 +290,7 @@ impl Pair {
         }
 
         self.anew.set_math(math);
+        self.anew.builder.runs = Default::default();
         look.tell(&mut self.anew);
         let anew = &mut self.anew.builder;
         (anew.expanded, anew.collapsed, anew.detail_open, anew.blobs, anew.blob_rows) = Default::default();
@@ -393,7 +398,7 @@ fn a_kept_view_shows_what_one_starting_over_shows() {
     let only = |id: &str| BTreeSet::from([id.to_owned()]);
     pair.step("the first look");
 
-    let look = Look { width: 393.0, scale: 1.0, math: true, told_first: false };
+    let look = Look { width: 393.0, scale: 1.0, math: true, hidden: false, told_first: false };
     client.client.rename_session(&kids[2], "The second lane").unwrap();
     pair.visit_again(look);
     let laid = pair.step("a child was renamed while the chat was closed");
@@ -530,7 +535,7 @@ fn a_kept_view_shows_what_one_starting_over_shows() {
     drawn(&pair, 1);
     pair.step("the pages are drawn, and every other one is too long");
     pair.messages.push(message("sum", "assistant", "complete", said("The sum is $x^2 + 1$, and\n\n$$y = \\frac{a}{b}$$")));
-    pair.messages.remove(3);
+    pair.messages.retain(|m| m.id != "m6");
     pair.replace("m0", message("m0", "user", "complete", said("Another question")));
     let look = Look { width: 320.0, ..look };
     pair.visit_again(look);
@@ -557,6 +562,43 @@ fn a_kept_view_shows_what_one_starting_over_shows() {
     pair.kept.zone += 3_600;
     pair.visit_again(look);
     assert!(pair.step("the phone is in another time zone").contains("names"));
+
+    pair.messages.push(message("u", "user", "complete", said("Order 3 mugs")));
+    pair.messages.push(message("shop", "assistant", "streaming", json!([browser_part("b0"), browser_part("b1")])));
+    let run = |pair: &mut Pair, what: &str, state: ControlState, version: u64| {
+        let run = browser_run(state, 3, version);
+        pair.step_with(what, &[], |snap| {
+            snap.working = !state.over();
+            snap.controls = Arc::new(HashMap::from([(run.turn.clone(), Arc::new(run))]));
+        });
+    };
+    let cards = |pair: &Pair| pair.kept.shared.frame.lock().unwrap().rows.iter().filter(|row| matches!(&row.core.content, rows::Content::Control(run) if run.open == Some(true))).count();
+    let hides = Look { hidden: true, told_first: true, ..look };
+    let mut version = 0;
+    for over in [ControlState::Done, ControlState::Stopped] {
+        for look in [look, hides, look] {
+            pair.visit_again(look);
+            run(&mut pair, "the agent uses the browser", ControlState::Running, version);
+            pair.visit_again(look);
+            run(&mut pair, "it still does", ControlState::Running, version);
+            run(&mut pair, "it is over", over, version + 1);
+            assert_eq!(cards(&pair), !look.hidden as usize, "the card stays a moment, or until the person closes it");
+            pair.visit_again(look);
+            run(&mut pair, "it was over", over, version + 1);
+            assert_eq!(cards(&pair), 0);
+            run(&mut pair, "it uses it again", ControlState::Running, version + 2);
+            pair.visit_again(look);
+            run(&mut pair, "it ended while the chat was closed", over, version + 3);
+            assert_eq!(cards(&pair), 0);
+            version += 4;
+        }
+    }
+    run(&mut pair, "it uses it once more", ControlState::Running, version);
+    pair.visit_again(hides);
+    run(&mut pair, "its card is hidden now", ControlState::Running, version);
+    pair.visit_again(look);
+    run(&mut pair, "and shown", ControlState::Running, version);
+    assert_eq!(cards(&pair), 1);
 }
 
 /// The chat's own batches and `workspace_changed` come from different threads. Whichever is faster, a view goes

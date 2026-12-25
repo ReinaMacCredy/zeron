@@ -1,45 +1,29 @@
-//! Window-change detector — Rust port of Swift's
-//! `WindowChangeDetector` (`libs/cua-driver/Sources/CuaDriverServer/Tools/WindowChangeDetector.swift`).
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Cua AI, Inc.
+
+//! Window receipts and focus protection for macOS. The authorized
+//! window list supplies titles and identities. AX and NSWorkspace
+//! notifications wake the comparison, with one final read at the
+//! deadline for apps that coalesce or omit a notification.
 //!
-//! ## What this does
-//!
-//! Action tools (click, type_text, hotkey, …) on a backgrounded app can
-//! trigger window/foreground side-effects: a "Sign In" button opens a
-//! modal sheet, a Safari link spawns a new tab, an autocomplete dropdown
-//! pops a helper window. The Rust port mirrors Swift's
-//! snapshot → action → detect cycle so tool results can:
-//!
-//! 1. Surface the side-effect to the agent (one-line suffix on the
-//!    tool result, matching Swift verbatim).
-//! 2. Arm a **wildcard** focus-steal suppression entry that covers the
-//!    full snapshot→detect window. Wildcards (`target_pid = None`)
-//!    catch any activation other than the prior frontmost — so even an
-//!    app we didn't know about (Safari activating because a UTM Gallery
-//!    link routed to it) is suppressed before the first compositor
-//!    frame.
-//!
-//! ## Usage
-//!
-//! ```ignore
-//! // Callers capture frontmost BEFORE the snapshot so the wildcard
-//! // suppressor and the snapshot's recorded frontmost agree on the
-//! // pid to restore to — avoids a race where another app activates
-//! // between the caller's `frontmost_pid()` and the detector's own.
-//! let prior_front = apps::frontmost_pid();
-//! let snapshot = WindowChangeDetector::snapshot(prior_front);
-//! // … perform action …
-//! let changes = snapshot.detect();
-//! // changes.result_suffix() — append to ToolResult text.
-//! ```
-//!
-//! Dropping the `Snapshot` ends the suppression lease (RAII). `detect()`
-//! also drops the lease before returning — the lease's `Drop` is
-//! idempotent so explicit-detect + later-drop is safe.
+//! The wildcard guard can outlive a response. It retains no desktop
+//! lane, window title or background reader. A caller-scoped cursor in
+//! the registry selects a late event before the next action starts.
 
 use std::collections::HashSet;
+#[cfg(test)]
+use std::sync::atomic::Ordering;
+#[cfg(test)]
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
+use cua_driver_core::{
+    desktop_state::{desktop, Dispatch, Window},
+    window_observation::window_change_timeout,
+};
+
 use crate::apps;
+use crate::focus_arbiter;
 use crate::focus_steal::{self, SuppressionLease};
 use crate::windows::{self, WindowInfo};
 
@@ -52,14 +36,15 @@ pub struct WindowEvent {
     pub title: String,
 }
 
-/// Categorical diff entry. We mirror Swift which only emits
-/// `WindowEvent` rows for *new* windows — closed/changed never appear
-/// in the result suffix — but keep them as enum variants for future
-/// extensibility and so unit tests can pin down the diff semantics.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum WindowChange {
-    Opened(WindowEvent),
-    Closed { window_id: u32 },
+impl From<&WindowInfo> for WindowEvent {
+    fn from(w: &WindowInfo) -> Self {
+        Self {
+            window_id: w.window_id,
+            pid: w.pid,
+            app_name: w.app_name.clone(),
+            title: w.title.clone(),
+        }
+    }
 }
 
 /// State captured immediately before the action fires.
@@ -70,7 +55,7 @@ pub enum WindowChange {
 /// - `front_pid` — the OS frontmost pid at snapshot time. `detect()`
 ///   reports whether a *different* pid became frontmost. The wildcard
 ///   suppressor in `focus_steal` will normally restore the original
-///   front before `detect()`'s poll loop observes the change, so this
+///   front before the synchronous readback, so this
 ///   field is best-effort.
 /// - `_lease` — the wildcard suppression lease. Dropping the snapshot
 ///   ends suppression. Held inside `Option` so `detect()` can take it
@@ -79,6 +64,9 @@ pub struct Snapshot {
     window_ids: HashSet<u32>,
     front_pid: Option<i32>,
     _lease: Option<SuppressionLease>,
+    /// A change from the same caller and process after the previous action
+    /// had returned; reported on this action's result.
+    earlier: Vec<WindowEvent>,
 }
 
 /// Result of `detect()` — what changed during the action window.
@@ -86,6 +74,15 @@ pub struct Snapshot {
 pub struct Changes {
     pub new_windows: Vec<WindowEvent>,
     pub foreground_changed: bool,
+    /// Windows the previous action opened after its result had returned.
+    pub earlier_new_windows: Vec<WindowEvent>,
+    /// The previous action made another app frontmost after it returned.
+    pub earlier_foreground_changed: bool,
+    /// A synchronous window comparison ran. If false, an empty list
+    /// conveys no information about what opened.
+    pub polled: bool,
+    /// The caller explicitly skipped the synchronous report.
+    pub deferred: bool,
 }
 
 impl Changes {
@@ -93,6 +90,46 @@ impl Changes {
         Self {
             new_windows: Vec::new(),
             foreground_changed: false,
+            earlier_new_windows: Vec::new(),
+            earlier_foreground_changed: false,
+            polled: true,
+            deferred: false,
+        }
+    }
+
+    pub fn not_polled() -> Self {
+        Self {
+            polled: false,
+            ..Self::no_change()
+        }
+    }
+
+    /// Only the event subscription and applicable suppression lease remain.
+    pub fn deferred() -> Self {
+        Self {
+            deferred: true,
+            ..Self::not_polled()
+        }
+    }
+
+    /// Keep a matching late event separate from this action's evidence.
+    pub fn add_window_identity(&self, structured: &mut serde_json::Value) {
+        for (key, windows) in [
+            ("new_windows", &self.new_windows),
+            ("earlier_new_windows", &self.earlier_new_windows),
+        ] {
+            if !windows.is_empty() {
+                structured[key] = windows
+                    .iter()
+                    .map(|w| {
+                        serde_json::json!({
+                            "window_id": w.window_id,
+                            "pid": w.pid,
+                            "title": w.title,
+                        })
+                    })
+                    .collect();
+            }
         }
     }
 
@@ -110,52 +147,91 @@ impl Changes {
     /// **verbatim** so MCP callers that key off the suffix wording
     /// don't need a per-binary special case.
     pub fn result_suffix(&self) -> String {
+        let mut suffix = String::new();
+        if !self.earlier_new_windows.is_empty() {
+            suffix.push_str(&format!(
+                "\n\n🪟 After the previous action returned, it opened new window(s): {}.",
+                window_summaries(&self.earlier_new_windows)
+            ));
+        } else if self.earlier_foreground_changed {
+            suffix.push_str(
+                "\n\n🔀 After the previous action returned, a different app became frontmost.",
+            );
+        }
+        // run_steps keeps only the first line of a receipt. Keep the
+        // previous watch's note on that line, including for a live step.
+        if !suffix.is_empty() && cua_driver_core::step_pacing::in_batch() {
+            suffix = format!(" {}", suffix.trim_start());
+        }
+        if self.deferred {
+            suffix.push_str(DEFERRED_NOTE);
+            return suffix;
+        }
         if !self.needs_restore() {
-            return String::new();
+            return suffix;
         }
 
         if !self.new_windows.is_empty() {
-            // Group by app name (stable order), join titles per app.
-            let mut by_app: std::collections::BTreeMap<&str, Vec<&str>> =
-                std::collections::BTreeMap::new();
-            for w in &self.new_windows {
-                by_app.entry(&w.app_name).or_default().push(&w.title);
-            }
-            let summaries: Vec<String> = by_app
-                .into_iter()
-                .map(|(app, titles)| {
-                    let titles: Vec<String> = titles
-                        .into_iter()
-                        .filter(|t| !t.is_empty())
-                        .map(|t| format!("\"{t}\""))
-                        .collect();
-                    if titles.is_empty() {
-                        app.to_string()
-                    } else {
-                        format!("{app} ({})", titles.join(", "))
-                    }
-                })
-                .collect();
-            format!(
+            suffix.push_str(&format!(
                 "\n\n🪟 Action opened new window(s): {}.",
-                summaries.join("; ")
-            )
+                window_summaries(&self.new_windows)
+            ));
         } else {
-            "\n\n🔀 Action caused a different app to become frontmost.".to_string()
+            suffix.push_str("\n\n🔀 Action caused a different app to become frontmost.");
         }
+        suffix
     }
 }
 
-/// Default poll deadline — new windows triggered by a click typically
-/// appear within ~200ms on macOS; 1.0s gives the wildcard suppressor
-/// time to fire and settle.
-const DEFAULT_TIMEOUT: Duration = Duration::from_millis(1000);
+/// Result suffix for an action whose caller skipped the window-change wait.
+pub(crate) const DEFERRED_NOTE: &str =
+    "\n\n⏭️ Window changes not observed: post_action_wait \"none\" \
+     returned without waiting. A later window change may be reported on the same caller's \
+     next action for that process.";
 
-/// Default inter-poll interval. Matches Swift's 50ms.
-const DEFAULT_POLL_INTERVAL: Duration = Duration::from_millis(50);
+/// `App ("Title", …); Other` for a result suffix, grouped by app name.
+fn window_summaries(windows: &[WindowEvent]) -> String {
+    let mut by_app: std::collections::BTreeMap<&str, Vec<&str>> = std::collections::BTreeMap::new();
+    for w in windows {
+        by_app.entry(&w.app_name).or_default().push(&w.title);
+    }
+    by_app
+        .into_iter()
+        .map(|(app, titles)| {
+            let titles: Vec<String> = titles
+                .into_iter()
+                .filter(|t| !t.is_empty())
+                .map(|t| format!("\"{t}\""))
+                .collect();
+            if titles.is_empty() {
+                app.to_string()
+            } else {
+                format!("{app} ({})", titles.join(", "))
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("; ")
+}
 
-/// Public API. Mirrors Swift `enum WindowChangeDetector` — no state of
-/// its own; all state lives inside the returned `Snapshot`.
+/// Returns true when a window belongs to this cua-driver process, including
+/// transient UI such as the agent cursor overlay. Those windows are internal
+/// implementation details rather than action-triggered application windows.
+fn is_daemon_window(window: &WindowInfo) -> bool {
+    window.pid == std::process::id() as i32
+}
+
+/// The report is capped separately from the native guard. The batch
+/// cap must still cover an AppKit menu posted on a later run-loop turn.
+const REPORT_WINDOW: Duration = Duration::from_millis(95);
+
+#[cfg(test)]
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+#[cfg(test)]
+use cua_driver_core::window_observation::timeout_from;
+
 pub struct WindowChangeDetector;
 
 impl WindowChangeDetector {
@@ -208,12 +284,47 @@ impl WindowChangeDetector {
         suppress_focus: bool,
         allowed_pid: Option<i32>,
     ) -> Snapshot {
-        let window_ids: HashSet<u32> = windows::visible_windows()
-            .into_iter()
-            .filter(|w| w.layer == 0)
-            .map(|w| w.window_id)
-            .collect();
+        // A new action supersedes the previous action's suppression lease.
+        focus_arbiter::end_detached();
+        Self::from_visible(
+            &host_windows(),
+            Dispatch::current().previous_open(),
+            prior_front,
+            suppress_focus,
+            allowed_pid,
+        )
+    }
 
+    fn from_visible(
+        windows: &[WindowInfo],
+        previous: Option<Window>,
+        prior_front: Option<i32>,
+        suppress_focus: bool,
+        allowed_pid: Option<i32>,
+    ) -> Snapshot {
+        let ids = windows.iter().map(|w| w.window_id).collect();
+        let mut snapshot = Self::capture_from(ids, prior_front, suppress_focus, allowed_pid);
+        if let Some(prev) = previous {
+            snapshot.earlier = windows
+                .iter()
+                .filter(|w| {
+                    w.pid as u32 == prev.pid
+                        && u64::from(w.window_id) == prev.id
+                        && !is_daemon_window(w)
+                })
+                .map(WindowEvent::from)
+                .collect();
+        }
+        snapshot
+    }
+
+    /// `capture` over an already-read window set.
+    fn capture_from(
+        window_ids: HashSet<u32>,
+        prior_front: Option<i32>,
+        suppress_focus: bool,
+        allowed_pid: Option<i32>,
+    ) -> Snapshot {
         // Arm wildcard suppression — covers snapshot → detect window.
         // restore_to = caller-captured frontmost; target = wildcard
         // (any other pid). If there's no frontmost (rare — screensaver,
@@ -238,6 +349,7 @@ impl WindowChangeDetector {
             window_ids,
             front_pid: prior_front,
             _lease: lease,
+            earlier: Vec::new(),
         }
     }
 }
@@ -248,94 +360,118 @@ impl Snapshot {
         self.front_pid
     }
 
-    /// Poll for up to `DEFAULT_TIMEOUT` for new windows or a
-    /// foreground-app change. Returns as soon as a change is detected
-    /// or the timeout elapses.
-    ///
-    /// Consumes the snapshot — the wildcard suppression lease is
-    /// dropped when this returns (covers the full action + detection
-    /// window).
+    /// Return an observation of new windows and foreground changes.
     pub fn detect(self) -> Changes {
-        self.detect_with(DEFAULT_TIMEOUT, DEFAULT_POLL_INTERVAL)
+        self.detect_bounded(window_change_timeout())
     }
 
-    /// Async wrapper around `detect()` — runs the synchronous poll
-    /// loop on a `spawn_blocking` thread so it doesn't stall the
-    /// tokio runtime. Most action-tool call sites should prefer this
-    /// over the blocking `detect()`.
-    pub async fn detect_async(self) -> Changes {
-        // Move the Snapshot (and its embedded lease) onto the blocking
-        // thread; the lease's Drop runs there when detect_with returns.
-        tokio::task::spawn_blocking(move || self.detect())
-            .await
-            .unwrap_or_else(|_| Changes::no_change())
+    /// `detect()` with explicit bounds. A zero timeout drops the snapshot
+    /// (and its wildcard suppression lease) immediately without reading
+    /// the window list again.
+    pub(crate) fn detect_bounded(self, timeout: Duration) -> Changes {
+        self.detect_bounded_with(timeout, observe_host)
     }
 
-    /// Same as `detect()` but with configurable timing — exposed for
-    /// tests / callers that want a tighter or looser poll window.
-    pub fn detect_with(self, timeout: Duration, poll_interval: Duration) -> Changes {
-        let deadline = Instant::now() + timeout;
-        loop {
-            std::thread::sleep(poll_interval);
+    /// `detect_bounded` over an explicit observer of the current layer-0
+    /// windows and frontmost pid.
+    fn detect_bounded_with(
+        self,
+        timeout: Duration,
+        observe: impl FnMut() -> (Vec<WindowInfo>, Option<i32>) + Send + 'static,
+    ) -> Changes {
+        let report = Dispatch::current().report_budget(timeout, REPORT_WINDOW);
+        self.detect_bounded_reporting(timeout, report, observe)
+    }
 
-            let current: Vec<WindowInfo> = windows::visible_windows()
-                .into_iter()
-                .filter(|w| w.layer == 0)
-                .collect();
-            let current_ids: HashSet<u32> = current.iter().map(|w| w.window_id).collect();
+    /// Limit the synchronous comparison independently of suppression.
+    fn detect_bounded_reporting(
+        self,
+        timeout: Duration,
+        report_window: Duration,
+        observe: impl FnMut() -> (Vec<WindowInfo>, Option<i32>) + Send + 'static,
+    ) -> Changes {
+        self.detect_bounded_until(timeout, report_window, observe, || false)
+    }
 
-            let new_windows: Vec<WindowEvent> = current
-                .iter()
-                .filter(|w| !self.window_ids.contains(&w.window_id))
-                .map(|w| WindowEvent {
-                    window_id: w.window_id,
-                    pid: w.pid,
-                    app_name: w.app_name.clone(),
-                    title: w.title.clone(),
-                })
-                .collect();
-            // Diff the other direction too — keeps unit tests honest
-            // even though Swift's result_suffix only uses opened windows.
-            let _closed: Vec<u32> = self
-                .window_ids
-                .iter()
-                .copied()
-                .filter(|id| !current_ids.contains(id))
-                .collect();
-
-            let current_front = apps::frontmost_pid();
-            let foreground_changed = match (self.front_pid, current_front) {
-                (Some(orig), Some(cur)) => orig != cur,
-                _ => false,
-            };
-
-            if !new_windows.is_empty() || foreground_changed {
-                return Changes {
-                    new_windows,
-                    foreground_changed,
-                };
-            }
-            if Instant::now() >= deadline {
-                return Changes::no_change();
-            }
+    /// A native read can establish that the action's effect has settled
+    /// before the report deadline. The suppression lease is independent.
+    fn detect_bounded_until(
+        mut self,
+        timeout: Duration,
+        report_window: Duration,
+        observe: impl FnMut() -> (Vec<WindowInfo>, Option<i32>) + Send + 'static,
+        mut settled: impl FnMut() -> bool,
+    ) -> Changes {
+        let started = Instant::now();
+        let until = started + timeout;
+        let mut result = if timeout.is_zero() {
+            Changes::not_polled()
+        } else if report_window.is_zero() {
+            Changes::deferred()
+        } else {
+            let mut observe = observe;
+            let mut changes = None;
+            desktop().confirm((started + report_window).min(until), || {
+                changes = self.observe_once(&mut observe);
+                changes.is_some() || settled()
+            });
+            changes.unwrap_or_else(Changes::no_change)
+        };
+        if !result.needs_restore() && Instant::now() < until {
+            focus_arbiter::detach(self._lease.take(), until);
         }
+        result.earlier_new_windows = self.earlier;
+        result
     }
 
-    // ── Internal helpers — also used by unit tests via the `pub(super)`
-    // path so the diff logic can be exercised without driving the live
-    // window enumerator. ────────────────────────────────────────────
+    /// Keep WindowServer reads off the async executor.
+    pub async fn detect_async(self) -> Changes {
+        self.detect_async_until(|| false).await
+    }
+
+    /// Resolve the report budget on the dispatch task. Both the window
+    /// read and the optional application predicate run on a blocking worker.
+    pub async fn detect_async_until(
+        self,
+        settled: impl FnMut() -> bool + Send + 'static,
+    ) -> Changes {
+        let timeout = window_change_timeout();
+        let report = Dispatch::current().report_budget(timeout, REPORT_WINDOW);
+        cua_driver_core::desktop_state::spawn_blocking(move || {
+            self.detect_bounded_until(timeout, report, observe_host, settled)
+        })
+        .await
+        .unwrap_or_else(|_| Changes::not_polled())
+    }
+
+    /// One observation against the snapshot: the change it shows, if any.
+    fn observe_once(
+        &self,
+        observe: &mut impl FnMut() -> (Vec<WindowInfo>, Option<i32>),
+    ) -> Option<Changes> {
+        let (current, current_front) = observe();
+        // Keep the live detector and the pure regression tests on the same
+        // diff path so daemon-window filtering cannot drift between them.
+        let (new_windows, _closed) = Self::diff(&self.window_ids, &current);
+        let foreground_changed = match (self.front_pid, current_front) {
+            (Some(orig), Some(cur)) => orig != cur,
+            _ => false,
+        };
+        (!new_windows.is_empty() || foreground_changed).then(|| Changes {
+            new_windows,
+            foreground_changed,
+            ..Changes::no_change()
+        })
+    }
+
+    // ── Internal helpers — also used by unit tests so the diff logic can be
+    // exercised without driving the live window enumerator. ──────────────
 
     /// Pure-function diff: given the snapshot's window-id set + a
     /// list of currently-visible windows, return the (opened, closed)
-    /// classification.
-    ///
-    /// `#[allow(dead_code)]`: today only the `#[cfg(test)]` block below
-    /// constructs this — production callers `wait_for_window_change` /
-    /// `wait_for_window_close` keep the (opened, closed) split inline.
-    /// Kept `pub(crate)` because the doc comment near the top of this
-    /// `impl` block calls it out as the entry point for unit-testing the
-    /// diff logic without driving the live window enumerator.
-    #[allow(dead_code)]
+    /// classification. Opened windows owned by this daemon are excluded so
+    /// transient UI such as the cursor overlay is not reported as an action
+    /// side effect.
     pub(crate) fn diff(
         snapshot_ids: &HashSet<u32>,
         current: &[WindowInfo],
@@ -344,12 +480,8 @@ impl Snapshot {
         let opened: Vec<WindowEvent> = current
             .iter()
             .filter(|w| !snapshot_ids.contains(&w.window_id))
-            .map(|w| WindowEvent {
-                window_id: w.window_id,
-                pid: w.pid,
-                app_name: w.app_name.clone(),
-                title: w.title.clone(),
-            })
+            .filter(|w| !is_daemon_window(w))
+            .map(WindowEvent::from)
             .collect();
         let closed: Vec<u32> = snapshot_ids
             .iter()
@@ -360,69 +492,75 @@ impl Snapshot {
     }
 }
 
+/// The host's visible layer-0 windows.
+fn host_windows() -> Vec<WindowInfo> {
+    windows::visible_windows_without_spaces()
+}
+
+/// Sample visible layer-0 windows and the frontmost pid.
+fn observe_host() -> (Vec<WindowInfo>, Option<i32>) {
+    (host_windows(), apps::frontmost_pid())
+}
+
 // ── Tests ────────────────────────────────────────────────────────────────────
+
+/// Time-boxed observation of a window list that never changes, as for an
+/// action that opens nothing. Support for the step-latency benchmark.
+#[cfg(test)]
+pub(crate) fn observe_quiet_window_list(timeout: Duration, report_window: Duration) {
+    let snap = WindowChangeDetector::capture_from(HashSet::new(), Some(7), false, None);
+    let _ = snap.detect_bounded_reporting(timeout, report_window, || (Vec::new(), Some(7)));
+    focus_arbiter::end_detached();
+}
+
+/// The report window of a direct call. Support for the step-latency benchmark.
+#[cfg(test)]
+pub(crate) const DIRECT_REPORT_WINDOW: Duration = REPORT_WINDOW;
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::windows::WindowBounds;
 
-    fn win(id: u32, pid: i32, app: &str, title: &str) -> WindowInfo {
+    fn win(window_id: u32, pid: i32, app_name: &str, title: &str) -> WindowInfo {
         WindowInfo {
-            window_id: id,
+            window_id,
             pid,
-            app_name: app.into(),
-            title: title.into(),
+            app_name: app_name.to_owned(),
+            title: title.to_owned(),
             bounds: WindowBounds {
-                x: 0.,
-                y: 0.,
-                width: 100.,
-                height: 100.,
+                x: 0.0,
+                y: 0.0,
+                width: 100.0,
+                height: 100.0,
             },
             layer: 0,
-            z_index: 0,
+            z_index: Some(0),
             is_on_screen: true,
-            on_screen_evidence: Some(true),
             current_space_id: None,
             on_current_space: None,
             space_ids: None,
         }
     }
 
+    /// Regression for trycua/cua#1592 Bug 2. This exercises the same `diff`
+    /// path used by `detect_with`, rather than separately testing a predicate
+    /// that production could accidentally stop applying.
     #[test]
-    fn diff_finds_opened_window() {
-        let snap: HashSet<u32> = [1, 2].into_iter().collect();
+    fn diff_excludes_new_windows_owned_by_the_daemon() {
+        let snap: HashSet<u32> = [1].into_iter().collect();
+        let daemon_pid = std::process::id() as i32;
         let cur = vec![
-            win(1, 100, "Safari", "Home"),
-            win(2, 100, "Safari", "Tab2"),
-            win(3, 101, "Mail", "Inbox"),
+            win(1, daemon_pid + 1, "Safari", "Home"),
+            win(2, daemon_pid, "Cua Driver", ""),
+            win(3, daemon_pid + 2, "Mail", "Inbox"),
         ];
+
         let (opened, closed) = Snapshot::diff(&snap, &cur);
+
         assert_eq!(opened.len(), 1);
         assert_eq!(opened[0].window_id, 3);
         assert_eq!(opened[0].app_name, "Mail");
-        assert_eq!(opened[0].title, "Inbox");
-        assert!(closed.is_empty());
-    }
-
-    #[test]
-    fn diff_finds_closed_window() {
-        let snap: HashSet<u32> = [1, 2, 3].into_iter().collect();
-        let cur = vec![win(1, 100, "Safari", "Home")];
-        let (opened, closed) = Snapshot::diff(&snap, &cur);
-        assert!(opened.is_empty());
-        assert_eq!(closed.len(), 2);
-        let closed_set: HashSet<u32> = closed.into_iter().collect();
-        assert!(closed_set.contains(&2));
-        assert!(closed_set.contains(&3));
-    }
-
-    #[test]
-    fn diff_no_change() {
-        let snap: HashSet<u32> = [1, 2].into_iter().collect();
-        let cur = vec![win(1, 100, "Safari", "A"), win(2, 100, "Safari", "B")];
-        let (opened, closed) = Snapshot::diff(&snap, &cur);
-        assert!(opened.is_empty());
         assert!(closed.is_empty());
     }
 
@@ -434,8 +572,61 @@ mod tests {
     }
 
     #[test]
+    fn window_identity_keeps_earlier_and_current_windows_apart() {
+        let changes = Changes {
+            earlier_new_windows: vec![WindowEvent {
+                window_id: 101,
+                pid: 1001,
+                app_name: "Earlier".into(),
+                title: "Detached tail".into(),
+            }],
+            new_windows: vec![WindowEvent {
+                window_id: 202,
+                pid: 1002,
+                app_name: "Immediate".into(),
+                title: "Immediate window".into(),
+            }],
+            ..Changes::no_change()
+        };
+        let mut structured = serde_json::json!({ "effect": "unverifiable" });
+        changes.add_window_identity(&mut structured);
+        assert_eq!(
+            structured,
+            serde_json::json!({
+                "effect": "unverifiable",
+                "new_windows": [
+                    {"window_id": 202, "pid": 1002, "title": "Immediate window"}
+                ],
+                "earlier_new_windows": [
+                    {"window_id": 101, "pid": 1001, "title": "Detached tail"}
+                ]
+            })
+        );
+
+        let earlier_only = Changes {
+            new_windows: Vec::new(),
+            ..changes
+        };
+        let mut structured = serde_json::json!({});
+        earlier_only.add_window_identity(&mut structured);
+        assert!(structured.get("new_windows").is_none());
+        assert_eq!(structured["earlier_new_windows"][0]["window_id"], 101);
+
+        for empty in [
+            Changes::no_change(),
+            Changes::not_polled(),
+            Changes::deferred(),
+        ] {
+            let mut structured = serde_json::json!({});
+            empty.add_window_identity(&mut structured);
+            assert_eq!(structured, serde_json::json!({}));
+        }
+    }
+
+    #[test]
     fn changes_result_suffix_single_new_window_with_title() {
         let c = Changes {
+            polled: true,
             new_windows: vec![WindowEvent {
                 window_id: 99,
                 pid: 100,
@@ -443,6 +634,7 @@ mod tests {
                 title: "New Tab".into(),
             }],
             foreground_changed: false,
+            ..Changes::no_change()
         };
         assert!(c.needs_restore());
         assert_eq!(
@@ -454,6 +646,7 @@ mod tests {
     #[test]
     fn changes_result_suffix_groups_windows_by_app() {
         let c = Changes {
+            polled: true,
             new_windows: vec![
                 WindowEvent {
                     window_id: 1,
@@ -475,6 +668,7 @@ mod tests {
                 },
             ],
             foreground_changed: true,
+            ..Changes::no_change()
         };
         let suffix = c.result_suffix();
         // BTreeMap sort order is alphabetical by app name → Chrome before Mail.
@@ -487,8 +681,10 @@ mod tests {
     #[test]
     fn changes_result_suffix_foreground_change_only() {
         let c = Changes {
+            polled: true,
             new_windows: vec![],
             foreground_changed: true,
+            ..Changes::no_change()
         };
         assert!(c.needs_restore());
         assert_eq!(
@@ -500,6 +696,7 @@ mod tests {
     #[test]
     fn changes_result_suffix_empty_title_is_dropped() {
         let c = Changes {
+            polled: true,
             new_windows: vec![WindowEvent {
                 window_id: 1,
                 pid: 100,
@@ -507,6 +704,7 @@ mod tests {
                 title: "".into(),
             }],
             foreground_changed: false,
+            ..Changes::no_change()
         };
         // No title → just the app name, no parentheses.
         assert_eq!(
@@ -515,20 +713,412 @@ mod tests {
         );
     }
 
-    /// Regression: `snapshot(prior_front)` must store the caller's
-    /// captured front pid verbatim (rather than re-reading it inside
-    /// the function and racing with concurrent activations).
+    #[test]
+    fn host_bounds_unset_keep_macos_defaults() {
+        let b = timeout_from(None);
+        assert_eq!(b, Duration::from_millis(1000));
+        assert!(!b.is_zero());
+    }
+
+    #[test]
+    fn host_bounds_valid_values_are_honored() {
+        let b = timeout_from(Some("200"));
+        assert_eq!(b, Duration::from_millis(200));
+    }
+
+    #[test]
+    fn host_bounds_zero_timeout_skips_observation() {
+        let b = timeout_from(Some("0"));
+        assert!(b.is_zero());
+    }
+
+    #[test]
+    fn host_bounds_invalid_values_keep_macos_defaults() {
+        for raw in ["", "abc", "-5", "2.5", "99999999999999999999"] {
+            let b = timeout_from(Some(raw));
+            assert_eq!(b, Duration::from_millis(1000), "timeout for {raw:?}");
+        }
+    }
+
+    #[test]
+    fn host_bounds_too_large_values_are_clamped() {
+        use cua_driver_core::window_observation::MAX_WINDOW_CHANGE_TIMEOUT;
+        let b = timeout_from(Some("3600000"));
+        assert_eq!(b, MAX_WINDOW_CHANGE_TIMEOUT);
+    }
+
+    /// A zero timeout returns immediately with no change instead of
+    /// sleeping a poll interval, and never observes the host again.
+    #[test]
+    fn zero_timeout_detect_returns_without_polling() {
+        let snap = WindowChangeDetector::capture_from(HashSet::new(), None, false, None);
+        let started = Instant::now();
+        let changes = snap.detect_bounded_with(timeout_from(Some("0")), || {
+            panic!("a zero timeout must not observe the host")
+        });
+        assert!(started.elapsed() < Duration::from_millis(25));
+        assert!(!changes.polled);
+        assert!(!changes.needs_restore());
+        assert_eq!(changes.result_suffix(), "");
+    }
+
+    /// The other half of the pair above: a poll that ran is `polled` whether
+    /// or not anything opened before its deadline, so a skipped poll never
+    /// reads as a quiet one.
+    #[test]
+    fn a_poll_that_ran_is_polled_even_when_it_times_out() {
+        let snap = WindowChangeDetector::capture_from(HashSet::from([1]), Some(7), false, None);
+        let observations = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counter = observations.clone();
+        let changes = snap.detect_bounded_with(timeout_from(Some("30")), move || {
+            counter.fetch_add(1, Ordering::SeqCst);
+            (vec![win(1, 7, "App", "Main")], Some(7))
+        });
+        assert!(changes.polled);
+        assert!(observations.load(Ordering::SeqCst) >= 1);
+        assert!(changes.new_windows.is_empty());
+        assert!(!changes.foreground_changed);
+    }
+
+    /// A poll reports a newly opened window and a foreground change as soon
+    /// as it observes them.
+    #[test]
+    fn a_poll_reports_new_windows_and_foreground_changes() {
+        let snap = WindowChangeDetector::capture_from(HashSet::from([1]), Some(7), false, None);
+        let changes = snap.detect_bounded_with(timeout_from(Some("1000")), || {
+            (
+                vec![win(1, 7, "App", "Main"), win(2, 8, "Other", "Popup")],
+                Some(8),
+            )
+        });
+        assert!(changes.polled);
+        assert!(changes.foreground_changed);
+        assert_eq!(
+            changes
+                .new_windows
+                .iter()
+                .map(|w| w.window_id)
+                .collect::<Vec<_>>(),
+            vec![2]
+        );
+    }
+
+    /// Regression: the snapshot must store the caller's captured front pid
+    /// verbatim (rather than re-reading it inside the function and racing
+    /// with concurrent activations).
     #[test]
     fn snapshot_stores_caller_prior_front() {
         // Use an obviously bogus pid so we'd notice if the impl silently
-        // fell back to the live frontmost on this test runner.
+        // fell back to a live frontmost read.
         let bogus_prior = Some(424242_i32);
-        let snap = WindowChangeDetector::snapshot(bogus_prior);
+        let snap = WindowChangeDetector::capture_from(HashSet::new(), bogus_prior, false, None);
         assert_eq!(snap.front_pid(), bogus_prior);
 
-        // None must round-trip too — and must skip the lease without
-        // panicking (no frontmost to restore to).
-        let snap_none = WindowChangeDetector::snapshot(None);
+        let snap_none = WindowChangeDetector::capture_from(HashSet::new(), None, true, None);
         assert_eq!(snap_none.front_pid(), None);
+        assert!(
+            snap_none._lease.is_none(),
+            "no frontmost pid means no lease"
+        );
+    }
+
+    /// The tail state is process-wide; tests that touch it run one at a time.
+    static TAIL_TEST_LOCK: Mutex<()> = Mutex::new(());
+
+    /// A quiet action returns after the report window, not the whole
+    /// deadline, and the remainder keeps running detached.
+    #[test]
+    fn a_quiet_poll_returns_after_the_report_window_and_detaches_the_rest() {
+        let _serial = lock(&TAIL_TEST_LOCK);
+        focus_arbiter::end_detached();
+        let snap = WindowChangeDetector::capture_from(HashSet::from([1]), Some(7), false, None);
+        let started = Instant::now();
+        let changes = snap.detect_bounded_with(timeout_from(Some("3000")), || {
+            (vec![win(1, 7, "App", "Main")], Some(7))
+        });
+        let elapsed = started.elapsed();
+        assert!(changes.polled);
+        assert!(!changes.needs_restore());
+        assert!(elapsed >= REPORT_WINDOW, "returned after {elapsed:?}");
+        assert!(
+            elapsed < Duration::from_millis(1500),
+            "returned after {elapsed:?}"
+        );
+        assert!(focus_arbiter::has_detached(), "the remainder runs detached");
+        focus_arbiter::end_detached();
+        assert!(!focus_arbiter::has_detached());
+    }
+
+    /// A step of a batch returns after the shorter batch report window, and
+    /// the rest of the deadline still runs detached with the lease held.
+    #[test]
+    fn a_batched_quiet_poll_returns_after_the_batch_report_window() {
+        use cua_driver_core::step_pacing::{scope, StepPacing, BATCH_REPORT_WINDOW};
+        let _serial = lock(&TAIL_TEST_LOCK);
+        focus_arbiter::end_detached();
+        assert!(BATCH_REPORT_WINDOW < REPORT_WINDOW);
+        let timeout = timeout_from(Some("3000"));
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .expect("runtime");
+        let budget = runtime.block_on(scope(StepPacing::Batched, async move {
+            Dispatch::current().report_budget(timeout, REPORT_WINDOW)
+        }));
+        assert_eq!(budget, BATCH_REPORT_WINDOW);
+        let snap = WindowChangeDetector::capture_from(HashSet::from([1]), Some(7), false, None);
+        let started = Instant::now();
+        let changes = snap.detect_bounded_reporting(timeout, budget, || {
+            (vec![win(1, 7, "App", "Main")], Some(7))
+        });
+        let elapsed = started.elapsed();
+        assert!(changes.polled);
+        assert!(!changes.needs_restore());
+        assert!(elapsed >= BATCH_REPORT_WINDOW, "returned after {elapsed:?}");
+        assert!(
+            elapsed < Duration::from_millis(1500),
+            "a batched step waited out the full deadline: {elapsed:?}"
+        );
+        assert!(focus_arbiter::has_detached(), "the remainder runs detached");
+        focus_arbiter::end_detached();
+    }
+
+    /// An action whose own effect has settled returns before the report
+    /// window ends, and the remainder still runs detached with its lease, so
+    /// focus protection lasts as long as before (trycua/cua#4792).
+    #[test]
+    fn a_settled_action_returns_early_and_keeps_the_detached_watch() {
+        let _serial = lock(&TAIL_TEST_LOCK);
+        focus_arbiter::end_detached();
+        let snap = WindowChangeDetector::capture_from(HashSet::from([1]), Some(7), false, None);
+        let report_window = Duration::from_millis(600);
+        let ready = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let signal = ready.clone();
+        let started = Instant::now();
+        let event = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(20));
+            signal.store(true, Ordering::Release);
+            desktop().publish(cua_driver_core::desktop_state::Event::Configure(Window {
+                pid: 7,
+                id: 1,
+            }));
+        });
+        let changes = snap.detect_bounded_until(
+            timeout_from(Some("3000")),
+            report_window,
+            || (vec![win(1, 7, "App", "Main")], Some(7)),
+            move || ready.load(Ordering::Acquire),
+        );
+        let elapsed = started.elapsed();
+        event.join().unwrap();
+        assert!(changes.polled && !changes.needs_restore());
+        assert!(
+            elapsed < report_window,
+            "a settled action waited out the report window: {elapsed:?}"
+        );
+        assert!(focus_arbiter::has_detached(), "the remainder runs detached");
+        focus_arbiter::end_detached();
+    }
+
+    /// A window that opens before the action settles is still reported.
+    #[test]
+    fn a_window_seen_before_settling_is_still_reported() {
+        let _serial = lock(&TAIL_TEST_LOCK);
+        focus_arbiter::end_detached();
+        let snap = WindowChangeDetector::capture_from(HashSet::from([1]), Some(7), false, None);
+        let changes = snap.detect_bounded_until(
+            timeout_from(Some("3000")),
+            REPORT_WINDOW,
+            || {
+                (
+                    vec![win(1, 7, "App", "Main"), win(2, 7, "App", "Sheet")],
+                    Some(7),
+                )
+            },
+            || true,
+        );
+        assert_eq!(changes.new_windows.len(), 1);
+        assert!(!focus_arbiter::has_detached());
+    }
+
+    /// The shorter window still reports a window that opens inside it.
+    #[test]
+    fn a_batched_poll_still_reports_a_window_that_opens_quickly() {
+        use cua_driver_core::step_pacing::BATCH_REPORT_WINDOW;
+        let _serial = lock(&TAIL_TEST_LOCK);
+        focus_arbiter::end_detached();
+        let started = Instant::now();
+        let snap = WindowChangeDetector::capture_from(HashSet::from([1]), Some(7), false, None);
+        let changes = snap.detect_bounded_reporting(
+            timeout_from(Some("3000")),
+            BATCH_REPORT_WINDOW,
+            move || {
+                if started.elapsed() > Duration::from_millis(40) {
+                    (
+                        vec![win(1, 7, "App", "Main"), win(2, 7, "App", "Menu")],
+                        Some(7),
+                    )
+                } else {
+                    (vec![win(1, 7, "App", "Main")], Some(7))
+                }
+            },
+        );
+        assert_eq!(changes.new_windows.len(), 1);
+    }
+
+    /// `post_action_wait: "none"` (a zero report window) returns at once
+    /// without observing, says so, and hands the whole deadline to the
+    /// detached watch, which still records a late window.
+    #[test]
+    fn a_skipped_wait_returns_at_once_and_watches_detached() {
+        let _serial = lock(&TAIL_TEST_LOCK);
+        focus_arbiter::end_detached();
+        let opened = cua_driver_core::desktop_state::Event::Open(Window { pid: 7, id: 2 });
+        let epoch = desktop().snapshot().epoch;
+        let snap = WindowChangeDetector::capture_from(HashSet::from([1]), Some(7), false, None);
+        let started = Instant::now();
+        let changes =
+            snap.detect_bounded_reporting(timeout_from(Some("2000")), Duration::ZERO, || {
+                panic!("a skipped wait must not read the window list")
+            });
+        let elapsed = started.elapsed();
+        assert!(changes.deferred && !changes.polled);
+        assert!(!changes.needs_restore());
+        assert!(
+            elapsed < Duration::from_millis(100),
+            "returned after {elapsed:?}"
+        );
+        assert_eq!(changes.result_suffix(), DEFERRED_NOTE);
+        assert!(focus_arbiter::has_detached());
+        desktop().publish(opened);
+        assert_eq!(
+            desktop().change_since(epoch, Instant::now(), 7),
+            Some(opened)
+        );
+        focus_arbiter::end_detached();
+    }
+
+    /// The desktop lane is held through the action and its report window,
+    /// never through the detached supervision: once the action's call ends,
+    /// the next desktop action is admitted while the first action's watch and
+    /// focus-steal lease are still running (trycua/cua#4771).
+    #[test]
+    fn the_desktop_lane_is_free_while_the_detached_watch_runs() {
+        use cua_driver_core::tool::DesktopCall;
+        let _serial = lock(&TAIL_TEST_LOCK);
+        focus_arbiter::end_detached();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .expect("runtime");
+        runtime.block_on(async {
+            let call = DesktopCall::acquire().await.expect("desktop lane");
+            let started = Instant::now();
+            let changes = call
+                .scope(async {
+                    // Captured inside the action, as an adapter captures it.
+                    let snap = WindowChangeDetector::capture_from(
+                        HashSet::from([1]),
+                        Some(7),
+                        false,
+                        None,
+                    );
+                    snap.detect_bounded_with(timeout_from(Some("10000")), || {
+                        (vec![win(1, 7, "App", "Main")], Some(7))
+                    })
+                })
+                .await;
+            drop(call);
+            assert!(changes.polled && !changes.needs_restore());
+            assert!(focus_arbiter::has_detached(), "the remainder runs detached");
+            let next = tokio::time::timeout(Duration::from_secs(5), DesktopCall::acquire())
+                .await
+                .expect("the next desktop action waited for the detached watch")
+                .expect("desktop lane");
+            assert!(
+                focus_arbiter::has_detached(),
+                "the next action was admitted only after the detached watch ended"
+            );
+            assert!(
+                started.elapsed() < Duration::from_secs(10),
+                "admitted after {:?}",
+                started.elapsed()
+            );
+            drop(next);
+        });
+        focus_arbiter::end_detached();
+    }
+
+    /// A deadline inside the report window behaves as before: no tail.
+    #[test]
+    fn a_short_deadline_leaves_no_detached_tail() {
+        let _serial = lock(&TAIL_TEST_LOCK);
+        focus_arbiter::end_detached();
+        let snap = WindowChangeDetector::capture_from(HashSet::from([1]), Some(7), false, None);
+        let changes = snap.detect_bounded_with(timeout_from(Some("40")), || {
+            (vec![win(1, 7, "App", "Main")], Some(7))
+        });
+        assert!(!changes.needs_restore());
+        assert!(!focus_arbiter::has_detached());
+    }
+
+    /// A window that opens after the result returned is reported on the next
+    /// action's result, then not again.
+    #[test]
+    fn a_late_window_is_reported_on_the_next_result() {
+        let _serial = lock(&TAIL_TEST_LOCK);
+        focus_arbiter::end_detached();
+        use cua_driver_core::desktop_state::Event;
+        let first = WindowChangeDetector::capture_from(HashSet::from([1]), Some(7), false, None)
+            .detect_bounded_with(timeout_from(Some("3000")), || {
+                (vec![win(1, 7, "App", "Main")], Some(7))
+            });
+        assert!(!first.needs_restore());
+        let epoch = desktop().snapshot().epoch;
+        desktop().publish(Event::Open(Window { pid: 7, id: 2 }));
+        let seen = desktop().change_since(epoch, Instant::now(), 7);
+        let Some(Event::Open(window)) = seen else {
+            panic!("missing late event")
+        };
+        let visible = vec![win(1, 7, "App", "Main"), win(2, 7, "App", "Save")];
+        let next = WindowChangeDetector::from_visible(&visible, Some(window), Some(7), false, None);
+        focus_arbiter::end_detached();
+        let second = next.detect_bounded_with(timeout_from(Some("0")), || {
+            panic!("a zero timeout must not observe the host")
+        });
+        assert_eq!(
+            second.result_suffix(),
+            "\n\n🪟 After the previous action returned, it opened new window(s): App (\"Save\")."
+        );
+        assert!(!second.needs_restore());
+        assert!(desktop()
+            .change_since(desktop().snapshot().epoch, Instant::now(), 7)
+            .is_none());
+        let reused = Window { pid: 8, id: 2 };
+        assert!(
+            WindowChangeDetector::from_visible(&visible, Some(reused), Some(7), false, None)
+                .earlier
+                .is_empty()
+        );
+    }
+
+    /// The next action ends the previous tail before it acts, so a lingering
+    /// wildcard lease cannot revert an activation the driver asked for.
+    #[test]
+    fn end_detached_stops_the_detached_observation() {
+        let _serial = lock(&TAIL_TEST_LOCK);
+        focus_arbiter::end_detached();
+        let snap = WindowChangeDetector::capture_from(HashSet::from([1]), Some(7), false, None);
+        let observations = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counter = observations.clone();
+        let _ = snap.detect_bounded_with(timeout_from(Some("3000")), move || {
+            counter.fetch_add(1, Ordering::SeqCst);
+            (vec![win(1, 7, "App", "Main")], Some(7))
+        });
+        focus_arbiter::end_detached();
+        std::thread::sleep(Duration::from_millis(40));
+        let after_end = observations.load(Ordering::SeqCst);
+        std::thread::sleep(Duration::from_millis(80));
+        assert_eq!(observations.load(Ordering::SeqCst), after_end);
+        assert!(!focus_arbiter::has_detached());
     }
 }

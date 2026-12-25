@@ -41,7 +41,7 @@ The per-event rows are dimmed and inactive while **Session sounds** is off. Erro
 
 ## Other sounds
 
-Two features have their own sound settings: the shutter cue for Appshots (**Capture sound** in [Settings > This Mac > Appshots](zeron://settings/appshots)) and the click sound when an agent uses your Mac (**Click sounds** in [Settings > This Mac > Computer use](zeron://settings/computer)).
+Two features have their own sound settings: the shutter cue for Appshots (**Capture sound** in [Settings > This Mac > Appshots](zeron://settings/appshots)) and the click sound when an agent uses your Mac (**Click sounds** in [Settings > Browser and computer](zeron://settings/computer)).
 
 A [voice call](zeron://docs/voice) plays a short chime when it starts and when it ends. **Session sounds** does not turn these off.
 

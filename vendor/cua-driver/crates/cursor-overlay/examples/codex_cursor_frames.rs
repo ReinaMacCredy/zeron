@@ -164,6 +164,7 @@ impl Probe for RenderStateCore {
         let mut probe = codex();
         probe.fog_tint = self.fog_tint;
         probe.pos = self.pos;
+        probe.placed = true;
         probe.compact_motion = self.compact_motion.clone();
         probe.codex = self.codex.clone();
         probe

@@ -53,7 +53,6 @@ enum Palette {
         case .codeText: dynamic(0x303035, 0xE8E8EA)
         case .codeBackground: codeBackground
         case .codeBorder: codeBorder
-        case .quoteBar: dynamic(0x5B43E8, 0x8B7CF6, alpha: 0.45)
         case .rule: hairline
         case .tableBorder: dynamic(0xE2E2E6, 0x232327)
         case .tableHeaderBackground: dynamic(0xF3F3F5, 0x121215)

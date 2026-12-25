@@ -2875,9 +2875,8 @@ fn handle_control_request(
                 }
             }
         };
-        // The engine's consent card is the only prompt a Zeron computer call gets.
-        let computer_call =
-            config.computer_control && crate::is_zeron_computer_tool(&body.tool_name);
+        let zeron_asks = zeron_proto::tools::own_tool(&body.tool_name)
+            .is_some_and(|tool| crate::zeron_asks_itself(tool, config.computer_control));
         let question = approval_question(
             &body.tool_name,
             body.display_name.as_deref(),
@@ -2885,7 +2884,7 @@ fn handle_control_request(
             &body.input,
             config.access,
         )
-        .filter(|_| !computer_call);
+        .filter(|_| !zeron_asks);
         let Some(question) = question else {
             let line = control_response_line(&req.request_id, allow(body.input));
             let _ = stdin_tx.send(StdinMsg::Line(line));
@@ -3434,6 +3433,8 @@ mod tests {
                 );
                 assert!(line.contains(r#""window_id":7"#), "{line}");
             }
+            let line = answer("mcp__zeron__browser", mode, false).await;
+            assert!(line.contains(r#""behavior":"allow""#), "{mode:?}: {line}");
         }
         let line = answer("mcp__zeron__report_progress", AccessMode::Supervised, false).await;
         assert!(line.contains(r#""behavior":"allow""#), "{line}");

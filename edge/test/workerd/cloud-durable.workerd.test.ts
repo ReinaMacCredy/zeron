@@ -300,11 +300,11 @@ describe("metering follows a resize", () => {
     await runnerToken(u, s.deviceId, s.key);
     await waitForSession(u, s.chatId, "ready");
     const spent = (minutes: number) =>
-      runInDurableObject(accountStub(u), (instance) => {
-        const self = instance as unknown as { sessions: Map<string, Internals>; balance(now?: number): number; acct: { lastReconcileAt?: number } };
+      runInDurableObject(accountStub(u), (instance, state) => {
+        const self = instance as unknown as { sessions: Map<string, Internals>; balance(now?: number): number };
         const now = Date.now();
         self.sessions.get(s.chatId)!.awakeSince = now - minutes * 60_000;
-        self.acct.lastReconcileAt = 0;
+        state.storage.sql.exec("UPDATE usage_days SET reconciled_at = 0");
         const after = self.balance(now);
         self.sessions.get(s.chatId)!.awakeSince = now;
         return self.balance(now) - after;

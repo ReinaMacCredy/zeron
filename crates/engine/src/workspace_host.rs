@@ -2177,7 +2177,11 @@ impl WorkspaceHostInner {
 
 // Annotation tokens carry their element as hex; previews read the label.
 fn preview_of(text: &str) -> String {
-    zeron_proto::annotation::annotation_display(text).chars().take(120).collect()
+    let shown = zeron_proto::annotation::annotation_display(text);
+    zeron_proto::view::plain_words(&shown)
+        .chars()
+        .take(120)
+        .collect()
 }
 
 /// The parent checkout root of a linked git worktree: `<path>/.git` is a FILE

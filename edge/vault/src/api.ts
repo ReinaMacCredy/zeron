@@ -382,7 +382,7 @@ export interface VaultRpc {
     authorizedDevices: readonly string[]
   ): Promise<VaultResult<VaultStatusView>>;
   disconnect(caller: VaultCaller, provider: VaultProviderId): Promise<VaultResult<VaultStatusView>>;
-  enrollDevice(caller: VaultCaller, request: EnrollDeviceRequest): Promise<VaultResult<VaultStatusView>>;
+  enrollDevice(caller: VaultCaller, request: EnrollDeviceRequest): Promise<VaultResult<VaultStatusView | null>>;
   revokeDevice(caller: VaultCaller, deviceId: string): Promise<VaultResult<VaultStatusView>>;
   setDisabled(caller: VaultCaller, disabled: boolean): Promise<VaultResult<VaultStatusView>>;
   grant(caller: VaultCaller, request: GrantRequest): Promise<VaultResult<Grant>>;

@@ -28,8 +28,11 @@ impl RegistryDoc {
     }
 
     fn sidebar_location(&self, id: &str, pin: Option<&RegistryRow>) -> String {
-        let location = self.overlay_row(LOCATIONS, id);
-        let location_clock = location.as_ref().and_then(|r| r.clocks.get("location"));
+        Self::location_in(self.overlay_row(LOCATIONS, id).as_ref(), pin)
+    }
+
+    fn location_in(location: Option<&RegistryRow>, pin: Option<&RegistryRow>) -> String {
+        let location_clock = location.and_then(|r| r.clocks.get("location"));
         let pin_clock = pin.and_then(|r| r.clocks.get("pinned"));
         if location_clock.is_some() && location_clock >= pin_clock {
             return location
@@ -157,11 +160,13 @@ impl RegistryDoc {
     }
 
     pub(super) fn sidebar_sections(&self) -> Vec<SidebarSection> {
+        let mut members = self.sidebar_members();
         self.ordered_sidebar_sections()
             .into_iter()
             .filter_map(|(row, _)| {
-                let session_ids = self
-                    .sidebar_section_members(&row.id)
+                let session_ids = members
+                    .remove(&row.id)
+                    .unwrap_or_default()
                     .into_iter()
                     .map(|(id, _)| id)
                     .collect();
@@ -184,31 +189,33 @@ impl RegistryDoc {
             .collect()
     }
 
-    fn sidebar_section_members(&self, section: &str) -> Vec<(String, Option<String>)> {
-        let mut members: Vec<_> = self
-            .overlay_rows(LOCATIONS)
+    /// The sessions of every place, in the place's order.
+    fn sidebar_members(&self) -> HashMap<String, Vec<(String, Option<String>)>> {
+        let pins: HashMap<String, RegistryRow> = self
+            .overlay_rows(KIND_SIDEBAR_PINS)
             .into_iter()
-            .filter(|r| {
-                self.sidebar_location(&r.id, self.overlay_row(KIND_SIDEBAR_PINS, &r.id).as_ref())
-                    == section
-            })
-            .map(|r| {
-                let key = r
-                    .fields
-                    .get("orderKey")
-                    .and_then(Value::as_str)
-                    .filter(|key| valid_pin_order_key(key))
-                    .filter(|_| r.clocks.get("orderKey") >= r.clocks.get("location"))
-                    .map(str::to_owned);
-                (r.id, key)
-            })
+            .map(|r| (r.id.clone(), r))
             .collect();
-        members.sort_by(|a, b| match (&a.1, &b.1) {
-            (Some(x), Some(y)) => x.cmp(y).then(a.0.cmp(&b.0)),
-            (Some(_), None) => std::cmp::Ordering::Less,
-            (None, Some(_)) => std::cmp::Ordering::Greater,
-            (None, None) => a.0.cmp(&b.0),
-        });
+        let mut members: HashMap<_, Vec<(String, Option<String>)>> = HashMap::new();
+        for r in self.overlay_rows(LOCATIONS) {
+            let key = r
+                .fields
+                .get("orderKey")
+                .and_then(Value::as_str)
+                .filter(|key| valid_pin_order_key(key))
+                .filter(|_| r.clocks.get("orderKey") >= r.clocks.get("location"))
+                .map(str::to_owned);
+            let place = Self::location_in(Some(&r), pins.get(&r.id));
+            members.entry(place).or_default().push((r.id, key));
+        }
+        for members in members.values_mut() {
+            members.sort_by(|a, b| match (&a.1, &b.1) {
+                (Some(x), Some(y)) => x.cmp(y).then(a.0.cmp(&b.0)),
+                (Some(_), None) => std::cmp::Ordering::Less,
+                (None, Some(_)) => std::cmp::Ordering::Greater,
+                (None, None) => a.0.cmp(&b.0),
+            });
+        }
         members
     }
 
@@ -219,7 +226,7 @@ impl RegistryDoc {
         after: &Option<String>,
         before: &Option<String>,
     ) -> Result<(String, String), DocError> {
-        let members = self.sidebar_section_members(section);
+        let members = self.sidebar_members().remove(section).unwrap_or_default();
         self.place_among(LOCATIONS, members, session, after, before)
     }
 

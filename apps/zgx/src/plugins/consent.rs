@@ -3,6 +3,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use serde_json::{Value as Json, json};
+use zeron_proto::names::plain;
 use zgx_desktop::{WindowContext, WindowHandle, WindowOptions};
 use zgx_script::{ScriptHost, Shared, Value};
 
@@ -60,26 +61,6 @@ fn see(seen: &Seen, bridge: &Bridge, id: &str, on: &On) {
 
 fn key(on: &On, item: &super::Item) -> String {
     format!("{}/{}@{}", on.as_ref().map_or("", |(d, _)| d.as_str()), item.id(), item.hash())
-}
-
-fn plain(text: &str, most: usize) -> String {
-    let mut out: String = text
-        .chars()
-        .map(|c| if c.is_whitespace() { ' ' } else { c })
-        .filter(|c| !c.is_control() && !invisible(*c))
-        .collect::<String>()
-        .split(' ')
-        .filter(|w| !w.is_empty())
-        .collect::<Vec<_>>()
-        .join(" ");
-    if out.chars().count() > most {
-        out = out.chars().take(most - 1).collect::<String>() + "…";
-    }
-    out
-}
-
-fn invisible(c: char) -> bool {
-    matches!(c, '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2064}' | '\u{2066}'..='\u{2069}' | '\u{FEFF}' | '\u{061C}')
 }
 
 fn bounded(item: &Json) -> Json {

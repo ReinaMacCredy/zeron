@@ -23,7 +23,6 @@ final class FindingCardCell: UITableViewCell {
     typealias Act = (DiffFindingCard, Action) -> Void
 
     static let id = "diff-finding"
-    private let bar = UIView()
     private let header = UIStackView()
     private let dot = UIView()
     private let word = UILabel()
@@ -72,15 +71,9 @@ final class FindingCardCell: UITableViewCell {
         stack.axis = .vertical
         stack.spacing = 6
         stack.alignment = .fill
-        for v in [bar, stack] {
-            v.translatesAutoresizingMaskIntoConstraints = false
-            contentView.addSubview(v)
-        }
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        contentView.addSubview(stack)
         NSLayoutConstraint.activate([
-            bar.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
-            bar.topAnchor.constraint(equalTo: contentView.topAnchor),
-            bar.bottomAnchor.constraint(equalTo: contentView.bottomAnchor),
-            bar.widthAnchor.constraint(equalToConstant: 2),
             stack.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 16),
             stack.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -12),
             stack.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 10),
@@ -93,7 +86,6 @@ final class FindingCardCell: UITableViewCell {
     func show(_ card: DiffFindingCard, act: Act?) {
         self.card = card
         self.act = act
-        bar.backgroundColor = card.severity.ink
         dot.backgroundColor = card.severity.ink
         word.text = card.severityWord
         word.textColor = card.severity.ink

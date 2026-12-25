@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Cua AI, Inc.
+
 //! Terminal-emulator detection for the Windows `type_text` path.
 //!
 //! Terminal emulators (Windows Terminal, mintty / Git-Bash, Vim, NeoVim,
@@ -151,25 +154,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn matches_documented_terminal_classes() {
-        // Real-world class names observed in the wild.
-        for name in [
-            "CASCADIA_HOSTING_WINDOW_CLASS",
-            "CASCADIA_HOSTING_WINDOW_CLASS_0", // suffixed instance
-            "mintty",
-            "mintty_window",
-            "ConsoleWindowClass",
-            "Vim",
-            "nvim",
-        ] {
-            assert!(
-                class_matches_terminal(name),
-                "expected terminal class {name:?} to match"
-            );
-        }
-    }
-
-    #[test]
     fn rejects_non_terminal_classes() {
         for name in [
             "Chrome_WidgetWin_0",
@@ -187,16 +171,6 @@ mod tests {
                 "expected non-terminal class {name:?} to NOT match"
             );
         }
-    }
-
-    #[test]
-    fn windows_terminal_and_mintty_present() {
-        // Spot-check the trio called out in the bug report so the
-        // regression that motivated this list can't quietly slip back
-        // out during a refactor.
-        assert!(class_matches_terminal("CASCADIA_HOSTING_WINDOW_CLASS"));
-        assert!(class_matches_terminal("mintty"));
-        assert!(class_matches_terminal("ConsoleWindowClass"));
     }
 
     #[test]

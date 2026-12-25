@@ -431,6 +431,64 @@ describe("error telemetry D1 + FTS5 + admin.zeron.sh", () => {
     expect((remainingUsers.results ?? []).map((r) => r.user_id)).toEqual(["user_fresh"]);
     const remainingIssues = await env.ERRORS_DB.prepare("SELECT title FROM error_issues").all<{ title: string }>();
     expect((remainingIssues.results ?? []).map((r) => r.title)).toEqual(["fresh crash to keep"]);
+
+    const freshId = freshData.issues[0]!.id;
+    const series = "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 12000)";
+    const expired = now - 10 * 86_400_000;
+    const seedExpiredEvents = () =>
+      env.ERRORS_DB.prepare(
+        `${series} INSERT INTO error_events (id, issue_id, kind, source, message, created_at)
+         SELECT 'bulk-' || i, ?, 'panic', 'desktop', 'bulk', ? FROM n`
+      ).bind(freshId, expired);
+    const left = () =>
+      env.ERRORS_DB.prepare(
+        `SELECT (SELECT COUNT(*) FROM error_events) AS events,
+                (SELECT COUNT(*) FROM error_issue_users) AS users,
+                (SELECT COUNT(*) FROM error_issues) AS issues,
+                (SELECT event_count FROM error_issues WHERE id = ?) AS freshEventCount`
+      )
+        .bind(freshId)
+        .first();
+    await env.ERRORS_DB.batch([
+      env.ERRORS_DB.prepare(
+        `${series} INSERT INTO error_issues (id, fingerprint, title, kind, source, first_seen, last_seen, sample_message)
+         SELECT 'bulk-' || i, 'bulk-' || i, 'bulk', 'panic', 'desktop', ?1, ?1, 'bulk' FROM n`
+      ).bind(expired),
+      env.ERRORS_DB.prepare(
+        `${series} INSERT INTO error_issue_users (issue_id, actor_key, first_seen, last_seen)
+         SELECT 'bulk-' || i, 'bulk', ?1, ?1 FROM n`
+      ).bind(expired),
+      seedExpiredEvents(),
+      env.ERRORS_DB.prepare("UPDATE error_issues SET event_count = 12001 WHERE id = ?").bind(freshId)
+    ]);
+    const midnight = Math.ceil(now / 86_400_000) * 86_400_000 + 17 * 60_000;
+    const retentionEnv = { ERRORS_DB: env.ERRORS_DB, ERROR_RETENTION_DAYS: "5" };
+    await runErrorRetentionCron(retentionEnv, midnight + 5 * 3_600_000);
+    expect(await left()).toEqual({ events: 12001, users: 12001, issues: 12001, freshEventCount: 12001 });
+    const drained = await runErrorRetentionCron(retentionEnv, midnight);
+    expect(await left()).toEqual({ events: 1, users: 1, issues: 1, freshEventCount: 1 });
+    expect(drained).toEqual({ deleted: 12000, deletedUsers: 12000, deletedIssues: 12000 });
+
+    // A later batch that throws must not skip the recount for the batches already deleted.
+    await seedExpiredEvents().run();
+    let eventBatches = 0;
+    const failingDb = new Proxy(env.ERRORS_DB, {
+      get(target, prop, receiver) {
+        if (prop === "prepare") {
+          return (query: string) => {
+            if (query.startsWith("DELETE FROM error_events") && ++eventBatches === 2) {
+              throw new Error("simulated D1 failure");
+            }
+            return target.prepare(query);
+          };
+        }
+        const value = Reflect.get(target, prop, receiver);
+        return typeof value === "function" ? value.bind(target) : value;
+      }
+    });
+    await env.ERRORS_DB.prepare("UPDATE error_issues SET event_count = 12001 WHERE id = ?").bind(freshId).run();
+    await runErrorRetentionCron({ ...retentionEnv, ERRORS_DB: failingDb }, midnight);
+    expect(await left()).toEqual({ events: 7001, users: 1, issues: 1, freshEventCount: 7001 });
   });
 
   it("purges a deleted user's error events, issue-user records, and orphaned issues", async () => {

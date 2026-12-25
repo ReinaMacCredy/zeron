@@ -49,12 +49,13 @@ impl Worker {
         {
             return;
         }
-        let (scale, math) = (self.typo.scale, self.math);
+        let (scale, math, hidden) = (self.typo.scale, self.math, self.builder.runs.hidden);
         self.labels_rev = kept.labels_rev;
         self.zone = kept.zone;
         self.typo = kept.typo;
         self.cache = kept.cache;
         self.builder = kept.builder;
+        self.builder.runs.hidden = hidden;
         self.math = kept.math;
         self.math_failures = kept.math_failures;
         self.before = Some(kept.frame);

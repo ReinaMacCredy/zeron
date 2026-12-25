@@ -9,7 +9,7 @@ use zeron_doc::workspace::WorkspaceState;
 use zeron_proto::HarnessId;
 
 use super::facts::{Facts, FactsMemo, Spawn};
-use super::mentions::Mentions;
+use super::mentions::{Mentions, State, chat_state};
 use super::rows::{PendingUser, TranscriptInput};
 use super::seams::{ChatRef, Chats};
 use super::{Msg, files};
@@ -84,6 +84,7 @@ impl Source {
             catching_up: snap.catching_up,
             working_since_ms: snap.working_since_ms,
             token_rate: snap.token_rate,
+            controls: snap.controls.clone(),
             compaction: snap.compaction.clone(),
             streaming: snap.streaming,
             input_answers: snap.input_answers.clone(),
@@ -118,6 +119,10 @@ impl Source {
                     id.to_owned(),
                     ChatRef {
                         limit: client.limit_resume(id),
+                        working: id != chat_id
+                            && workspace.session(id).is_some_and(|row| {
+                                chat_state(chat.status, row.indicator) == State::Working
+                            }),
                         ..chat
                     },
                 ))

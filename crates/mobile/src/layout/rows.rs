@@ -9,10 +9,11 @@ use zeron_doc::schema::{MessageRole, SessionMessageEntry};
 use zeron_markdown::parser::{Block, IncrementalParser, TopBlock};
 use zeron_proto::computer::cards::{computer_notice, consent_question, is_control_denied};
 use zeron_proto::computer::presentation::computer_call;
+use zeron_proto::tools::BROWSER_TOOL;
 use zeron_proto::{HarnessId, UserInputAnswer};
 use zeron_text::WhiteSpace;
 
-use super::cards::{Card, consent_row, denied_row, foreground_question, foreground_row, notice_row, place_card};
+use super::cards::{Card, consent_row, denied_row, foreground_question, foreground_row, notice_row, place_card, sign_in_site};
 use super::display::{ColorRole, DisplayBuilder, FadeEdge, LinkHit, TextRun, WidgetKind};
 use super::file_icons::file_icon_asset;
 use super::facts::{Facts, FactsMemo};
@@ -36,6 +37,7 @@ pub enum RowKind {
     Card,
     Visual,
     Html,
+    Control,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -53,6 +55,7 @@ pub struct TranscriptInput {
     pub catching_up: bool,
     pub working_since_ms: Option<i64>,
     pub token_rate: Option<u32>,
+    pub controls: Arc<zeron_client::ControlSessions>,
     pub compaction: Option<(zeron_proto::transcript::CompactionWait, i64)>,
     pub streaming: bool,
     pub input_answers: Arc<HashMap<String, Vec<UserInputAnswer>>>,
@@ -157,6 +160,7 @@ pub(crate) enum Content {
     Visual(Arc<crate::visual::VisualSlot>),
     Strip(Strip),
     Html(super::html::HtmlRow),
+    Control(super::control::ControlRow),
     Mention(super::mentions::Card),
     Files(super::files::Card),
     Merged,
@@ -252,6 +256,8 @@ enum FilePlan {
 struct EntryState {
     entry: Arc<SessionMessageEntry>,
     sig: u64,
+    /// Its turn's run as its rows tell it.
+    run: u64,
     rows: Vec<Placed>,
     drawn: Drawn,
     /// When `drawn` was last looked at.
@@ -314,6 +320,7 @@ pub(crate) struct RowBuilder {
     pub(crate) harness: Option<HarnessId>,
     in_fold: bool,
     pub html_slots: HashMap<String, Arc<super::html::HtmlSlot>>,
+    pub(crate) runs: super::control::Runs,
     pub(crate) blobs: HashMap<String, (Blob, u64)>,
     pub(crate) blob_clock: u64,
     /// The row each blob was fetched for, by its key in `detail_open`.
@@ -399,8 +406,16 @@ impl RowBuilder {
         self.outside.follow(input);
         let blobs_sig = self.blobs_sig();
         let mut facts = std::mem::take(&mut self.facts);
+        let mut turn = None;
+        let mut run_placed = false;
         for (entry, facts) in facts.follow(&input.entries, Facts::of) {
             let entry = &*entry;
+            if entry.role == MessageRole::User {
+                turn = Some(entry.id.as_str());
+                run_placed = false;
+            }
+            self.runs.enter(turn, input, run_placed);
+            let run = if facts.said.controls { self.runs.sig(input) } else { 0 };
             let first = out.is_empty();
             let sig = self.entry_sig(entry, facts, blobs_sig, first, prev_role, input);
             let rev = self.outside.rev;
@@ -409,7 +424,7 @@ impl RowBuilder {
             });
             let from = out.len();
             match stands {
-                Some(state) if Arc::ptr_eq(&state.entry, entry) => {
+                Some(state) if Arc::ptr_eq(&state.entry, entry) && state.run == run => {
                     state.drawn_at = rev;
                     out.extend_from_slice(&state.rows);
                 }
@@ -419,6 +434,9 @@ impl RowBuilder {
                     ctx.named = entry.status != Some(MessageStatus::Streaming);
                     ctx.shells = facts.said.shells.clone();
                     ctx.drawn = Drawn::default();
+                    if facts.said.controls {
+                        self.runs.want();
+                    }
                     let folded = ctx.mentions.clone().and_then(|m| m.folded(entry, &mut ctx.drawn));
                     let mut keys = HashSet::new();
                     let rows = self.entry_rows(ctx, folded.as_ref().unwrap_or(entry), first, prev_role, input, &mut keys, &mut 0);
@@ -432,6 +450,7 @@ impl RowBuilder {
                         EntryState {
                             entry: entry.clone(),
                             sig,
+                            run,
                             rows,
                             drawn: std::mem::take(&mut ctx.drawn),
                             drawn_at: rev,
@@ -445,6 +464,11 @@ impl RowBuilder {
             if out.len() > from {
                 prev_role = Some(entry.role);
             }
+            run_placed |= self.runs.known() && out[from..].iter().any(|row| row.core.kind == RowKind::Control);
+        }
+        self.runs.enter(turn, input, run_placed);
+        if let Some(core) = self.runs.tail(ctx, input, &mut self.expanded) {
+            out.push(Placed { core, gap: if out.is_empty() { Gap::First } else { Gap::Block } });
         }
         self.facts = facts;
         if self.entries.len() != input.entries.len() {
@@ -544,10 +568,11 @@ impl RowBuilder {
     /// As a view opened anew has it: no row stands open and no result is held. What the view held of its client, its
     /// channel and the chat list stays behind.
     pub fn put_away(&mut self) {
-        self.expanded.clear();
-        self.collapsed.clear();
         self.detail_open.clear();
-        for key in std::mem::take(&mut self.folded) {
+        let mut other = std::mem::take(&mut self.folded);
+        other.extend(self.expanded.drain().chain(self.collapsed.drain()));
+        other.extend(self.runs.put_away());
+        for key in other {
             self.lay_again(key);
         }
         self.blobs.clear();
@@ -569,6 +594,7 @@ impl RowBuilder {
             state.stale |= state.rows.iter().any(|p| p.core.key == key);
         }
         self.pending.retain(|_, (_, row, _)| row.key != key);
+        self.runs.invalidate(key);
     }
 
     /// A row of a message still being written stays as it is, and keeps its version, while its own parts do.
@@ -603,6 +629,7 @@ impl RowBuilder {
         self.entries.clear();
         self.pending.clear();
         self.working = None;
+        self.runs.restyle();
         self.facts = Default::default();
         self.outside = Default::default();
         self.parts.retain(|key, _| key.split('#').next() == Some(writing));
@@ -712,7 +739,7 @@ impl RowBuilder {
                 let steps = zeron_proto::transcript::step_handback_threads(&text);
                 let ids = if steps.len() > 1 { steps } else { vec![from.to_owned()] };
                 let senders: Vec<(String, String)> = ids.into_iter().map(|id| (seams::sender_title(chats, &id), id)).map(|(t, id)| (id, t)).collect();
-                rows.push(Placed { core: Arc::new(seams::peer_header(ctx, entry, &senders)), gap });
+                rows.push(Placed { core: Arc::new(seams::peer_header(ctx, entry, &senders, chats)), gap });
                 let body = zeron_proto::transcript::handback_quotes(&text).unwrap_or_else(|| zeron_proto::transcript::agent_message_display(&text));
                 let pkey = format!("{}#peer", entry.id);
                 live_parts.insert(pkey.clone());
@@ -819,6 +846,14 @@ impl RowBuilder {
         let nparts = entry.parts.len();
         let denied = first_denials(&entry.parts);
         for (pi, part) in entry.parts.iter().enumerate() {
+            if self.runs.known() && controls(part) && !denied.contains(&part.id()) {
+                flush_tools(self, ctx, &mut rows, &mut tools, &mut group_ix, false);
+                let gap = gap_for(&rows, false);
+                if let Some(core) = self.runs.row(ctx, &entry.id, input, &mut self.expanded) {
+                    rows.push(Placed { core, gap });
+                }
+                continue;
+            }
             match part {
                 MessagePart::Tool { .. } if hidden_call(&entry.parts, pi, streaming) => {}
                 MessagePart::Tool { id, call, is_error: true, .. } if let Some(tool) = display_tool(call) => {
@@ -1018,10 +1053,15 @@ impl RowBuilder {
                                     *resolved,
                                     answers.as_deref(),
                                 ) {
-                                    zeron_proto::view::SecretStatus::Pending => {
-                                        format!("{}: enter it on your Mac", question.header)
-                                    }
-                                    status => format!("{} · {}", question.header, status.label()),
+                                    zeron_proto::view::SecretStatus::Pending => match sign_in_site(question) {
+                                        Some(site) => format!("Sign in to {site} on your Mac"),
+                                        None => format!("{}: enter it on your Mac", question.header),
+                                    },
+                                    status => match (sign_in_site(question), status) {
+                                        (Some(site), zeron_proto::view::SecretStatus::Saved) => format!("Filled in on {site}"),
+                                        (Some(site), _) => format!("Nothing was filled in on {site}"),
+                                        _ => format!("{} · {}", question.header, status.label()),
+                                    },
                                 };
                                 rows.push(Placed {
                                     core: Arc::new(chip_row(
@@ -1083,7 +1123,11 @@ impl RowBuilder {
     ) -> Option<Vec<Placed>> {
         let parts = &entry.parts;
         let reply_start = reply_start(parts);
+        let run_known = self.runs.known();
+        let denied = first_denials(parts);
         let is_work = |ix: usize, part: &MessagePart| match part {
+            // Outside the fold, like a page.
+            MessagePart::Tool { id, .. } if run_known && controls(part) && !denied.contains(&id.as_str()) => false,
             MessagePart::Tool { call, html_render: Some(page), .. } if call.is_html_render() && page.url.is_none() => false,
             MessagePart::Tool { call, .. } => display_tool(call).is_none(),
             MessagePart::Reasoning { text, .. } => !text.trim().is_empty(),
@@ -1702,6 +1746,10 @@ fn is_agent_call(call: &zeron_proto::ToolCall) -> bool {
     call.is_subagent_spawn() || call.is_delegate_task()
 }
 
+pub(super) fn controls(part: &MessagePart) -> bool {
+    matches!(part, MessagePart::Tool { call, .. } if computer_call(call).is_some())
+}
+
 fn first_denials(parts: &[MessagePart]) -> Vec<&str> {
     let mut tools = HashSet::new();
     parts
@@ -1720,6 +1768,7 @@ fn first_denials(parts: &[MessagePart]) -> Vec<&str> {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Genus {
     Agent,
+    Browser,
     Computer,
     Device,
     Other,
@@ -1729,8 +1778,8 @@ impl Genus {
     fn of(call: &zeron_proto::ToolCall) -> Self {
         if is_agent_call(call) {
             Genus::Agent
-        } else if computer_call(call).is_some() {
-            Genus::Computer
+        } else if let Some(computer) = computer_call(call) {
+            if computer.tool == BROWSER_TOOL { Genus::Browser } else { Genus::Computer }
         } else if zeron_proto::device_tools::device_call(call).is_some() {
             Genus::Device
         } else {
@@ -2137,6 +2186,7 @@ pub(crate) fn place_row(
         Content::Files(card) => super::files::place_card(card, px, x, top, cw, out),
         Content::Merged => 0.0,
         Content::Lines(l) => super::document::place_lines(l, px, x, top, cw, out),
+        Content::Control(row) => super::control::place_control(row, px, x, top, cw, out),
         Content::Html(row) => super::html::place_html(row, visual.unwrap_or_else(|| row.slot.snapshot(cw).1), px, x, top, cw, out),
         Content::Visual(slot) => {
             let h = visual.unwrap_or(px.v(VISUAL_LOADING));
@@ -2383,6 +2433,7 @@ pub(crate) fn content_heap_bytes(content: &Content) -> usize {
         Content::Merged => 0,
         Content::Lines(l) => super::document::heap_bytes(l),
         Content::Html(row) => row.title.p.heap_bytes(),
+        Content::Control(row) => super::control::heap_bytes(row),
     }
 }
 

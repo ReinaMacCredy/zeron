@@ -182,7 +182,6 @@ function M.accented_theme(on: boolean?): { [string]: any }?
 		["zeron.editor.match_current"] = "$zeron.accented.find_current",
 		["zeron.composer.token.file"] = "$zeron.accented.ink",
 		["zeron.prose.marker"] = "$zeron.accented.ink",
-		["zeron.prose.quote_rail"] = "$zeron.accented.rail",
 		["zeron.prose.code_wash"] = "$zeron.accented.code_wash",
 	}
 end
@@ -224,8 +223,8 @@ local DIVIDERS = {
 	-- (/config's own hairline: no base edge under it, so its own colour.)
 	["zeron.config.hairline"] = "zeron.config.hairline",
 }
--- What no level takes: a checkbox's box, a quote's rail, a faint fill.
-local KEPT = { "zeron.check.edge", "zeron.prose.quote_rail", "zeron.faint" }
+-- What no level takes: a checkbox's box, a faint fill.
+local KEPT = { "zeron.check.edge", "zeron.faint" }
 -- What an outlined card fills with, a step up, once its outline is gone.
 local LIFTED = { "zeron.settings.card", "zeron.option.bg", "zeron.outlined" }
 

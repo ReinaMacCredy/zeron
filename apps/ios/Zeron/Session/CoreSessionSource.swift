@@ -326,12 +326,14 @@ final class CoreSessionSource: SessionSource {
         _ = try? handle.answerConsent(requestId: requestId, questionId: questionId, answer: answer)
     }
 
-    func computerStill() async -> (sequence: UInt64, image: UIImage)? {
-        guard let still = try? await handle.computerStillFrame(), let image = UIImage(data: still.image) else { return nil }
-        return (still.sequence, image)
+    func controlRun(_ turn: String) -> ControlRun? { handle.controlRun(turn: turn) }
+
+    func controlPicture(_ turn: String, _ seq: UInt32) async -> UIImage? {
+        guard let data = try? await handle.controlPicture(turn: turn, seq: seq) else { return nil }
+        return await UIImage(data: data)?.byPreparingForDisplay()
     }
 
-    func computerStop() async throws -> Bool { try await handle.computerStop() }
+    func stopControl() async throws { try await handle.stopControl() }
     func terminals() async throws -> [AgentTerminalTab] { try await handle.listTerminals() }
     func terminal(_ id: String, dark: Bool) async throws -> AgentTerminalScreen { try await handle.readTerminal(terminalId: id, dark: dark) }
     func projectActions() async throws -> ProjectActions? { try await handle.listProjectActions() }

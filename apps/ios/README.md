@@ -106,9 +106,9 @@ A session's subagents, threads and terminals (`Companions/`):
 | `-demo` | Offline demo workspace (Rust `DemoHost`: registry, docs, streaming replies) |
 | `-fast` / `-longreply` | Demo stream speed / reply length |
 | `-big` / `-huge` | Demo transcripts with 120 / 600 turns |
-| `-still` | Demo `chat-computer` works and its host serves a Computer still frame |
+| `-still` | Demo `chat-computer` works with a live app card, and `chat-browser` ("Restock the kitchen") asks for a site, then runs the browser. A message with `?signin` meets a page that wants a sign-in |
 | `-route chat:<id>` / `new` / `more` / `search` | Open a screen at launch |
-| `-route chat:<id>/terminal` / `/actions` / `/stop` | Open a chat with its Terminal sheet, Project actions sheet or Stop computer use confirm |
+| `-route chat:<id>/terminal` / `/actions` | Open a chat with its Terminal sheet or Project actions sheet |
 | `-route page:<page>[@<host name>]` | Open a host settings page, on the first host or the named one |
 | `-send-on-open <text>` | With `-route chat:<id>`: send this once the session is open, for rigs driving a real stack (DEBUG) |
 | `-network-offline` | Report no network path whatever the OS says: a simulator shares its Mac's network (DEBUG) |

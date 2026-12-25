@@ -31,7 +31,7 @@ class CompanionsTest {
     }
 
     private fun question(options: List<String>, multi: Boolean = false) =
-        UserInputQuestion(id = "q", header = "", question = "Which branch?", options = options, multiSelect = multi, prefill = null, multiline = false, secret = false)
+        UserInputQuestion(id = "q", header = "", question = "Which branch?", options = options, multiSelect = multi, prefill = null, multiline = false, secret = false, secretNote = null)
 
     @Test
     fun only_a_short_single_pick_answers_in_place() {

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Cua AI, Inc.
+
 //! AX action dispatch — the preferred click/interaction path for indexed elements.
 
 use crate::ax::bindings::*;
@@ -289,10 +292,7 @@ pub fn nearest_container_selection_state(element_ptr: usize) -> Option<(String, 
         if owns_current {
             unsafe { CFRelease(current as CFTypeRef) };
         }
-        let Some(parent) = parent else {
-            return None;
-        };
-        current = parent;
+        current = parent?;
         owns_current = true;
     }
 
@@ -389,10 +389,7 @@ pub fn capture_nearest_container_selection(element_ptr: usize) -> Option<Selecti
         if owns_current {
             unsafe { CFRelease(current as CFTypeRef) };
         }
-        let Some(parent) = parent else {
-            return None;
-        };
-        current = parent;
+        current = parent?;
         owns_current = true;
     }
 
@@ -402,13 +399,27 @@ pub fn capture_nearest_container_selection(element_ptr: usize) -> Option<Selecti
     None
 }
 
+/// The live `AXEnabled` read said the target is disabled, so nothing was sent.
+/// Tools turn this into a structured `element_disabled` refusal.
+#[derive(Debug, thiserror::Error)]
+#[error(
+    "refusing {action}: the target reports AXEnabled=false, so the app would ignore it. \
+     Nothing was sent. Snapshot again and act once the element reports enabled"
+)]
+pub struct ElementDisabled {
+    pub action: String,
+}
+
+impl ElementDisabled {
+    pub const CODE: &'static str = "element_disabled";
+}
+
 fn ensure_ax_enabled(enabled: Option<bool>, action: &str) -> anyhow::Result<()> {
     if enabled == Some(false) {
-        anyhow::bail!(
-            "refusing {action}: the target reports AXEnabled=false. \
-             An explicitly approved delivery_mode:\"foreground\" action or bring_to_front \
-             may enable it; observe current state before choosing a new action"
-        );
+        return Err(ElementDisabled {
+            action: action.to_owned(),
+        }
+        .into());
     }
     Ok(())
 }
@@ -424,10 +435,40 @@ pub fn ensure_ax_action_enabled(element_ptr: usize, action: &str) -> anyhow::Res
     ensure_ax_enabled(enabled, action)
 }
 
+/// How long a read made right after a foreground activation waits for a
+/// control that reports disabled to become enabled.
+const ACTIVATION_ENABLE_SETTLE: std::time::Duration = std::time::Duration::from_millis(750);
+const ACTIVATION_ENABLE_POLL: std::time::Duration = std::time::Duration::from_millis(25);
+
+/// Like [`ensure_ax_action_enabled`], for a read made right after a foreground
+/// activation. The window reports focus before the app has handled its
+/// activation, so a control that is enabled only while the app is active can
+/// still read `AXEnabled=false` for a moment. Re-read until it reports enabled
+/// or the settle window ends, then refuse. A control that stays disabled costs
+/// one settle window before the refusal.
+pub fn ensure_ax_action_enabled_after_activation(
+    element_ptr: usize,
+    action: &str,
+) -> anyhow::Result<()> {
+    let deadline = std::time::Instant::now() + ACTIVATION_ENABLE_SETTLE;
+    loop {
+        let enabled = unsafe { copy_bool_attr(element_ptr as AXUIElementRef, "AXEnabled") };
+        if enabled != Some(false) || std::time::Instant::now() >= deadline {
+            return ensure_ax_enabled(enabled, action);
+        }
+        std::thread::sleep(ACTIVATION_ENABLE_POLL);
+    }
+}
+
 /// Perform an AX action on a cached element.
 pub fn perform_ax_action(element_ptr: usize, action: &str) -> anyhow::Result<()> {
-    let ax_action = map_action(action);
     let element = element_ptr as AXUIElementRef;
+    let advertised = unsafe { copy_action_names(element) };
+    let ax_action = match action {
+        EXPAND | COLLAPSE => action,
+        _ => crate::ax::actions::wire_name(&advertised, action)
+            .map_err(AxActionFailure::before_dispatch)?,
+    };
     dispatch_ax_action_with(
         ax_action,
         || {
@@ -468,7 +509,12 @@ fn dispatch_ax_action_with(
     dispatch: impl FnOnce() -> anyhow::Result<AXError>,
     own_state: impl Fn() -> Option<OwnState>,
 ) -> anyhow::Result<()> {
-    before_dispatch().map_err(AxActionFailure::before_dispatch)?;
+    before_dispatch().map_err(|error| {
+        if error.is::<ElementDisabled>() {
+            return error;
+        }
+        AxActionFailure::before_dispatch(error).into()
+    })?;
     // Some apps (Little Snitch's custom outline actions) act and still return an AX error.
     let before = (!action.starts_with("AX")).then(&own_state).flatten();
     let err = dispatch().map_err(AxActionFailure::before_dispatch)?;
@@ -519,22 +565,145 @@ unsafe fn disclosure_target(element: AXUIElementRef, action: &str) -> Option<boo
     is_attribute_settable(element, "AXDisclosing").then_some(open)
 }
 
-pub(crate) fn map_action(action: &str) -> &str {
-    match action.to_lowercase().as_str() {
-        "press" | "click" | "axpress" => "AXPress",
-        "show_menu" | "right_click" | "rightclick" | "axshowmenu" => "AXShowMenu",
-        "pick" | "axpick" => "AXPick",
-        "confirm" | "axconfirm" => "AXConfirm",
-        "cancel" | "axcancel" => "AXCancel",
-        "open" | "axopen" => "AXOpen",
-        _ => action,
+/// The AX action named by a tool's `action` argument. Accepts the short
+/// names (`press`, `show_menu`, ...) and the tree's spelling (`showalternateui`,
+/// `AXShowAlternateUI`). An unknown name is an error: falling back to AXPress
+/// would press a control the caller meant only to reveal.
+pub fn map_action(action: &str) -> anyhow::Result<&'static str> {
+    let key: String = action
+        .chars()
+        .filter(|c| *c != '_' && *c != '-')
+        .collect::<String>()
+        .to_lowercase();
+    let key = key.strip_prefix("ax").unwrap_or(&key);
+    Ok(match key {
+        "press" | "click" => "AXPress",
+        "showmenu" | "rightclick" => "AXShowMenu",
+        "pick" => "AXPick",
+        "confirm" => "AXConfirm",
+        "cancel" => "AXCancel",
+        "open" => "AXOpen",
+        "showalternateui" => "AXShowAlternateUI",
+        "showdefaultui" => "AXShowDefaultUI",
+        _ => anyhow::bail!(
+            "unknown action \"{action}\": use press, show_menu, pick, confirm, cancel, open, \
+             show_alternate_ui or show_default_ui"
+        ),
+    })
+}
+
+/// Set AXFocused=true on an element (for pre-focusing before key press).
+pub fn focus_element(element_ptr: usize) -> anyhow::Result<()> {
+    crate::input::cancellation::gate()
+        .check_ax_target(element_ptr)
+        .map_err(AxActionFailure::before_dispatch)?;
+    let err = unsafe { set_bool_attr_true(element_ptr as AXUIElementRef, "AXFocused") };
+    if err == kAXErrorSuccess {
+        Ok(())
+    } else {
+        // Focus errors are often benign (element doesn't support focus).
+        tracing::warn!("AXSetAttribute(AXFocused) returned {err}");
+        Ok(())
     }
+}
+
+/// Report whether `element_ptr` is the application's currently focused element.
+///
+/// This is a read-only confirmation for the foreground typing rung: an
+/// `AXFocused` write can be accepted by the element and then immediately
+/// clobbered when AppKit installs the window's remembered first responder, so
+/// "the write returned success" is not evidence that focus stuck. Identity is
+/// compared with `CFEqual` because the app hands back a fresh `AXUIElementRef`
+/// for the same underlying element.
+///
+/// A `false` return is deliberately conservative: an app whose
+/// `AXFocusedUIElement` is unreadable reports not-focused, which at worst costs
+/// one extra re-apply.
+pub fn is_element_focused(pid: i32, element_ptr: usize) -> bool {
+    unsafe {
+        let Some(focused) = crate::ax::bindings::focused_element_of_pid(pid) else {
+            return false;
+        };
+        let same = CFEqual(focused as CFTypeRef, element_ptr as CFTypeRef) != 0;
+        CFRelease(focused as CFTypeRef);
+        same
+    }
+}
+
+/// Report whether `element_ptr` holds keyboard focus, by either readback.
+///
+/// The application's `AXFocusedUIElement` is the stronger signal, but for
+/// web content (the Tauri fixture) in a background window it does not name
+/// the DOM control even after the control took focus, so a targeted
+/// background `press_key` was refused although the key would have landed.
+/// Accept the control's own `AXFocused = true` too. A write that AppKit
+/// clobbered reads back `false` either way.
+pub fn element_has_keyboard_focus(pid: i32, element_ptr: usize) -> bool {
+    is_element_focused(pid, element_ptr)
+        || unsafe { copy_bool_attr(element_ptr as AXUIElementRef, "AXFocused") } == Some(true)
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("the addressed element did not acquire keyboard focus; no key was dispatched")]
+pub struct KeyFocusUnconfirmed;
+
+/// Focus `target` and confirm it holds keyboard focus before `dispatch` runs.
+/// A target whose focus is not confirmed within 200ms fails with
+/// [`KeyFocusUnconfirmed`] and nothing is dispatched; `None` dispatches as is.
+pub fn with_confirmed_key_focus<T>(
+    target: Option<usize>,
+    mut focus: impl FnMut(usize) -> anyhow::Result<()>,
+    mut is_focused: impl FnMut(usize) -> bool,
+    dispatch: impl FnOnce() -> anyhow::Result<T>,
+) -> anyhow::Result<T> {
+    if let Some(target) = target {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(200);
+        loop {
+            focus(target)?;
+            if is_focused(target) {
+                break;
+            }
+            if std::time::Instant::now() >= deadline {
+                return Err(KeyFocusUnconfirmed.into());
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
+    dispatch()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::cell::Cell;
+
+    #[test]
+    fn action_names_accept_the_tree_spelling_and_refuse_unknown_ones() {
+        assert_eq!(map_action("press").unwrap(), "AXPress");
+        assert_eq!(
+            map_action("show_alternate_ui").unwrap(),
+            "AXShowAlternateUI"
+        );
+        assert_eq!(map_action("showalternateui").unwrap(), "AXShowAlternateUI");
+        assert_eq!(map_action("AXShowDefaultUI").unwrap(), "AXShowDefaultUI");
+        assert_eq!(map_action("right_click").unwrap(), "AXShowMenu");
+        // An unknown name must not fall back to pressing the control.
+        assert!(map_action("hover").is_err());
+    }
+
+    #[test]
+    fn disabled_elements_are_refused_before_dispatch() {
+        let error = ensure_ax_enabled(Some(false), "AXPick").unwrap_err();
+        let disabled = error
+            .downcast_ref::<ElementDisabled>()
+            .expect("a disabled target is a typed refusal");
+        assert_eq!(disabled.action, "AXPick");
+        let message = error.to_string();
+        assert!(message.contains("AXEnabled=false"));
+        // A foreground retry does not enable a disabled control.
+        assert!(!message.contains("foreground"));
+        assert!(!message.contains("bring_to_front"));
+    }
 
     #[test]
     fn action_error_preserves_numeric_ax_failure_without_content_in_diagnostics() {
@@ -554,15 +723,6 @@ mod tests {
         assert!(!result.structured_content.unwrap()["diagnostics"]
             .to_string()
             .contains("private"));
-    }
-
-    #[test]
-    fn disabled_elements_are_refused_before_dispatch() {
-        let error = ensure_ax_enabled(Some(false), "AXPick").unwrap_err();
-        let message = error.to_string();
-        assert!(message.contains("AXEnabled=false"));
-        assert!(message.contains("delivery_mode:\"foreground\""));
-        assert!(message.contains("bring_to_front"));
     }
 
     #[test]
@@ -795,76 +955,5 @@ mod tests {
         )
         .unwrap_err();
         assert!(!error.downcast_ref::<AxActionFailure>().unwrap().attempted);
-    }
-
-    #[test]
-    fn mapped_ax_actions_retain_the_requested_semantics() {
-        for action in [
-            "AXPress",
-            "AXShowMenu",
-            "AXPick",
-            "AXConfirm",
-            "AXCancel",
-            "AXOpen",
-            "AXIncrement",
-            "_new Rule Group",
-            "Name:Copy\nTarget:0x0\nSelector:(null)",
-        ] {
-            assert_eq!(map_action(action), action);
-        }
-    }
-}
-
-/// Set AXFocused=true on an element (for pre-focusing before key press).
-pub fn focus_element(element_ptr: usize) -> anyhow::Result<()> {
-    crate::input::cancellation::gate()
-        .check_ax_target(element_ptr)
-        .map_err(AxActionFailure::before_dispatch)?;
-    let err = unsafe { set_bool_attr_true(element_ptr as AXUIElementRef, "AXFocused") };
-    if err == kAXErrorSuccess {
-        Ok(())
-    } else {
-        // Focus errors are often benign (element doesn't support focus).
-        tracing::warn!("AXSetAttribute(AXFocused) returned {err}");
-        Ok(())
-    }
-}
-
-/// Report whether `element_ptr` is the application's currently focused element.
-///
-/// This is a read-only confirmation for the foreground typing rung: an
-/// `AXFocused` write can be accepted by the element and then immediately
-/// clobbered when AppKit installs the window's remembered first responder, so
-/// "the write returned success" is not evidence that focus stuck. Identity is
-/// compared with `CFEqual` because the app hands back a fresh `AXUIElementRef`
-/// for the same underlying element.
-///
-/// A `false` return is deliberately conservative: an app whose
-/// `AXFocusedUIElement` is unreadable reports not-focused, which at worst costs
-/// one extra re-apply.
-pub fn is_element_focused(pid: i32, element_ptr: usize) -> bool {
-    unsafe {
-        let Some(focused) = crate::ax::bindings::focused_element_of_pid(pid) else {
-            return false;
-        };
-        let same = CFEqual(focused as CFTypeRef, element_ptr as CFTypeRef) != 0;
-        CFRelease(focused as CFTypeRef);
-        same
-    }
-}
-
-/// Set the AXValue of an element (for dropdowns, text fields, etc.).
-pub fn set_ax_value(element_ptr: usize, value: &str) -> anyhow::Result<()> {
-    crate::input::cancellation::gate()
-        .check_ax_target(element_ptr)
-        .map_err(AxActionFailure::before_dispatch)?;
-    let err = unsafe { set_string_attr(element_ptr as AXUIElementRef, "AXValue", value) };
-    if err == kAXErrorSuccess {
-        Ok(())
-    } else {
-        Err(AxActionFailure::uncertain(format!(
-            "AXUIElementSetAttributeValue(AXValue) returned {err} after dispatch; do not replay"
-        ))
-        .into())
     }
 }

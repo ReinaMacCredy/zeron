@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Cua AI, Inc.
+
 //! Full-desktop foreground sentinel used by background E2E cells.
 
 use std::fs;
@@ -9,6 +12,12 @@ use crate::e2e::OracleKind;
 use crate::observer::{DesktopObserver, NativeObserver, TargetWindow};
 use crate::{harness_app, spawn_in_job, BehaviorRecording, ChildReaper, Driver};
 
+/// How late the sentinel's 100 ms main-process timer may tick before the
+/// harness treats the sentinel as stalled. Its heartbeat and, on Linux, its
+/// fullscreen state file both come from that timer, which runs late on a
+/// loaded GPU-less runner.
+pub(crate) const SENTINEL_TICK_LIVENESS: Duration = Duration::from_secs(2);
+
 #[cfg(any(target_os = "linux", test))]
 #[path = "sentinel_hyprland.rs"]
 mod hyprland;
@@ -17,10 +26,18 @@ mod hyprland;
 /// fully occludes the background target.
 pub struct ForegroundSentinel {
     cursor_calibrated: bool,
+    evidence_dir: Option<std::path::PathBuf>,
     journal_path: std::path::PathBuf,
     target: TargetWindow,
     _reaper: ChildReaper,
     _user_data: tempfile::TempDir,
+}
+
+#[cfg(target_os = "linux")]
+impl Drop for ForegroundSentinel {
+    fn drop(&mut self) {
+        crate::observer::linux::niri_register_sentinel(None);
+    }
 }
 
 impl ForegroundSentinel {
@@ -78,6 +95,13 @@ impl ForegroundSentinel {
             .env("CUA_ELECTRON_CDP_PORT", cdp_port.to_string())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
+        // Only the niri observer reads the fullscreen state file, so other
+        // platforms never pay for the sentinel rewriting it every tick.
+        #[cfg(target_os = "linux")]
+        command.env(
+            "CUA_E2E_SENTINEL_STATE",
+            user_data.path().join("sentinel-state.json"),
+        );
         let child = spawn_in_job(&mut command)
             .map_err(|error| format!("launch foreground sentinel: {error}"))?;
         let launched_pid = child.id();
@@ -92,7 +116,9 @@ impl ForegroundSentinel {
                 .as_array()
                 .and_then(|windows| {
                     windows.iter().find_map(|window| {
-                        let id = window["window_id"].as_u64()?;
+                        let id = cua_driver_contract::window_id::window_id_from_json(
+                            &window["window_id"],
+                        )?;
                         let title = window["title"].as_str().unwrap_or("");
                         title.contains(&expected_title).then(|| TargetWindow {
                             pid: window["pid"].as_u64().unwrap_or(launched_pid as u64) as u32,
@@ -146,6 +172,11 @@ impl ForegroundSentinel {
                 "focused by setup click",
             );
         }
+        // Background cells record a turn on this window (the posture re-raise),
+        // and the recorder walks its accessibility tree under a short budget.
+        // A freshly started Chromium publishes that tree late on a loaded
+        // runner, so make the tree readable here, outside any recording.
+        wait_for_sentinel_accessibility(driver, target, SENTINEL_AX_READY_TIMEOUT)?;
         let cursor_calibrated = !is_wayland_session();
         #[cfg(target_os = "linux")]
         let cursor_calibrated = if hyprland::is_session() {
@@ -156,8 +187,14 @@ impl ForegroundSentinel {
         };
         fs::write(&journal_path, "")
             .map_err(|error| format!("reset focused sentinel journal: {error}"))?;
+        #[cfg(target_os = "linux")]
+        crate::observer::linux::niri_register_sentinel(Some((
+            target,
+            user_data.path().join("sentinel-state.json"),
+        )));
 
         Ok(Self {
+            evidence_dir: None,
             cursor_calibrated,
             journal_path,
             target,
@@ -232,7 +269,7 @@ impl ForegroundSentinel {
         driver: &mut impl Driver,
         background_target: TargetWindow,
     ) -> Result<(), String> {
-        wait_for_event(&self.journal_path, "heartbeat", Duration::from_secs(2))?;
+        wait_for_event(&self.journal_path, "heartbeat", SENTINEL_TICK_LIVENESS)?;
         reset_journal(&self.journal_path)?;
 
         let canary_key = if std::env::var("CUA_E2E_WAYLAND_SESSION")
@@ -277,6 +314,8 @@ impl ForegroundSentinel {
         raise_for_focus_canary(driver, background_target)?;
         #[cfg(target_os = "linux")]
         focus_sway_target(driver, background_target)?;
+        #[cfg(target_os = "linux")]
+        focus_niri_target(background_target)?;
         if is_wayland_session() {
             wait_for_native_focus_lost(self.target, background_target)?;
         } else {
@@ -296,11 +335,20 @@ impl ForegroundSentinel {
         #[cfg(target_os = "linux")]
         set_sway_fullscreen(driver, self.target, true)?;
         wait_for_native_focus_stable(self.target);
+        #[cfg(target_os = "linux")]
+        if is_niri_session() {
+            assert_niri_transient_focus_detected(self.target, background_target)?;
+            wait_for_native_focus_stable(self.target);
+        }
         std::thread::sleep(Duration::from_millis(150));
         reset_journal(&self.journal_path)?;
-        wait_for_event(&self.journal_path, "heartbeat", Duration::from_secs(2))?;
+        wait_for_event(&self.journal_path, "heartbeat", SENTINEL_TICK_LIVENESS)?;
         reset_journal(&self.journal_path)?;
         self.assert_background_posture(background_target)
+    }
+
+    pub fn persist_evidence_to(&mut self, dir: &std::path::Path) {
+        self.evidence_dir = Some(dir.to_owned());
     }
 
     pub fn target(&self) -> TargetWindow {
@@ -344,7 +392,7 @@ impl ForegroundSentinel {
         reset_journal(&self.journal_path)?;
         // This heartbeat checks liveness only. Windows setup input has already
         // crossed its explicit renderer/main journal barrier before the reset.
-        wait_for_event(&self.journal_path, "heartbeat", Duration::from_secs(2))?;
+        wait_for_event(&self.journal_path, "heartbeat", SENTINEL_TICK_LIVENESS)?;
         reset_journal(&self.journal_path)?;
         self.assert_background_posture(target)
     }
@@ -357,7 +405,7 @@ impl ForegroundSentinel {
         target: TargetWindow,
         action: impl FnOnce() -> R,
     ) -> Result<(R, Vec<OracleKind>), String> {
-        self.observe_target(target, true, action)
+        self.observe_target(target, true, NativeObserver::new(), action)
     }
 
     /// Observe a desktop-wide action against the foreground sentinel itself.
@@ -367,56 +415,199 @@ impl ForegroundSentinel {
         &self,
         action: impl FnOnce() -> R,
     ) -> Result<(R, Vec<OracleKind>), String> {
-        self.observe_target(self.target, false, action)
+        self.observe_target(self.target, false, NativeObserver::new(), action)
+    }
+
+    /// Like [`Self::observe_background`] for an action whose raise of the
+    /// target is allowed for at most `raise_allowance` (see
+    /// [`DesktopObserver::with_raise_allowance`]); a raise that lasts longer,
+    /// or is never put back, still fails the z-order oracle.
+    pub fn observe_background_allowing_raise<R>(
+        &self,
+        target: TargetWindow,
+        raise_allowance: Duration,
+        action: impl FnOnce() -> R,
+    ) -> Result<(R, Vec<OracleKind>), String> {
+        self.observe_target_with(
+            target,
+            true,
+            NativeObserver::new(),
+            Observe {
+                raise_allowance,
+                sentinel_input: true,
+            },
+            action,
+        )
+        .map(|(result, passed, _)| (result, passed))
+    }
+
+    /// Observe a background action while the test itself plays the user and
+    /// sends input to the foreground window. Only the native desktop is
+    /// judged (focus and z-order); the sentinel's input journal is not, since
+    /// the input it saw is the test's. Returns every stretch during which the
+    /// target sat above the foreground window, so the test can check when.
+    pub fn observe_background_while_user_active<R>(
+        &self,
+        target: TargetWindow,
+        raise_allowance: Duration,
+        action: impl FnOnce() -> R,
+    ) -> Result<(R, Vec<OracleKind>, Vec<crate::observer::TransientRaise>), String> {
+        self.observe_target_with(
+            target,
+            true,
+            NativeObserver::new(),
+            Observe {
+                raise_allowance,
+                sentinel_input: false,
+            },
+            action,
+        )
     }
 
     fn observe_target<R>(
         &self,
         target: TargetWindow,
         require_occluded_target: bool,
+        backend: impl crate::observer::ObserverBackend,
         action: impl FnOnce() -> R,
     ) -> Result<(R, Vec<OracleKind>), String> {
-        let mut observer = DesktopObserver::new(NativeObserver::new(), target);
-        let before = observer.snapshot().map_err(|error| error.to_string())?;
-        if require_occluded_target
-            && before.target_z != crate::observer::TargetZ::BackgroundOccluded
-        {
-            return Err(format!(
-                "background target was not fully occluded before dispatch: {:?}",
-                before.target_z
-            ));
-        }
-        let mut native_oracles = vec![OracleKind::Focus, OracleKind::ZOrder];
-        if self.cursor_calibrated {
-            native_oracles.push(OracleKind::Cursor);
-        }
-        let (result, delta) = observer
-            .observe(&native_oracles, action)
-            .map_err(|error| error.to_string())?;
-        if require_occluded_target
-            && delta.before.target_z != crate::observer::TargetZ::BackgroundOccluded
-        {
-            return Err(format!(
-                "background target was not fully occluded at dispatch: {:?}",
-                delta.before.target_z
-            ));
-        }
-        delta
-            .ensure_supported()
-            .map_err(|error| error.to_string())?;
+        self.observe_target_with(
+            target,
+            require_occluded_target,
+            backend,
+            Observe {
+                raise_allowance: Duration::ZERO,
+                sentinel_input: true,
+            },
+            action,
+        )
+        .map(|(result, passed, _)| (result, passed))
+    }
 
-        let mut passed = delta.passed().to_vec();
-        let mut violations = delta.violations().to_vec();
-        let (sentinel_passed, sentinel_violations) = self.observe();
-        passed.extend(sentinel_passed);
-        violations.extend(sentinel_violations);
-        passed.sort();
-        passed.dedup();
-        if violations.is_empty() {
-            Ok((result, passed))
-        } else {
-            Err(violations.join("; "))
+    fn observe_target_with<R>(
+        &self,
+        target: TargetWindow,
+        require_occluded_target: bool,
+        backend: impl crate::observer::ObserverBackend,
+        options: Observe,
+        action: impl FnOnce() -> R,
+    ) -> Result<(R, Vec<OracleKind>, Vec<crate::observer::TransientRaise>), String> {
+        let mut native_evidence = String::new();
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let mut observer =
+                DesktopObserver::new(backend, target).with_raise_allowance(options.raise_allowance);
+            let before = observer.snapshot().map_err(|error| error.to_string())?;
+            native_evidence = format!("{before:#?}");
+            if require_occluded_target
+                && before.target_z != crate::observer::TargetZ::BackgroundOccluded
+            {
+                return Err(format!(
+                    "background target was not fully occluded before dispatch: {:?}",
+                    before.target_z
+                ));
+            }
+            let mut native_oracles = vec![OracleKind::Focus, OracleKind::ZOrder];
+            if self.cursor_calibrated {
+                native_oracles.push(OracleKind::Cursor);
+            }
+            let (result, delta) = observer
+                .observe(&native_oracles, action)
+                .map_err(|error| error.to_string())?;
+            native_evidence = format!("{delta:#?}");
+            if require_occluded_target
+                && delta.before.target_z != crate::observer::TargetZ::BackgroundOccluded
+            {
+                return Err(format!(
+                    "background target was not fully occluded at dispatch: {:?}",
+                    delta.before.target_z
+                ));
+            }
+            delta
+                .ensure_supported()
+                .map_err(|error| error.to_string())?;
+
+            let mut passed = delta.passed().to_vec();
+            let mut violations = delta.violations().to_vec();
+            if options.sentinel_input {
+                let (sentinel_passed, sentinel_violations) = self.observe();
+                passed.extend(sentinel_passed);
+                violations.extend(sentinel_violations);
+            }
+            passed.sort();
+            passed.dedup();
+            if violations.is_empty() {
+                Ok((result, passed, delta.journal.transient_raises.clone()))
+            } else {
+                Err(violations.join("; "))
+            }
+        }));
+        if let Some(dir) = &self.evidence_dir {
+            fs::create_dir_all(dir).map_err(|error| error.to_string())?;
+            fs::copy(&self.journal_path, dir.join("sentinel-events.jsonl"))
+                .map_err(|error| error.to_string())?;
+            match &outcome {
+                Ok(Err(error)) => native_evidence.push_str(&format!("\nERROR: {error}\n")),
+                Err(_) => native_evidence.push_str("\nERROR: action panicked\n"),
+                _ => {}
+            }
+            fs::write(dir.join("desktop-observation.txt"), native_evidence)
+                .map_err(|error| error.to_string())?;
         }
+        match outcome {
+            Ok(result) => result,
+            Err(payload) => std::panic::resume_unwind(payload),
+        }
+    }
+}
+
+/// How one observed background action is judged.
+#[derive(Clone, Copy)]
+struct Observe {
+    raise_allowance: Duration,
+    /// Also fail on input that reached the sentinel.
+    sentinel_input: bool,
+}
+
+/// Longest the sentinel launch waits for its accessibility tree to be readable.
+const SENTINEL_AX_READY_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Whether a `get_window_state` payload is a finished walk of a populated tree:
+/// not cut short by the walk budget and more than the bare window node.
+fn sentinel_tree_is_ready(state: &serde_json::Value) -> bool {
+    state["truncated"].as_bool() == Some(false)
+        && state["nodes_pending"].as_u64().unwrap_or(0) == 0
+        && state["element_count"].as_u64().unwrap_or(0) >= 2
+}
+
+/// Wait until the sentinel's accessibility tree walks to completion with
+/// content. The first walk also wakes a lazily enabled Chromium tree, so
+/// repeating it is what makes the tree ready.
+fn wait_for_sentinel_accessibility(
+    driver: &mut impl Driver,
+    target: TargetWindow,
+    timeout: Duration,
+) -> Result<(), String> {
+    let deadline = Instant::now() + timeout;
+    loop {
+        let state = driver.call(
+            "get_window_state",
+            serde_json::json!({
+                "pid": target.pid,
+                "window_id": target.native_id,
+
+                "timeout_ms": 10_000,
+            }),
+        );
+        if !state.is_error() && sentinel_tree_is_ready(state.structured()) {
+            return Ok(());
+        }
+        if Instant::now() >= deadline {
+            return Err(format!(
+                "foreground sentinel accessibility tree was not readable within {}s",
+                timeout.as_secs()
+            ));
+        }
+        std::thread::sleep(Duration::from_millis(250));
     }
 }
 
@@ -571,6 +762,10 @@ fn try_activate_native_foreground(
     focus_sway_target(driver, target).map_err(|error| {
         format!("could not focus foreground sentinel through Sway IPC: {error}")
     })?;
+    #[cfg(target_os = "linux")]
+    focus_niri_target(target).map_err(|error| {
+        format!("could not focus foreground sentinel through niri IPC: {error}")
+    })?;
     #[cfg(target_os = "windows")]
     physically_focus_windows_sentinel(target);
     #[cfg(target_os = "macos")]
@@ -616,6 +811,56 @@ fn focus_sway_target(driver: &mut impl Driver, target: TargetWindow) -> Result<(
 
     let (_, con_id) = sway_tree_and_container_for_target(driver, target)?;
     run_sway_container_command(con_id, &["focus"], "focus canary")
+}
+
+/// niri's focus oracle must see a focus that leaves the sentinel and returns
+/// inside one observation, where both endpoint snapshots agree. Only the
+/// action-time journal can report it.
+#[cfg(target_os = "linux")]
+fn assert_niri_transient_focus_detected(
+    sentinel: TargetWindow,
+    background: TargetWindow,
+) -> Result<(), String> {
+    use crate::observer::linux::{niri_focus, niri_wait_for_focus_transfer};
+
+    let mut observer = DesktopObserver::new(NativeObserver::new(), background);
+    let (moved, delta) = observer
+        .observe(&[OracleKind::Focus], || {
+            niri_focus(background)?;
+            niri_wait_for_focus_transfer(sentinel, background)?;
+            niri_focus(sentinel)?;
+            niri_wait_for_focus_transfer(background, sentinel)
+        })
+        .map_err(|error| error.to_string())?;
+    moved.map_err(|error| format!("niri transient focus canary could not move focus: {error}"))?;
+    if delta.before.foreground != delta.after.foreground
+        || !delta
+            .violations()
+            .iter()
+            .any(|violation| violation.contains("changed transiently"))
+    {
+        return Err(format!(
+            "niri transient focus canary was not detected: {:?}",
+            delta.violations()
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn is_niri_session() -> bool {
+    is_wayland_session()
+        && std::env::var("CUA_E2E_WAYLAND_SESSION").is_ok_and(|session| session == "niri")
+}
+
+/// niri shows a focused floating window above the fullscreen sentinel, so the
+/// niri canary needs no fullscreen toggle, only the compositor's own focus.
+#[cfg(target_os = "linux")]
+fn focus_niri_target(target: TargetWindow) -> Result<(), String> {
+    if !is_niri_session() {
+        return Ok(());
+    }
+    crate::observer::linux::niri_focus(target).map_err(|error| error.to_string())
 }
 
 #[cfg(target_os = "linux")]
@@ -815,7 +1060,8 @@ fn sway_target_title(windows: &serde_json::Value, target: TargetWindow) -> Optio
         .iter()
         .find(|window| {
             window["pid"].as_u64() == Some(target.pid as u64)
-                && window["window_id"].as_u64() == Some(target.native_id)
+                && cua_driver_contract::window_id::window_id_from_json(&window["window_id"])
+                    == Some(target.native_id)
         })
         .and_then(|window| window["title"].as_str())
         .or_else(|| {
@@ -876,6 +1122,80 @@ fn sway_container_id(node: &serde_json::Value, title: &str) -> Option<i64> {
 #[cfg(all(test, target_os = "linux"))]
 mod sway_tests {
     use super::*;
+
+    #[test]
+    fn observation_evidence_survives_violations_and_unsupported_oracles() {
+        use crate::observer::*;
+        struct Backend(bool);
+        impl ObserverBackend for Backend {
+            fn capabilities(&self) -> ObserverCapabilities {
+                ObserverCapabilities {
+                    focus: self.0,
+                    z_order: true,
+                    cursor: true,
+                    leaked_input: true,
+                }
+            }
+            fn snapshot(&self, _: TargetWindow) -> Result<DesktopSnapshot, ObserverError> {
+                Ok(DesktopSnapshot {
+                    foreground: Some(1),
+                    input_focus: Some(1),
+                    target_z: TargetZ::BackgroundOccluded,
+                    cursor_pos: Some((2.0, 3.0)),
+                })
+            }
+            fn start_journal(&mut self) -> Result<(), ObserverError> {
+                Ok(())
+            }
+            fn drain_journal(&mut self) -> Result<DesktopJournal, ObserverError> {
+                Ok(DesktopJournal {
+                    focus_events: vec![FocusEvent {
+                        from: Some(1),
+                        to: Some(2),
+                    }],
+                    leaked_input_events: vec![],
+                    transient_raises: vec![],
+                })
+            }
+        }
+        for supported in [true, false] {
+            let scratch = tempfile::tempdir().unwrap();
+            let evidence = tempfile::tempdir().unwrap();
+            let journal = scratch.path().join("sentinel-events.jsonl");
+            fs::write(&journal, "{\"kind\":\"heartbeat\"}\n").unwrap();
+            let target = TargetWindow {
+                pid: 10,
+                native_id: 20,
+            };
+            let mut sentinel = ForegroundSentinel {
+                cursor_calibrated: true,
+                journal_path: journal,
+                target,
+                _reaper: ChildReaper::new(),
+                _user_data: scratch,
+                evidence_dir: None,
+            };
+            sentinel.persist_evidence_to(evidence.path());
+            let result = sentinel.observe_target(target, true, Backend(supported), || ());
+            let error = result.unwrap_err();
+            assert!(error.contains(if supported {
+                "transiently"
+            } else {
+                "does not support"
+            }));
+            drop(sentinel);
+            assert!(
+                fs::read_to_string(evidence.path().join("sentinel-events.jsonl"))
+                    .unwrap()
+                    .contains("heartbeat")
+            );
+            let native =
+                fs::read_to_string(evidence.path().join("desktop-observation.txt")).unwrap();
+            assert!(native.contains("cursor_pos"));
+            assert!(native.contains("focus_events"));
+            assert!(native.contains(&error));
+        }
+    }
 
     #[test]
     fn fullscreen_command_targets_the_holder_ancestor() {
@@ -1075,6 +1395,10 @@ fn wait_for_native_focus_lost(
     if hyprland::is_session() {
         return hyprland::wait_for_focus_transfer(target, background_target);
     }
+    if is_niri_session() {
+        return crate::observer::linux::niri_wait_for_focus_transfer(target, background_target)
+            .map_err(|error| error.to_string());
+    }
 
     let backend = NativeObserver::new();
     let deadline = Instant::now() + Duration::from_secs(3);
@@ -1118,6 +1442,77 @@ pub fn run_with_background_oracles<D: Driver + BehaviorRecording, R>(
     sentinel.observe_background(target, || action(driver))
 }
 
+/// [`run_with_background_oracles`] for an action that may raise the target for
+/// at most `raise_allowance` (a single frame, put back by the key-focus guard).
+pub fn run_with_background_oracles_allowing_raise<D: Driver + BehaviorRecording, R>(
+    driver: &mut D,
+    target: TargetWindow,
+    raise_allowance: Duration,
+    action: impl FnOnce(&mut D) -> R,
+) -> Result<(R, Vec<OracleKind>), String> {
+    let sentinel = ForegroundSentinel::launch(driver);
+    sentinel.assert_background_posture(target)?;
+    driver.start_behavior_recording();
+    sentinel.prepare_background_observation(driver, target)?;
+    sentinel.observe_background_allowing_raise(target, raise_allowance, || action(driver))
+}
+
+/// [`run_with_background_oracles`] for a test that plays the user: the action
+/// sends real input to the foreground window, so the sentinel's input journal
+/// is not judged. `action` gets the sentinel's window as well. Returns the
+/// stretches during which the target sat above the foreground window.
+pub fn run_with_user_activity<D: Driver + BehaviorRecording, R>(
+    driver: &mut D,
+    target: TargetWindow,
+    raise_allowance: Duration,
+    action: impl FnOnce(&mut D, TargetWindow) -> R,
+) -> Result<(R, Vec<OracleKind>, Vec<crate::observer::TransientRaise>), String> {
+    let sentinel = ForegroundSentinel::launch(driver);
+    sentinel.assert_background_posture(target)?;
+    driver.start_behavior_recording();
+    sentinel.prepare_background_observation(driver, target)?;
+    let foreground = sentinel.target;
+    sentinel.observe_background_while_user_active(target, raise_allowance, || {
+        action(driver, foreground)
+    })
+}
+
+/// When the user's hardware last sent a button, key, modifier or scroll event,
+/// read from the HID system state (the reading needs no permission). Events
+/// posted straight to a process never enter it; events at the HID tap, such as
+/// the installed driver's desktop-scope input, do. `None` when the OS reports
+/// none. Lets a test that plays the user know exactly when its input happened,
+/// instead of bounding it by the latency of the call that sent it.
+#[cfg(target_os = "macos")]
+pub fn last_hid_input_at() -> Option<Instant> {
+    last_hid_event_at(&[1u32, 2, 3, 4, 6, 7, 10, 11, 12, 22, 25, 26, 27])
+}
+
+/// Like [`last_hid_input_at`], but only for key down and key up events: the
+/// moment the simulated user last typed, not the last time anything touched the
+/// mouse or a modifier.
+#[cfg(target_os = "macos")]
+pub fn last_hid_key_at() -> Option<Instant> {
+    last_hid_event_at(&[10u32, 11])
+}
+
+#[cfg(target_os = "macos")]
+fn last_hid_event_at(kinds: &[u32]) -> Option<Instant> {
+    #[link(name = "ApplicationServices", kind = "framework")]
+    extern "C" {
+        fn CGEventSourceSecondsSinceLastEventType(state: i32, event_type: u32) -> f64;
+    }
+    const HID_SYSTEM_STATE: i32 = 1;
+    let now = Instant::now();
+    kinds
+        .iter()
+        .copied()
+        .map(|kind| unsafe { CGEventSourceSecondsSinceLastEventType(HID_SYSTEM_STATE, kind) })
+        .filter(|since| since.is_finite() && *since >= 0.0 && *since < 3600.0)
+        .min_by(f64::total_cmp)
+        .and_then(|since| now.checked_sub(Duration::from_secs_f64(since)))
+}
+
 struct ElectronFixture {
     path: std::path::PathBuf,
     args: Vec<&'static str>,
@@ -1155,5 +1550,65 @@ fn electron_fixture() -> ElectronFixture {
                 "--force-renderer-accessibility",
             ],
         }
+    }
+}
+
+#[cfg(test)]
+mod sentinel_ax_tests {
+    use super::*;
+    use crate::ToolResponse;
+    use serde_json::{json, Value};
+
+    struct Scripted(Vec<Value>);
+    impl Driver for Scripted {
+        fn call(&mut self, tool: &str, _: Value) -> ToolResponse {
+            assert_eq!(tool, "get_window_state");
+            let state = if self.0.len() > 1 {
+                self.0.remove(0)
+            } else {
+                self.0[0].clone()
+            };
+            ToolResponse::new(String::new(), state, false, Value::Null)
+        }
+    }
+
+    fn state(truncated: bool, pending: u64, count: u64) -> Value {
+        json!({"truncated": truncated, "nodes_pending": pending, "element_count": count})
+    }
+
+    #[test]
+    fn partial_and_bare_trees_are_not_ready() {
+        assert!(!sentinel_tree_is_ready(&state(true, 1, 1)));
+        assert!(!sentinel_tree_is_ready(&state(false, 0, 1)));
+        assert!(!sentinel_tree_is_ready(&state(false, 3, 40)));
+        assert!(!sentinel_tree_is_ready(&Value::Null));
+        assert!(sentinel_tree_is_ready(&state(false, 0, 102)));
+    }
+
+    #[test]
+    fn waits_through_late_tree_then_succeeds() {
+        let mut driver = Scripted(vec![
+            state(true, 1, 0),
+            state(false, 0, 1),
+            state(false, 0, 90),
+        ]);
+        let target = TargetWindow {
+            pid: 1,
+            native_id: 2,
+        };
+        wait_for_sentinel_accessibility(&mut driver, target, Duration::from_secs(5)).unwrap();
+    }
+
+    #[test]
+    fn never_ready_tree_fails_the_launch() {
+        let mut driver = Scripted(vec![state(true, 1, 0)]);
+        let target = TargetWindow {
+            pid: 1,
+            native_id: 2,
+        };
+        let error =
+            wait_for_sentinel_accessibility(&mut driver, target, Duration::from_millis(300))
+                .unwrap_err();
+        assert!(error.contains("accessibility tree"));
     }
 }
