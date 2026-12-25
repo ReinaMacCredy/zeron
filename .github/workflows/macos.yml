@@ -11,6 +11,8 @@ on:
       - 'scripts/run-macos-browser-fixture.sh'
       - 'scripts/test-browser-storage.py'
       - 'scripts/ci/run-macos-fixture.sh'
+      - 'scripts/codex-voice-remote-smoke.py'
+      - 'scripts/tests/*voice_remote*'
       - 'dist/macos/Info.plist'
       - 'apps/ios/**'
       - '.github/workflows/macos.yml'
@@ -25,6 +27,8 @@ on:
       - 'scripts/run-macos-browser-fixture.sh'
       - 'scripts/test-browser-storage.py'
       - 'scripts/ci/run-macos-fixture.sh'
+      - 'scripts/codex-voice-remote-smoke.py'
+      - 'scripts/tests/*voice_remote*'
       - 'dist/macos/Info.plist'
       - 'apps/ios/**'
       - '.github/workflows/macos.yml'
@@ -82,8 +86,9 @@ jobs:
             return files.some(file => affectsIOS(file.filename)
               || affectsIOS(file.previous_filename));
 
-  # Updater, preview, CoreText and `zeron` command-line tests. Everything is compiled once (one cargo
-  # invocation, so dependencies are built once) and then run.
+  # Updater, preview, CoreText, voice runtime and `zeron` command-line tests. Everything is compiled once
+  # (one cargo invocation, so dependencies are built once) and then run. The voice tests share this job
+  # because each macOS job of a pull request waits for a scarce Mac of its own.
   macos-native:
     runs-on: macos-latest
     environment: ${{ github.ref == 'refs/heads/main' && 'ci-cache' || '' }}
@@ -115,14 +120,26 @@ jobs:
       - name: Build tests and the binaries
         run: |
           cargo nextest run --config-file scripts/ci/nextest.toml --no-run --locked \
-            -p zeron-update -p zeron-preview -p zeron-text -p zeron \
+            -p zeron-update -p zeron-preview -p zeron-text -p zeron -p zeron-voice-media \
             --lib --bins --tests
-      - name: Updater, preview, CoreText and command-line tests
+      # A voice test's fake helper is a python3 script, and a fresh runner's first start of it can take
+      # longer than the helper's 5 s to answer.
+      - name: Start the fake helper's interpreter once
+        run: python3 -c pass
+      - name: Updater, preview, CoreText, voice runtime and command-line tests
         run: |
           cargo nextest run --config-file scripts/ci/nextest.toml --no-fail-fast --locked \
-            -p zeron-update -p zeron-preview -p zeron-text -p zeron \
+            -p zeron-update -p zeron-preview -p zeron-text -p zeron -p zeron-voice-media \
             --lib --bins --tests \
-            -E 'package(zeron-update) | package(zeron-preview) | binary_id(zeron-text::coretext) | binary_id(zeron::cli)'
+            -E 'package(zeron-update) | package(zeron-preview) | binary_id(zeron-text::coretext) | binary_id(zeron::cli) | (package(zeron-voice-media) & kind(lib))'
+      # After the Rust tests, whose fake helper runs the machine's own python3.
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        if: ${{ !cancelled() }}
+        with:
+          python-version: '3.12'
+      - name: Split-host voice diagnostic fixtures (no Codex, microphone or provider)
+        if: ${{ !cancelled() }}
+        run: python3 -m unittest discover -s scripts/tests -p 'test_voice_remote*.py' -v
       - name: Compiler cache stats
         if: always()
         run: sccache --show-stats || true
