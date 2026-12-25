@@ -44,12 +44,9 @@ jobs:
       - name: Development runtime projection fixtures (no downloads or audio devices)
         run: python -m unittest discover -s scripts/tests -p 'test_voice_packaging.py' -v
 
+  # On macOS these fixtures and the voice-media tests run in `macos-native` (macos.yml).
   split-host-probe:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-24.04, macos-latest]
-    runs-on: ${{ matrix.os }}
+    runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v7
@@ -78,11 +75,7 @@ jobs:
         run: cargo test --locked -p zeron-audio --features aec --lib
 
   native-platform-check:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [macos-latest, windows-latest]
-    runs-on: ${{ matrix.os }}
+    runs-on: windows-latest
     timeout-minutes: 45
     env:
       CARGO_BUILD_JOBS: 2
@@ -92,19 +85,12 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Compile subscription bridge without audio hardware or provider access
         run: cargo check --locked -p zeron-harness -p zeron-engine
-      # The fake helper is a /usr/bin/python3 script, and a fresh macOS runner's
-      # first start of it can take longer than the helper's 5 s to answer.
-      - name: Start the fake helper's interpreter once
-        if: runner.os == 'macOS'
-        run: /usr/bin/python3 -c pass
       - name: Installed and development runtime resolution
         run: cargo test --locked -p zeron-voice-media --lib
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        if: runner.os == 'Windows'
         with:
           python-version: '3.12'
       - name: Initialize a projected Windows runtime (no provider or audio devices)
-        if: runner.os == 'Windows'
         shell: pwsh
         run: |
           $env:ZERON_VOICE_MEDIA_DIR = Join-Path $env:RUNNER_TEMP 'zeron-media/codex-resources/voice'
