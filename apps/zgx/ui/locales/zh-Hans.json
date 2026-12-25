@@ -1636,7 +1636,8 @@
         "offline": "离线",
         "signed_out": "未登录",
         "failed": "代理未接收",
-        "missing": "问题已不存在"
+        "missing": "问题已不存在",
+        "missing_approval": "批准请求已不存在"
       },
       "reasoning": {
         "minimal": "最低",
