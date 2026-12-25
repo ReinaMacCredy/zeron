@@ -253,6 +253,8 @@ for raw in sys.stdin:
         conn.execute("UPDATE steps SET status = 3 WHERE idx = 1")
         conn.commit()
         conn.close()
+        # The timer ended between two looks of the watchdog; the agent takes a moment to speak.
+        time.sleep(0.5)
         send({"jsonrpc": "2.0", "method": "session/update", "params": {
             "sessionId": "agy-timer",
             "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": " Timer fired."}}
