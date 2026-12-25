@@ -8038,6 +8038,11 @@ impl DocHost {
         let Some(edge) = self.inner.config.edge.clone() else {
             return;
         };
+        // Saved before it is sent, so the edge never holds more of a subagent than this disk.
+        let transcript = lock(&self.inner.handles).get(&payload.part_id).cloned();
+        if let Some(handle) = transcript {
+            self.save_snapshot(&handle);
+        }
         let mut items: Vec<(String, String, &'static str, Vec<u8>)> = Vec::new();
         if let Some(output) = payload.output {
             items.push((
