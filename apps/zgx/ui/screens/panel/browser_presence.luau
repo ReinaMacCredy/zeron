@@ -223,6 +223,12 @@ M.Cursor = ui.component(function(props: CursorProps): Node
 	}
 end)
 
+local function steps_of(chat: string): { any }
+	local of = sessions:get()[chat]
+	local run = if of and of.live then of.turns[of.live] else nil
+	return if type(run) == "table" and run.state ~= "stopped" then run.steps or {} else {}
+end
+
 -- The steps of the turn that has the tab. The chat's own card may be scrolled away, so the bar watches the run itself.
 local Marks = ui.component(function(props: { tab: string }): Node
 	local r = M.all(true)[props.tab]
@@ -235,9 +241,7 @@ local Marks = ui.component(function(props: { tab: string }): Node
 		ControlCard.host.unfollow(chat)
 	end)
 	return ControlCard.Marks(function(): { any }
-		local of = sessions:get()[chat]
-		local run = if of and of.live then of.turns[of.live] else nil
-		return if type(run) == "table" and run.state ~= "stopped" then run.steps or {} else {}
+		return steps_of(chat)
 	end, function(): boolean
 		return held(props.tab)
 	end)
@@ -254,7 +258,12 @@ function M.Bar(tab: string): Node
 	end)
 	local function label(): string
 		local r = M.all()[tab]
-		return if r and type(r.label) == "string" then r.label else ""
+		if not r then
+			return ""
+		end
+		-- (The words the chat's card shows.)
+		local steps = steps_of(r.chat)
+		return if #steps > 0 then steps[#steps].label elseif type(r.label) == "string" then r.label else ""
 	end
 	local function bar(icon: Icon.Name, ink: string, said: any, ...: Node): Node
 		return ui.row {
