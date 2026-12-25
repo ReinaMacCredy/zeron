@@ -2,6 +2,7 @@
 
 pub(crate) mod chat_files;
 mod host_git;
+mod today;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
@@ -42,8 +43,6 @@ const HEARD_WINDOW: Duration = Duration::from_millis(100);
 pub const WARM_SESSION_CAP: usize = 6;
 const SUSPENSION_CUTS_SOCKETS: std::time::Duration = std::time::Duration::from_secs(8);
 pub const PRELOAD_CAP: usize = 4;
-const TODAY_FRESH_MS: i64 = 30_000;
-const TODAY_PRS_FRESH_MS: i64 = 3 * 60_000;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SessionTarget {
@@ -107,20 +106,8 @@ pub(crate) struct ClientInner {
     backgrounded_at: Mutex<Option<zeron_sync::wake::Moment>>,
     foregrounded_ms: AtomicI64,
     pub(crate) device_keys: crate::device_key::DeviceKeys,
-    today_asked: Mutex<HashMap<String, TodayAsked>>,
+    today_asked: Mutex<HashMap<String, today::Asked>>,
     checkouts: Mutex<HashMap<String, host_git::Checkouts>>,
-}
-
-/// When a host was asked for its share of Today. The list asks each time it comes on screen.
-#[derive(Default)]
-struct TodayAsked {
-    /// Held while the list's own question is out.
-    turn: Arc<tokio::sync::Mutex<()>>,
-    day_start: i64,
-    sent: i64,
-    /// When the figures shown, and the pull requests, were asked for.
-    runs_of: i64,
-    prs_of: i64,
 }
 
 fn fresh(at: i64, since: i64) -> bool {
@@ -1446,140 +1433,6 @@ impl Client {
             }),
         )
         .await
-    }
-
-    pub async fn refresh_today(&self) {
-        self.ask_for_today(false).await;
-    }
-
-    /// The person asked for new figures: only an answer to a question sent after this will do.
-    pub async fn refresh_today_now(&self) {
-        self.ask_for_today(true).await;
-    }
-
-    async fn ask_for_today(&self, now: bool) {
-        let since_ms = zeron_proto::today::work_day_start(chrono::Local::now()).timestamp_millis();
-        let hosts: Vec<(String, bool)> = self
-            .workspace()
-            .devices
-            .iter()
-            .filter(|d| d.is_execution_host && d.online)
-            .map(|d| {
-                let prs = d
-                    .capabilities
-                    .iter()
-                    .any(|c| c == zeron_proto::capabilities::PULL_REQUESTS_PAGE_V1);
-                (d.id.clone(), prs)
-            })
-            .collect();
-        let asks = hosts
-            .iter()
-            .map(|(device_id, prs)| self.ask_host_for_today(device_id, *prs, since_ms, now));
-        let loaded = futures::future::join_all(asks).await;
-        // A host that needed no asking has not failed.
-        if loaded.iter().all(|loaded| *loaded == Some(false)) {
-            self.inner.workspace.set_today_refresh(false);
-            self.inner.recompute_workspace();
-        }
-    }
-
-    /// Whether the host gave its share; `None` when that is there already.
-    async fn ask_host_for_today(
-        &self,
-        device_id: &str,
-        prs: bool,
-        since_ms: i64,
-        now: bool,
-    ) -> Option<bool> {
-        let came = now_ms();
-        let turn = lock(&self.inner.today_asked)
-            .entry(device_id.to_owned())
-            .or_default()
-            .turn
-            .clone();
-        // The list waits for a question that is out already. A person who pulls does not: it may never be answered.
-        let _turn = match now {
-            true => None,
-            false => Some(turn.lock().await),
-        };
-        // A project that came or went is not in the pull requests shown.
-        let same_projects = self.known_repositories(device_id).is_some();
-        let (sent, prs) = {
-            let mut hosts = lock(&self.inner.today_asked);
-            let asked = hosts.entry(device_id.to_owned()).or_default();
-            if asked.day_start != since_ms {
-                (asked.day_start, asked.runs_of, asked.prs_of) = (since_ms, 0, 0);
-            }
-            let sent = now_ms();
-            let known = fresh(asked.runs_of, sent - TODAY_FRESH_MS) || fresh(asked.sent, came - 1);
-            if known && !now {
-                return None;
-            }
-            asked.sent = sent;
-            (
-                sent,
-                prs && (now || !same_projects || !fresh(asked.prs_of, sent - TODAY_PRS_FRESH_MS)),
-            )
-        };
-        let request = zeron_proto::TodayRunsRequest {
-            since_ms,
-            chat_ids: None,
-        };
-        let (runs, accounts) = tokio::join!(
-            self.inner.host_rpc(
-                device_id,
-                zeron_rpc::methods::GET_TODAY_RUNS,
-                serde_json::to_value(request).unwrap_or_default(),
-            ),
-            self.inner.host_rpc(
-                device_id,
-                zeron_rpc::methods::LIST_AGENT_ACCOUNTS,
-                serde_json::json!({}),
-            ),
-        );
-        let silent = runs.is_err() && accounts.is_err();
-        let runs = runs
-            .ok()
-            .and_then(|reply| serde_json::from_value(reply).ok());
-        let accounts = accounts
-            .ok()
-            .and_then(|reply| serde_json::from_value(reply).ok());
-        let loaded = runs.is_some();
-        {
-            let mut hosts = lock(&self.inner.today_asked);
-            let asked = hosts.entry(device_id.to_owned()).or_default();
-            // Overtaken by a later question's answer.
-            if asked.day_start != since_ms || asked.runs_of >= sent {
-                return None;
-            }
-            if loaded {
-                asked.runs_of = sent;
-                self.inner.workspace.set_today_refresh(true);
-            }
-            self.inner
-                .workspace
-                .put_today(device_id, runs, accounts, None);
-        }
-        if silent {
-            return Some(false);
-        }
-        // The pull requests take seconds more.
-        self.inner.recompute_workspace();
-        if prs && let Some(prs) = self.attention_candidates(device_id, now).await {
-            {
-                let mut hosts = lock(&self.inner.today_asked);
-                let asked = hosts.entry(device_id.to_owned()).or_default();
-                if asked.prs_of >= sent {
-                    return Some(loaded);
-                }
-                asked.prs_of = sent;
-                self.inner
-                    .workspace
-                    .put_today(device_id, None, None, Some(prs));
-            }
-            self.inner.recompute_workspace();
-        }
-        Some(loaded)
     }
 
     // ── workspace writes ───────────────────────────────────────────────────
