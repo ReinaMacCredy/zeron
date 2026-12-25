@@ -68,6 +68,7 @@ M.needs = ui.computed(function(): { any }
 			meta = meta,
 			waits = item ~= nil,
 			plan = r.kind == "plan",
+			approval = item ~= nil and item.ask ~= nil and item.ask.approval ~= nil,
 			danger = r.kind == "failed",
 		})
 	end
@@ -185,7 +186,7 @@ local function row(id: string, r: any, lead: Node, meta_ink: string, on_open: ()
 end
 
 local function need_row(r: any): Node
-	local tint = if r.danger then "$danger" else "$accent"
+	local tint = if r.danger then "$danger" elseif r.approval then "$zeron.status.approval" else "$accent"
 	local action = if r.waits
 		then button(`card-answer-{r.key}`, locale.s(if r.plan then "chat.home.cards.review" else "chat.home.cards.answer"), true, function()
 			waiting.open_at(r.key)

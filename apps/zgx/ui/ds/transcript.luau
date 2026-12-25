@@ -1932,6 +1932,11 @@ local function Transcript(props: Props): Node
 	end
 	local offset = props.offset or ui.state(`transcript_offset{kept}`, 0)
 	local list = props.ref or ui.ref()
+	ui.effect(function()
+		offset:get()
+		fades()
+		Figure.moved()
+	end)
 	local at_end = ui.state(`transcript_at_end{kept}`, true)
 	-- A find's: each text's marks, and its current match brought into view
 	-- (its message scrolled to, if it's away; then the block holding it).
@@ -3858,6 +3863,7 @@ local function Transcript(props: Props): Node
 				size_row(m.id, size.h)
 				put_back(m.id)
 				settle_hold()
+				Figure.moved()
 				local width_changed = row_w ~= nil and math.abs(size.w - (row_w :: number)) >= 0.5
 				row_w = size.w
 				if not end_held and reading and reading.row == m.id and (width_changed or ui.now() < resizing_until) then
@@ -4202,6 +4208,7 @@ local function Transcript(props: Props): Node
 			end,
 			measured = true,
 			on_resize = function(size: { w: number, h: number })
+				Figure.moved()
 				local held = waiting
 				if held and size.h > 0 and messages:index_of("id", held.id) then
 					waiting = nil

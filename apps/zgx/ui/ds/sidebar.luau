@@ -2,6 +2,7 @@ local Icon = require("@self/icon")
 local Mark = require("@self/mark")
 local status = require("@self/status")
 local FadeText = require("@self/fade_text")
+local Figure = require("@self/figure")
 local island = require("@self/island")
 local TitleBar = require("@self/title_bar")
 local Tile = require("@self/tile")
@@ -5136,6 +5137,11 @@ fn layer(input:LayerInput)->vec4<f32> {
 		local list_fades = edge_fades(list_offset, function(): number
 			heights:get()
 			return math.max(0, list_total - (list_view.height or 0))
+		end)
+		ui.effect(function()
+			sh:get()
+			list_fades()
+			Figure.moved()
 		end)
 		local list = ui.list {
 			ref = list_view,

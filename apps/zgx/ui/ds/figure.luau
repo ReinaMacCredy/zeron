@@ -15,7 +15,7 @@ export type Room = { view: Ref, bands: () -> { number }, across: boolean? }
 export type Props = { shader: any, loop: Loop, which: number, ink: string, size: number, held: boolean?, class: string? }
 
 local SLOW = 0.45
-local SWEEP_MS = 500
+local LOOK_MS = 500
 
 -- The clock's run through a loop, held where nothing moves: frames alike are drawn once.
 local function times(loop: Loop, long: number): any
@@ -39,7 +39,14 @@ local function times(loop: Loop, long: number): any
 end
 
 local watched: { [() -> ()]: boolean } = {}
-local watching = ui.state("figures_watched", false)
+local due = ui.state("figures_due", false)
+
+-- For a scroll view that gives a `figure_room`, whenever what it holds moves in it: its figures are looked at again, once, in a moment.
+function M.moved()
+	if next(watched) and not due:peek() then
+		due:set(true)
+	end
+end
 
 local function clear(el: Element, room: Room): boolean
 	local view = room.view:peek()
@@ -60,19 +67,20 @@ local function clear(el: Element, room: Room): boolean
 end
 
 -- Cut or faded by its scroll view's edge, a loop can't be a sheet: it would be drawn tick by tick, and the whole window with it.
--- There it stands still; looked at twice a second, as a row can also be moved to the edge without a scroll.
--- (The script's own timer: one started by a row would end with that row.)
+-- There it stands still. (A clock looking for it ran the script twice a second for as long as any chat was at work.)
 ui.effect(function()
-	if watching:get() then
-		ui.every(SWEEP_MS, function()
+	if due:get() then
+		ui.after(LOOK_MS, function()
+			due:set(false)
 			for look in watched do
 				look()
 			end
-			if not next(watched) then
-				watching:set(false)
-			end
 		end)
 	end
+end)
+ui.effect(function()
+	motion.reduced()
+	M.moved()
 end)
 
 -- An `on_visible` that starts an element's loop where it can be a sheet and motion isn't reduced, and otherwise has it
@@ -98,7 +106,7 @@ local function plays(start: (el: Element) -> (), stand: (el: Element) -> ()): (v
 			stand(el)
 		end
 	end
-	-- (The watched are looked at anyway, and what they look at isn't to be tracked: a scroll moves it every frame.)
+	-- (The watched are looked at all together, and what they look at isn't to be tracked: a scroll moves it every frame.)
 	if not room then
 		ui.effect(function()
 			motion.reduced()
@@ -113,11 +121,11 @@ local function plays(start: (el: Element) -> (), stand: (el: Element) -> ()): (v
 	return function(visible: boolean, el: Element)
 		if visible then
 			shown = el
+			look()
 			if room then
 				watched[look] = true
-				watching:set(true)
+				M.moved()
 			end
-			look()
 		else
 			shown, playing = nil, nil
 			watched[look] = nil

@@ -288,6 +288,8 @@ fn zr_breathe(a:f32,q:vec2<f32>,p:f32,s:f32)->f32 {
   }
  }
  if v==2 {
+  // (Between two drops nothing else would be left to see.)
+  a=zr_dot(a,length(q),2.1,.6,s);
   var ts=array<f32,5>(0.,.08,.24,.42,.62);
   var os=array<f32,5>(0.,1.,1.,.1,0.);
   var bs=array<f32,5>(0.,0.,0.,1.8,2.8);
