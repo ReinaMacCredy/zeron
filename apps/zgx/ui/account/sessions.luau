@@ -277,36 +277,59 @@ end
 
 -- A child's chat reads settled before its task does: the task waits on the reply and on fetching the work back (up to minutes).
 local WORK_WAITS = { 2, 4, 8, 15, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30 }
-function M.load_work(parent: string, child: string, tries: number?)
-	local n = tries or 0
+-- The children each parent is still asked about: a new table takes over the waits, so a child that joins gets all of them.
+local work_left: { [string]: { [string]: boolean } } = {}
+
+local function ask_for(parent: string, left: { [string]: boolean }, tries: number)
+	local function done()
+		if work_left[parent] == left then
+			work_left[parent] = nil
+		end
+	end
 	local function again()
-		local wait = WORK_WAITS[n + 1]
-		if wait then
+		local wait = WORK_WAITS[tries + 1]
+		if not wait then
+			return done()
+		elseif work_left[parent] == left then
 			ui.after(wait * 1000, function()
-				M.load_work(parent, child, n + 1)
+				if work_left[parent] == left then
+					ask_for(parent, left, tries + 1)
+				end
 			end)
 		end
 	end
 	local ok, asked = pcall(M.ask_work, parent)
 	if not ok then
-		return
+		return done()
 	end
 	asked:after(function(list: any)
 		local by = table.clone(M.work:peek())
-		local found: Work? = nil
+		local open: { [string]: boolean } = {}
 		for _, w in list or {} do
 			if w.branch or w.commit or w.error then
 				by[w.chat] = w
 			end
-			if w.chat == child then
-				found = w
-			end
+			open[w.chat] = not w.settled
+		end
+		for child in left do
+			left[child] = open[child] or nil
 		end
 		M.work:set(by)
-		if found and not found.settled then
+		if next(left) then
 			again()
+		else
+			done()
 		end
 	end, again)
+end
+
+function M.load_work(parent: string, children: string | { string })
+	local left = table.clone(work_left[parent] or {})
+	for _, child in if type(children) == "table" then children else { children } do
+		left[child] = true
+	end
+	work_left[parent] = left
+	ask_for(parent, left, 0)
 end
 
 function M.fork_from(source: string, entry: string, id: string?): any
