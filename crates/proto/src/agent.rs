@@ -1835,6 +1835,27 @@ pub fn is_approval(questions: &[UserInputQuestion]) -> bool {
     matches!(questions, [q] if q.options == ["Yes", "No"] && q.header.starts_with("Approve"))
 }
 
+/// What a reviewer's reason follows in an approval's words.
+pub const REVIEW_NOTE: &str = " Auto review flagged this: ";
+
+/// The whole command an approval's `words` ask about. None when it cannot be told from the sentence
+/// around it, as a command may itself hold backticks: the sentence is then what to show.
+/// `note` is the reviewer's reason, where the caller has it.
+pub fn approval_command<'a>(words: &'a str, note: Option<&str>) -> Option<&'a str> {
+    // Muse asks about one step of a command at a time, and names both.
+    const STEP: &str = "` (step ";
+    let asked = words.strip_suffix(" Allow it?")?;
+    let reviewed = note.and_then(|note| asked.strip_suffix(&format!("{REVIEW_NOTE}{note}.")));
+    let (_, wants) = reviewed.unwrap_or(asked).split_once(" wants to ")?;
+    let run = wants.strip_prefix("run `")?;
+    let command = match run.strip_suffix("`).") {
+        Some(steps) => steps.split_once(STEP).filter(|(_, whole)| !whole.contains(STEP))?.0,
+        None => run.strip_suffix("`.")?,
+    };
+    let unsure = reviewed.is_none() && command.contains(&format!("`.{REVIEW_NOTE}"));
+    (!unsure && !command.is_empty()).then_some(command)
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UserInputAnswer {

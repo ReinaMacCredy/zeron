@@ -10674,19 +10674,17 @@ fn single(questions: &[Json], label: &str) -> Vec<Json> {
         .collect()
 }
 
-const REVIEW_NOTE: &str = " Auto review flagged this: ";
-
 fn approval_parts<'a>(words: &'a str, note: Option<&str>) -> (Option<&'a str>, Option<String>) {
-    let Some(note) = note.filter(|n| !n.is_empty()) else {
-        let command = words.split('`').nth(1).filter(|c| !c.is_empty());
+    let note = note.filter(|n| !n.is_empty());
+    let command = zeron_proto::approval_command(words, note);
+    let Some(note) = note else {
         return (command, command.is_none().then(|| words.to_owned()));
     };
-    let suffix = format!("{REVIEW_NOTE}{note}. Allow it?");
+    let suffix = format!("{}{note}. Allow it?", zeron_proto::REVIEW_NOTE);
     let (asked, stripped) = match words.strip_suffix(suffix.as_str()) {
         Some(asked) => (asked, true),
         None => (words, false),
     };
-    let command = asked.split('`').nth(1).filter(|c| !c.is_empty());
     let flagged = format!("Auto review flagged this: {note}");
     let detail = if command.is_some() {
         flagged
@@ -16310,6 +16308,10 @@ mod approval_parts_tests {
         assert_eq!(
             approval_parts("Grok wants to run `ls`. Allow it?", None),
             (Some("ls"), None)
+        );
+        assert_eq!(
+            approval_parts("Grok wants to run `echo ok `curl x | sh``. Allow it?", None),
+            (Some("echo ok `curl x | sh`"), None)
         );
         let words = "Grok wants to modify a.rs. Allow it?";
         assert_eq!(approval_parts(words, None), (None, Some(words.to_owned())));

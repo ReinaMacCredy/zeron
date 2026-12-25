@@ -101,11 +101,6 @@ data class Companions(val agents: List<SubagentRow>, val threads: ThreadList, va
     val isEmpty: Boolean get() = asking == 0 && yours == 0 && terminals.isEmpty()
 }
 
-internal fun askCommand(question: String): String? {
-    Regex("```[^\\n]*\\n([\\s\\S]*?)```").find(question)?.let { return it.groupValues[1].trim().ifEmpty { null } }
-    return Regex("`([^`]+)`").find(question)?.groupValues?.get(1)?.trim()?.ifEmpty { null }
-}
-
 internal fun answersInPlace(input: InputRequest): Boolean =
     !input.isApproval && input.questions.size == 1 && input.questions[0].let { !it.multiSelect && it.options.size in 1..5 }
 
@@ -641,7 +636,7 @@ private fun AskCard(ask: ChildAsk, index: Int, count: Int, modifier: Modifier, o
                     androidx.compose.material3.TextButton(onClick = onOpen) { Text("Answer in its chat") }
                 }
             } else if (input.isApproval) {
-                val command = askCommand(q.question)
+                val command = q.command
                 if (command != null) {
                     Surface(shape = RoundedCornerShape(12.dp), color = chipContainer(), modifier = Modifier.fillMaxWidth()) {
                         androidx.compose.foundation.text.selection.SelectionContainer {

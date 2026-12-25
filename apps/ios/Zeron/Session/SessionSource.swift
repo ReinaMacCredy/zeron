@@ -19,6 +19,7 @@ struct SessionChrome: Equatable {
         let id: String
         let header: String
         let text: String
+        var command: String? = nil
         let options: [String]
         let multiSelect: Bool
         var prefill: String? = nil
@@ -236,7 +237,7 @@ extension SessionSource {
 
 extension SessionChrome.Question {
     init(_ q: UserInputQuestion) {
-        self.init(id: q.id, header: q.header, text: q.question, options: q.options, multiSelect: q.multiSelect, prefill: q.prefill, multiline: q.multiline, secret: q.secret, secretNote: q.secretNote)
+        self.init(id: q.id, header: q.header, text: q.question, command: q.command, options: q.options, multiSelect: q.multiSelect, prefill: q.prefill, multiline: q.multiline, secret: q.secret, secretNote: q.secretNote)
     }
 }
 

@@ -241,7 +241,7 @@ final class QuestionPanel: UIView, UITextFieldDelegate, UITextViewDelegate {
         renderDots()
         // A typed answer would cross the relay in the chat document, so a secret is entered on the Mac.
         question.text = q.secretNote.map { "\(q.text)\n\n\($0)" } ?? q.text
-        let line = bare && ask?.approval != nil ? DelegatedAsk.backticked(q.text) : nil
+        let line = bare && ask?.approval != nil ? q.command : nil
         if let line {
             command.font = Fonts.ui(.mono, TypeScale.size(14))
             command.text = line
