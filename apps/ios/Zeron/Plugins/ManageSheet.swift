@@ -33,6 +33,8 @@ final class ManageSheet: UIViewController {
     private let line = UILabel()
     private let toggle = UISwitch()
     private var key: AnyHashable?
+    /// Keeps its words above the keyboard while it stands.
+    private lazy var clearsKeyboard = scroll.bottomAnchor.constraint(equalTo: view.keyboardLayoutGuide.topAnchor)
     static let ground = Palette.dynamic(0xFBFBFC, 0x1D1D20)
 
     /// `make` gives nil once what it was about is gone, and the sheet goes too.
@@ -85,11 +87,13 @@ final class ManageSheet: UIViewController {
         for v in [scroll, stack] as [UIView] { v.translatesAutoresizingMaskIntoConstraints = false }
         view.addSubview(scroll)
         scroll.addSubview(stack)
+        let rest = scroll.bottomAnchor.constraint(equalTo: view.bottomAnchor)
+        rest.priority = .defaultHigh
         NSLayoutConstraint.activate([
+            rest,
             scroll.topAnchor.constraint(equalTo: view.topAnchor),
             scroll.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             scroll.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            scroll.bottomAnchor.constraint(equalTo: view.keyboardLayoutGuide.topAnchor),
             stack.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor, constant: 26),
             stack.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor, constant: -12),
             stack.leadingAnchor.constraint(equalTo: scroll.frameLayoutGuide.leadingAnchor, constant: 22),
@@ -98,9 +102,20 @@ final class ManageSheet: UIViewController {
         refresh()
     }
 
+    override func viewWillAppear(_ animated: Bool) {
+        super.viewWillAppear(animated)
+        clearsKeyboard.isActive = true
+    }
+
     override func viewIsAppearing(_ animated: Bool) {
         super.viewIsAppearing(animated)
         sheetPresentationController?.invalidateDetents()
+    }
+
+    override func viewWillDisappear(_ animated: Bool) {
+        super.viewWillDisappear(animated)
+        // (The guide runs up the sheet as it leaves the screen, and would take the words with it.)
+        clearsKeyboard.isActive = false
     }
 
     override func viewDidAppear(_ animated: Bool) {
