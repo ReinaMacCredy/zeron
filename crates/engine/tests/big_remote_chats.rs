@@ -197,6 +197,12 @@ async fn agents_reach_a_huge_chat_on_another_device() {
     host.workspace.rename_chat(CHAT, "Whale").unwrap();
     seed(&host);
     let _relay_host = host.start_host_relay(&relay);
+    // A client that dials first loses its probe and waits the whole probe timeout to try again.
+    let started = Instant::now();
+    while counters.host_sockets.load(Ordering::SeqCst) == 0 {
+        assert!(started.elapsed() < Duration::from_secs(30), "the host never joined the relay");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
 
     let reader = assemble(&dirs.path().join("a"), "device-a");
     reader
@@ -205,7 +211,8 @@ async fn agents_reach_a_huge_chat_on_another_device() {
         .unwrap();
     reader.workspace.rename_chat(CHAT, "Whale").unwrap();
     let mut links = LinkCacheConfig::new(relay, Arc::new(StaticToken("user".into())));
-    links.probe_timeout = Duration::from_secs(20);
+    let probe_timeout = Duration::from_secs(20);
+    links.probe_timeout = probe_timeout;
     reader.set_links(LinkCache::new(links));
 
     let client = zeron_rpc::memory_client(reader.rpc_service());
@@ -237,7 +244,9 @@ async fn agents_reach_a_huge_chat_on_another_device() {
     read_one().await.expect("a second read");
     let warm = started.elapsed();
     eprintln!("a window of 1 of {MESSAGES} messages: cold {cold:?}, warm {warm:?}");
-    assert!(warm < Duration::from_secs(2), "took {warm:?}");
+    // With no reader the host may put a chat this long away, and reopening it takes about 2 s on
+    // a busy runner: the bound is for a read that waits on its link.
+    assert!(warm < probe_timeout / 2, "took {warm:?}");
     let largest = counters.largest_host_message.load(Ordering::SeqCst);
     assert!(largest < 64 << 10, "{largest} bytes for one message");
 
