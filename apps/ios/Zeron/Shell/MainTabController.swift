@@ -690,9 +690,14 @@ final class MainTabController: UITabBarController, UIGestureRecognizerDelegate, 
         guard let tab = tabs.first(where: { $0.identifier == "sessions" }) else { return }
         selectedTab = tab
         guard let nav = tab.viewController as? UINavigationController else { return }
-        let session = SessionViewController(app: app, chatId: chatId)
         let covered = presentedViewController != nil
         restHome()
+        if let shown = nav.topViewController as? SessionViewController, shown.chatId == chatId, !shown.isCompanion {
+            syncAccessory()
+            if covered { dismiss(animated: true) }
+            return
+        }
+        let session = SessionViewController(app: app, chatId: chatId)
         // (In one step: Home would show between the two.)
         nav.setViewControllers([nav.viewControllers[0], session], animated: !covered)
         guard covered else { return }
