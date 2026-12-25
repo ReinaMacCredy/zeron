@@ -642,6 +642,8 @@ struct HostService {
     folder_gone: Mutex<bool>,
     refused_watches: Mutex<usize>,
     today: Mutex<Vec<String>>,
+    /// Set, pull requests are not answered.
+    prs_held: std::sync::atomic::AtomicBool,
 }
 
 impl HostService {
@@ -704,10 +706,19 @@ impl zeron_rpc::RpcService for HostService {
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
         let value = match method {
-            m::GET_TODAY_RUNS => json!({ "runs": [], "waits": [] }),
+            // One prompt more each time.
+            m::GET_TODAY_RUNS => {
+                let asked = self.today.lock().unwrap().iter().filter(|a| a.starts_with(method)).count();
+                let now = Utc::now().timestamp_millis();
+                let runs: Vec<_> = (0..asked).map(|n| json!({ "chatId": format!("c{n}"), "startedAtMs": now })).collect();
+                json!({ "runs": runs, "waits": [] })
+            }
             m::LIST_AGENT_ACCOUNTS => json!({ "accounts": [], "warnings": [] }),
             m::GET_CHANGE_REQUEST_REPOSITORY => json!(params["cwd"].as_str().map(|cwd| cwd.trim_start_matches('/'))),
             m::LIST_CHANGE_REQUEST_PAGE => {
+                while self.prs_held.load(std::sync::atomic::Ordering::Relaxed) {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
                 let repository = params["repository"].as_str().unwrap();
                 if repository == "dev/gone" {
                     return Err(zeron_rpc::RpcError::Failed("Could not resolve to a Repository".into()));
@@ -938,6 +949,7 @@ async fn a_host_is_asked_for_today_once_however_often_the_list_wants_it() {
     let _ = tokio::join!(refresh(), refresh(), refresh(), refresh());
     refresh().await.unwrap();
 
+    use zeron_rpc::methods as m;
     let asked = service.today.lock().unwrap().clone();
     let once: std::collections::BTreeSet<_> = asked.iter().collect();
     println!("{} questions, {} of them different", asked.len(), once.len());
@@ -952,10 +964,23 @@ async fn a_host_is_asked_for_today_once_however_often_the_list_wants_it() {
             Ok(())
         })
     };
-    let _ = tokio::join!(pull(), pull());
-    let probes = asked.iter().filter(|a| a.starts_with(zeron_rpc::methods::GET_CHANGE_REQUEST_REPOSITORY)).count();
-    let again = service.today.lock().unwrap().len() - asked.len();
-    assert_eq!(again, asked.len() - probes, "a pull asks for new figures, and once at a time");
+    pull().await.unwrap();
+    let pulled = service.today.lock().unwrap()[asked.len()..].to_vec();
+    let of = |all: &[String], what: &str| all.iter().filter(|a| a.contains(what)).count();
+    for what in [m::GET_TODAY_RUNS, m::LIST_AGENT_ACCOUNTS, m::GET_CHANGE_REQUEST_REPOSITORY] {
+        assert_eq!(of(&pulled, what), of(&asked, what), "a pull asks for everything again: {what}");
+    }
+    assert_eq!(of(&pulled, "\"refresh\":true"), of(&asked, m::LIST_CHANGE_REQUEST_PAGE), "and GitHub, not what is kept");
+
+    service.prs_held.store(true, std::sync::atomic::Ordering::Relaxed);
+    let first = tokio::spawn(pull());
+    until("the figures, before any pull request", 5, || client.workspace().today.prompts == 3).await;
+    let second = tokio::spawn(pull());
+    until("the second pull's, while the first still waits", 5, || client.workspace().today.prompts == 4).await;
+    assert!(!first.is_finished() && !second.is_finished());
+    service.prs_held.store(false, std::sync::atomic::Ordering::Relaxed);
+    first.await.unwrap().unwrap();
+    second.await.unwrap().unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1376,7 +1401,11 @@ async fn a_picture_shows_as_a_lighter_copy_until_somebody_looks_closer() {
         assert_eq!(next(&load).await.unwrap(), "large in 440");
         assert_eq!(next(&load).await.unwrap(), "large in 1320");
         assert_eq!(next(&load).await, None);
-        drop((load, client));
+        let turned = open(&client, Some([2868, 1320]));
+        assert_eq!(next(&turned).await.unwrap(), "large in 1320", "the copy at hand");
+        assert_eq!(next(&turned).await.unwrap(), "large in 2868");
+        assert_eq!(next(&turned).await, None);
+        drop((load, turned, client));
 
         *service.chart.lock().unwrap() = b"large, new".to_vec();
         let client = phone(&edge, dir.path());
