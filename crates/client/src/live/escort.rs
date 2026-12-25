@@ -54,10 +54,15 @@ impl Escorts {
     pub(crate) fn stash(&self, meta: &StashMeta, bytes: &[u8]) -> std::io::Result<()> {
         std::fs::create_dir_all(&self.dir)?;
         std::fs::write(self.bin(&meta.upload_id), bytes)?;
-        std::fs::write(
-            self.meta(&meta.upload_id),
-            serde_json::to_vec(meta).unwrap_or_default(),
-        )
+        self.save_meta(meta)
+    }
+
+    /// Replaced in one step: a reader, or a launch after a kill, never finds it half written.
+    fn save_meta(&self, meta: &StashMeta) -> std::io::Result<()> {
+        let path = self.meta(&meta.upload_id);
+        let tmp = path.with_extension("json.tmp");
+        std::fs::write(&tmp, serde_json::to_vec(meta).unwrap_or_default())?;
+        std::fs::rename(tmp, path)
     }
 
     pub(crate) fn remove(&self, upload_id: &str) {
@@ -81,10 +86,7 @@ impl Escorts {
             return;
         };
         meta.message_id = Some(message_id.to_owned());
-        if let Err(err) = std::fs::write(
-            self.meta(upload_id),
-            serde_json::to_vec(&meta).unwrap_or_default(),
-        ) {
+        if let Err(err) = self.save_meta(&meta) {
             tracing::warn!(upload = %upload_id, %err, "attachment stash not updated");
         }
     }
@@ -123,10 +125,7 @@ impl Escorts {
         };
         meta.via_store = false;
         meta.created_at_ms = now_ms();
-        if let Err(err) = std::fs::write(
-            self.meta(upload_id),
-            serde_json::to_vec(&meta).unwrap_or_default(),
-        ) {
+        if let Err(err) = self.save_meta(&meta) {
             tracing::warn!(upload = %upload_id, %err, "attachment stash not updated");
             return;
         }

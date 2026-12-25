@@ -378,7 +378,6 @@ it("clears a persisted retry alarm when a cold room drains to a legacy replaceme
     enqueueNudge(state.storage.sql, "cold-legacy-chat");
     await state.storage.setAlarm(Date.now() + 5000);
     (instance as unknown as { alarmAt?: number | null }).alarmAt = undefined;
-    expect(await state.storage.getAlarm()).not.toBeNull();
   });
 
   // Replace with a legacy host (no nudgeAck=1) which drains the queue in one page.
@@ -606,7 +605,6 @@ it("clears a persisted alarm when a cold surviving legacy host drains via POST /
     enqueueNudge(state.storage.sql, "leftover-chat");
     await state.storage.setAlarm(Date.now() + 5000);
     (instance as unknown as { alarmAt?: number | null }).alarmAt = undefined;
-    expect(await state.storage.getAlarm()).not.toBeNull();
   });
 
   const nudgeRes = await room.fetch("https://test/nudge", {

@@ -707,7 +707,7 @@ function M.Panel(props: Props): Node
 		local k = e.key
 		local t = tab:peek()
 		if t == "settings_json" then
-			if e.cmd and not (e.shift or e.alt or e.ctrl) and string.lower(k or "") == "s" then
+			if e.cmd and not (e.shift or e.alt) and string.lower(k or "") == "s" then
 				Settings.save()
 				return true
 			elseif e.editing then

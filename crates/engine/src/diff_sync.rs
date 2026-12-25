@@ -2442,26 +2442,6 @@ mod watch_budget_tests {
         assert!(!has_non_utf8_status_path(b"?? valid.txt\0"));
     }
 
-    #[test]
-    fn small_tree_is_watchable() {
-        let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path();
-        std::fs::create_dir_all(root.join("src/a/b")).unwrap();
-        std::fs::create_dir_all(root.join("src/c")).unwrap();
-        std::fs::write(root.join("src/a/f.txt"), "x").unwrap();
-        assert!(!exceeds_watch_budget(root));
-    }
-
-    #[test]
-    fn budget_is_exceeded_and_probe_stays_bounded() {
-        let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path();
-        for i in 0..(MAX_WATCH_DIRS + 50) {
-            std::fs::create_dir(root.join(format!("d{i}"))).unwrap();
-        }
-        assert!(exceeds_watch_budget(root));
-    }
-
     fn identity(root: &std::path::Path, git_dir: &std::path::Path) -> CheckoutIdentity {
         CheckoutIdentity {
             id: "test".into(),

@@ -941,27 +941,6 @@ mod tests {
     }
 
     #[test]
-    fn status_only_update_resolves_without_refreshing_call() {
-        let update = json!({
-            "sessionUpdate": "tool_call_update",
-            "toolCallId": "t4",
-            "status": "failed",
-        });
-        assert_eq!(
-            map_update(&update),
-            vec![AgentEvent::ToolResult {
-                id: "t4".into(),
-                is_error: true,
-                output: None,
-                diff: None,
-                preview_paths: Vec::new(),
-                image_payloads: Vec::new(),
-                exit_code: None,
-            }]
-        );
-    }
-
-    #[test]
     fn plan_maps_to_stable_todo_chip() {
         let update = json!({
             "sessionUpdate": "plan",

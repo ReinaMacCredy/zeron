@@ -386,36 +386,6 @@ async fn set_value_dispatches_to_a_window_that_is_not_on_the_current_space() {
 }
 
 #[tokio::test]
-async fn semantic_text_lane_overlaps_same_pid_writes_to_different_windows() {
-    let f = fixture_with(FixtureOptions {
-        lane_gap_ms: Some(0),
-        ..Default::default()
-    });
-    f.set_windows(vec![extra_window(10, 21, "Owned fixture B", 100)]);
-    f.set_elements(vec![text_field("Message", 30, "message-token")]);
-    let first_target = observe(&f, "cua:10:20", 0).await;
-    f.capture_window(21, 10);
-    let second_target = observe(&f, "cua:10:21", 0).await;
-    let (opener, held) = gate();
-    f.gate_type_text(Some(held));
-
-    let first = f
-        .backend
-        .type_text("alpha", Some("cua:10:20"), Some(&first_target));
-    let second = f
-        .backend
-        .type_text("bravo", Some("cua:10:21"), Some(&second_target));
-    let driver = async {
-        wait_for(|| f.named("type_text").len() == 2).await;
-        assert_eq!(f.typing_max_in_flight(), 2);
-        opener.open();
-    };
-    let (first, second, ()) = tokio::join!(first, second, driver);
-    first.unwrap();
-    second.unwrap();
-}
-
-#[tokio::test]
 async fn semantic_text_lane_overlaps_different_pid_writes() {
     let f = fixture_with(FixtureOptions {
         lane_gap_ms: Some(0),

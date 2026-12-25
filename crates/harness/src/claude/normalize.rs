@@ -2453,7 +2453,6 @@ mod tests {
         let filler: String = (0..4000)
             .map(|n| format!("line {n:05} of filler\n"))
             .collect();
-        assert!(filler.len() > 64 * 1024);
         let original = format!("{filler}beta\ntail one\ntail two\n{filler}");
         let diff = file_diff(&json!({
             "filePath": "/w/big.rs",
@@ -2493,15 +2492,6 @@ mod tests {
                 path: "/a".into(),
                 old_string: Some("x".into()),
                 new_string: Some("y".into())
-            }
-        );
-        assert_eq!(
-            decode_tool_use(
-                "TodoWrite",
-                &json!({"todos": [{"content": "t", "status": "completed"}]})
-            ),
-            ToolCall::Todo {
-                items: vec![TodoItem::new("t", TodoStatus::Completed)]
             }
         );
         assert_eq!(

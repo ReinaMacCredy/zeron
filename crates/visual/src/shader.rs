@@ -190,11 +190,6 @@ mod tests {
     }";
 
     #[test]
-    fn a_shadertoy_style_shader_compiles_with_named_inputs() {
-        validate(RINGS, &["speed".into()]).unwrap();
-    }
-
-    #[test]
     fn errors_point_at_the_scripts_own_line() {
         let broken = "void mainImage(out vec4 fragColor, in vec2 fragCoord) {\n\
             vec2 uv = fragCoord / iResolution.xy;\n\

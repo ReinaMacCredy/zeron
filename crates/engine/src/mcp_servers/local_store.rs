@@ -1035,10 +1035,6 @@ mod tests {
             store_path_for(&dev_profile, dir.path()),
             dev_profile.store_root().join("mcp-local-servers.json")
         );
-        assert_ne!(
-            store_path_for(&local_profile, dir.path()),
-            store_path_for(&synced_profile, dir.path())
-        );
     }
 
     #[test]

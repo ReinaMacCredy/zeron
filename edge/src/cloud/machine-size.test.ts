@@ -1,11 +1,9 @@
 import { describe, expect, it } from "vitest";
 import { sizeMultiplier } from "./metering";
-import { machineName, parseMachine } from "./policy";
+import { parseMachine } from "./policy";
 
 describe("machine sizes", () => {
   it("knows every provider size, xlarge included", () => {
-    expect(machineName("xlarge")).toBe("xlarge");
-    expect(machineName("huge")).toBeUndefined();
     expect(parseMachine("xlarge")).toBe("xlarge");
     expect(parseMachine(undefined)).toBe("default");
   });

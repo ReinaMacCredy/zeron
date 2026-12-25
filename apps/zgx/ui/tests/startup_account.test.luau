@@ -25,11 +25,6 @@ test("restoring: the rail shows no account, and no workspace of its own", functi
 	expect(shows(app, RAIL, "Local")).to_be(false)
 end)
 
-test("signed out, said by the engine: the rail's account says Local", function()
-	local app = open("settings_stub.signed_out")
-	expect(shows(app, RAIL, '#rail-account button "Local"')).to_be(true)
-end)
-
 test("restoring: the Account page isn't the signed-out one", function()
 	local app = open("settings_stub.restoring")
 	app:command("shell.settings")

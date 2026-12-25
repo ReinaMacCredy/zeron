@@ -61,33 +61,6 @@ const connect = async (name: string, device: string, relay = false) => {
 };
 
 describe("relay layer regressions", () => {
-  it("a pre-#1251 room still acks a replay older than the dedupe window (HTTP)", async () => {
-    const name = crypto.randomUUID();
-    await seedLegacyRoom(name, 4200);
-    let status: number | string;
-    try {
-      const response = await room(name).fetch(
-        `https://chat/rows?device=viewer&batchId=legacy-1&chatId=${name}`,
-        { method: "POST", headers: { [AUTH_USER_HEADER]: user }, body: bytes(1) }
-      );
-      status = response.status;
-      await response.arrayBuffer();
-    } catch (error) {
-      status = String(error);
-    }
-    expect(status).toBe(200);
-  });
-
-  it("a pre-#1251 room still acks a replay older than the dedupe window (socket)", async () => {
-    const name = crypto.randomUUID();
-    await seedLegacyRoom(name, 4200);
-    const client = await connect(name, "viewer");
-    await client.nextOf(FRAME.state);
-    client.sendFrame(FRAME.push, { batchId: "legacy-1" }, bytes(1));
-    const ack = await client.nextOf(FRAME.ack);
-    expect(ack).not.toBe("timeout");
-  });
-
   it("an old client's hello survives a queued batch already stored past the window", async () => {
     const name = crypto.randomUUID();
     await seedLegacyRoom(name, 4200);

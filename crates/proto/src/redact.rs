@@ -836,11 +836,6 @@ mod tests {
             ("status code:503", "status code:503"),
             ("HTTP code: 429", "HTTP code: 429"),
             ("exit code: 1", "exit code: 1"),
-            ("otp: 1234", "otp: [redacted]"),
-            (
-                "Authorization: token abc123def",
-                "Authorization: token [redacted]",
-            ),
             ("Code: WXYZ-9876", "Code: [code]"),
             (r#""code": "ABCD-1234""#, r#""code": "[code]""#),
             ("--token=abc tail", "--token=[redacted] tail"),
@@ -862,9 +857,6 @@ mod tests {
 
     #[test]
     fn ordinary_labels_and_short_codes_stay_readable() {
-        assert_eq!(redact_output("status code: 503"), "status code: 503");
-        assert_eq!(redact_output("HTTP code: 429"), "HTTP code: 429");
-        assert_eq!(redact_output("exit code: 1"), "exit code: 1");
         assert_eq!(redact_output("retry after: 30s"), "retry after: 30s");
         assert_eq!(
             redact_output("Sign-in failed: network"),

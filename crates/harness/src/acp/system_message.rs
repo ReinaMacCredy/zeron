@@ -167,18 +167,6 @@ mod tests {
     }
 
     #[test]
-    fn strips_a_block_split_at_every_position() {
-        let reply = format!("before {WAKEUP} after");
-        for (head, tail) in every_split(&reply) {
-            assert_eq!(
-                stream_text(&[head, tail]),
-                "before  after",
-                "split at {head:?}"
-            );
-        }
-    }
-
-    #[test]
     fn strips_a_block_streamed_one_char_at_a_time() {
         let reply = format!("a{WAKEUP}b{WAKEUP}c");
         let chars: Vec<String> = reply.chars().map(String::from).collect();

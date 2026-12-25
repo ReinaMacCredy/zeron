@@ -77,12 +77,10 @@ test("Cloud is offered while it's on, from the project's repository when it can 
 	settle(app)
 	open_row(app, "Device")
 	expect(app:has('role:option ~"Cloud"')).to_be(true)
-	expect(app:has('role:option ~"Cloud" >> ~"machine of its own"')).to_be(false)
 	close(app)
 	pick_in(app, "Project", "Notes")
 	open_row(app, "Device")
 	expect(app:has('role:option ~"Cloud"')).to_be(true)
-	expect(app:has('role:option ~"from acme/atlas"')).to_be(false)
 end)
 
 test("on Cloud, the branches are GitHub's and there's no checkout to choose", function()

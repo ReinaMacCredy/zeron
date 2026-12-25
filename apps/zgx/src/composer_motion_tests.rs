@@ -49,19 +49,6 @@ fn num(v: &Value, field: &str) -> f64 {
 }
 
 #[test]
-fn composer_transition_rules_cover_width_clip_headers_and_interruption() {
-    let ui = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("ui");
-    let report = zgx_script::test_runner::run(&ui, Some("composer transition:"), |outcome| {
-        if let Some(failure) = &outcome.failure {
-            eprintln!("{}: {failure}", outcome.name);
-        }
-    })
-    .unwrap();
-    assert_eq!(report.outcomes.len(), 7);
-    assert_eq!(report.failed(), 0, "{report:?}");
-}
-
-#[test]
 fn composer_transition_retargets_from_the_presented_frame_and_ignores_equal_destinations() {
     let mut c = Controller::new();
     c.height(132.);

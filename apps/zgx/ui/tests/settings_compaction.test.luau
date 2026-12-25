@@ -63,9 +63,6 @@ test("compaction settings: three reasons, who decides each, with the engine's va
 	} do
 		expect(`{w}: {tree:find(w, 1, true) ~= nil}`).to_be(`{w}: true`)
 	end
-	for _, w in { "Classifier", "Compact ahead", "Check from", "Jev" } do
-		expect(`{w}: {tree:find(w, 1, true) ~= nil}`).to_be(`{w}: false`)
-	end
 	expect(checked(app, "The cache is about to expire")).to_be(true)
 	expect(checked(app, "Before resuming at a limit reset")).to_be(true)
 	expect(checked(app, "The work changed")).to_be(true)

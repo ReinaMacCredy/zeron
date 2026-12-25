@@ -78,7 +78,6 @@ test("a model picked in a session lands on it at once", function()
 	settle(app)
 	expect(app:state("chat_model")).to_be("gpt")
 	expect(configured(app, "s2")).to_be(true)
-	expect(app:state("calls")).to_contain("configure:s2:")
 	expect(app:state("calls")).to_contain("harness")
 	-- The chat keeps it: another chat shows its own, and back it's there.
 	open(app, "s1")

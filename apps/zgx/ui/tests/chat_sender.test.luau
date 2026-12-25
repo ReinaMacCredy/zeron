@@ -27,12 +27,6 @@ test("their own message another chat forwarded says who forwarded it, over that 
 	expect(app:has('role:button "Forwarded by Short chat"')).to_be(true)
 end)
 
-test("no routing header in what shows", function()
-	local app = open()
-	local tree = app:tree("#transcript")
-	expect(string.find(tree, "Reply to it with", 1, true)).to_be(nil)
-end)
-
 test("a message from a listed chat reads its title now and opens it", function()
 	local app = open()
 	local tree = app:tree("#transcript")

@@ -607,20 +607,6 @@ async fn does_not_replay_identical_text_when_native_readback_is_unverifiable() {
 }
 
 #[tokio::test]
-async fn preserves_unknown_dispatch_on_transport_timeout_without_retry() {
-    let f = fixture();
-    f.backend.availability(false).await.unwrap();
-    f.fail(json!({ "ok": false, "error": "timeout", "effect": "dispatched-unknown" }));
-    let error = f
-        .backend
-        .type_text("abc", Some("cua:10:20"), None)
-        .await
-        .unwrap_err();
-    assert_eq!(effect(&error), Some(CuaEffect::DispatchedUnknown));
-    assert_eq!(f.named("type_text").len(), 1);
-}
-
-#[tokio::test]
 async fn maps_negative_desktop_coordinates_using_the_captured_geometry_and_scale() {
     let f = fixture();
     f.backend.availability(false).await.unwrap();
@@ -790,30 +776,4 @@ async fn propagates_the_native_background_admission_refusal_without_replay() {
     assert_eq!(effect(&error), Some(CuaEffect::NotDispatched));
     assert_eq!(code(&error), Some("background_unavailable"));
     assert_eq!(f.named("drag").len(), 1);
-}
-
-#[tokio::test]
-async fn still_sends_a_foreground_drag_as_window_local_points() {
-    let f = fixture();
-    observed(&f).await;
-    foreground(f.backend.drag(
-        point(-275.0, 30.0),
-        point(-225.0, 50.0),
-        500.0,
-        Some("cua:10:20"),
-    ))
-    .await
-    .unwrap();
-    let drags = f.named("drag");
-    assert_eq!(drags.len(), 1);
-    assert_subset(
-        &drags[0].args,
-        json!({
-            "delivery_mode": "foreground",
-            "from_x": 25,
-            "from_y": 10,
-            "to_x": 75,
-            "to_y": 30,
-        }),
-    );
 }

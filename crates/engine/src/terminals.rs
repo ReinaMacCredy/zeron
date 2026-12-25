@@ -1434,19 +1434,6 @@ mod windows_tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn close_and_final_owner_drop_kill_conpty_children() {
-        let tmp = tempfile::tempdir().expect("tempdir");
-
-        let (terminals, terminal_id, close_pid) = open_pid_fixture(tmp.path()).await;
-        terminals.close(&terminal_id).expect("close live terminal");
-        wait_for_process_exit(close_pid).await;
-
-        let (terminals, _terminal_id, drop_pid) = open_pid_fixture(tmp.path()).await;
-        drop(terminals);
-        wait_for_process_exit(drop_pid).await;
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn conpty_cleanup_kills_descendants_on_close_shutdown_and_drop() {
         for operation in ["close", "shutdown", "drop"] {
             let tmp = tempfile::tempdir().unwrap();

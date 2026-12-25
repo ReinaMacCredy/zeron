@@ -2450,7 +2450,7 @@ impl DocHost {
         self.publish_watching();
     }
 
-    pub(crate) fn thread_watches(&self) -> Option<&crate::thread_watches::ThreadWatches> {
+    pub fn thread_watches(&self) -> Option<&crate::thread_watches::ThreadWatches> {
         self.inner.thread_watches.get()
     }
 

@@ -218,7 +218,33 @@ fn agents_a_killed_engine_left_running_are_ended_by_the_next() {
     let shell = read_pid(&work.join("stubborn-shell.pid")).unwrap();
     let ledgers = data.join(zeron_harness::process::registry::LEDGER_DIR);
     let ledger_count = || std::fs::read_dir(&ledgers).map_or(0, |dir| dir.count());
-    assert_eq!(ledger_count(), 1, "the first engine recorded its agents");
+    // The engine writes its ledger once per agent, each time through a temporary file beside it.
+    let recorded = || {
+        let files: Vec<_> = std::fs::read_dir(&ledgers)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .collect();
+        let [ledger] = files.as_slice() else {
+            return false;
+        };
+        let agents: Vec<i64> = std::fs::read(ledger.path())
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+            .and_then(|ledger| ledger["agents"].as_array().cloned())
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|agent| agent["pid"].as_i64())
+            .collect();
+        [polite, stubborn]
+            .iter()
+            .all(|pid| agents.contains(&i64::from(*pid)))
+    };
+    wait_until(
+        "the first engine to record both agents in one ledger",
+        Duration::from_secs(10),
+        recorded,
+    );
 
     first.kill().unwrap();
     first.wait().unwrap();

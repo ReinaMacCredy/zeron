@@ -13472,7 +13472,7 @@ mod tests {
             ] },
             { "id": "b", "role": "assistant", "status": "complete", "parts": [{ "kind": "text", "id": "t", "text": "Done" }] },
         ] });
-        apply(&mut entries, &mut reset).unwrap();
+        assert!(matches!(apply(&mut entries, &mut reset), Ok(Change::Rows)));
         let frame = |entry: &str, part: &str, text: &str, len: usize| {
             json!({ "upsert": [], "remove": [], "append": [{ "entry": entry, "part": part, "text": text, "len": len }], "count": 2 })
         };
@@ -13481,6 +13481,7 @@ mod tests {
         assert!(matches!(apply(&mut entries, &mut frame("a", "r", "Hmm", 3)), Ok(Change::Rows)));
         assert!(matches!(apply(&mut entries, &mut frame("a", "r", "…", 6)), Ok(Change::Words)));
         assert!(matches!(apply(&mut entries, &mut frame("a", "t", " there", 8)), Ok(Change::Words)));
+        assert_eq!(entry_text(entries[0].json.as_ref().unwrap()), "Hi there");
         assert!(matches!(apply(&mut entries, &mut frame("b", "t", "!", 5)), Ok(Change::Rows)));
         assert!(apply(&mut entries, &mut frame("a", "t", "x", 99)).is_err());
     }
@@ -13515,21 +13516,6 @@ mod tests {
         let parts = vec![thought, text];
         assert!(with_thought(draft(), Some(&parts)).field("thought").is_none());
         assert!(with_thought(draft(), None).field("thought").is_none());
-    }
-
-    #[test]
-    fn a_frame_grows_a_reply_by_its_words_alone() {
-        let mut entries = Vec::new();
-        let mut reset = json!({ "reset": [
-            { "id": "u", "role": "user", "parts": [{ "kind": "text", "id": "t0", "text": "hi" }] },
-            { "id": "a", "role": "assistant", "status": "streaming", "parts": [{ "kind": "text", "id": "t0", "text": "Hel" }] },
-        ] });
-        assert!(matches!(apply(&mut entries, &mut reset), Ok(Change::Rows)));
-        let mut words = json!({ "upsert": [], "remove": [], "append": [{ "entry": "a", "part": "t0", "text": "lo", "len": 5 }], "count": 2 });
-        assert!(matches!(apply(&mut entries, &mut words), Ok(Change::Words)));
-        assert_eq!(entry_text(entries[1].json.as_ref().unwrap()), "Hello");
-        let mut wrong = json!({ "upsert": [], "remove": [], "append": [{ "entry": "a", "part": "t0", "text": "!", "len": 9 }], "count": 2 });
-        assert!(apply(&mut entries, &mut wrong).is_err());
     }
 
     #[test]
@@ -15475,56 +15461,6 @@ mod tests {
         let quiet = fresh - 120_000.;
         assert!(background_tasks(&row("idle", quiet)).is_empty());
         assert!(background_tasks(&serde_json::Value::Null).is_empty());
-    }
-
-    #[test]
-    fn a_long_chats_whole_copy_on_the_main_thread() {
-        use super::{Entry, Open, View, draft_value};
-        use std::cell::{Cell, RefCell};
-        use std::rc::Rc;
-        use zgx_script::{ScriptHost, Value, testing::TestApp};
-        let Ok(path) = std::env::var("ZERON_RESET_FRAME") else { return };
-        let bytes = std::fs::read(&path).unwrap();
-        let start = std::time::Instant::now();
-        let whole: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-        eprintln!("parsing the frame ({} MB, the network thread's work): {:?}", bytes.len() / 1_000_000, start.elapsed());
-        let n = whole["reset"].as_array().unwrap().len();
-        let app = TestApp::new(|runtime| ScriptHost::inline(runtime, "app", "return ui.text { \"x\" }"));
-        let view = |open: Open| {
-            Rc::new(View {
-                session: app.host.shared("t.session", Value::Nil),
-                messages: app.host.shared("t.messages", Value::List(zgx_script::List::from([]))),
-                subagents: app.host.shared("t.subagents", Value::List(zgx_script::List::from([]))),
-                tandem: None,
-                draft: app.host.shared("t.draft", draft_value("", "")),
-                rpc: RefCell::default(),
-                open: RefCell::new(Some(open)),
-                pending: RefCell::default(),
-                editing: RefCell::default(),
-                generation: Cell::new(0),
-                snapshot: Cell::new(false),
-                stats: app.host.shared("t.stats", Value::Nil),
-                token_rate: app.host.shared("t.rate", Value::Nil),
-                turn_tokens: app.host.shared("t.turn_tokens", Value::Nil),
-                on_screen: Cell::new(true),
-                predicts: false,
-            })
-        };
-        let time = |label: &str, view: &Rc<View>, frame: serde_json::Value| {
-            let start = std::time::Instant::now();
-            view.heard_frame(frame);
-            eprintln!("{label}: {:?}", start.elapsed());
-        };
-        let cold = view(Open { id: "c".into(), ..Open::default() });
-        let tail: Vec<_> = whole["reset"].as_array().unwrap()[n - 49..].to_vec();
-        time("cold open, tail frame (49)", &cold, serde_json::json!({ "reset": tail, "historyPending": true }));
-        time(&format!("cold open, whole copy ({n})"), &cold, whole.clone());
-        let held: Vec<Entry> = whole["reset"].as_array().unwrap().iter().cloned().map(Entry::new).collect();
-        let warm = view(Open { id: "c".into(), entries: held, heard: true, has_whole: true, ..Open::default() });
-        time(&format!("held rows, whole copy again ({n})"), &warm, whole.clone());
-        let start = std::time::Instant::now();
-        drop(whole);
-        eprintln!("dropping the frame's JSON: {:?}", start.elapsed());
     }
 
     #[test]

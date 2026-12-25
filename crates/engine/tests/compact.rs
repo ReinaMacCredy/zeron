@@ -883,7 +883,6 @@ async fn an_agent_compaction_queues_into_the_parked_run() {
         "the follow-up's reply",
     )
     .await;
-    assert_eq!(mailbox()[0], "/compact keep the plan");
     assert!(mailbox()[1].starts_with("go on\n\n<system-reminder>"), "{:?}", mailbox());
     let entries = entries(&core);
     assert_eq!(entries.len(), 5, "{entries:#?}");

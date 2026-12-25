@@ -166,13 +166,14 @@ describe("claude setup token", () => {
 
   it("past its expiry, the account needs a reconnect", async () => {
     const { userId, caller, device } = await setup();
+    const expiresAt = Date.now() + MINUTE;
     value(
       await vault().putCredential(caller, "claude", {
-        material: { oauthToken: TOKEN, expiresAt: Date.now() + 50 },
+        material: { oauthToken: TOKEN, expiresAt },
         authorizedDevices: [device.deviceId]
       })
     );
-    await new Promise((resolve) => setTimeout(resolve, 80));
+    vi.spyOn(Date, "now").mockReturnValue(expiresAt + 1);
     let status = value(await vault().status(caller));
     expect(status.connections.find((c) => c.provider === "claude")?.status).toBe("needsReconnect");
     expect(await vault().grant(caller, await signedGrant(device, userId, "claude"))).toMatchObject({

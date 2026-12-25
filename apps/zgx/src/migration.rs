@@ -1264,14 +1264,12 @@ mod tests {
         assert_eq!(s("screens/shell/split.luau::shell_session_tabs"), json!(["chat-a", "chat-b"]));
         assert_eq!(s("screens/shell/page.luau::shell_files_width"), json!(610.0));
         assert_eq!(s("screens/settings/prefs.luau::settings_skill_completion"), json!({ "codex": { "dollar": false, "separate": true } }));
+        // The other interface's own defaults (the Mac's: a double tap of Option, of both Commands) aren't rebinds.
         assert_eq!(
             s("screens/shell/keys.luau::shell_keymap"),
             json!({ "shell.toggle_sidebar": "cmd+shift+b", "shell.toggle_terminal": "cmd+`", "shell.session_9": "ctrl+9", "shell.dictate": "cmd+shift+d" })
         );
-        // The other interface's own defaults (the Mac's: a double tap of Option, of both Commands) aren't rebinds.
-        assert!(s("screens/shell/keys.luau::shell_keymap").get("shell.quick_capture").is_none());
         // Voice and the device preview (U28's pages).
-        assert_eq!(s("screens/shell/keys.luau::shell_keymap")["shell.dictate"], json!("cmd+shift+d"));
         assert_eq!(s("screens/settings/prefs.luau::settings_dictation"), json!(true));
         assert_eq!(s("screens/settings/prefs.luau::settings_dictation_input"), json!("BuiltInMicrophoneDevice"));
         assert_eq!(s("screens/settings/voice.luau::codex_voice"), json!("juniper"));

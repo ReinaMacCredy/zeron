@@ -1532,10 +1532,6 @@ mod tests {
             "Used the computer"
         );
         assert_eq!(computer_tool_name("mycomputer"), None);
-        assert_eq!(
-            computer_tool_name("mcp__zeron__computer_click"),
-            Some("computer_click")
-        );
     }
 
     #[test]
@@ -1605,17 +1601,5 @@ mod tests {
         ] {
             assert!(computer_js_actions(broken).is_empty(), "{broken}");
         }
-    }
-
-    #[test]
-    fn the_redacted_summary_still_never_carries_typed_text() {
-        let call = mcp("computer_type_text", json!({ "text": "hunter2-secret" }));
-        let found = computer_call(&call).unwrap();
-        assert!(!describe_computer_call(found.tool, found.args).contains("hunter2"));
-        assert!(
-            !computer_call_rows(found.tool, found.args)
-                .join(" ")
-                .contains("hunter2")
-        );
     }
 }

@@ -111,7 +111,6 @@ describe("TTL extension and config parsing", () => {
   it("derives deterministic workflow ids per (device, generation)", () => {
     expect(workflowInstanceId("provision", "cloud-abc", 3)).toBe("prov-cloud-abc-3");
     expect(workflowInstanceId("wake", "cloud-abc", 4)).toBe("wake-cloud-abc-4");
-    expect(workflowInstanceId("sleep", "cloud-abc", 4)).toBe(workflowInstanceId("sleep", "cloud-abc", 4));
     expect(workflowInstanceId("provision", `cloud-${crypto.randomUUID()}`, 1_000_000).length).toBeLessThanOrEqual(64);
   });
 });

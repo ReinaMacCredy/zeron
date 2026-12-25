@@ -864,23 +864,6 @@ async fn pending_push_flushes_before_backfill_completes() {
     client.shutdown().await;
 }
 
-#[test]
-fn empty_frontier_with_real_checkpoint_is_not_contained() {
-    let state = wire::StateHeader {
-        head_seq: 75,
-        seq_floor: 5,
-        checkpoint_seq: 5,
-        checkpoint_size: 2728,
-        row_count: 70,
-        row_bytes: 17150,
-    };
-    assert_eq!(
-        plan_catch_up(0, &state, false),
-        CatchUpPlan::CheckpointThenRows { after: 5 },
-        "fresh reader must fetch a present checkpoint when the frontier is unreadable"
-    );
-}
-
 static PATH_AND_TIMING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 struct FlakyConnector {

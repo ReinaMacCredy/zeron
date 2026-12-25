@@ -1950,6 +1950,8 @@ fn display_math_centers_and_scrolls_when_wide() {
     assert_eq!(d.scrollers.len(), 1);
     assert!(d.scrollers[0].content_width > d.scrollers[0].w);
     assert!(d.glyphs.iter().all(|g| g.scroller == Some(0)));
+    let left = d.glyphs.iter().map(|g| g.x).fold(f32::INFINITY, f32::min);
+    assert!(left >= 3.0, "{left}");
 }
 
 #[test]
@@ -2280,15 +2282,6 @@ fn formula_rules_veil_with_their_glyphs() {
     let start = d.glyphs[0].start;
     assert!(d.boxes.iter().any(|b| b.start == Some(start)), "fraction bar");
     assert!(d.boxes.iter().filter(|b| b.color == display::ColorRole::InlineCodeBackground).all(|b| b.start.is_none()));
-}
-
-#[test]
-fn scrolling_display_math_pads_its_sides() {
-    let d = rows_of(&format!("$${}$$", r"a_1 + a_2 + a_3 + a_4 + a_5 + a_6 + a_7 + a_8 + a_9 + a_{10} + a_{11} + a_{12} + a_{13}"), 320.0).remove(0);
-    let s = &d.scrollers[0];
-    let left = d.glyphs.iter().map(|g| g.x).fold(f32::INFINITY, f32::min);
-    assert!(left >= 3.0, "{left}");
-    assert!(s.content_width > s.w);
 }
 
 #[test]

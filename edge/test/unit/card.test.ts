@@ -13,8 +13,7 @@ describe("card function", () => {
     expect(cardHash(input)).toBe(hash);
   });
 
-  it.each(vectors.cards)("derives the card of $id from $scenes scenes", ({ id, scenes, scene, holo, holoName, sky }) => {
-    expect(vectors.holos[holo]).toBe(holoName);
+  it.each(vectors.cards)("derives the card of $id from $scenes scenes", ({ id, scenes, scene, holoName, sky }) => {
     expect(deriveCard(id, scenes)).toEqual({ scene, holo: holoName, sky });
   });
 
@@ -38,7 +37,6 @@ describe("username rules", () => {
   });
 
   it("doesn't let a non-ASCII letter fold into a name", () => {
-    expect("Kelly".toLowerCase()).toBe("kelly");
     expect(foldUsername("Kelly")).toBeUndefined();
   });
 

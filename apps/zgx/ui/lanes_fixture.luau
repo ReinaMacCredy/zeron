@@ -677,7 +677,7 @@ do
 		end
 		entry.archived_count = 2
 		entry.archived = {
-			{ chat = "dg-gone", title = "Rename the cart module", at = os.time() - 60, created = NOW - 9000, settled = true },
+			{ chat = "dg-gone", title = "Rename the cart module", at = os.time(), created = NOW - 9000, settled = true },
 			{ chat = "dg-older", title = "Check the old links", at = os.time() - 3 * 86400, created = NOW - 90000, settled = false },
 		}
 		all["chat-1"] = entry
