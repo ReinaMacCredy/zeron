@@ -1,6 +1,6 @@
 name: flake hunt (temporary)
 # Ten passes of every suite on one commit. Lives on this branch only and goes before the PR.
-# macOS half of the last ten passes: these jobs run nothing of the engine fixes still being proven.
+# Linux and Windows half of the last ten passes, on the final tree.
 on:
   push:
     branches: [test-purge]
@@ -12,7 +12,6 @@ env:
   LUAU_CXXFLAGS: -DNDEBUG
 jobs:
   workspace-linux:
-    if: false
     runs-on: ubuntu-24.04
     timeout-minutes: 350
     strategy: { fail-fast: false, matrix: { leg: [1, 2, 3, 4, 5] } }
@@ -45,7 +44,6 @@ jobs:
         with: { name: 'workspace-linux-${{ matrix.leg }}', path: logs }
 
   zgx-linux:
-    if: false
     runs-on: ubuntu-24.04
     timeout-minutes: 350
     env: { NEXTEST_PROFILE: ci }
@@ -87,6 +85,7 @@ jobs:
         with: { name: 'zgx-linux-${{ matrix.leg }}', path: logs }
 
   zgx-macos:
+    if: false
     runs-on: macos-latest
     timeout-minutes: 350
     env: { NEXTEST_PROFILE: ci }
@@ -132,7 +131,7 @@ jobs:
 
   native-macos:
     needs: ios
-    if: always()
+    if: false
     runs-on: macos-latest
     timeout-minutes: 350
     steps:
@@ -160,6 +159,7 @@ jobs:
         with: { name: native-macos, path: logs }
 
   ios:
+    if: false
     runs-on: macos-latest
     timeout-minutes: 350
     steps:
@@ -189,7 +189,6 @@ jobs:
         with: { name: ios, path: logs }
 
   windows:
-    if: false
     runs-on: windows-2022
     timeout-minutes: 350
     steps:
@@ -214,7 +213,6 @@ jobs:
         with: { name: windows, path: logs }
 
   scripts-and-edge:
-    if: false
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     steps:
@@ -237,20 +235,3 @@ jobs:
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
         with: { name: scripts-and-edge, path: logs }
-
-  broken-on-purpose:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-      - uses: ./.github/actions/linux-ci
-        with:
-          rust-cache: core
-          apt-cache: core
-          apt-packages: libasound2-dev libfontconfig1-dev libfreetype-dev pkg-config cmake
-      - shell: bash {0}
-        run: |
-          t() { cargo test --locked -p zeron-harness --test misc --features native-fixture -- each_spec_hashes claude_availability 2>&1 | tail -25; }
-          echo "== as it is"; t
-          sed -i 's/hash_files(&mut hash, files/hash_files(\&mut Sha256::new(), files/' crates/harness/src/model_context.rs
-          git diff --stat; echo "== auth files left out of the hash"; t
