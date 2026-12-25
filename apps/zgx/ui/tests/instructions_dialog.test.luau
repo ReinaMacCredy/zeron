@@ -491,7 +491,10 @@ test("instructions: a line removed just before Save is not written; an edit made
 	click_card_row(app)
 	expect(dialog_open(app)).to_be(true)
 	app:click("#instructions-tab-AGENTS.md")
-	expect(shows(app, '#instructions-dialog >> "Line"[2]')).to_be(true)
+	expect(eventually(app, function(): boolean
+		local tree = app:tree("#instructions-dialog")
+		return string.find(tree, "Run make preview.", 1, true) ~= nil and string.find(tree, "Keep me.", 1, true) == nil
+	end)).to_be(true)
 	app:fill('#instructions-dialog >> "Line"[1]', "Run make preview first.")
 	app:frames(5)
 	app:command("instructions.hold_writes")
