@@ -1532,10 +1532,6 @@ fn refs_value(found: &Json) -> Value {
                 if let Some(path) = r["worktreePath"].as_str() {
                     fields.push(("worktree", Value::from(path)));
                 }
-                let (state, commits) = work_tree_state(&r["workTreeState"]);
-                fields.push(("state", state.map_or(Value::Nil, Value::from)));
-                fields.push(("commits", Value::Num(commits)));
-                fields.push(("dirty", Value::Num(r["dirtyFiles"].as_f64().unwrap_or(0.))));
                 Value::record(fields)
             })
             .collect::<Vec<_>>()

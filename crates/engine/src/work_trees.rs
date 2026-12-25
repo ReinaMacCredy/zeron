@@ -279,36 +279,6 @@ impl WorkTrees {
         Ok(())
     }
 
-    pub async fn annotate_refs(
-        &self,
-        repo_path: &Path,
-        refs: &mut [zeron_proto::RepoRef],
-    ) -> Result<(), EngineError> {
-        if refs.iter().all(|row| row.worktree_path.is_none()) {
-            return Ok(());
-        }
-        let listing = self.list(&canonical(repo_path)).await?;
-        let observed = futures::future::join_all(
-            listing
-                .iter()
-                .skip(1)
-                .filter(|worktree| worktree.branch.is_some())
-                .map(|worktree| self.observe(&listing, worktree, None)),
-        )
-        .await;
-        for row in refs {
-            let Some(path) = row.worktree_path.as_deref() else {
-                continue;
-            };
-            let path = canonical(Path::new(path)).to_string_lossy().into_owned();
-            if let Some(work_tree) = observed.iter().find(|work_tree| work_tree.path == path) {
-                row.work_tree_state = Some(work_tree.state);
-                row.dirty_files = work_tree.dirty_files;
-            }
-        }
-        Ok(())
-    }
-
     async fn on_tool_call(
         &self,
         chat_id: &str,
@@ -913,18 +883,6 @@ mod tests {
         let merged = lab.work_tree("one").unwrap();
         assert_eq!(merged.state, WorkTreeState::Merged);
         assert_eq!(merged.dirty_files, 1);
-
-        let mut refs = vec![zeron_proto::RepoRef {
-            name: "feat/x".into(),
-            worktree_path: Some(x.to_string_lossy().into_owned()),
-            ..Default::default()
-        }];
-        lab.work_trees
-            .annotate_refs(&lab.main, &mut refs)
-            .await
-            .unwrap();
-        assert_eq!(refs[0].work_tree_state, Some(WorkTreeState::Merged));
-        assert_eq!(refs[0].dirty_files, 1);
 
         let picked = lab
             .work_trees
