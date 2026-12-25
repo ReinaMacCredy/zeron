@@ -57,7 +57,7 @@ local FOOTER_HEIGHT = 26
 local HIGHLIGHT_MAX_BYTES = 16384
 local HIGHLIGHT_MAX_LINES = 200
 local LINE = 21
-local NUM, SIGN, BAR, SKIP = 38, 18, 2, 24
+local NUM, SIGN, SKIP = 38, 18, 24
 
 local BLOBS = ui.state("tool_blobs", {} :: { [string]: Blob })
 local WHOLE_OUTPUTS = ui.state("tool_whole_outputs", {} :: { [string]: Blob })
@@ -1093,7 +1093,6 @@ end
 
 local function diff_line(l: Line, runs: { Git.Run }?, go: ((line: number) -> ())?, target: number?): Node
 	local body = if type(l.text) == "string" then l.text else ""
-	local changed = l.kind == "+" or l.kind == "-"
 	local wash = if l.kind == "+" then "$zeron.tone.success.wash" elseif l.kind == "-" then "$zeron.tone.danger.wash" else nil
 	local ink = if l.kind == "+" then "$zeron.diff.added" elseif l.kind == "-" then "$zeron.diff.removed" else "$text.tertiary"
 	local n = if l.kind == "-" then l.old else (l.new or l.old)
@@ -1137,8 +1136,6 @@ local function diff_line(l: Line, runs: { Git.Run }?, go: ((line: number) -> ())
 		h = LINE,
 		items = "center",
 		bg = wash,
-		relative = true,
-		if changed then ui.div { absolute = true, left = 0, top = 0, bottom = 0, w = BAR, bg = ink } else nil,
 		num,
 		ui.text {
 			if l.kind == "-" then "−" elseif l.kind == "+" then "+" else "",
