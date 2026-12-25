@@ -8,12 +8,11 @@ permissions:
 jobs:
   core:
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
-    strategy:
-      fail-fast: false
-      matrix: { leg: [1, 2] }
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 6
       - uses: ./.github/actions/linux-ci
         with:
           rust-cache: core
@@ -21,10 +20,16 @@ jobs:
           apt-packages: libasound2-dev libfontconfig1-dev libfreetype-dev pkg-config cmake
       - shell: bash {0}
         run: |
-          p='-p zeron-text -p zeron-markdown -p zeron-client -p zeron-mobile'
-          cargo test --locked --no-run $p 2>&1 | tail -2
-          for i in $(seq 10); do
-            s=$(date +%s); cargo test --locked --no-fail-fast $p > log 2>&1; c=$?
-            echo "== pass $i exit $c seconds $(( $(date +%s) - s )) tests $(grep -a '^test result' log | awk '{n+=$4+$6} END {print n}')"
-            grep -aE 'FAILED|panicked|waited|never dialed' -A2 log; grep -a 'first dial' log
-          done
+          bin() { cargo test --locked --no-run -p zeron-client --test cloud_attachments 2>&1 | sed -n 's/.*(\(target.*\))/\1/p' | tail -1; }
+          many() {
+            seq 480 | xargs -P 8 -I{} sh -c "$1 an_edge_without a_host_too_old a_later_send > out-$2-{} 2>&1 || echo {} >> bad-$2"
+            echo "== $2: 480 runs, failed $(cat bad-$2 2>/dev/null | wc -l), of them on the record $(grep -al 'cloud_attachments.rs:406' out-$2-* | wc -l)"
+          }
+          cp "$(bin)" ./new
+          fix=$(git log -1 --format=%H --grep='upload record was empty')
+          git checkout -q "$fix^" -- crates/client/src/live/escort.rs
+          cp "$(bin)" ./old
+          many ./new new; many ./old old; many ./new new2
+          grep -ah panicked out-* | sort | uniq -c | head
+          git checkout -q "$fix" -- crates/client/src/live/escort.rs
+          for i in 1 2 3 4 5; do cargo test --locked --no-fail-fast -p zeron-text -p zeron-markdown -p zeron-client -p zeron-mobile > log 2>&1; echo "== whole pass $i exit $?"; grep -aE 'FAILED|panicked' -A2 log; done
