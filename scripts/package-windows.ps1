@@ -1,7 +1,9 @@
 param(
     [Parameter(Mandatory)][string]$ReleasesUrl,
     [string]$ZgxVersion,
-    [string]$ZgxEngine
+    [string]$ZgxEngine,
+    # The interface, built already (with --features cutover and ZERON_BETA_VERSION); otherwise built here.
+    [string]$ZgxBin
 )
 $ErrorActionPreference = 'Stop'
 if (-not $ReleasesUrl.StartsWith('https://')) { throw 'Release feed must use HTTPS' }
@@ -145,7 +147,9 @@ function Copy-BuiltinPlugins([string]$From, [string]$To) {
 
 Push-Location $root
 try {
-    if ($ZgxVersion) {
+    if ($ZgxVersion -and $ZgxBin) {
+        $built = (Resolve-Path -LiteralPath $ZgxBin).Path
+    } elseif ($ZgxVersion) {
         $env:ZERON_BETA_VERSION = $ZgxVersion
         Push-Location (Join-Path $root 'apps/zgx')
         try {

@@ -24,6 +24,8 @@
 #                       (checked), which a stable release from before that isn't
 #   ZGX_BIN             the interface, built already (with --features cutover and
 #                       ZERON_BETA_VERSION=<ZGX_VERSION>); otherwise built here
+#   CUA_DRIVER_BIN      cua-driver, built already (scripts/build-cua-driver.sh);
+#                       otherwise built here
 #   ZGX_TARGET_DIR      where to build it (apps/zgx/target)
 #   ZGX_DMG=0           no dmg
 #   CARGO_FLAGS         extra cargo flags (CI: --locked)
@@ -109,7 +111,11 @@ mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources/cua-driver"
 install -m 755 "$ZGX_BIN" "$APP/Contents/MacOS/zeron"
 install -m 755 "$ENGINE_BIN" "$APP/Contents/MacOS/Zeron Engine"
 DRIVER="$APP/Contents/Resources/cua-driver/cua-driver"
-"$ROOT/scripts/build-cua-driver.sh" "$DRIVER" >/dev/null
+if [[ -n "${CUA_DRIVER_BIN:-}" ]]; then
+  install -m 755 "$CUA_DRIVER_BIN" "$DRIVER"
+else
+  "$ROOT/scripts/build-cua-driver.sh" "$DRIVER" >/dev/null
+fi
 mkdir -p "$APP/Contents/Resources/licenses/cua-driver"
 cp "$ROOT/vendor/cua-driver/LICENSE.md" "$ROOT/vendor/cua-driver/NOTICE.md" "$APP/Contents/Resources/licenses/cua-driver/"
 TECTONIC="$APP/Contents/Resources/tectonic/tectonic"

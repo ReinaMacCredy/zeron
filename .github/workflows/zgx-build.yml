@@ -20,18 +20,35 @@ permissions:
   contents: read
 
 jobs:
-  macos:
+  # The engine and the interface are two workspaces that share no build, so each
+  # compiles in its own job, and the job named for the platform packages them.
+  # Their artifacts are tars, which keep the executable bit; `publish` takes
+  # only the zgx-* ones.
+  macos-engine:
     if: contains(inputs.platforms, 'macos')
     runs-on: macos-latest
     timeout-minutes: 120
-    environment: ${{ (startsWith(github.ref, 'refs/tags/v') || startsWith(github.ref, 'refs/tags/beta-v')) && 'apple-release' || '' }}
-    env:
-      MACOS_CERT_P12: ${{ secrets.MACOS_CERT_P12 }}
-      MACOS_CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
-      AC_API_KEY_P8: ${{ secrets.AC_API_KEY_P8 }}
-      AC_API_KEY_ID: ${{ secrets.AC_API_KEY_ID }}
-      AC_API_ISSUER_ID: ${{ secrets.AC_API_ISSUER_ID }}
-      ZGX_VERSION: ${{ inputs.version }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: rust toolchain (rust-toolchain.toml)
+        run: rustup show active-toolchain || rustup toolchain install
+      - name: the engine, from this commit
+        env:
+          ZERON_ENGINE_VERSION: ${{ inputs.version }}
+          LUAU_CXXFLAGS: -DNDEBUG
+        run: cargo build --release --locked -p zeron --bin zeron-engine
+      - run: tar -cf "$RUNNER_TEMP/engine.tar" -C target/release zeron-engine
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: build-macos-engine
+          path: ${{ runner.temp }}/engine.tar
+          if-no-files-found: error
+          retention-days: 1
+
+  macos-interface:
+    if: contains(inputs.platforms, 'macos')
+    runs-on: macos-latest
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: rust toolchain (rust-toolchain.toml)
@@ -46,11 +63,43 @@ jobs:
           path: ~/Library/Caches/zgx-ghostty
           key: zgx-ghostty-${{ hashFiles('apps/zgx/Cargo.lock') }}
           restore-keys: zgx-ghostty-
-      - name: the engine, from this commit
+      - name: the interface, as scripts/package-zgx-macos.sh builds it
+        working-directory: apps/zgx
         env:
-          ZERON_ENGINE_VERSION: ${{ inputs.version }}
-          LUAU_CXXFLAGS: -DNDEBUG
-        run: cargo build --release --locked -p zeron --bin zeron-engine
+          ZERON_BETA_VERSION: ${{ inputs.version }}
+        run: cargo build --release --locked --features cutover
+      - name: cua-driver
+        run: scripts/build-cua-driver.sh "$PWD/apps/zgx/target/release/cua-driver"
+      - run: tar -cf "$RUNNER_TEMP/interface.tar" -C apps/zgx/target/release zeron-zgx cua-driver
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: build-macos-interface
+          path: ${{ runner.temp }}/interface.tar
+          if-no-files-found: error
+          retention-days: 1
+
+  macos:
+    if: contains(inputs.platforms, 'macos')
+    needs: [macos-engine, macos-interface]
+    runs-on: macos-latest
+    timeout-minutes: 60
+    environment: ${{ (startsWith(github.ref, 'refs/tags/v') || startsWith(github.ref, 'refs/tags/beta-v')) && 'apple-release' || '' }}
+    env:
+      MACOS_CERT_P12: ${{ secrets.MACOS_CERT_P12 }}
+      MACOS_CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
+      AC_API_KEY_P8: ${{ secrets.AC_API_KEY_P8 }}
+      AC_API_KEY_ID: ${{ secrets.AC_API_KEY_ID }}
+      AC_API_ISSUER_ID: ${{ secrets.AC_API_ISSUER_ID }}
+      ZGX_VERSION: ${{ inputs.version }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: build-macos-*
+          path: ${{ runner.temp }}/built
+          merge-multiple: true
+      - name: unpack the binaries
+        run: for tar in "$RUNNER_TEMP"/built/*.tar; do tar -xf "$tar" -C "$RUNNER_TEMP/built"; done
       - name: import Developer ID certificate
         if: env.MACOS_CERT_P12 != ''
         run: |
@@ -80,9 +129,9 @@ jobs:
             echo "NOTARY_ISSUER_ID=$AC_API_ISSUER_ID"
           } >>"$GITHUB_ENV"
       - name: package dmg
-        env:
-          CARGO_FLAGS: --locked
-        run: ZGX_ENGINE="$GITHUB_WORKSPACE/target/release/zeron-engine" scripts/package-zgx-macos.sh
+        run: |
+          ZGX_ENGINE="$RUNNER_TEMP/built/zeron-engine" ZGX_BIN="$RUNNER_TEMP/built/zeron-zgx" \
+            CUA_DRIVER_BIN="$RUNNER_TEMP/built/cua-driver" scripts/package-zgx-macos.sh
       - name: inspect the bundle
         run: |
           app="target/package-zgx/Zeron.app"
@@ -185,15 +234,10 @@ jobs:
           path: target/package/*.tar.gz
           if-no-files-found: error
 
-  windows:
+  windows-engine:
     if: contains(inputs.platforms, 'windows')
     runs-on: windows-2022
-    timeout-minutes: 150
-    defaults:
-      run:
-        shell: pwsh
-    env:
-      ZGX_VERSION: ${{ inputs.version }}
+    timeout-minutes: 120
     steps:
       - run: git config --global core.autocrlf false
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -203,14 +247,57 @@ jobs:
         env:
           ZERON_ENGINE_VERSION: ${{ inputs.version }}
           LUAU_CXXFLAGS: -DNDEBUG
-        run: |
-          cargo build --release --locked -p zeron
-          if ($LASTEXITCODE -ne 0) { throw 'the engine failed to build' }
-          "ZGX_ENGINE=$((Resolve-Path -LiteralPath './target/release/zeron.exe').Path)" >> $env:GITHUB_ENV
+        run: cargo build --release --locked -p zeron --bin zeron
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: build-windows-engine
+          path: target/release/zeron.exe
+          if-no-files-found: error
+          retention-days: 1
+
+  windows-interface:
+    if: contains(inputs.platforms, 'windows')
+    runs-on: windows-2022
+    timeout-minutes: 120
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: rust toolchain (rust-toolchain.toml)
+        run: rustup show active-toolchain || rustup toolchain install
+      - name: the interface, as scripts/package-windows.ps1 builds it
+        working-directory: apps/zgx
+        env:
+          ZERON_BETA_VERSION: ${{ inputs.version }}
+        run: cargo build --release --locked --features cutover
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: build-windows-interface
+          path: apps/zgx/target/release/zeron-zgx.exe
+          if-no-files-found: error
+          retention-days: 1
+
+  windows:
+    if: contains(inputs.platforms, 'windows')
+    needs: [windows-engine, windows-interface]
+    runs-on: windows-2022
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      ZGX_VERSION: ${{ inputs.version }}
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: build-windows-*
+          path: ${{ runner.temp }}/built
+          merge-multiple: true
       - name: package installer and portable app
         env:
           FEED: ${{ inputs.windows-feed }}
-        run: ./scripts/package-windows.ps1 -ReleasesUrl $env:FEED -ZgxVersion $env:ZGX_VERSION -ZgxEngine $env:ZGX_ENGINE
+        run: ./scripts/package-windows.ps1 -ReleasesUrl $env:FEED -ZgxVersion $env:ZGX_VERSION -ZgxEngine "$env:RUNNER_TEMP/built/zeron.exe" -ZgxBin "$env:RUNNER_TEMP/built/zeron-zgx.exe"
       - name: inspect the package
         env:
           FEED: ${{ inputs.windows-feed }}
