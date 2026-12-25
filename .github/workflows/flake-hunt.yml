@@ -1,5 +1,6 @@
 name: flake hunt (temporary)
 # Ten passes of every suite on one commit. Lives on this branch only and goes before the PR.
+# Run 3: after the second cuts and the engine test fixes, before the engine product fixes.
 on:
   push:
     branches: [test-purge]
