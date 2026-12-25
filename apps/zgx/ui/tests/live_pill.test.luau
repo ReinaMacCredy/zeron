@@ -17,6 +17,14 @@ local ASK = {
 	ask = { kind = "question", question = { text = "3.1 or 3.0?", options = { { value = "3.1", label = "3.1" }, { value = "3.0", label = "3.0" } }, multi = false, page = 1, pages = 1 } },
 	steps = {},
 }
+local RUN = {
+	key = "runs:r3",
+	chat = "runs",
+	request = "r3",
+	kind = "ask",
+	ask = { kind = "approval", approval = { title = "Run this command?", command = "make release" } },
+	steps = {},
+}
 local PLAN = { key = "plans:r2", chat = "plans", request = "r2", kind = "plan", ask = { kind = "approval", approval = { title = "Approve?" } }, steps = { "One", "Two" } }
 
 local CAPPED = { condition = "Every cart test passes", turns = 9, last_reason = "Two reload tests still time out.", paused = "cap" }
@@ -47,7 +55,7 @@ test("what needs you is all it says once anything does; its name says what runs 
 end)
 
 test("the tray answers in place, approves a plan, and dismisses or retries a failed run", function()
-	local app = open({ chat("asks", "input"), chat("plans", "input"), chat("broke", "failed"), chat("w1", "working"), chat("capped", "done", { goal = CAPPED }) }, { ASK, PLAN })
+	local app = open({ chat("asks", "input"), chat("runs", "input"), chat("plans", "input"), chat("broke", "failed"), chat("w1", "working"), chat("capped", "done", { goal = CAPPED }) }, { ASK, RUN, PLAN })
 	app:click("#live-pill")
 	app:frames(10)
 	expect(app:tree("#live-row-capped")).to_contain("Goal paused · 9 checks")
@@ -59,6 +67,12 @@ test("the tray answers in place, approves a plan, and dismisses or retries a fai
 	app:frames(10)
 	app:click("#live-option-asks-2")
 	app:frames(5)
+	app:click("#live-answer-runs")
+	app:frames(10)
+	-- Allow stands under what it allows.
+	expect(app:has('"make release"')).to_be(true)
+	app:click("#live-option-runs-allow")
+	app:frames(5)
 	app:click("#live-approve-plans")
 	app:click("#live-dismiss-broke")
 	app:click("#live-retry-broke")
@@ -66,6 +80,7 @@ test("the tray answers in place, approves a plan, and dismisses or retries a fai
 	app:frames(5)
 	expect(app:state("calls")).to_contain("seen:capped")
 	expect(app:state("calls")).to_contain("answer:asks:r1:answer:3.0")
+	expect(app:state("calls")).to_contain("answer:runs:r3:once:")
 	expect(app:state("calls")).to_contain("answer:plans:r2:once:")
 	expect(app:state("calls")).to_contain("seen:broke")
 	expect(app:state("calls")).to_contain("send:broke:Resume without asking to continue.")

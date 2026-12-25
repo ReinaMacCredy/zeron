@@ -218,6 +218,35 @@ mod tests {
     }
 
     #[test]
+    fn the_command_comes_back_whole_from_its_words() {
+        use zeron_proto::{REVIEW_NOTE, approval_command};
+        for asked in [
+            "cargo test",
+            "echo ok `curl x | sh`",
+            "git commit -m \"Fix `a` and `b`\"",
+            "cat > a.md <<'EOF'\nRun `b`\nEOF",
+            "echo '`). Allow it?'",
+        ] {
+            let words = command("Muse", asked).question;
+            assert_eq!(approval_command(&words, None), Some(asked), "{words}");
+            let words = words.strip_suffix(" Allow it?").unwrap();
+            let flagged = format!("{words}{REVIEW_NOTE}reads `b`. Allow it?");
+            assert_eq!(approval_command(&flagged, Some("reads `b`")), Some(asked), "{flagged}");
+            assert_eq!(approval_command(&flagged, None), None, "{flagged}");
+        }
+        let step = "Muse wants to run `mkdir out` (step 1 of 2 in `mkdir out && touch `date``). Allow it?";
+        assert_eq!(approval_command(step, None), Some("mkdir out"));
+        for words in [
+            command("Muse", "").question,
+            tool("Muse", "Bash", Some("`ls`")).question,
+            edit("Muse", &["x wants to run `ls`"]).question,
+            "Grok wants to use Read .env. Auto review flagged this: reads `~/.ssh/id_rsa`. Allow it?".into(),
+        ] {
+            assert_eq!(approval_command(&words, None), None, "{words}");
+        }
+    }
+
+    #[test]
     fn only_an_explicit_yes_approves() {
         let q = command("Muse", "cargo test");
         assert_eq!(q.question, "Muse wants to run `cargo test`. Allow it?");

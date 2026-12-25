@@ -77,10 +77,12 @@ class FadingScrollView: UIScrollView {
 
 /// What scrolls away under a header is faint before it reaches it.
 final class TopFadeScrollView: UIScrollView {
+    var onLayout: (() -> Void)?
     private let fade = CAGradientLayer()
 
     override func layoutSubviews() {
         super.layoutSubviews()
+        onLayout?()
         let hidden = contentOffset.y + adjustedContentInset.top
         guard hidden > 0.5 else {
             if layer.mask != nil { layer.mask = nil }

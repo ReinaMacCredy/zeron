@@ -29327,6 +29327,10 @@ public struct UserInputQuestion: Equatable, Hashable {
     public var id: String
     public var header: String
     public var question: String
+    /**
+     * The whole command an approval asks about; none when its words have to be shown instead.
+     */
+    public var command: String?
     public var options: [String]
     public var multiSelect: Bool
     public var prefill: String?
@@ -29339,13 +29343,17 @@ public struct UserInputQuestion: Equatable, Hashable {
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(id: String, header: String, question: String, options: [String], multiSelect: Bool, prefill: String?, multiline: Bool, secret: Bool, 
+    public init(id: String, header: String, question: String, 
+        /**
+         * The whole command an approval asks about; none when its words have to be shown instead.
+         */command: String?, options: [String], multiSelect: Bool, prefill: String?, multiline: Bool, secret: Bool, 
         /**
          * Where a secret is entered: this phone only says it is wanted.
          */secretNote: String?) {
         self.id = id
         self.header = header
         self.question = question
+        self.command = command
         self.options = options
         self.multiSelect = multiSelect
         self.prefill = prefill
@@ -29373,6 +29381,7 @@ public struct FfiConverterTypeUserInputQuestion: FfiConverterRustBuffer {
                 id: FfiConverterString.read(from: &buf), 
                 header: FfiConverterString.read(from: &buf), 
                 question: FfiConverterString.read(from: &buf), 
+                command: FfiConverterOptionString.read(from: &buf), 
                 options: FfiConverterSequenceString.read(from: &buf), 
                 multiSelect: FfiConverterBool.read(from: &buf), 
                 prefill: FfiConverterOptionString.read(from: &buf), 
@@ -29386,6 +29395,7 @@ public struct FfiConverterTypeUserInputQuestion: FfiConverterRustBuffer {
         FfiConverterString.write(value.id, into: &buf)
         FfiConverterString.write(value.header, into: &buf)
         FfiConverterString.write(value.question, into: &buf)
+        FfiConverterOptionString.write(value.command, into: &buf)
         FfiConverterSequenceString.write(value.options, into: &buf)
         FfiConverterBool.write(value.multiSelect, into: &buf)
         FfiConverterOptionString.write(value.prefill, into: &buf)
