@@ -36,6 +36,14 @@ if (-not $env:CARGO_TARGET_DIR) {
       ForEach-Object { (Get-Item "$root/$_").LastWriteTime = Get-Date }
   }
   Set-Content $owner $root
+  if ($env:CARGO_TARGET_DIR -eq 'D:\zeron-pc\target-1') {
+    # Most engine builds follow another checkout's, and those took 195 to 257 s this way against 355 to 446 s; an edit
+    # built again in the same checkout takes 193 s against 104 s (2026-12-25). It also spares the disk.
+    $env:CARGO_INCREMENTAL = '0'
+    $rustc = 'D:\zeron-pc\pc-rustc-{0}.exe' -f (Get-FileHash "$PSScriptRoot/pc-rustc.rs").Hash.Substring(0, 8)
+    if (-not (Test-Path $rustc)) { rustc -O "$PSScriptRoot/pc-rustc.rs" -o $rustc }
+    if (Test-Path $rustc) { $env:RUSTC_WORKSPACE_WRAPPER = $rustc }
+  }
 }
 $memory = Get-PcMemory
 $ram = $memory.Ram
