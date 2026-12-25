@@ -729,6 +729,7 @@ final class AskAnythingAccessory: UIView {
     var idleVoice: Bool { voiceShown && !voiceLive }
     private var labelLead: NSLayoutConstraint!
     private var labelMiddle: NSLayoutConstraint!
+    private var labelEnd: NSLayoutConstraint!
     private var restConstraints: [NSLayoutConstraint] = []
     private var idleVoiceConstraints: [NSLayoutConstraint] = []
     private var liveVoiceConstraints: [NSLayoutConstraint] = []
@@ -807,7 +808,7 @@ final class AskAnythingAccessory: UIView {
             voice.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -7),
         ])
         // Yields while the call strip narrows this side to the plus.
-        let labelEnd = label.trailingAnchor.constraint(lessThanOrEqualTo: cells.leadingAnchor, constant: -10)
+        labelEnd = label.trailingAnchor.constraint(lessThanOrEqualTo: cells.leadingAnchor, constant: -10)
         labelEnd.priority = .defaultHigh
         labelEnd.isActive = true
         // Not required: on the narrower inline capsule it outgrew the width and pushed voice past the edge.
@@ -853,8 +854,9 @@ final class AskAnythingAccessory: UIView {
         voice.bare = on
         label.text = on ? searchWords : "New session"
         label.textColor = on ? Palette.tertiary : Palette.text
-        NSLayoutConstraint.deactivate([on ? labelLead : labelMiddle])
-        NSLayoutConstraint.activate([on ? labelMiddle : labelLead])
+        // (A search has no count to keep clear of, and its words need that room.)
+        NSLayoutConstraint.deactivate(on ? [labelLead, labelEnd] : [labelMiddle])
+        NSLayoutConstraint.activate(on ? [labelMiddle] : [labelLead, labelEnd])
         newSession.accessibilityIdentifier = on ? "accessory-search" : "new-session"
         update(live)
     }
