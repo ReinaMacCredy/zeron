@@ -3,7 +3,8 @@ import UIKit
 
 /// `-demo -listcheck [steps]`: the list the app keeps from change to change against one built from `workspace()`, over a
 /// random run of changes made here and elsewhere. A row left standing shows at no line of the code. With `-onscreen` the
-/// drawer is open and scrolls, and what stands in it is held against the same list built anew.
+/// drawer is open and scrolls, and what stands in it is held against the same list built anew. The open questions and one
+/// open chat are held against a fresh reading either way.
 @MainActor
 enum ListCheck {
     private struct Dice {
@@ -94,7 +95,7 @@ enum ListCheck {
         return (parts + stale.keys.map { "cell \($0)" }.sorted(), drawn.count)
     }
 
-    private static func list(under root: UIViewController?) -> SessionListController? {
+    static func list(under root: UIViewController?) -> SessionListController? {
         guard let root else { return nil }
         if let list = root as? SessionListController, list.viewIfLoaded?.window != nil { return list }
         return list(under: root.presentedViewController) ?? root.children.lazy.compactMap { list(under: $0) }.first
@@ -107,8 +108,10 @@ enum ListCheck {
         Task {
             try? await Task.sleep(for: .seconds(3))
             var dice = Dice(state: 0x9E37_79B9_7F4A_7C15)
-            var compared = 0, kept = 0, cells = 0, faults: [[String: Any]] = [], late: [Int] = []
+            var compared = 0, kept = 0, cells = 0, asked = 0, longestWait = 0, faults: [[String: Any]] = [], late: [Int] = []
             var shown: SessionListController?
+            let open = "chat-veil"
+            let chat = (try? client.openSession(chatId: open)).map { CoreSessionSource(app: app, client: client, handle: $0, chatId: open) }
             if args.contains("-onscreen") {
                 (router as? MainTabController ?? (router as? UISplitViewController)?.viewController(for: .compact) as? MainTabController)?.showDrawer()
                 try? await Task.sleep(for: .seconds(2))
@@ -116,7 +119,7 @@ enum ListCheck {
             }
             for step in 0 ..< steps {
                 for _ in 0 ... dice.roll(3) {
-                    let change = one(&dice, app, client)
+                    let change = one(&dice, app, client, open: open)
                     if dice.roll(2) == 0 {
                         change()
                         app.workspaceDidChange()
@@ -130,6 +133,18 @@ enum ListCheck {
                     found = Self.faults(app)
                     if found != nil { break }
                     try? await Task.sleep(for: .milliseconds(5))
+                }
+                if found != nil {
+                    // A chat's own news comes by itself, within 25 ms of the list's: what is wrong for longer than that counts.
+                    var wrong: [String] = []
+                    for wait in 0 ..< 4 {
+                        wrong = (app.needsYou == app.needsYouAnew ? [] : ["questions"]) + (chat?.stale().map { "chat: " + $0 } ?? [])
+                        if wrong.isEmpty { break }
+                        longestWait = max(longestWait, wait + 1)
+                        try? await Task.sleep(for: .milliseconds(25))
+                    }
+                    found?.append(contentsOf: wrong)
+                    asked = max(asked, app.needsYou.count { $0.requestId != nil })
                 }
                 if let shown, found != nil {
                     let screen = Self.faults(onScreen: shown)
@@ -154,17 +169,26 @@ enum ListCheck {
                 }
                 kept = max(kept, app.list.rows.count)
             }
-            let report: [String: Any] = ["steps": steps, "compared": compared, "rows": kept, "cells": cells, "neverCaughtUp": late, "faults": faults]
+            let report: [String: Any] = ["steps": steps, "compared": compared, "rows": kept, "cells": cells, "questions": asked, "newsWithinMs": longestWait * 25, "neverCaughtUp": late, "faults": faults]
             if let data = try? JSONSerialization.data(withJSONObject: report, options: [.prettyPrinted, .sortedKeys]) {
                 try? data.write(to: FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent("listcheck.json"))
             }
         }
     }
 
-    private static func one(_ dice: inout Dice, _ app: AppModel, _ client: CoreClient) -> @Sendable () -> Void {
+    private static func one(_ dice: inout Dice, _ app: AppModel, _ client: CoreClient, open: String) -> @Sendable () -> Void {
         let ids = app.list.rows.keys.sorted()
         let sections = app.list.page.folders.map(\.id).filter { $0 != "pinned" }
-        guard let id = dice.of(ids) else { return {} }
+        guard let any = dice.of(ids) else { return {} }
+        let id = dice.roll(6) == 0 && ids.contains(open) ? open : any
+        if dice.roll(12) == 0, var config = client.sessionConfig(chatId: open) {
+            config.reasoning = dice.of(["low", "medium", "high"])
+            return { [config] in try? client.setSessionConfig(chatId: open, config: config) }
+        }
+        if dice.roll(12) == 0, let ask = dice.of(app.needsYou), let request = ask.requestId {
+            let answers = ask.questions.map { UserInputAnswer(questionId: $0.id, labels: [$0.options.first ?? "Yes"]) }
+            return { try? client.openSession(chatId: ask.chatId).respondInput(requestId: request, answers: answers) }
+        }
         let section = dice.of(sections), flag = dice.roll(2) == 0, n = dice.roll(1000)
         let host = app.list.rows[id]?.row.deviceId ?? ""
         switch dice.roll(20) {
@@ -192,7 +216,7 @@ enum ListCheck {
         case 15: return { try? client.sleepSession(chatId: id, untilMs: flag ? Int64(Date().timeIntervalSince1970 * 1000) + 5000 : nil) }
         case 16, 17: return { _ = try? client.createSession(newSession: NewSession(target: .projectless(deviceId: host), config: nil, branch: nil, cwd: nil, title: "New \(n)")) }
         case 18: return { n % 2 == 0 ? _ = try? client.openThread(from: id, prompt: "Step \(n)") : client.markSeen(chatId: id) }
-        default: return { if n % 4 == 0 { try? client.deleteSession(chatId: id) } else { _ = try? client.openSession(chatId: id).send(request: SendRequest(text: "Say \(n)", attachments: [], worktree: nil, busy: .queue)) } }
+        default: return { if n % 4 == 0, id != open { try? client.deleteSession(chatId: id) } else { _ = try? client.openSession(chatId: id).send(request: SendRequest(text: "Say \(n)", attachments: [], worktree: nil, busy: .queue)) } }
         }
     }
 }

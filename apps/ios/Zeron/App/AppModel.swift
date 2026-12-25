@@ -887,6 +887,12 @@ final class AppModel {
     }
 
     #if DEBUG
+    /// Every question asked of the core anew, for `ListCheck`.
+    var needsYouAnew: [NeedsYouAsk] {
+        let stood = openInputs
+        defer { openInputs = stood }
+        return waitingAsks(reading: Set(list.rows.keys))
+    }
     private static var failsNextAnswer = ProcessInfo.processInfo.arguments.contains("-fail-answer")
     #endif
 

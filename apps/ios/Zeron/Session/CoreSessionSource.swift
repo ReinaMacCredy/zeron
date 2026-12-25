@@ -87,6 +87,18 @@ final class CoreSessionSource: SessionSource {
 
     private func refresh() { TranscriptPerf.time(.refresh) { reload() } }
 
+    #if DEBUG
+    /// What the chat shows otherwise than a reload does, for `ListCheck`.
+    func stale() -> [String] {
+        let stood = (chrome, around, onChange)
+        onChange = nil
+        reload()
+        let anew = chrome
+        (chrome, around, onChange) = stood
+        return zip(Mirror(reflecting: chrome).children, Mirror(reflecting: anew).children).compactMap { "\($0.value)" == "\($1.value)" ? nil : $0.label }
+    }
+    #endif
+
     private func reload() {
         let c = TranscriptPerf.time(.composer) { handle.composer() }
         let around = aroundNow

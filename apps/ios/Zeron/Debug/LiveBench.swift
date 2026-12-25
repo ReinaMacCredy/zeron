@@ -410,7 +410,9 @@ enum LiveBench {
             await phase("list on screen, a row changes", 24, rename)
             await phase("list on screen, a row moves", 24, shift)
             let first = app.frontPage.sessions.prefix(4).map(\.id)
-            guard first.count == 4 else { return }
+            guard first.count == 4, let list = ListCheck.list(under: router as? UIViewController), let path = list.dataSource.indexPath(for: .session(first[0])) else { return }
+            list.collectionView.scrollToItem(at: path, at: .top, animated: false)
+            await pause(1)
             await phase("list on screen, its first row changes", 24) { n in elsewhere { try? client.renameSession(chatId: first[0], title: "First \(n)") } }
             await phase("list on screen, its fourth row moves", 24) { n in elsewhere { try? client.setSessionSettled(chatId: first[3], settled: n % 2 == 0) } }
             save(["chats": app.sessionRows.count, "phases": phases], as: "list.json")
