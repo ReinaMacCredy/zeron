@@ -965,7 +965,9 @@ impl Normalizer {
         };
         let mut input = self.spawn_inputs.remove(&result.tool_use_id)?;
         let model = f.tool_use_result.as_ref()?.get("resolvedModel")?.as_str()?;
-        if model.is_empty() || input.get("model").and_then(Value::as_str) == Some(model) {
+        // (One that named no model keeps its kind on the row, such as "Explore".)
+        let asked = input.get("model").and_then(Value::as_str)?;
+        if model.is_empty() || asked == model {
             return None;
         }
         input["model"] = model.into();
