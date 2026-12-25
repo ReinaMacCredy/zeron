@@ -579,6 +579,40 @@ fn a_missing_script_says_so() {
 }
 
 #[test]
+fn a_closed_view_still_reading_leaves_the_height_to_the_next_one() {
+    let slot = VisualSlot::new("v_1", PATH, "Test", None);
+    let hub = VisualHub::new(crate::layout::tests::text_system(), Arc::new(|_| {}));
+    let (answer, held) = mpsc::channel::<()>();
+    let (reading, asked) = mpsc::channel();
+    let ends = Arc::new(Mutex::new((held, reading)));
+    let read = Arc::downgrade(&ends);
+    let fetch: Fetch = Arc::new(move |_: &str| {
+        let ends = ends.lock().unwrap();
+        let _ = ends.1.send(());
+        let _ = ends.0.recv();
+        None
+    });
+    hub.set_fetch(fetch, 2.0);
+    hub.ensure(&slot, 1, 300.0, 1.0);
+    asked.recv_timeout(Duration::from_secs(10)).unwrap();
+    drop(hub);
+
+    let next = open_slot(
+        slot,
+        "return ui.column { ui.canvas { height = 300 } }",
+        300.0,
+    );
+    let (shown, _) = next.display_where(|d| d.height > 300.0);
+    drop(answer);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while read.strong_count() > 0 {
+        assert!(Instant::now() < deadline, "the first session never ended");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(next.slot.height(), Some(shown.height));
+}
+
+#[test]
 fn sliders_land_on_steps_within_range() {
     assert_eq!(slider_value(0.0, 10.0, 1.0, 0.74), 7.0);
     assert_eq!(slider_value(0.0, 1.0, 0.25, 0.6), 0.5);
