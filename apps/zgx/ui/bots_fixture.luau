@@ -240,9 +240,14 @@ local schedules: { any } = {
 	{ id = "q2", kind = "cron", prompt = "Weekly digest", time = "09:00", days = { "mon", "fri" }, enabled = false },
 	{ id = "q3", kind = "interval", prompt = "Check CI", everyMinutes = 30, enabled = true },
 }
+local refuse_schedule: string? = nil
 store.host.schedule = function(args: any): any
 	if away then
 		return refused(away)
+	elseif refuse_schedule then
+		local why = refuse_schedule
+		refuse_schedule = nil
+		return refused(why)
 	end
 	if args.action ~= "list" then
 		note(`schedule:{args.botId}:{args.action}:{tostring(args.id or args.prompt)}`)
@@ -338,6 +343,10 @@ end }
 
 ui.command { id = "fixture.bots_refuse_memory", title = "Fixture: the next memory call fails", menu = "Fixture", run = function()
 	refuse_memory = "The disk can't be read"
+end }
+
+ui.command { id = "fixture.bots_refuse_schedule", title = "Fixture: the next schedule call fails", menu = "Fixture", run = function()
+	refuse_schedule = "The engine is busy"
 end }
 
 ui.command { id = "fixture.bots_hold_move", title = "Fixture: moves wait until finished", menu = "Fixture", run = function()
