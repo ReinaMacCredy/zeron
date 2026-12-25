@@ -6,13 +6,13 @@ on:
 permissions:
   contents: read
 jobs:
-  stall-proof:
+  retry-proof:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
-          fetch-depth: 6
+          fetch-depth: 12
       - uses: ./.github/actions/linux-ci
         with:
           rust-cache: core
@@ -21,11 +21,14 @@ jobs:
       - shell: bash {0}
         run: |
           round() {
+            sed -i 's|^    wait_for(.. working(&rig.core, &kid), "the child to start").await;|&\n    tokio::time::sleep(Duration::from_millis(1000)).await;|' crates/engine/tests/thread_tools.rs
+            git diff --stat HEAD -- crates
             for i in $(seq "$1"); do
-              cargo test --locked -p zeron-harness --features native-fixture --test acp_stall 2>&1 | grep -aE 'panicked|watchdog|test result|^error'
+              cargo test --locked -p zeron-engine --test thread_tools -- a_failed_compare_child 2>&1 | grep -aE 'panicked|assertion|left|right|timed out|test result|^error'
             done
           }
-          echo "== NEW"; round 8
-          fix=$(git log -1 --format=%H --grep='called dead the moment')
-          git checkout -q "$fix^" -- crates/harness/src/acp/mod.rs
-          echo "== OLD code, same test"; round 4
+          echo "== NEW, slowed"; round 8
+          echo "== NEW, whole file, as is"; git checkout -q -- crates; cargo test --locked -p zeron-engine --test thread_tools 2>&1 | tail -15
+          old=$(git log -1 --format=%H --grep='Two tests timed the machine')
+          git checkout -q "$old^" -- crates/engine/tests/thread_tools.rs
+          echo "== OLD, slowed"; round 4
