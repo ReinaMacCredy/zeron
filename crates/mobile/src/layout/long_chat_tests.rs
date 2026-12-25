@@ -363,6 +363,7 @@ fn a_kept_view_shows_what_one_starting_over_shows() {
         sent_at_ms: 6_000,
         state,
         removable: false,
+        lost: false,
     };
     pair.step_with("the message is on its way", &[], |snap| snap.pending = vec![sending(SendState::Sending)]);
     pair.messages.push(message("picked", "user", "complete", said(&picked)));

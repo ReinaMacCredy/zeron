@@ -2,10 +2,12 @@ package sh.zeron.android.ui
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.ImageDecoder
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.provider.OpenableColumns
+import android.webkit.MimeTypeMap
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
@@ -71,6 +73,17 @@ class ComposerModel(initial: String = "") {
 
     fun setText(s: String) {
         value = TextFieldValue(s, TextRange(s.length))
+    }
+
+    /** A file of a message that comes back to the composer. */
+    fun addReturned(name: String, bytes: ByteArray) {
+        val mime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(name.substringAfterLast('.').lowercase()) ?: "text/plain"
+        if (mime.startsWith("text/")) {
+            pasted += PastedText(UUID.randomUUID().toString(), name, bytes.decodeToString())
+        } else {
+            val thumb = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap() ?: ImageBitmap(180, 180)
+            images += StagedImage(UUID.randomUUID().toString(), name, bytes, thumb, mime)
+        }
     }
 
     fun clear() {

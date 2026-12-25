@@ -1321,6 +1321,8 @@ fn derive_pending(
         first_issued: i64,
         live: bool,
         dead: bool,
+        taken: bool,
+        asked: bool,
     }
     let mut order: Vec<String> = Vec::new();
     let mut attempts: HashMap<String, Attempt> = HashMap::new();
@@ -1360,10 +1362,14 @@ fn derive_pending(
                 first_issued: command.issued_at,
                 live: false,
                 dead: false,
+                taken: false,
+                asked: false,
             }
         });
         attempt.live |= live;
         attempt.dead |= dead;
+        attempt.taken |= command.status == SessionCommandStatus::Applied;
+        attempt.asked |= live && command.status == SessionCommandStatus::Pending;
     }
     let mut next = Vec::with_capacity(order.len() + st.held.len());
     for message_id in order {
@@ -1385,6 +1391,7 @@ fn derive_pending(
         }
         next.push(PendingSend {
             state,
+            lost: state == SendState::Failed && attempt.taken && !attempt.asked,
             message_id,
             text: attempt.text.clone(),
             visible_text: parsed.text,
@@ -1420,6 +1427,7 @@ fn derive_pending(
             },
             sent_at_ms: send.created_at,
             removable: true,
+            lost: false,
         });
     }
     let live_ids: HashSet<&str> = next.iter().map(|p| p.message_id.as_str()).collect();
@@ -2858,6 +2866,7 @@ mod setup_placeholder_tests {
             sent_at_ms: 1_000,
             state: crate::connectivity::SendState::Sending,
             removable: false,
+            lost: false,
         };
         st.echoes.insert(
             "m1".into(),
@@ -2974,6 +2983,7 @@ mod setup_placeholder_tests {
         st.commands[0].status = SessionCommandStatus::Rejected;
         derive_pending(&mut st, "phone", false, true, late);
         assert_eq!(st.pending[0].state, SendState::Failed);
+        assert!(!st.pending[0].lost, "never taken: a retry sends it again");
 
         // Taken by the host and held there: the queue shows it and says why, not "Not delivered".
         st.commands[0].status = SessionCommandStatus::Applied;
@@ -2988,6 +2998,7 @@ mod setup_placeholder_tests {
         let queue = std::mem::take(&mut st.queue);
         derive_pending(&mut st, "phone", false, false, late);
         assert_eq!(st.pending[0].state, SendState::Failed, "out of the queue and in no chat: lost");
+        assert!(st.pending[0].lost, "it may have run: only the person sends it again");
         st.queue = queue;
 
         let wished = |st: &mut CoreState, mark, edited_at| {

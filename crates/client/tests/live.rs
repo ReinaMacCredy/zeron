@@ -626,8 +626,8 @@ async fn a_send_taken_back_on_another_device_is_over_and_a_lost_one_says_so_unti
     until("an empty queue", 10, || session.composer().queue.is_empty()).await;
     let shown = || session.snapshot().entries.iter().map(|e| e.id.clone()).collect::<Vec<_>>();
     assert_eq!(shown(), ["lost"], "a pick page counts what is shown as sent");
-    let pending: Vec<_> = session.snapshot().pending.iter().map(|p| (p.message_id.clone(), p.state)).collect();
-    assert_eq!(pending, [("lost".to_owned(), zeron_client::SendState::Failed)]);
+    let pending: Vec<_> = session.snapshot().pending.iter().map(|p| (p.message_id.clone(), p.state, p.lost)).collect();
+    assert_eq!(pending, [("lost".to_owned(), zeron_client::SendState::Failed, true)]);
 
     assert!(session.remove_send("lost").unwrap());
     until("the lost one to go", 10, || shown().is_empty()).await;

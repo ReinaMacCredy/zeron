@@ -220,6 +220,8 @@ pub struct PendingSend {
     pub sent_at_ms: i64,
     pub state: SendState,
     pub removable: bool,
+    /// The host took it and it never came to the chat. It may have run, so only the person sends it again.
+    pub lost: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
