@@ -670,7 +670,7 @@ impl RowBuilder {
                     .flat_map(|p| super::tools::blob_refs(own, p))
                     .flatten()
                     .filter_map(|r| self.blobs.get(&r))
-                    .fold(0, |sig: u64, (blob, order)| sig.rotate_left(7) ^ blob.tag() ^ order << 2)
+                    .fold(0, |sig: u64, (blob, order)| sig.rotate_left(7) ^ blob.tag() ^ order << 3)
             });
             if held == 0 { sig } else { sig.rotate_left(7) ^ held }
         };
