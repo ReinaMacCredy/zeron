@@ -612,7 +612,7 @@ async fn a_run_s_zeron_tools_come_from_the_engine_on_a_token_that_dies_with_it()
         .await
         .unwrap();
     let mut settings = zeron_proto::tools::ToolSettings::default();
-    for tool in ["html_preview", "app_inspect"] {
+    for tool in ["html_preview", "app_inspect", zeron_proto::tools::BROWSER_TOOL] {
         settings.set_tool(tool, false);
     }
     rig.core.registry.set_tool_settings(settings);
