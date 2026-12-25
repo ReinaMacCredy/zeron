@@ -427,11 +427,14 @@ local function changes(args: any): any
 	local scope = args.scope or "working"
 	return exclusive(cwd, function(): any
 		local r = repo(cwd)
-		local head, files = status_now(cwd)
-		local tree = snapshot(cwd, head.oid)
-		local from = head.oid or r.empty
+		local head: any, files: any, tree: any
+		if scope ~= "commit" then
+			head, files = status_now(cwd)
+			tree = snapshot(cwd, head.oid)
+		end
 		local out: any = { scope = scope, b = tree, head = head }
 		if scope == "working" then
+			local from = head.oid or r.empty
 			local lines = diff_files(cwd, from, tree)
 			local by_path: { [string]: File } = {}
 			for _, f in lines do
