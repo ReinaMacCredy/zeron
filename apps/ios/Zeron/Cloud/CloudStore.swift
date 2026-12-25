@@ -146,12 +146,7 @@ final class CloudStore {
                 async let vault = try? client.vaultStatus()
                 async let repos = try? client.githubRepos(query: nil)
                 async let billing = try? client.billingStatus()
-                var lists: [String: [CloudAccountInfo]] = [:]
-                for agent in Self.agents {
-                    for provider in [agent.login, agent.key] {
-                        lists[provider] = (try? await client.vaultAccounts(provider: provider)) ?? []
-                    }
-                }
+                let lists = await Self.readAccounts(client)
                 let (v, r, b) = (await vault, await repos, await billing)
                 guard self?.client === client else { return }
                 self?.vault = v
@@ -178,19 +173,24 @@ final class CloudStore {
 
     private var retryDelay: Double = 30
 
+    private static func readAccounts(_ client: CoreClient) async -> [String: [CloudAccountInfo]] {
+        await withTaskGroup(of: (String, [CloudAccountInfo]).self) { group in
+            for provider in agents.flatMap({ [$0.login, $0.key] }) {
+                group.addTask { (provider, (try? await client.vaultAccounts(provider: provider)) ?? []) }
+            }
+            return await group.reduce(into: [:]) { $0[$1.0] = $1.1 }
+        }
+    }
+
     func refreshAccounts() {
         guard let client else { return }
         Task { [weak self] in
-            var lists: [String: [CloudAccountInfo]] = [:]
-            for agent in Self.agents {
-                for provider in [agent.login, agent.key] {
-                    lists[provider] = (try? await client.vaultAccounts(provider: provider)) ?? []
-                }
-            }
-            let vault = try? await client.vaultStatus()
+            async let vault = try? client.vaultStatus()
+            let lists = await Self.readAccounts(client)
+            let v = await vault
             guard self?.client === client else { return }
             self?.accounts = lists
-            self?.vault = vault ?? self?.vault
+            self?.vault = v ?? self?.vault
             self?.changed()
             self?.refreshUsage()
         }
