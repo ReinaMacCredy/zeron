@@ -3047,25 +3047,25 @@ fn git_s_diff_comments_go_to_the_chat_s_draft_and_mark_their_lines() {
 
     let (k1, k2) = (one["key"].as_str().unwrap().to_owned(), range["key"].as_str().unwrap().to_owned());
     let mark = |line: &str| format!("\"{line}\" >> .diff-mark");
-    let bar = |line: &str| format!("\"{line}\" >> .diff-mark-bar");
+    let dot = |line: &str| format!("\"{line}\" >> .diff-mark-dot");
     app.host.set_state("git_fixture.composed", json_value(&json!({ k1.clone(): { "session": "s1", "hovered": false }, k2.clone(): { "session": "s1", "hovered": false } }))).unwrap();
     app.frames(5);
     for line in ["+fn lines() {}", " fn lanes() {}", "-fn rows() {}", "+fn rows(n: usize) {}"] {
-        assert!(app.opacity(&mark(line)) > 0.99, "{line} marked");
-        assert!(app.opacity(&bar(line)) < 0.9, "{line} quiet");
+        assert!(app.opacity(&dot(line)) > 0.99, "{line} marked");
+        assert!(app.opacity(&mark(line)) < 0.01, "{line} quiet");
     }
     app.host.set_state("git_fixture.composed", json_value(&json!({ k1.clone(): { "session": "s1", "hovered": true }, k2.clone(): { "session": "s1", "hovered": false } }))).unwrap();
     app.frames(5);
-    assert!(app.opacity(&bar("+fn lines() {}")) > 0.99, "its chip pointed at: lit");
-    assert!(app.opacity(&bar(" fn lanes() {}")) < 0.9, "the other stays quiet");
+    assert!(app.opacity(&mark("+fn lines() {}")) > 0.99, "its chip pointed at: lit");
+    assert!(app.opacity(&mark(" fn lanes() {}")) < 0.01, "the other stays quiet");
     app.host.set_state("git_fixture.composed", json_value(&json!({ k2.clone(): { "session": "s1", "hovered": false } }))).unwrap();
     app.frames(5);
-    assert!(app.opacity(&mark("+fn lines() {}")) < 0.01, "its chip taken off: no mark");
-    assert!(app.opacity(&mark(" fn lanes() {}")) > 0.99);
+    assert!(app.opacity(&dot("+fn lines() {}")) < 0.01, "its chip taken off: no mark");
+    assert!(app.opacity(&dot(" fn lanes() {}")) > 0.99);
     // Another chat's comment marks nothing here.
     app.host.set_state("git_fixture.composed", json_value(&json!({ k1.clone(): { "session": "s2", "hovered": false } }))).unwrap();
     app.frames(5);
-    assert!(app.opacity(&mark("+fn lines() {}")) < 0.01);
+    assert!(app.opacity(&dot("+fn lines() {}")) < 0.01);
     assert!(app.find(".git-comment-card").is_none(), "nor stands as a card: {}", app.tree());
 
     // Each on this chat's draft is a card under its last line: where it
