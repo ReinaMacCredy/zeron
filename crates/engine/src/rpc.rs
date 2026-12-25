@@ -5806,6 +5806,9 @@ impl RpcService for EngineRpc {
         if method == methods::DELEGATE_TASK {
             return Box::pin(self.delegate_task_reply(params)).await;
         }
+        if method == methods::MERGE_QUEUE {
+            return Box::pin(self.merge_queue_reply(params)).await;
+        }
         if crate::plugins::handles(method) {
             let Some(plugins) = self.plugins.clone() else {
                 return Err(RpcError::Failed("Plugins aren't available here".into()));
@@ -5817,6 +5820,17 @@ impl RpcService for EngineRpc {
 }
 
 impl EngineRpc {
+    async fn merge_queue_reply(&self, params: serde_json::Value) -> Result<RpcReply, RpcError> {
+        let p: crate::doc_host::MergeQueueParams = parse_params(params)?;
+        if p.action.needs_full_access() && !self.chat_in_full_access(Some(&p.chat_id)) {
+            return Err(RpcError::Failed(
+                "This chat isn't in full access, and running a merge queue runs the project's commands and moves its branch outside a chat's sandbox: tell the person, who can change the chat's access in Zeron".into(),
+            ));
+        }
+        let done = self.doc_host.merge_queue_action(p).await;
+        RpcReply::value(&done.map_err(RpcError::Failed)?)
+    }
+
     async fn dispatch(
         &self,
         method: &str,
@@ -6783,16 +6797,6 @@ impl EngineRpc {
                     self.doc_host.release_takeover(agent.as_deref())
                 };
                 RpcReply::value(&view.map_err(|e| RpcError::Failed(e.to_string()))?)
-            }
-            methods::MERGE_QUEUE => {
-                let p: crate::doc_host::MergeQueueParams = parse_params(params)?;
-                if p.action.needs_full_access() && !self.chat_in_full_access(Some(&p.chat_id)) {
-                    return Err(RpcError::Failed(
-                        "This chat isn't in full access, and running a merge queue runs the project's commands and moves its branch outside a chat's sandbox: tell the person, who can change the chat's access in Zeron".into(),
-                    ));
-                }
-                let done = Box::pin(self.doc_host.merge_queue_action(p)).await;
-                RpcReply::value(&done.map_err(RpcError::Failed)?)
             }
             methods::GET_TAKEOVER => RpcReply::value(&self.doc_host.takeover_view()),
             methods::WATCH_TAKEOVER => {
