@@ -153,6 +153,8 @@ jobs:
       - name: Rust mobile core tests
         run: cargo test --locked -p zeron-text -p zeron-markdown -p zeron-client -p zeron-mobile
       - name: Generated Swift bindings are current
+        # ios-tests builds with the committed bindings, so a failed test must not hide this check.
+        if: ${{ !cancelled() }}
         run: |
           cargo build --locked -p zeron-mobile --lib
           cargo build --locked -p zeron-mobile --bin uniffi-bindgen --features bindgen
