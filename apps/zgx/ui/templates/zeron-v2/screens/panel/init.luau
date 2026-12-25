@@ -184,6 +184,13 @@ local function keyboard_in(): string?
 	return if k and (focus_in == k or terminal_focused(k)) then k else nil
 end
 
+function M.has_keyboard(): boolean
+	local k = shown_now()
+	local s = if k then state.of(k) else nil
+	local tab = if k and s and s.active then state.find(k, s.active) else nil
+	return keyboard_in() ~= nil or (Browser ~= nil and tab ~= nil and tab.kind == "browser" and Browser.has_keyboard(tab))
+end
+
 -- The window's root heard a focus (its `on_focus`, the shell's): if it
 -- didn't come through the panel, the panel no longer has the keyboard.
 function M.focus_moved()

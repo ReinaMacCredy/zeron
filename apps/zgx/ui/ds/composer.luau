@@ -56,6 +56,7 @@ local limit_notice = require("@self/composer_limit")
 local HtmlCard = require("@self/html_card")
 local composer_surface = require("@self/composer_surface")
 local ask = require("@self/composer_ask")
+local ControlAsk = require("@self/control_ask")
 local AskCard = require("@self/ask_card")
 local mentions = require("@self/composer_mentions")
 local references = require("@self/references")
@@ -267,7 +268,8 @@ export type Props = {
 	on_back: (() -> ())?,
 	on_close_question: (() -> ())?,
 	approval: State<ask.Approval?>?,
-	on_approve: ((scope: "once" | "always") -> ())?,
+	-- (A consent's `scope` is its choice's answer, with which choice, and this gives a promise of it.)
+	on_approve: ((scope: string, choice: string?) -> any)?,
 	on_deny: ((change: { text: string, focus: () -> (), keep: () -> () }?) -> ())?,
 	-- Whether an approval can be given for good ("Always allow"); by
 	-- default, yes. An agent that only asks each time hides it.
@@ -1491,7 +1493,8 @@ return ui.component(function(props: Props): Node
 		return if props.question then props.question:get() else nil
 	end
 	local function approval(): ask.Approval?
-		return if props.approval then props.approval:get() else nil
+		local a = if props.approval then props.approval:get() else nil
+		return if a and a.choices then nil else a
 	end
 	local function asking(): boolean
 		return question() ~= nil or approval() ~= nil
@@ -3265,6 +3268,9 @@ return ui.component(function(props: Props): Node
 
 	if props.toolbar_id then
 		composer_surface.field = field
+		composer_surface.empty = function(): boolean
+			return value:peek() == "" and #strip_cargo:peek() == 0
+		end
 		ui.effect(function()
 			local _ = pill.width, pill.height
 			local el = pill:get()
@@ -4618,6 +4624,7 @@ return ui.component(function(props: Props): Node
 					on_keep = props.compaction.on_resume_keep,
 				}
 				else nil,
+			if props.approval then ControlAsk.Over { approval = props.approval, on_answer = props.on_approve } else nil,
 		},
 		body,
 		-- Folded, what waits on the agent: a pill floating just over the

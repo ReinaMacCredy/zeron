@@ -4,6 +4,8 @@ enum Motion {
     static let fold: TimeInterval = 0.14
     static let rowReveal: TimeInterval = 0.36
     static let expo = UICubicTimingParameters(controlPoint1: CGPoint(x: 0.16, y: 1), controlPoint2: CGPoint(x: 0.3, y: 1))
+    static let card: TimeInterval = 0.26
+    static let cardCurve = UICubicTimingParameters(controlPoint1: CGPoint(x: 0.2, y: 0.8), controlPoint2: CGPoint(x: 0.2, y: 1))
     static let connector: Double = 0.48
     static let stagger: Double = 0.065
     static let leadIn: Double = 0.09

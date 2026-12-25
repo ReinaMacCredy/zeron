@@ -1,7 +1,7 @@
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::rc::Rc;
+use std::sync::Arc;
 use std::task::{Poll, Waker};
 use std::time::Duration;
 
@@ -9,13 +9,18 @@ use serde::Deserialize;
 use serde_json::{Value as Json, json};
 use zeron_proto::computer::presentation::{computer_action_label, zeron_browser_safe_url};
 use zeron_proto::computer::{
-    CuaContent, CuaToolResult, ZeronBrowserGrant, ZeronBrowserHostKind, ZeronBrowserHostRequest,
-    web_origin,
+    CuaContent, CuaToolResult, ZERON_BROWSER_TAKEN, ZeronBrowserFollow, ZeronBrowserGrant,
+    ZeronBrowserHostKind, ZeronBrowserHostRequest, web_origin,
 };
+use zeron_proto::control::{ControlReport, HoldControlParams, ReportControlParams};
+use zeron_proto::tools::BROWSER_TOOL;
+use zgx::image::ImageData;
+use zgx_desktop::WindowContext;
 use zgx_script::{ScriptHost, Shared, Value};
 
 use crate::engine::{
     self,
+    lists::{self, Listening},
     rpc::{Rpc, Watch},
 };
 use crate::plugins::{json_value, value_json};
@@ -24,9 +29,12 @@ const RETRY_MIN: Duration = Duration::from_millis(500);
 const RETRY_MAX: Duration = Duration::from_secs(30);
 const PROBE_WAIT: Duration = Duration::from_millis(1500);
 const EXEC_WAIT: Duration = Duration::from_secs(20);
+/// A step's picture is for the person: past this the agent has its answer without one.
+const PICTURE_WAIT: Duration = Duration::from_secs(2);
+const PICTURE_MAX_SIDE: u32 = 1000;
+const PICTURE_QUALITY: u8 = 80;
 const MAX_TEXT: usize = 16384;
 const MAX_LABEL: usize = 200;
-const NAME: &str = "computer_zeron_browser";
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -78,6 +86,7 @@ enum Action {
     Screenshot,
     Evaluate,
     Diagnostics,
+    SignInOffer,
 }
 
 impl Action {
@@ -103,6 +112,7 @@ impl Action {
             Self::Screenshot => "screenshot",
             Self::Evaluate => "evaluate",
             Self::Diagnostics => "diagnostics",
+            Self::SignInOffer => "sign_in_offer",
         }
     }
 
@@ -159,11 +169,25 @@ impl Request {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Hold {
+    None,
+    /// The person has it until they hand it back or the turn ends.
+    Person,
+    /// They ended the browser for the turn.
+    Stopped,
+}
+
 struct Control {
     id: String,
     token: String,
-    paused: bool,
+    hold: Hold,
+    /// Given to the agent in the turn that runs.
+    listed: bool,
     used: bool,
+    /// Grows with each use: the chat's largest is the tab its card shows.
+    last: u64,
+    origin: Option<String>,
     opened: bool,
     chat: String,
     window: usize,
@@ -178,8 +202,11 @@ impl Control {
         Self {
             id: random_id(),
             token: random_id(),
-            paused: false,
+            hold: Hold::None,
+            listed: true,
             used: false,
+            last: 0,
+            origin: None,
             opened: false,
             chat: chat.to_owned(),
             window,
@@ -190,28 +217,35 @@ impl Control {
         }
     }
 
-    fn revoke(&mut self) {
-        self.paused = true;
+    fn revoke(&mut self, hold: Hold) {
+        self.hold = hold;
         self.token = random_id();
     }
 
     fn resume(&mut self) {
-        self.paused = false;
+        self.hold = Hold::None;
         self.token = random_id();
     }
 
     fn release(&mut self) {
+        self.hold = Hold::None;
+        self.listed = false;
         self.used = false;
         self.label = None;
         self.call = None;
         self.token = random_id();
     }
 
+    /// The person has the browser with this tab: the engine holds the chat for it.
+    fn taken(&self) -> bool {
+        self.used && self.hold == Hold::Person
+    }
+
     fn check(&self, token: Option<&str>) -> Result<(), String> {
-        if self.paused {
-            return Err(
-                "The user took over this tab. Only the user can resume agent control.".into(),
-            );
+        match self.hold {
+            Hold::None => {}
+            Hold::Person => return Err(ZERON_BROWSER_TAKEN.into()),
+            Hold::Stopped => return Err(STOPPED.into()),
         }
         if token != Some(self.token.as_str()) {
             return Err("Stale or missing control_token; list this task's tabs again.".into());
@@ -222,14 +256,89 @@ impl Control {
     fn describe(&self, tab: &Json) -> Json {
         json!({
             "tab_id": self.id,
-            "control_token": (!self.paused).then_some(&self.token),
+            "control_token": (self.hold == Hold::None).then_some(&self.token),
             "url": tab["url"],
             "title": tab["title"],
             "loading": tab["loading"].as_bool().unwrap_or(false),
             "selected": tab["selected"].as_bool().unwrap_or(false),
-            "paused": self.paused,
+            "paused": self.hold != Hold::None,
         })
     }
+}
+
+/// What evaluate or a sign-in left in a tab's pages. WebKit may keep a page as it was, so Back and Forward
+/// bring it back with that.
+#[derive(Default)]
+struct Marks {
+    /// evaluate ran in the document that shows: its own answers can be forged from then on.
+    scripted: bool,
+    ever_scripted: bool,
+    /// A sign-in was filled in, or may have been, in the document that shows.
+    filled: bool,
+    filled_at: Vec<String>,
+    /// Where a filled page's form led: such an address may carry what was typed.
+    sent_to: Vec<String>,
+    /// The document that shows is one of those.
+    sent: bool,
+    /// The navigation under way is Back or Forward, or a filled page's form.
+    back: bool,
+    sending: bool,
+}
+
+impl Marks {
+    fn script(&mut self) {
+        (self.scripted, self.ever_scripted) = (true, true);
+    }
+
+    fn fill(&mut self, url: &str) {
+        self.filled = true;
+        self.filled_at.push(whole_page(url));
+    }
+
+    fn leaving(&mut self, kind: &str) {
+        self.back = kind == "back_forward";
+        self.sending = self.filled && kind.starts_with("form");
+    }
+
+    fn arrived(&mut self, url: &str) {
+        let url = whole_page(url);
+        let (back, sending) = (
+            std::mem::take(&mut self.back),
+            std::mem::take(&mut self.sending),
+        );
+        self.scripted = back && self.ever_scripted;
+        self.filled = back && self.filled_at.contains(&url);
+        self.sent = sending || self.sent_to.contains(&url);
+        if sending {
+            self.sent_to.push(url);
+        }
+    }
+
+    /// The document that shows may have what was typed in its address.
+    fn typed(&self) -> bool {
+        self.filled || self.sent
+    }
+
+    /// `url` as the tab gives it: while it loads, that of the page to come.
+    fn address(&self, url: &str, loading: bool) -> String {
+        let typed = if loading { self.sending } else { self.typed() };
+        if typed || self.sent_to.contains(&whole_page(url)) {
+            bare(url)
+        } else {
+            url.to_owned()
+        }
+    }
+}
+
+fn whole_page(url: &str) -> String {
+    url.split('#').next().unwrap_or_default().to_owned()
+}
+
+/// Without the query and the fragment, where a form may have put what was typed.
+fn bare(url: &str) -> String {
+    zeron_browser_safe_url(url)
+        .filter(|_| url.starts_with("http"))
+        .unwrap_or_else(|| url.to_owned())
 }
 
 fn random_id() -> String {
@@ -265,6 +374,12 @@ const KEPT: usize = 50;
 const DRAIN_WAIT: Duration = Duration::from_secs(4);
 const WAIT_DEFAULT: f64 = 5000.0;
 const WAIT_STEP: Duration = Duration::from_millis(250);
+const QUIET_MS: u64 = 300;
+const QUIET_BETWEEN_STEPS_MS: u64 = 100;
+const SETTLE_LIMIT: Duration = Duration::from_millis(1500);
+const SETTLE_LIMIT_BETWEEN_STEPS: Duration = Duration::from_millis(500);
+const LOAD_LIMIT: Duration = Duration::from_secs(14);
+const NAVIGATION_START: Duration = Duration::from_secs(1);
 
 const STOPPED: &str =
     "The turn ended or was stopped before this browser call ran; nothing was sent.";
@@ -276,12 +391,51 @@ struct Asked {
     answers: Vec<(usize, Json)>,
     expired: bool,
     waker: Option<Waker>,
+    message: Value,
+}
+
+impl Asked {
+    fn settle(&mut self) {
+        if self.answers.len() == self.windows.len()
+            && let Some(waker) = self.waker.take()
+        {
+            waker.wake();
+        }
+    }
 }
 
 type TabKey = (usize, String);
 
+struct Followed<'a> {
+    chat: &'a str,
+    window: usize,
+    tab: &'a str,
+    grant: &'a ZeronBrowserGrant,
+    guard: &'a Guard,
+    called: std::time::Instant,
+}
+
+impl Followed<'_> {
+    // No presence: a read must not move the agent's cursor again or play its click twice.
+    fn read(&self, action: &str, snapshot: &str, bare: bool) -> Json {
+        let body = json!({
+            "action": action,
+            "snapshot_id": snapshot,
+            "origins": self.grant.origins,
+            "bare": bare,
+        });
+        json!({ "op": "page", "chat": self.chat, "tab": self.tab, "request": body.to_string() })
+    }
+}
+
+struct Leaving {
+    mark: String,
+    url: String,
+}
+
 enum Job {
-    Call(Rpc, ZeronBrowserHostRequest, u64),
+    /// With the epoch it was asked in, and when the engine gives it up (epoch milliseconds).
+    Call(Rpc, ZeronBrowserHostRequest, u64, Option<i64>),
     Drop(usize, Json),
 }
 
@@ -291,6 +445,9 @@ struct Pane {
     presence: RefCell<Vec<Shared>>,
     ready: RefCell<Vec<usize>>,
     controls: RefCell<Vec<Control>>,
+    /// Chats whose browser the person has, a tab in it or none yet.
+    held: RefCell<HashSet<String>>,
+    marks: RefCell<HashMap<TabKey, Marks>>,
     dialogs: RefCell<HashMap<TabKey, Json>>,
     failures: RefCell<HashMap<TabKey, VecDeque<Json>>>,
     popups: RefCell<HashMap<String, Vec<(usize, String, String)>>>,
@@ -300,20 +457,60 @@ struct Pane {
     downloads_dropped: RefCell<HashMap<String, usize>>,
     download_seq: Cell<u64>,
     grants: RefCell<HashMap<String, Vec<String>>>,
-    queue: RefCell<VecDeque<Job>>,
+    /// Each chat's calls to come, while one of its is served.
+    lines: RefCell<HashMap<String, VecDeque<Job>>>,
     epochs: RefCell<HashMap<String, u64>>,
-    busy: Cell<bool>,
     seq: Cell<u64>,
-    asked: RefCell<HashMap<u64, Asked>>,
-    watch: RefCell<Option<Watch>>,
+    uses: Cell<u64>,
+    /// What a `picture` op answered with, by its `seq`, until its call takes it.
+    shots: RefCell<HashMap<u64, Arc<ImageData>>>,
+    asked: RefCell<BTreeMap<u64, Asked>>,
+    watch: RefCell<Option<(Watch, Listening)>>,
     listening: Cell<bool>,
 }
 
 thread_local! {
     static PANE: Rc<Pane> = Rc::new(Pane::default());
+    /// What the person typed on a sign-in card, by its request, until the page's window takes it.
+    static TYPED: RefCell<HashMap<String, String>> = RefCell::default();
 }
 
-pub fn install(host: &ScriptHost) {
+pub fn hold_typed(request: &str, values: &Json) {
+    TYPED.with(|typed| {
+        typed
+            .borrow_mut()
+            .insert(request.to_owned(), values.to_string())
+    });
+}
+
+pub fn drop_typed(request: &str) -> Option<String> {
+    TYPED.with(|typed| typed.borrow_mut().remove(request))
+}
+
+/// The pane's own talk with this host. A plugin's script could hand over a tab or speak for a page in it.
+struct Pipe<'a>(&'a ScriptHost);
+
+impl Pipe<'_> {
+    fn action(&self, name: &str, action: impl Fn(Value) + 'static) {
+        self.0.action(name, move |arg| {
+            if crate::plugins::preview::own_script() {
+                action(arg);
+            }
+        });
+    }
+
+    fn function(&self, name: &str, function: impl Fn(Value) -> Value + 'static) {
+        self.0.function(name, move |arg| {
+            if crate::plugins::preview::own_script() {
+                function(arg)
+            } else {
+                Value::Nil
+            }
+        });
+    }
+}
+
+pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
     let pane = PANE.with(Rc::clone);
     let window = {
         let mut windows = pane.windows.borrow_mut();
@@ -326,6 +523,10 @@ pub fn install(host: &ScriptHost) {
     if !pane.listening.replace(true) {
         engine::get().on_connect(|rpc| watch(rpc, RETRY_MIN));
     }
+    // (Taking over and Stop stay open to every script.)
+    let (open, host) = (host, Pipe(host));
+    let me = pane.clone();
+    cx.on_closed(move || me.window_closed(window));
     let me = pane.clone();
     host.action("browser_control.ready", move |_| {
         let mut ready = me.ready.borrow_mut();
@@ -349,6 +550,30 @@ pub fn install(host: &ScriptHost) {
         };
         Value::Bool(me.still(window, seq))
     });
+    let (me, asking) = (pane.clone(), open.clone());
+    host.function("browser_control.typed", move |arg| {
+        // A plugin's script may call any host function; what the person typed is the app's own script's alone.
+        if asking.calling_script().as_deref() != Some("app.luau") {
+            return Value::Nil;
+        }
+        let field = |name: &str| arg.field(name).map(crate::auth::text).unwrap_or_default();
+        let Some(values) = drop_typed(&field("card")) else {
+            return Value::Nil;
+        };
+        let key = (window, field("tab"));
+        let mut marks = me.marks.borrow_mut();
+        marks.entry(key).or_default().fill(&field("url"));
+        Value::from(values.as_str())
+    });
+    let me = pane.clone();
+    host.function("browser_control.address", move |arg| {
+        let field = |name: &str| arg.field(name).map(crate::auth::text).unwrap_or_default();
+        let loading = arg.field("loading").is_some_and(Value::truthy);
+        Value::from(
+            me.address(window, &field("tab"), &field("url"), loading)
+                .as_str(),
+        )
+    });
     let me = pane.clone();
     host.action("browser_control.named", move |arg| {
         let named = value_json(&arg);
@@ -362,13 +587,17 @@ pub fn install(host: &ScriptHost) {
     });
     let me = pane.clone();
     host.action("browser_control.answer", move |arg| {
+        let picture = match arg.field("picture") {
+            Some(Value::Image(picture)) => Some(picture.clone()),
+            _ => None,
+        };
         let answer = value_json(&arg);
         if let Some(seq) = answer["seq"].as_u64() {
-            me.answer(seq, window, answer);
+            me.answer(seq, window, answer, picture);
         }
     });
     let me = pane.clone();
-    host.action("browser_control.person", move |arg| {
+    open.action("browser_control.person", move |arg| {
         let tab = arg.field("tab").map(crate::auth::text).unwrap_or_default();
         me.person(window, &tab);
     });
@@ -455,25 +684,65 @@ pub fn install(host: &ScriptHost) {
     });
     let me = pane.clone();
     host.action("browser_control.resume", move |arg| {
-        let tab = arg.field("tab").map(crate::auth::text).unwrap_or_default();
-        for control in me.controls.borrow_mut().iter_mut() {
-            if control.window == window && control.tab == tab && control.paused {
-                control.resume();
-            }
+        if crate::plugins::preview::refuse_aloud("control.hold") {
+            return;
         }
-        me.publish();
+        let tab = arg.field("tab").map(crate::auth::text).unwrap_or_default();
+        me.gave_back(window, &tab);
+    });
+    let me = pane.clone();
+    open.action("browser_control.stop", move |arg| {
+        let tab = arg.field("tab").map(crate::auth::text).unwrap_or_default();
+        me.person_stops(window, &tab);
+    });
+    let me = pane.clone();
+    host.action("browser_control.leaving", move |arg| {
+        let field = |name: &str| arg.field(name).map(crate::auth::text).unwrap_or_default();
+        if let Some(marks) = me.marks.borrow_mut().get_mut(&(window, field("tab"))) {
+            marks.leaving(&field("kind"));
+        }
+    });
+    let me = pane.clone();
+    host.action("browser_control.moved", move |arg| {
+        let field = |name: &str| arg.field(name).map(crate::auth::text).unwrap_or_default();
+        me.moved(window, &field("tab"), &field("url"));
+    });
+    let me = pane.clone();
+    host.action("browser_control.closed", move |arg| {
+        let tab = arg.field("tab").map(crate::auth::text).unwrap_or_default();
+        me.closed(window, &tab);
     });
 }
 
+pub(crate) fn report(chat: &str, report: ControlReport) {
+    if let Some(rpc) = engine::get().current() {
+        let params = ReportControlParams {
+            chat_id: chat.to_owned(),
+            report,
+        };
+        drop(rpc.call("ReportControl", json!(params)));
+    }
+}
+
 fn watch(rpc: &Rpc, backoff: Duration) {
-    PANE.with(|pane| pane.drop_idle());
+    // The rows from before the engine went may still say a chat works.
+    let listening = lists::listen(rpc, "WatchSessions", |frame| {
+        if frame.changes.is_none() {
+            PANE.with(|pane| pane.drop_idle());
+        }
+    });
     let (heard, again) = (rpc.clone(), rpc.clone());
     let watch = rpc.watch_ending(
         "WatchZeronBrowserHost",
         json!({}),
         move |item| {
+            if let Ok(hold) = serde_json::from_value::<HoldControlParams>(item.clone()) {
+                PANE.with(|pane| pane.hold(&hold.chat_id, hold.held));
+                return;
+            }
+            let not_after = item["notAfterMs"].as_i64();
             if let Ok(request) = serde_json::from_value::<ZeronBrowserHostRequest>(item) {
-                PANE.with(|pane| pane.heard(heard.clone(), request));
+                PANE.with(|pane| pane.heard(heard.clone(), request, not_after));
             }
         },
         move |why| {
@@ -490,17 +759,75 @@ fn watch(rpc: &Rpc, backoff: Duration) {
             });
         },
     );
-    PANE.with(|pane| *pane.watch.borrow_mut() = Some(watch));
+    PANE.with(|pane| *pane.watch.borrow_mut() = Some((watch, listening)));
+}
+
+/// One chat's calls, served in the order they came. It runs in a task of a window's: closed in the middle
+/// of a call, it must not keep the chat's next ones waiting.
+struct Line {
+    pane: Rc<Pane>,
+    chat: String,
+}
+
+impl Line {
+    fn next(&self) -> Option<Job> {
+        self.pane
+            .lines
+            .borrow_mut()
+            .get_mut(&self.chat)?
+            .pop_front()
+    }
+
+    async fn serve(self) {
+        while let Some(job) = self.next() {
+            match job {
+                Job::Call(rpc, request, epoch, not_after) => {
+                    let late = not_after.is_some_and(|at| now_ms() > at);
+                    let (result, picture) = if late {
+                        (failure(STOPPED, Json::Null), None)
+                    } else {
+                        self.pane.serve(&request, epoch).await
+                    };
+                    let mut reply = json!({ "id": request.id, "result": result });
+                    if let Some(picture) = picture {
+                        reply["picture"] = json!(picture);
+                    }
+                    drop(rpc.call("RespondZeronBrowser", reply));
+                }
+                Job::Drop(window, message) => {
+                    self.pane.ask(vec![window], message, EXEC_WAIT, None).await;
+                }
+            }
+        }
+    }
+}
+
+impl Drop for Line {
+    fn drop(&mut self) {
+        self.pane.lines.borrow_mut().remove(&self.chat);
+    }
+}
+
+/// An ask whose window closed under it is waited for by nobody.
+struct Waiting(Rc<Pane>, u64);
+
+impl Drop for Waiting {
+    fn drop(&mut self) {
+        if self.0.asked.borrow_mut().remove(&self.1).is_some() {
+            self.0.shots.borrow_mut().remove(&self.1);
+        }
+    }
 }
 
 impl Pane {
-    fn heard(self: &Rc<Self>, rpc: Rpc, request: ZeronBrowserHostRequest) {
+    fn heard(self: &Rc<Self>, rpc: Rpc, request: ZeronBrowserHostRequest, not_after: Option<i64>) {
         match request.kind {
             ZeronBrowserHostKind::Revoke => self.end(&request.chat_id, true),
             ZeronBrowserHostKind::Release => self.end(&request.chat_id, false),
-            ZeronBrowserHostKind::Call => {
-                let epoch = self.epoch(&request.chat_id);
-                self.run(Job::Call(rpc, request, epoch));
+            ZeronBrowserHostKind::Call | ZeronBrowserHostKind::Fill => {
+                let chat = request.chat_id.clone();
+                let epoch = self.epoch(&chat);
+                self.run(&chat, Job::Call(rpc, request, epoch, not_after));
             }
         }
     }
@@ -510,7 +837,7 @@ impl Pane {
         if revoke {
             self.stop(chat, |c| {
                 if c.used {
-                    c.revoke();
+                    c.revoke(Hold::Stopped);
                 }
             });
         } else {
@@ -518,46 +845,213 @@ impl Pane {
         }
     }
 
-    fn run(self: &Rc<Self>, job: Job) {
-        self.queue.borrow_mut().push_back(job);
-        if self.busy.replace(true) {
-            return;
+    fn run(self: &Rc<Self>, chat: &str, job: Job) {
+        if let Some(line) = self.line(chat, job) {
+            engine::get().spawn(line.serve());
         }
-        let me = self.clone();
-        engine::get().spawn(async move {
-            loop {
-                let next = me.queue.borrow_mut().pop_front();
-                match next {
-                    None => break,
-                    Some(Job::Call(rpc, request, epoch)) => {
-                        let result = me.serve(&request, epoch).await;
-                        drop(rpc.call(
-                            "RespondZeronBrowser",
-                            json!({ "id": request.id, "result": result }),
-                        ));
-                    }
-                    Some(Job::Drop(window, message)) => {
-                        me.ask(vec![window], message, EXEC_WAIT, None).await;
-                    }
-                }
-            }
-            me.busy.set(false);
-        });
     }
 
+    /// The chat's line with `job` in it, to be served; none while it is being served.
+    fn line(self: &Rc<Self>, chat: &str, job: Job) -> Option<Line> {
+        let mut lines = self.lines.borrow_mut();
+        if let Some(line) = lines.get_mut(chat) {
+            line.push_back(job);
+            return None;
+        }
+        lines.insert(chat.to_owned(), VecDeque::from([job]));
+        Some(Line {
+            pane: self.clone(),
+            chat: chat.to_owned(),
+        })
+    }
+
+    fn window_closed(&self, window: usize) {
+        self.ready.borrow_mut().retain(|w| *w != window);
+        for asked in self.asked.borrow_mut().values_mut() {
+            asked.windows.retain(|w| *w != window);
+            asked.answers.retain(|(w, _)| *w != window);
+            asked.settle();
+        }
+        self.forget(|c| c.window == window);
+        self.publish();
+    }
+
+    /// The person used the page: the tab is theirs, and with it every tab the agent uses in this turn.
     fn person(&self, window: usize, tab: &str) {
+        let taken = {
+            let mut controls = self.controls.borrow_mut();
+            let Some(control) = controls
+                .iter_mut()
+                .find(|c| c.window == window && c.tab == tab && c.listed && c.hold == Hold::None)
+            else {
+                return;
+            };
+            control.revoke(Hold::Person);
+            control.used.then(|| control.chat.clone())
+        };
+        self.drop_downloads(|key| key.0 == window && key.1 == tab);
+        match taken {
+            Some(chat) => {
+                self.hold(&chat, true);
+                report(&chat, ControlReport::Took);
+            }
+            None => self.publish(),
+        }
+    }
+
+    /// Whoever says it, here or elsewhere in the app: the person has the chat's tabs, or the agent does.
+    fn hold(&self, chat: &str, held: bool) {
+        if held {
+            self.held.borrow_mut().insert(chat.to_owned());
+        } else {
+            self.held.borrow_mut().remove(chat);
+        }
         for control in self.controls.borrow_mut().iter_mut() {
-            if control.window == window && control.tab == tab {
-                control.revoke();
+            if control.chat == chat && control.used {
+                match (held, control.hold) {
+                    (true, Hold::None) => control.revoke(Hold::Person),
+                    (false, Hold::Person) => control.resume(),
+                    _ => {}
+                }
             }
         }
-        self.drop_downloads(|key| key.0 == window && key.1 == tab);
         self.publish();
+    }
+
+    fn gave_back(&self, window: usize, tab: &str) {
+        let given = {
+            let mut controls = self.controls.borrow_mut();
+            let Some(control) = controls
+                .iter_mut()
+                .find(|c| c.window == window && c.tab == tab && c.hold == Hold::Person)
+            else {
+                return;
+            };
+            control.resume();
+            control.used.then(|| control.chat.clone())
+        };
+        match given {
+            Some(chat) => {
+                self.hold(&chat, false);
+                report(&chat, ControlReport::GaveBack);
+            }
+            None => self.publish(),
+        }
+    }
+
+    /// Ends the browser for the turn; the turn goes on.
+    fn person_stops(self: &Rc<Self>, window: usize, tab: &str) {
+        let Some(chat) = self.chat_of(window, tab) else {
+            return;
+        };
+        self.end(&chat, true);
+        if let Some(rpc) = engine::get().current() {
+            drop(rpc.call("StopControl", json!({ "chatId": chat })));
+        }
+    }
+
+    fn address(&self, window: usize, tab: &str, url: &str, loading: bool) -> String {
+        let marks = self.marks.borrow();
+        marks
+            .get(&(window, tab.to_owned()))
+            .map_or_else(|| url.to_owned(), |marks| marks.address(url, loading))
+    }
+
+    /// `tab` as the agent may read it.
+    fn told(&self, window: usize, tab: &Json) -> Json {
+        let mut told = tab.clone();
+        if let Some(url) = tab["url"].as_str() {
+            let id = tab["tab"].as_str().unwrap_or_default();
+            let loading = tab["loading"].as_bool().unwrap_or(false);
+            told["url"] = json!(self.address(window, id, url, loading));
+            // (The page's script hides what was typed in a title it reads; this one comes from the view.)
+            if self.typed(window, id) {
+                told["title"] = Json::Null;
+            }
+        }
+        told
+    }
+
+    fn typed(&self, window: usize, tab: &str) -> bool {
+        let marks = self.marks.borrow();
+        marks
+            .get(&(window, tab.to_owned()))
+            .is_some_and(Marks::typed)
+    }
+
+    fn moved(&self, window: usize, tab: &str, url: &str) {
+        if let Some(marks) = self.marks.borrow_mut().get_mut(&(window, tab.to_owned())) {
+            marks.arrived(url);
+        }
+        let origin = web_origin(url);
+        let moved = self
+            .controls
+            .borrow_mut()
+            .iter_mut()
+            .find(|c| c.window == window && c.tab == tab && c.origin != origin)
+            .and_then(|control| {
+                control.origin.clone_from(&origin);
+                control
+                    .used
+                    .then(|| (control.chat.clone(), control.id.clone()))
+            });
+        if let Some((chat, tab)) = moved {
+            report(&chat, ControlReport::Moved { tab, origin });
+        }
+    }
+
+    fn closed(&self, window: usize, tab: &str) {
+        self.forget(|c| c.window == window && c.tab == tab);
+        self.marks.borrow_mut().remove(&(window, tab.to_owned()));
+        self.dialogs.borrow_mut().remove(&(window, tab.to_owned()));
+        self.publish();
+    }
+
+    /// Tabs that are gone.
+    fn forget(&self, gone: impl Fn(&Control) -> bool) {
+        let mut closed = Vec::new();
+        let mut freed = Vec::new();
+        self.controls.borrow_mut().retain(|control| {
+            let gone = gone(control);
+            if gone && control.used {
+                closed.push((control.chat.clone(), control.id.clone()));
+            }
+            if gone && control.taken() && !freed.contains(&control.chat) {
+                freed.push(control.chat.clone());
+            }
+            !gone
+        });
+        let controls = self.controls.borrow();
+        freed.retain(|chat| !controls.iter().any(|c| c.chat == *chat && c.taken()));
+        self.drop_downloads(|(window, tab)| {
+            !controls
+                .iter()
+                .any(|control| control.window == *window && &control.tab == tab)
+        });
+        for (chat, tab) in closed {
+            report(&chat, ControlReport::Closed { tab });
+        }
+        // Nothing of theirs is left to hand back.
+        for chat in freed {
+            self.held.borrow_mut().remove(&chat);
+            report(&chat, ControlReport::GaveBack);
+        }
+    }
+
+    /// The agent uses the tab now.
+    fn uses(&self, control: &mut Control) {
+        self.uses.set(self.uses.get() + 1);
+        control.used = true;
+        control.last = self.uses.get();
     }
 
     fn publish(&self) {
         let presence = self.presence.borrow();
         let controls = self.controls.borrow();
+        let newest = |chat: &str| {
+            let of = controls.iter().filter(|c| c.chat == chat);
+            of.map(|c| c.last).max().unwrap_or_default()
+        };
         for (window, shared) in presence.iter().enumerate() {
             let mut tabs = serde_json::Map::new();
             for control in controls.iter().filter(|c| c.window == window) {
@@ -565,8 +1059,11 @@ impl Pane {
                     control.tab.clone(),
                     json!({
                         "chat": control.chat,
-                        "held": control.used && !control.paused,
-                        "paused": control.paused,
+                        "held": control.used && control.hold == Hold::None,
+                        "paused": control.hold == Hold::Person,
+                        "stopped": control.used && control.hold == Hold::Stopped,
+                        "current": control.last > 0 && control.last == newest(&control.chat),
+                        "opened": control.opened,
                         "label": control.label,
                     }),
                 );
@@ -580,7 +1077,7 @@ impl Pane {
         self.controls.borrow_mut().retain(|c| {
             let hosted = c.chat == chat && c.hosted;
             if hosted {
-                gone.push(((c.window, c.tab.clone()), c.paused));
+                gone.push(((c.window, c.tab.clone()), c.hold == Hold::Person));
             }
             !hosted
         });
@@ -607,7 +1104,7 @@ impl Pane {
             };
             let message =
                 json!({ "op": "drop", "chat": chat, "close": tabs(false), "hand": tabs(true) });
-            self.run(Job::Drop(window, message));
+            self.run(chat, Job::Drop(window, message));
         }
     }
 
@@ -616,8 +1113,9 @@ impl Pane {
             .controls
             .borrow()
             .iter()
-            .filter(|c| c.hosted)
+            .filter(|c| c.hosted || c.used || c.hold != Hold::None)
             .map(|c| c.chat.clone())
+            .chain(self.held.borrow().iter().cloned())
             .collect();
         chats.sort_unstable();
         chats.dedup();
@@ -654,6 +1152,7 @@ impl Pane {
         self.drop_downloads(|key| tabs.contains(key));
         self.downloads_dropped.borrow_mut().remove(chat);
         self.grants.borrow_mut().remove(chat);
+        self.held.borrow_mut().remove(chat);
         self.publish();
     }
 
@@ -669,7 +1168,10 @@ impl Pane {
         if let Err(error) = self.current(&guard.chat, guard.epoch) {
             return Some(error);
         }
-        let (window, tab, token) = guard.control.as_ref()?;
+        let Some((window, tab, token)) = guard.control.as_ref() else {
+            let held = self.held.borrow().contains(&guard.chat);
+            return held.then(|| ZERON_BROWSER_TAKEN.to_owned());
+        };
         let tab = Json::String(tab.clone());
         self.with_control(*window, &tab, |control| control.check(token.as_deref()))
             .err()
@@ -722,7 +1224,12 @@ impl Pane {
                 return Ok(false);
             };
             args.insert("label".into(), Json::from(name));
-            control.label = Some(computer_action_label(NAME, Some(&args), None, false));
+            control.label = Some(computer_action_label(
+                BROWSER_TOOL,
+                Some(&args),
+                None,
+                false,
+            ));
             Ok(true)
         });
         if renamed == Ok(true) {
@@ -730,7 +1237,7 @@ impl Pane {
         }
     }
 
-    fn answer(&self, seq: u64, window: usize, answer: Json) {
+    fn answer(&self, seq: u64, window: usize, answer: Json, picture: Option<Arc<ImageData>>) {
         let mut asked = self.asked.borrow_mut();
         let Some(asked) = asked.get_mut(&seq) else {
             return;
@@ -739,10 +1246,23 @@ impl Pane {
             return;
         }
         asked.answers.push((window, answer));
-        if asked.answers.len() == asked.windows.len()
-            && let Some(waker) = asked.waker.take()
-        {
-            waker.wake();
+        if let Some(picture) = picture {
+            self.shots.borrow_mut().insert(seq, picture);
+        }
+        asked.settle();
+    }
+
+    /// Gives the window's script all it has not taken yet: two chats may each have asked it something.
+    fn post(&self, window: usize) {
+        let asked = self.asked.borrow();
+        let due: Vec<Value> = asked
+            .values()
+            .filter(|a| !a.expired && a.windows.contains(&window) && !a.taken.contains(&window))
+            .map(|a| a.message.clone())
+            .collect();
+        drop(asked);
+        if let Some(shared) = self.windows.borrow().get(window) {
+            shared.set(Value::List(due.into()));
         }
     }
 
@@ -755,6 +1275,8 @@ impl Pane {
     ) -> Vec<(usize, Json)> {
         let seq = self.seq.get() + 1;
         self.seq.set(seq);
+        let mut message = message;
+        message["seq"] = json!(seq);
         self.asked.borrow_mut().insert(
             seq,
             Asked {
@@ -764,15 +1286,12 @@ impl Pane {
                 answers: Vec::new(),
                 expired: false,
                 waker: None,
+                message: json_value(&message),
             },
         );
-        let mut message = message;
-        message["seq"] = json!(seq);
-        let shown = json_value(&message);
+        let _waiting = Waiting(self.clone(), seq);
         for &window in &windows {
-            if let Some(shared) = self.windows.borrow().get(window) {
-                shared.set(shown.clone());
-            }
+            self.post(window);
         }
         let me = self.clone();
         engine::get().spawn(async move {
@@ -784,40 +1303,137 @@ impl Pane {
                 }
             }
         });
-        let me = self.clone();
-        std::future::poll_fn(move |cx| {
-            let mut all = me.asked.borrow_mut();
+        let answers = std::future::poll_fn(|cx| {
+            let mut all = self.asked.borrow_mut();
             let Some(asked) = all.get_mut(&seq) else {
                 return Poll::Ready(Vec::new());
             };
             if asked.expired || asked.answers.len() == asked.windows.len() {
-                let done = all.remove(&seq).map(|a| a.answers).unwrap_or_default();
-                drop(all);
-                for &window in &windows {
-                    if let Some(shared) = me.windows.borrow().get(window) {
-                        shared.set(Value::Nil);
-                    }
-                }
-                return Poll::Ready(done);
+                return Poll::Ready(all.remove(&seq).map(|a| a.answers).unwrap_or_default());
             }
             asked.waker = Some(cx.waker().clone());
             Poll::Pending
         })
-        .await
+        .await;
+        for window in windows {
+            self.post(window);
+        }
+        answers
     }
 
-    async fn serve(self: &Rc<Self>, call: &ZeronBrowserHostRequest, epoch: u64) -> CuaToolResult {
-        match self.dispatch(call, epoch).await {
+    async fn serve(
+        self: &Rc<Self>,
+        call: &ZeronBrowserHostRequest,
+        epoch: u64,
+    ) -> (CuaToolResult, Option<String>) {
+        if call.kind == ZeronBrowserHostKind::Fill {
+            let outcome = self.fill(call, epoch).await;
+            return (success(json!({ "outcome": outcome })), None);
+        }
+        let done = self.dispatch(call, epoch).await;
+        let (Ok(seen) | Err((_, seen))) = &done;
+        let picture = if pictured(&call.args, seen) {
+            self.picture(call, epoch).await
+        } else {
+            None
+        };
+        let result = match done {
             Ok(value) => success(value),
             Err((error, extra)) => failure(&error, extra),
+        };
+        (result, picture)
+    }
+
+    /// The word for how a sign-in's fill went. What the person typed is taken by the page's own window.
+    async fn fill(self: &Rc<Self>, call: &ZeronBrowserHostRequest, epoch: u64) -> String {
+        let (chat, args) = (call.chat_id.as_str(), &call.args);
+        let probe = json!({ "op": "probe", "chat": chat, "hosts": [] });
+        let ready = self.ready.borrow().clone();
+        let seen = self.ask(ready, probe, PROBE_WAIT, None).await;
+        let Some((window, tab)) = self.owned(chat, args["tab_id"].as_str(), &seen) else {
+            return "gone".into();
+        };
+        // The page can forge what it says of itself, not the address its tab has.
+        if web_origin(tab["url"].as_str().unwrap_or_default()).as_deref() != args["origin"].as_str()
+        {
+            return "moved".into();
         }
+        let tab = tab["tab"].as_str().unwrap_or_default().to_owned();
+        let token = args["control_token"].as_str().map(str::to_owned);
+        let guard = Guard {
+            chat: chat.to_owned(),
+            epoch,
+            control: Some((window, tab.clone(), token)),
+        };
+        if self.refusal(&guard).is_some() {
+            return "gone".into();
+        }
+        let key = (window, tab.clone());
+        if self.dialogs.borrow().contains_key(&key) {
+            return "gone".into();
+        }
+        if self.marks.borrow().get(&key).is_some_and(|m| m.scripted) {
+            return "scripted".into();
+        }
+        let page = |action: &str| {
+            json!({ "action": action, "offer": args["offer"], "origin": args["origin"], "origins": call.grant.origins })
+                .to_string()
+        };
+        let message = json!({
+            "op": "fill", "chat": chat, "tab": tab, "card": args["request"],
+            "check": page("fill_check"), "fill": page("fill"),
+        });
+        match self.exec(window, message, guard, EXEC_WAIT).await {
+            Ok(answer) => answer["outcome"].as_str().unwrap_or("unknown").to_owned(),
+            Err(_) => "unknown".into(),
+        }
+    }
+
+    /// The page the step left, for the person: masked and checked as the agent's own screenshots are.
+    async fn picture(
+        self: &Rc<Self>,
+        call: &ZeronBrowserHostRequest,
+        epoch: u64,
+    ) -> Option<String> {
+        let (chat, grant) = (call.chat_id.as_str(), &call.grant);
+        let (window, tab, token) = {
+            let controls = self.controls.borrow();
+            let shown = controls
+                .iter()
+                .filter(|c| c.chat == chat && c.used && c.hold == Hold::None)
+                .max_by_key(|c| c.last)?;
+            (shown.window, shown.tab.clone(), shown.token.clone())
+        };
+        if self.dialogs.borrow().contains_key(&(window, tab.clone())) {
+            return None;
+        }
+        let bare = self.typed(window, &tab);
+        let page = |action: &str| {
+            json!({ "action": action, "snapshot_id": "", "origins": grant.origins, "bare": bare })
+                .to_string()
+        };
+        let message = json!({
+            "op": "picture", "chat": chat, "tab": tab,
+            "mask": page("mask"), "unmask": page("unmask"),
+        });
+        let guard = Guard {
+            chat: chat.to_owned(),
+            epoch,
+            control: Some((window, tab, Some(token))),
+        };
+        let answer = self.exec(window, message, guard, PICTURE_WAIT).await.ok()?;
+        let picture = self.shots.borrow_mut().remove(&answer["seq"].as_u64()?)?;
+        if !matches!(shown_origin(&answer, grant), Ok(None)) {
+            return None;
+        }
+        off_thread(move || jpeg(&picture)).await.flatten()
     }
 
     fn held(&self, window: usize, tab: &str) -> bool {
         self.controls
             .borrow()
             .iter()
-            .any(|c| c.window == window && c.tab == tab && c.used && !c.paused)
+            .any(|c| c.window == window && c.tab == tab && c.used && c.hold == Hold::None)
     }
 
     fn chat_of(&self, window: usize, tab: &str) -> Option<String> {
@@ -1032,11 +1648,20 @@ impl Pane {
             };
             let mut control = Control::new(&chat, window, new);
             control.opened = true;
+            // (Not the tab the card shows yet: the agent has not turned to it.)
             control.used = true;
             control.hosted = hosted;
             controls.push(control);
             chat
         };
+        {
+            let mut marks = self.marks.borrow_mut();
+            let opener = marks.get_mut(&(window, from.to_owned()));
+            if opener.is_some_and(|marks| std::mem::take(&mut marks.sending)) {
+                let opened = marks.entry((window, new.to_owned())).or_default();
+                opened.sent_to.push(whole_page(url));
+            }
+        }
         self.popups.borrow_mut().entry(chat).or_default().push((
             window,
             new.to_owned(),
@@ -1045,12 +1670,15 @@ impl Pane {
     }
 
     fn dialog_opened(&self, window: usize, tab: &str, info: Json) {
-        let pending = json!({
-            "kind": info["kind"],
-            "message": clip(info["message"].as_str().unwrap_or_default(), 2000),
-            "default_text": info["default_text"],
-            "origin": info["origin"],
-        });
+        let mut pending = json!({ "kind": info["kind"], "origin": info["origin"] });
+        if self.typed(window, tab) {
+            pending["note"] = json!(
+                "The person signed in on this page, so its text is hidden. Ask them what it says before you answer it with action dialog."
+            );
+        } else {
+            pending["message"] = json!(clip(info["message"].as_str().unwrap_or_default(), 2000));
+            pending["default_text"] = info["default_text"].clone();
+        }
         self.dialogs
             .borrow_mut()
             .insert((window, tab.to_owned()), pending);
@@ -1096,7 +1724,7 @@ impl Pane {
             .insert(chat.to_owned(), grant.origins.clone());
         if request.action == Action::Evaluate && !grant.developer {
             return Err(plain(
-                "evaluate needs Settings > Computer > Developer access.",
+                "evaluate needs Settings > Browser and computer > Developer access.",
             ));
         }
         let all = self.ready.borrow().clone();
@@ -1156,17 +1784,38 @@ impl Pane {
                 if self.current(chat, epoch).is_err() {
                     let message =
                         json!({ "op": "drop", "chat": chat, "close": [tab["tab"]], "hand": [] });
-                    self.run(Job::Drop(window, message));
+                    self.run(chat, Job::Drop(window, message));
                     return Err(plain(STOPPED));
                 }
                 let mut described = self.describe(chat, window, &tab);
                 self.with_control(window, &tab["tab"], |control| {
                     control.opened = true;
-                    control.used = true;
+                    self.uses(control);
                     Ok(())
                 })
                 .map_err(plain)?;
                 self.publish();
+                let guard = Guard {
+                    chat: chat.to_owned(),
+                    epoch,
+                    control: Some((
+                        window,
+                        tab["tab"].as_str().unwrap_or_default().to_owned(),
+                        described["control_token"].as_str().map(str::to_owned),
+                    )),
+                };
+                let at = Followed {
+                    chat,
+                    window,
+                    tab: tab["tab"].as_str().unwrap_or_default(),
+                    grant,
+                    guard: &guard,
+                    called: std::time::Instant::now(),
+                };
+                if let Some(changes) = self.follow(&at, None).await {
+                    described["loading"] = json!(false);
+                    described["changes"] = changes;
+                }
                 described["new_tabs"] = json!(self.new_tabs(chat, grant));
                 Ok(described)
             }
@@ -1186,6 +1835,7 @@ impl Pane {
         seen: &[(usize, Json)],
         args: &Json,
     ) -> Result<Json, (String, Json)> {
+        let called = std::time::Instant::now();
         let (window, tab) = self
             .owned(chat, request.tab_id.as_deref(), seen)
             .ok_or_else(|| {
@@ -1193,6 +1843,11 @@ impl Pane {
             })?;
         let tab_id = tab["tab"].as_str().unwrap_or_default().to_owned();
         self.with_control(window, &tab["tab"], |control| {
+            if control.hold == Hold::Person {
+                // The engine holds the chat for this tab from here on: giving it back must reach both.
+                control.used = true;
+                self.held.borrow_mut().insert(chat.to_owned());
+            }
             control.check(request.control_token.as_deref())
         })
         .map_err(plain)?;
@@ -1230,14 +1885,29 @@ impl Pane {
                 "Navigation is still loading; observe the new page before acting.",
             ));
         }
-        let label = computer_action_label(NAME, args.as_object(), None, false);
+        if request.action == Action::Evaluate {
+            let mut marks = self.marks.borrow_mut();
+            let marks = marks.entry(key.clone()).or_default();
+            if marks.filled {
+                return Err(plain(
+                    "evaluate is off on this page because the person signed in here through Zeron; reload the page first.",
+                ));
+            }
+            marks.script();
+        }
+        if request.action == Action::SignInOffer
+            && self.marks.borrow().get(&key).is_some_and(|m| m.scripted)
+        {
+            return Ok(json!({ "refused": "scripted" }));
+        }
+        let label = computer_action_label(BROWSER_TOOL, args.as_object(), None, false);
         let presence = json!({
             "label": label,
             "action": request.action.name(),
             "ref": request.element,
         });
         self.with_control(window, &tab["tab"], |control| {
-            control.used = true;
+            self.uses(control);
             control.label = Some(label);
             control.call = Some(args.clone());
             Ok(())
@@ -1262,12 +1932,33 @@ impl Pane {
                 "script": request.script,
                 "snapshot_id": random_id(),
                 "origins": grant.origins,
-                "sign_in": grant.sign_in,
+                "bare": self.typed(window, &tab_id),
             });
             if let (Some(body), Some(extra)) = (body.as_object_mut(), extra.as_object()) {
                 body.extend(extra.clone());
             }
             json!({ "op": "page", "chat": chat, "tab": tab_id, "request": body.to_string(), "presence": presence })
+        };
+        let at = Followed {
+            chat,
+            window,
+            tab: &tab_id,
+            grant,
+            guard: &guard,
+            called,
+        };
+        let moves = matches!(
+            request.action,
+            Action::Navigate | Action::Back | Action::Forward | Action::Reload
+        );
+        let leaving = if moves && grant.follow != ZeronBrowserFollow::Nothing {
+            let mark = random_id();
+            self.peek(&at, "mark", &mark).await.and_then(|page| {
+                let url = page["url"].as_str()?.to_owned();
+                Some(Leaving { mark, url })
+            })
+        } else {
+            None
         };
         let result = match request.action {
             Action::Diagnostics if dialog.is_some() => Ok(json!({ "effect": "none" })),
@@ -1376,18 +2067,8 @@ impl Pane {
                 )
                 .await
                 .and_then(|answer| {
-                    for seen in [&answer["before"], &answer["after"]] {
-                        let href = seen.as_str().ok_or("The page could not be checked around the screenshot; no image was sent.")?;
-                        match web_origin(href) {
-                            Some(origin) if !grant.allows(&origin) => {
-                                return Ok(needs("origin", &origin, href));
-                            }
-                            Some(_) => {}
-                            None if href == "about:blank" => {}
-                            None => {
-                                return Err("This tab shows a page that is not http or https; no image was sent.".into());
-                            }
-                        }
+                    if let Some(needs) = shown_origin(&answer, grant)? {
+                        return Ok(needs);
                     }
                     match answer["png"].as_str() {
                         Some(png) if !png.is_empty() => Ok(json!({ "__png": png })),
@@ -1416,8 +2097,10 @@ impl Pane {
                     .await
             }
             action => {
-                if matches!(action, Action::Click | Action::Type | Action::Select)
-                    && request.element.is_none()
+                if matches!(
+                    action,
+                    Action::Click | Action::Type | Action::Select | Action::SignInOffer
+                ) && request.element.is_none()
                 {
                     return Err(plain("Action requires a current element ref"));
                 }
@@ -1439,16 +2122,43 @@ impl Pane {
                 self.page(window, page(action.name(), Json::Null), &guard).await
             }
         };
+        if request.action == Action::Evaluate
+            && let Some(marks) = self.marks.borrow_mut().get_mut(&key)
+        {
+            // A page that loaded while it was on its way may be the one it ran in.
+            marks.script();
+        }
+        if request.action == Action::SignInOffer {
+            let offered = result.map_err(plain)?;
+            let origin = offered["offer"]["origin"].as_str();
+            if origin.is_some() && origin != web_origin(url).as_deref() {
+                return Ok(json!({ "refused": "not_sign_in" }));
+            }
+            return Ok(offered);
+        }
         if let Ok(value) = &result
             && value.get("needs").is_some()
         {
             return result.map_err(plain);
         }
+        let changes = if result.is_ok() {
+            self.follow(&at, leaving).await
+        } else {
+            None
+        };
+        let drain = |action: &str, _: Json| at.read(action, "", self.typed(window, &tab_id));
         let mut envelope = self
-            .envelope(chat, window, &tab, &key, &page, &guard, grant)
+            .envelope(chat, window, &tab, &key, &drain, &guard, grant)
             .await;
+        let followed = changes.is_some();
+        if let Some(changes) = changes {
+            envelope["changes"] = changes;
+        }
         match result {
             Ok(Json::Object(mut value)) => {
+                if followed {
+                    value.remove("note");
+                }
                 if let Some(extra) = envelope.as_object_mut() {
                     value.extend(std::mem::take(extra));
                 }
@@ -1490,6 +2200,104 @@ impl Pane {
             ));
         }
         Ok(value)
+    }
+
+    async fn peek(
+        self: &Rc<Self>,
+        at: &Followed<'_>,
+        action: &str,
+        snapshot: &str,
+    ) -> Option<Json> {
+        let done = self
+            .exec(
+                at.window,
+                at.read(action, snapshot, self.typed(at.window, at.tab)),
+                at.guard.clone(),
+                DRAIN_WAIT,
+            )
+            .await
+            .ok()?;
+        serde_json::from_str::<Json>(done["value"].as_str()?)
+            .ok()
+            .filter(|value| value.get("error").is_none() && value.get("dialog_opened").is_none())
+    }
+
+    async fn loading(self: &Rc<Self>, at: &Followed<'_>) -> bool {
+        let probe = json!({ "op": "probe", "chat": at.chat, "hosts": at.grant.hosts });
+        self.ask(vec![at.window], probe, PROBE_WAIT, None)
+            .await
+            .iter()
+            .flat_map(|(_, answer)| answer["tabs"].as_array().into_iter().flatten())
+            .find(|tab| tab["tab"].as_str() == Some(at.tab))
+            .is_some_and(|tab| tab["loading"].as_bool() == Some(true))
+    }
+
+    /// Whether the page went quiet; none when there is no page the agent may read.
+    async fn settled(self: &Rc<Self>, at: &Followed<'_>, leaving: Option<Leaving>) -> Option<bool> {
+        let (quiet, limit) = match at.grant.follow {
+            ZeronBrowserFollow::Changes => (QUIET_MS, SETTLE_LIMIT),
+            _ => (QUIET_BETWEEN_STEPS_MS, SETTLE_LIMIT_BETWEEN_STEPS),
+        };
+        let key = (at.window, at.tab.to_owned());
+        let began = std::time::Instant::now();
+        let mut ready: Option<std::time::Instant> = None;
+        loop {
+            if self.refusal(at.guard).is_some() || self.dialogs.borrow().contains_key(&key) {
+                return None;
+            }
+            if at.called.elapsed() >= LOAD_LIMIT {
+                return Some(false);
+            }
+            let elapsed = began.elapsed();
+            let mut pause = quiet.min(100);
+            if let Some(page) = self.peek(at, "pulse", "").await {
+                let elsewhere = page.get("needs").is_some();
+                let arrived = page["url"] != "about:blank"
+                    && leaving.as_ref().is_none_or(|leaving| {
+                        page["left"] != leaving.mark.as_str() || page["url"] != leaving.url.as_str()
+                    });
+                if elsewhere || !arrived {
+                    if elapsed >= NAVIGATION_START && !self.loading(at).await {
+                        return (!elsewhere).then_some(true);
+                    }
+                } else if page["ready"].as_bool() == Some(true) {
+                    let ready = *ready.get_or_insert_with(std::time::Instant::now);
+                    let idle = page["idle"]
+                        .as_u64()
+                        .unwrap_or(u64::MAX)
+                        .min(began.elapsed().as_millis() as u64);
+                    let calm = idle >= quiet && page["inflight"].as_u64().unwrap_or_default() == 0;
+                    if (calm || ready.elapsed() >= limit) && !self.loading(at).await {
+                        return Some(calm);
+                    }
+                    pause = quiet.saturating_sub(idle).clamp(30, 150);
+                }
+            } else if elapsed >= NAVIGATION_START && !self.loading(at).await {
+                return None;
+            }
+            zgx::timer::sleep(Duration::from_millis(pause)).await;
+        }
+    }
+
+    async fn follow(self: &Rc<Self>, at: &Followed<'_>, leaving: Option<Leaving>) -> Option<Json> {
+        if at.grant.follow == ZeronBrowserFollow::Nothing {
+            return None;
+        }
+        let began = std::time::Instant::now();
+        let calm = self.settled(at, leaving).await?;
+        let waited = began.elapsed().as_millis() as u64;
+        if at.grant.follow != ZeronBrowserFollow::Changes {
+            return None;
+        }
+        let mut changes = self
+            .peek(at, "changes", &random_id())
+            .await
+            .filter(|changes| changes.get("needs").is_none())?;
+        changes["waited_ms"] = json!(waited);
+        if !calm {
+            changes["still_busy"] = json!(true);
+        }
+        Some(changes)
     }
 
     async fn wait(
@@ -1592,7 +2400,7 @@ impl Pane {
                     one["claimed"] = json!(true);
                 }
                 let mut saved = json!({
-                    "download": { "download_id": chosen["id"], "name": chosen["name"] },
+                    "download": { "download_id": chosen["id"], "name": chosen["name"], "origin": chosen["origin"] },
                     "downloads": listed,
                     "download_path": chosen["path"],
                 });
@@ -1620,10 +2428,11 @@ impl Pane {
 
     fn light(&self, chat: &str, window: usize, tab: &Json, grant: &ZeronBrowserGrant) -> Json {
         let id = tab["tab"].as_str().unwrap_or_default().to_owned();
+        let told = self.told(window, tab);
         let page = json!({
             "tab_id": self.describe(chat, window, tab)["tab_id"],
-            "url": tab["url"],
-            "title": tab["title"],
+            "url": told["url"],
+            "title": told["title"],
         });
         let dialog = self
             .dialogs
@@ -1810,25 +2619,18 @@ impl Pane {
     }
 
     fn forget_closed(&self, chat: &str, seen: &[(usize, Json)]) {
-        self.controls.borrow_mut().retain(|control| {
-            if control.chat != chat {
-                return true;
-            }
-            match seen.iter().find(|(window, _)| *window == control.window) {
-                Some((_, answer)) => answer["all"].as_array().is_some_and(|tabs| {
-                    tabs.iter()
-                        .any(|tab| tab.as_str() == Some(control.tab.as_str()))
-                }),
-                None => true,
-            }
+        self.forget(|control| {
+            control.chat == chat
+                && seen
+                    .iter()
+                    .find(|(window, _)| *window == control.window)
+                    .is_some_and(|(_, answer)| {
+                        !answer["all"].as_array().is_some_and(|tabs| {
+                            tabs.iter()
+                                .any(|tab| tab.as_str() == Some(control.tab.as_str()))
+                        })
+                    })
         });
-        let controls = self.controls.borrow();
-        self.drop_downloads(|(window, tab)| {
-            !controls
-                .iter()
-                .any(|control| control.window == *window && &control.tab == tab)
-        });
-        drop(controls);
         self.publish();
     }
 
@@ -1879,40 +2681,39 @@ impl Pane {
                 controls.len() - 1
             }
         };
+        controls[at].listed = true;
         if tab["hosted"].as_bool() == Some(true) {
             controls[at].hosted = true;
             controls[at].opened = true;
         }
-        controls[at].describe(tab)
+        controls[at].describe(&self.told(window, tab))
     }
 }
 
+/// The window a chat's tab opens in, and the chat whose panel takes it when that is not its own: where
+/// the chat shows, else where the nearest chat that delegated it does, else where it has tabs, else any.
 fn pick(seen: &[(usize, Json)], hosts: &[String]) -> Option<(usize, Option<String>)> {
-    let own: Vec<usize> = seen
+    let window = |found: Option<&(usize, Json)>| found.map(|(window, _)| (*window, None));
+    let shown = seen
         .iter()
-        .filter(|(_, answer)| answer["shown"].as_bool() == Some(true))
-        .map(|(window, _)| *window)
-        .collect();
-    match own[..] {
-        [window] => return Some((window, None)),
-        [] => {}
-        _ => return None,
-    }
-    let rank = |answer: &Json| {
-        answer["host"]
-            .as_u64()
-            .filter(|&at| at >= 1 && at as usize <= hosts.len())
-    };
-    let nearest = seen.iter().filter_map(|(_, answer)| rank(answer)).min()?;
-    let windows: Vec<usize> = seen
+        .find(|(_, answer)| answer["shown"].as_bool() == Some(true));
+    let host = seen
         .iter()
-        .filter(|(_, answer)| rank(answer) == Some(nearest))
-        .map(|(window, _)| *window)
-        .collect();
-    let [window] = windows[..] else {
-        return None;
-    };
-    Some((window, Some(hosts[nearest as usize - 1].clone())))
+        .filter_map(|(window, answer)| {
+            let at = answer["host"].as_u64()? as usize;
+            Some((at, *window, hosts.get(at.checked_sub(1)?)?))
+        })
+        .min_by_key(|(at, ..)| *at)
+        .map(|(_, window, host)| (window, Some(host.clone())));
+    let tabs = seen.iter().find(|(_, answer)| {
+        answer["tabs"]
+            .as_array()
+            .is_some_and(|tabs| !tabs.is_empty())
+    });
+    window(shown)
+        .or(host)
+        .or_else(|| window(tabs))
+        .or_else(|| window(seen.first()))
 }
 
 const BLOCKED_MARK: &str = "\u{1}blocked:";
@@ -1982,8 +2783,80 @@ fn scrub_urls(text: &str) -> String {
     out
 }
 
+/// What a page seen around its picture still needs, if anything.
+fn shown_origin(answer: &Json, grant: &ZeronBrowserGrant) -> Result<Option<Json>, String> {
+    for seen in [&answer["before"], &answer["after"]] {
+        let href = seen
+            .as_str()
+            .ok_or("The page could not be checked around the screenshot; no image was sent.")?;
+        match web_origin(href) {
+            Some(origin) if !grant.allows(&origin) => {
+                return Ok(Some(needs("origin", &origin, href)));
+            }
+            Some(_) => {}
+            None if href == "about:blank" => {}
+            None => {
+                return Err(
+                    "This tab shows a page that is not http or https; no image was sent.".into(),
+                );
+            }
+        }
+    }
+    Ok(None)
+}
+
+/// Whether the step reached a page the agent may read, and left something to see that is not in its answer.
+fn pictured(args: &Json, seen: &Json) -> bool {
+    let action = args["action"].as_str().unwrap_or_default();
+    ![
+        "list",
+        "open",
+        "close",
+        "download",
+        "diagnostics",
+        "screenshot",
+        "sign_in_offer",
+    ]
+    .contains(&action)
+        && seen.is_object()
+        && seen.get("needs").is_none()
+        && seen.get("pending_origin").is_none()
+}
+
+fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.as_millis() as i64)
+}
+
+async fn off_thread<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> Option<T> {
+    let (tx, mut rx) = zgx::task::latest();
+    std::thread::spawn(move || tx.send(work()));
+    rx.recv().await
+}
+
+fn jpeg(picture: &ImageData) -> Option<String> {
+    use base64::Engine as _;
+    let (width, height) = (picture.width(), picture.height());
+    let mut rgb = Vec::with_capacity(width as usize * height as usize * 3);
+    for pixel in picture.pixels().chunks_exact(4) {
+        rgb.extend_from_slice(&pixel[..3]);
+    }
+    let picture = image::DynamicImage::from(image::RgbImage::from_raw(width, height, rgb)?);
+    let picture = if width.max(height) > PICTURE_MAX_SIDE {
+        picture.thumbnail(PICTURE_MAX_SIDE, PICTURE_MAX_SIDE)
+    } else {
+        picture
+    };
+    let mut bytes = Vec::new();
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut bytes, PICTURE_QUALITY)
+        .encode_image(&picture)
+        .ok()?;
+    Some(base64::engine::general_purpose::STANDARD.encode(bytes))
+}
+
 fn needs(kind: &str, origin: &str, url: &str) -> Json {
-    json!({ "needs": { "kind": kind, "origin": origin, "url": url } })
+    json!({ "needs": { "kind": kind, "origin": origin, "url": bare(url) } })
 }
 
 fn clip(text: &str, most: usize) -> String {
@@ -2066,7 +2939,7 @@ mod tests {
         let mut control = Control::new("chat", 0, "tab1");
         let old = control.token.clone();
         assert!(control.check(Some(&old)).is_ok());
-        control.revoke();
+        control.revoke(Hold::Person);
         assert!(control.check(Some(&old)).is_err());
         control.resume();
         assert!(control.check(Some(&old)).is_err());
@@ -2074,6 +2947,68 @@ mod tests {
         let kept = control.token.clone();
         control.release();
         assert!(control.check(Some(&kept)).is_err());
+    }
+
+    #[test]
+    fn a_tab_hides_the_query_only_where_a_sign_in_was_filled_or_sent_and_back_brings_that_back() {
+        let mut tab = Marks::default();
+        let go = |tab: &mut Marks, kind: &str, url: &str| {
+            tab.leaving(kind);
+            let coming = tab.address(url, true);
+            tab.arrived(url);
+            (coming, tab.address(url, false))
+        };
+        let (login, home) = (
+            "https://shop.example/login?next=cart",
+            "https://shop.example/home?pass=hunter2",
+        );
+        let video = "https://video.example/watch?v=1";
+        let both = |url: &str| (url.to_owned(), url.to_owned());
+        assert_eq!(go(&mut tab, "link", login), both(login));
+        tab.fill(login);
+        assert!(tab.typed());
+        assert_eq!(tab.address(login, false), "https://shop.example/login");
+        assert_eq!(tab.address(video, true), video, "typed in the address bar");
+        assert_eq!(
+            go(&mut tab, "form", home),
+            both("https://shop.example/home")
+        );
+        assert_eq!(
+            tab.address(&format!("{home}#top"), false),
+            "https://shop.example/home"
+        );
+        assert!(tab.typed() && !tab.filled);
+        assert_eq!(go(&mut tab, "link", video), both(video));
+        assert!(!tab.typed());
+        assert_eq!(
+            go(&mut tab, "back_forward", home),
+            both("https://shop.example/home")
+        );
+        go(&mut tab, "back_forward", login);
+        assert!(tab.filled, "WebKit kept the page with what was typed in it");
+        assert_eq!(go(&mut tab, "reload", login), both(login));
+
+        tab.script();
+        go(&mut tab, "link", video);
+        assert!(!tab.scripted);
+        go(&mut tab, "back_forward", login);
+        assert!(tab.scripted, "its scripts live on");
+        go(&mut tab, "reload", login);
+        assert!(!tab.scripted);
+
+        tab.fill(login);
+        let pane = Pane::default();
+        pane.marks.borrow_mut().insert((0, "signed-in".into()), tab);
+        for (id, title, said) in [
+            ("signed-in", Json::Null, None),
+            ("other", json!("T hunter2"), Some("hunter2")),
+        ] {
+            let told = pane.told(0, &json!({ "tab": id, "url": login, "title": "T hunter2" }));
+            assert_eq!(told["title"], title, "{id}");
+            pane.dialog_opened(0, id, json!({ "kind": "alert", "message": "hunter2" }));
+            let dialogs = pane.dialogs.borrow();
+            assert_eq!(dialogs[&(0, id.to_owned())]["message"].as_str(), said);
+        }
     }
 
     #[test]
@@ -2099,6 +3034,7 @@ mod tests {
                     answers: Vec::new(),
                     expired: false,
                     waker: None,
+                    message: Value::Nil,
                 },
             );
         };
@@ -2122,6 +3058,175 @@ mod tests {
         assert!(pane.current("chat", pane.epoch("chat")).is_ok());
     }
 
+    /// The window's script and the pages of chats "a" and "b", each one's tab named as it is, played by hand.
+    struct Played {
+        pane: Rc<Pane>,
+        rpc: Rpc,
+        sent: std::sync::mpsc::Receiver<String>,
+        _bell: std::os::fd::OwnedFd,
+        lines: Vec<std::pin::Pin<Box<dyn Future<Output = ()>>>>,
+    }
+
+    impl Played {
+        fn new() -> Self {
+            let (rpc, sent, _bell) = Rpc::recording();
+            let pane = Rc::new(Pane::default());
+            pane.ready.borrow_mut().push(0);
+            for chat in ["a", "b"] {
+                pane.controls.borrow_mut().push(Control::new(chat, 0, chat));
+            }
+            Self {
+                pane,
+                rpc,
+                sent,
+                _bell,
+                lines: Vec::new(),
+            }
+        }
+
+        fn call(&mut self, id: &str, chat: &str) {
+            let args = {
+                let controls = self.pane.controls.borrow();
+                let control = controls.iter().find(|c| c.chat == chat).unwrap();
+                json!({ "action": "state", "tab_id": control.id, "control_token": control.token })
+            };
+            let request = ZeronBrowserHostRequest {
+                id: id.into(),
+                kind: ZeronBrowserHostKind::Call,
+                chat_id: chat.into(),
+                turn_id: None,
+                args,
+                grant: ZeronBrowserGrant::default(),
+                not_after_ms: None,
+            };
+            let job = Job::Call(self.rpc.clone(), request, self.pane.epoch(chat), None);
+            if let Some(line) = self.pane.line(chat, job) {
+                self.lines.push(Box::pin(line.serve()));
+            }
+        }
+
+        /// Runs both lines as far as window 0 takes them with `stuck` (each a chat and what its page is
+        /// asked) taken and not answered; what is left waiting, by its seq.
+        fn play(&mut self, stuck: &[&str]) -> Vec<(u64, String)> {
+            loop {
+                let mut cx = std::task::Context::from_waker(Waker::noop());
+                self.lines
+                    .retain_mut(|line| line.as_mut().poll(&mut cx).is_pending());
+                let asked: Vec<(u64, String)> = {
+                    let asked = self.pane.asked.borrow();
+                    let what = |asked: &Asked| {
+                        let m = value_json(&asked.message);
+                        let page = serde_json::from_str(m["request"].as_str().unwrap_or("{}"));
+                        let page: Json = page.unwrap();
+                        let op = page["action"].as_str().or(m["op"].as_str());
+                        format!("{} {}", m["chat"].as_str().unwrap(), op.unwrap())
+                    };
+                    asked.iter().map(|(seq, a)| (*seq, what(a))).collect()
+                };
+                for (seq, _) in &asked {
+                    self.pane.take(0, *seq);
+                }
+                let answered = |seq: &u64| !self.pane.asked.borrow()[seq].answers.is_empty();
+                let (waiting, over): (Vec<_>, Vec<_>) = asked
+                    .into_iter()
+                    .partition(|(seq, what)| stuck.contains(&what.as_str()) || answered(seq));
+                if over.is_empty() {
+                    return waiting;
+                }
+                over.iter().for_each(|asked| self.answer(asked));
+            }
+        }
+
+        fn answer(&self, (seq, what): &(u64, String)) {
+            let (chat, op) = what.split_once(' ').unwrap();
+            let url = "http://localhost/";
+            let answer = json!({
+                "seq": seq,
+                "tabs": [{ "tab": chat, "url": url }],
+                "all": [chat],
+                "value": json!({ "text": chat, "url": url }).to_string(),
+                "before": url,
+                "after": url,
+            });
+            let width = if chat == "a" { 10 } else { 20 };
+            let picture = ImageData::new(width, 1, vec![0; width as usize * 4]).unwrap();
+            let picture = (op == "picture").then(|| Arc::new(picture));
+            self.pane.answer(*seq, 0, answer, picture);
+        }
+
+        /// The next `many` replies, sorted: each call's id, the page's text and how wide its picture is.
+        fn replies(&mut self, many: usize, stuck: &[&str]) -> Vec<(String, String, u32)> {
+            use base64::Engine as _;
+            let mut replies = Vec::new();
+            let began = std::time::Instant::now();
+            // (Pictures are compressed on threads of their own.)
+            while replies.len() < many && began.elapsed() < Duration::from_secs(10) {
+                self.play(stuck);
+                for sent in self.sent.try_iter() {
+                    let reply = &serde_json::from_str::<Json>(&sent).unwrap()["params"];
+                    let word = |word: &Json| word.as_str().unwrap_or_default().to_owned();
+                    let width = reply["picture"].as_str().map_or(0, |jpeg| {
+                        let jpeg = base64::engine::general_purpose::STANDARD.decode(jpeg);
+                        image::load_from_memory(&jpeg.unwrap()).unwrap().width()
+                    });
+                    let text = &reply["result"]["structuredContent"]["text"];
+                    replies.push((word(&reply["id"]), word(text), width));
+                }
+                std::thread::yield_now();
+            }
+            replies.sort();
+            replies
+        }
+    }
+
+    #[test]
+    fn a_chat_stuck_in_its_page_holds_up_its_own_calls_alone() {
+        let reply = |id: &str, text: &str, width| (id.to_owned(), text.to_owned(), width);
+        let mut played = Played::new();
+        played.pane.ready.borrow_mut().push(1);
+        for (id, chat) in [("a1", "a"), ("a2", "a"), ("b1", "b"), ("b2", "b")] {
+            played.call(id, chat);
+        }
+        assert_eq!(played.play(&[]).len(), 2, "window 1 answers neither chat");
+        played.pane.window_closed(1);
+        assert_eq!(
+            played.replies(2, &["a state"]),
+            [reply("b1", "b", 20), reply("b2", "b", 20)]
+        );
+        assert_eq!(played.play(&["a state"]).len(), 1, "a2 waits for a1");
+
+        played.call("b3", "b");
+        let pictures = played.play(&["a picture", "b picture"]);
+        assert_eq!(pictures.len(), 2, "taken at the same time");
+        pictures.iter().for_each(|asked| played.answer(asked));
+        assert_eq!(
+            played.replies(2, &["a state"]),
+            [reply("a1", "a", 10), reply("b3", "b", 20)]
+        );
+
+        played.call("b4", "b");
+        let a2 = played.play(&["a state", "b state"]).remove(0);
+        played.pane.end("b", true);
+        assert_eq!(played.replies(1, &["a state"]), [reply("b4", "b", 0)]);
+        assert_eq!(played.play(&["a state"]), [a2], "b's Stop is b's alone");
+        assert_eq!(played.replies(1, &[]), [reply("a2", "a", 10)]);
+        assert!(played.lines.is_empty() && played.pane.lines.borrow().is_empty());
+        assert!(played.pane.asked.borrow().is_empty() && played.pane.shots.borrow().is_empty());
+    }
+
+    #[test]
+    fn a_tab_taken_before_the_agent_used_it_is_given_back_with_the_chats_others() {
+        let mut played = Played::new();
+        played.pane.person(0, "a");
+        played.call("a1", "a");
+        let (_, refused, _) = played.replies(1, &[]).remove(0);
+        assert_eq!(refused, "");
+        played.pane.hold("a", false);
+        played.call("a2", "a");
+        let (_, text, _) = played.replies(1, &[]).remove(0);
+        assert_eq!(text, "a", "the card's button gave it back");
+    }
+
     #[test]
     fn the_persons_takeover_refuses_a_token_the_agent_has_not_used_yet() {
         let pane = Pane::default();
@@ -2139,6 +3244,54 @@ mod tests {
         pane.person(0, "tab1");
         let refusal = pane.refusal(&guard).unwrap();
         assert!(refusal.contains("took over"), "{refusal}");
+
+        let holds = || -> Vec<Hold> { pane.controls.borrow().iter().map(|c| c.hold).collect() };
+        for tab in ["tab2", "tab3"] {
+            let mut control = Control::new("chat", 0, tab);
+            pane.uses(&mut control);
+            pane.controls.borrow_mut().push(control);
+        }
+        let opens = Guard {
+            control: None,
+            ..guard.clone()
+        };
+        assert!(pane.refusal(&opens).is_none(), "tab1 was never the agent's");
+        pane.person(0, "tab2");
+        assert_eq!(
+            holds(),
+            [Hold::Person; 3],
+            "the turn's other tabs go with it"
+        );
+        assert_eq!(pane.refusal(&opens).as_deref(), Some(ZERON_BROWSER_TAKEN));
+        pane.hold("chat", true);
+        pane.gave_back(0, "tab3");
+        assert_eq!(holds(), [Hold::Person, Hold::None, Hold::None]);
+        assert!(pane.refusal(&opens).is_none());
+        pane.stop("chat", |c| c.revoke(Hold::Stopped));
+        pane.hold("chat", false);
+        assert_eq!(
+            holds(),
+            [Hold::Stopped; 3],
+            "handing back does not undo a stop"
+        );
+        pane.stop("chat", Control::release);
+        pane.person(0, "tab2");
+        assert_eq!(
+            holds(),
+            [Hold::None; 3],
+            "between turns a click takes nothing"
+        );
+        let opens = Guard {
+            epoch: pane.epoch("chat"),
+            ..opens
+        };
+        assert!(pane.refusal(&opens).is_none());
+        pane.controls.borrow_mut().clear();
+        pane.hold("chat", true);
+        let refusal = pane.refusal(&opens);
+        assert_eq!(refusal.as_deref(), Some(ZERON_BROWSER_TAKEN), "no tab yet");
+        pane.stop("chat", Control::release);
+        assert!(pane.held.borrow().is_empty());
     }
 
     #[test]
@@ -2163,24 +3316,40 @@ mod tests {
         );
         assert_eq!(
             pick(&seen(&[json!({"host": 1}), json!({"host": 1})]), &hosts),
-            None
+            Some((0, Some("parent".to_owned())))
         );
-        assert_eq!(pick(&seen(&[json!({"host": 3}), json!({})]), &hosts), None);
+        assert_eq!(
+            pick(&seen(&[json!({"host": 3}), json!({})]), &hosts),
+            Some((0, None)),
+            "shown nowhere, it opens all the same"
+        );
+        assert_eq!(
+            pick(
+                &seen(&[json!({}), json!({"tabs": [{"tab": "tab1"}]})]),
+                &hosts
+            ),
+            Some((1, None))
+        );
         assert_eq!(
             pick(
                 &seen(&[json!({"shown": true}), json!({"shown": true})]),
                 &hosts
             ),
-            None
+            Some((0, None))
         );
+        assert_eq!(pick(&[], &hosts), None);
 
         let pane = Rc::new(Pane::default());
-        pane.busy.set(true);
+        pane.lines
+            .borrow_mut()
+            .insert("child".into(), VecDeque::new());
         for (tab, paused) in [("held", false), ("taken", true)] {
             let mut control = Control::new("child", 1, tab);
             control.hosted = true;
             control.used = true;
-            control.paused = paused;
+            if paused {
+                control.hold = Hold::Person;
+            }
             pane.controls.borrow_mut().push(control);
         }
         let mut own = Control::new("child", 0, "own");
@@ -2190,8 +3359,8 @@ mod tests {
             .borrow_mut()
             .insert("child".into(), vec![(1, "held".into(), String::new())]);
         pane.end("child", true);
-        let queue = pane.queue.borrow();
-        let [Job::Drop(1, message)] = &queue.iter().collect::<Vec<_>>()[..] else {
+        let lines = pane.lines.borrow();
+        let [Job::Drop(1, message)] = &lines["child"].iter().collect::<Vec<_>>()[..] else {
             panic!("one drop for the host window");
         };
         assert_eq!(
@@ -2201,7 +3370,7 @@ mod tests {
         );
         let controls = pane.controls.borrow();
         assert_eq!(controls.len(), 1);
-        assert!(controls[0].tab == "own" && controls[0].paused);
+        assert!(controls[0].tab == "own" && controls[0].hold == Hold::Stopped);
         assert!(pane.popups.borrow().is_empty());
     }
 

@@ -233,6 +233,10 @@ pub enum WidgetKind {
     Action { action: String, label: String },
     Open { url: String, label: String },
     HtmlRender { id: String, device_id: String, path: String, scrolls: bool },
+    ControlPicture { stage: super::control::ControlStage },
+    /// Folds or opens a run's card; a live one's choice is the chat's, kept by the app.
+    ControlFold { open: bool, live: bool },
+    ControlStop,
     HtmlExpand {
         id: String,
         device_id: String,

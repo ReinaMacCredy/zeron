@@ -93,6 +93,7 @@ K.EASE_OUT_QUINT = bezier(0.22, 1, 0.36, 1)
 K.EASE_SNAP = bezier(0.22, 1.1, 0.36, 1)
 K.EASE_BOUNCE = bezier(0.3, 1.25, 0.5, 1)
 K.EASE_TAILWIND = bezier(0.4, 0, 0.2, 1)
+K.EASE_CONTROL = bezier(0.2, 0.8, 0.2, 1)
 
 function K.ramp(t: number, start: number, ms: number, curve: (number) -> number): number
 	return curve(math.clamp((t - start) * 1000 / ms, 0, 1))

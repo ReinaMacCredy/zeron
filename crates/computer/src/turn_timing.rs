@@ -117,7 +117,8 @@ impl ComputerTurnTimings {
         thread_id: &str,
         turn_id: &str,
         kind: TurnCallKind,
-    ) -> impl FnOnce(bool) + Send + 'static {
+        op: &str,
+    ) -> impl FnOnce(bool, &[(&'static str, u64)]) + Send + 'static + use<> {
         self.start(thread_id, turn_id, TurnTimingOrigin::FirstComputerCall);
         let started = (self.now)();
         let (id, observation) = {
@@ -128,7 +129,8 @@ impl ComputerTurnTimings {
         let timings = self.clone();
         let thread_id = thread_id.to_owned();
         let turn_id = turn_id.to_owned();
-        move |completed: bool| {
+        let op = op.to_owned();
+        move |completed: bool, numbers: &[(&'static str, u64)]| {
             if !completed {
                 return;
             }
@@ -158,6 +160,11 @@ impl ComputerTurnTimings {
                         TurnCallKind::Write => "write",
                     }),
                 );
+                row.insert("op".into(), json!(op));
+                row.insert("ms".into(), json!((ended - started).max(0.0)));
+                for (name, number) in numbers {
+                    row.insert((*name).into(), json!(number));
+                }
                 row.insert(
                     "call_start_ms".into(),
                     json!((started - state.started).max(0.0)),
@@ -235,14 +242,19 @@ mod tests {
         f.timings
             .start("thread", "turn", TurnTimingOrigin::ProviderTurnStart);
         f.set(100);
-        let observed = f.timings.begin("thread", "turn", TurnCallKind::Observation);
+        let observed = f
+            .timings
+            .begin("thread", "turn", TurnCallKind::Observation, "op");
         f.set(150);
-        observed(true);
+        observed(true, &[]);
         f.set(300);
-        let wrote = f.timings.begin("thread", "turn", TurnCallKind::Write);
+        let wrote = f.timings.begin("thread", "turn", TurnCallKind::Write, "op");
         f.set(320);
-        wrote(true);
+        wrote(true, &[("waited_ms", 7)]);
         let row = &f.rows()[1];
+        assert_eq!(row["op"], "op");
+        assert_eq!(row["ms"], 20.0);
+        assert_eq!(row["waited_ms"], 7);
         assert_eq!(row["origin"], "provider-turn-start");
         assert_eq!(row["time_to_first_observation_ms"], 150.0);
         assert_eq!(row["time_to_first_write_ms"], 300.0);
@@ -253,13 +265,15 @@ mod tests {
     #[test]
     fn does_not_record_refusals_or_late_completions_after_a_turn_ends() {
         let f = Fixture::new(10);
-        f.timings.begin("thread", "old", TurnCallKind::Write)(false);
-        let old = f.timings.begin("thread", "old", TurnCallKind::Observation);
+        f.timings.begin("thread", "old", TurnCallKind::Write, "op")(false, &[]);
+        let old = f
+            .timings
+            .begin("thread", "old", TurnCallKind::Observation, "op");
         f.timings
             .start("thread", "new", TurnTimingOrigin::ProviderTurnStart);
         f.timings.end("thread", Some("old"));
-        old(true);
-        f.timings.begin("thread", "new", TurnCallKind::Write)(true);
+        old(true, &[]);
+        f.timings.begin("thread", "new", TurnCallKind::Write, "op")(true, &[]);
         let rows = f.rows();
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0]["turnId"], "new");
@@ -268,9 +282,9 @@ mod tests {
     #[test]
     fn labels_missing_provider_start_honestly_and_isolates_overlapping_turns() {
         let f = Fixture::new(0);
-        f.timings.begin("t", "a", TurnCallKind::Observation)(true);
+        f.timings.begin("t", "a", TurnCallKind::Observation, "op")(true, &[]);
         f.set(10);
-        f.timings.begin("t", "b", TurnCallKind::Write)(true);
+        f.timings.begin("t", "b", TurnCallKind::Write, "op")(true, &[]);
         let row = &f.rows()[1];
         assert_eq!(row["origin"], "first-computer-call");
         assert_eq!(row["time_to_first_write_ms"], 0.0);
@@ -280,13 +294,13 @@ mod tests {
     #[test]
     fn ending_a_thread_without_a_turn_drops_all_of_its_turns() {
         let f = Fixture::new(0);
-        let a = f.timings.begin("t", "a", TurnCallKind::Write);
-        let b = f.timings.begin("t", "b", TurnCallKind::Write);
-        let other = f.timings.begin("u", "a", TurnCallKind::Write);
+        let a = f.timings.begin("t", "a", TurnCallKind::Write, "op");
+        let b = f.timings.begin("t", "b", TurnCallKind::Write, "op");
+        let other = f.timings.begin("u", "a", TurnCallKind::Write, "op");
         f.timings.end("t", None);
-        a(true);
-        b(true);
-        other(true);
+        a(true, &[]);
+        b(true, &[]);
+        other(true, &[]);
         let rows = f.rows();
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0]["threadId"], "u");

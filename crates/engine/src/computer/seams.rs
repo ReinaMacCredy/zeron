@@ -9,6 +9,7 @@ use super::approval_gate::{ApprovalDecision, ComputerApprovalGate};
 use super::backend::ComputerError;
 use super::consent_cards::{consent_decision, consent_pending, consent_question};
 use super::manager::{ComputerConsentCard, ComputerManagerSeams};
+use crate::control::ControlSessions;
 use crate::sessions::SessionsEngine;
 
 pub type PendingSink =
@@ -17,6 +18,7 @@ pub type PendingSink =
 pub struct EngineComputerSeams {
     sessions: Mutex<Option<SessionsEngine>>,
     gate: ComputerApprovalGate,
+    control: Arc<ControlSessions>,
     cards: Mutex<HashMap<String, (String, String)>>,
     pending: Mutex<Option<PendingSink>>,
     approved: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
@@ -27,10 +29,11 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl EngineComputerSeams {
-    pub fn new(gate: ComputerApprovalGate) -> Self {
+    pub fn new(gate: ComputerApprovalGate, control: Arc<ControlSessions>) -> Self {
         Self {
             sessions: Mutex::new(None),
             gate,
+            control,
             cards: Mutex::default(),
             pending: Mutex::default(),
             approved: Mutex::default(),
@@ -52,6 +55,11 @@ impl EngineComputerSeams {
         input_id: &str,
         request: Option<ComputerPendingRequest>,
     ) {
+        match (&request, turn_id) {
+            (Some(_), Some(turn_id)) => self.control.set_asking(chat_id, turn_id, Some(input_id)),
+            (Some(_), None) => {}
+            (None, _) => self.control.answered(chat_id, input_id),
+        }
         let sink = lock(&self.pending).clone();
         if let Some(sink) = sink {
             sink(chat_id, turn_id, input_id, request);
@@ -118,10 +126,12 @@ impl ComputerManagerSeams for EngineComputerSeams {
             Some(consent_pending(&card, &input_id)),
         );
         let gate = self.gate.clone();
+        let control = self.control.clone();
         let pending = lock(&self.pending).clone();
         let approved = lock(&self.approved).clone();
         tokio::spawn(async move {
             let answers = answers.await;
+            control.answered(&card.chat_id, &input_id);
             if let Some(pending) = pending {
                 pending(&card.chat_id, None, &input_id, None);
             }
@@ -144,6 +154,10 @@ impl ComputerManagerSeams for EngineComputerSeams {
         if let Some(sessions) = self.sessions() {
             sessions.record_computer_generation(chat_id, generation);
         }
+    }
+
+    fn person_touched_app(&self, chat_id: &str, touched: bool) {
+        self.control.touched(chat_id, touched);
     }
 
     fn note(&self, chat_id: &str, text: &str) {

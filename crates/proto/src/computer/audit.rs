@@ -25,9 +25,10 @@ fn is_entry_id(value: &str) -> bool {
 }
 
 fn is_tool(value: &str) -> bool {
-    value
-        .strip_prefix("computer_")
-        .is_some_and(|rest| chars_in(rest, 1, 80, |c| c.is_ascii_lowercase() || c == '_'))
+    value == crate::tools::BROWSER_TOOL
+        || value
+            .strip_prefix("computer_")
+            .is_some_and(|rest| chars_in(rest, 1, 80, |c| c.is_ascii_lowercase() || c == '_'))
 }
 
 fn is_code(value: &str) -> bool {

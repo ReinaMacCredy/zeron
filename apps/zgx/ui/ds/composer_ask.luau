@@ -29,6 +29,8 @@ export type Approval = {
 	command: string?,
 	cwd: string?,
 	detail: string?,
+	-- With choices of its own it is ds/control_ask's card, over the composer.
+	choices: { any }?,
 }
 export type ApprovalProps = { approval: Approval }
 

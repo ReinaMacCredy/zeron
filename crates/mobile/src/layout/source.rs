@@ -84,6 +84,7 @@ impl Source {
             catching_up: snap.catching_up,
             working_since_ms: snap.working_since_ms,
             token_rate: snap.token_rate,
+            controls: snap.controls.clone(),
             compaction: snap.compaction.clone(),
             streaming: snap.streaming,
             input_answers: snap.input_answers.clone(),

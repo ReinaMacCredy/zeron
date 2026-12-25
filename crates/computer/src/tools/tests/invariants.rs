@@ -58,6 +58,8 @@ async fn routes_every_harness_through_the_same_task_gate() {
             cards[index].turn_id.as_deref(),
             Some(format!("turn-{harness_id}").as_str())
         );
+        // A yes lasts for the chat; without it the next harness has to ask.
+        h.approvals.gate.forget_chat(THREAD);
     }
     assert_eq!(h.backend.calls_for("typeText").len(), 3);
     h.decide(ApprovalDecision::Decline);

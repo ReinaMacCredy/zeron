@@ -68,4 +68,4 @@ A lead agent that started a thread or subagent can raise that chat's mode while 
 - On the [Tasks](zeron://tasks) board, a started task whose chat stops working, to ask or to finish, moves to **Needs you**.
 - A desktop notification reads **Waiting on your input**; clicking it opens the **Waiting** card on that chat's tab while you are in another chat, or the chat itself. See [Notifications](zeron://docs/notifications) to set it up.
 
-> Computer use asks for its own consent inside the transcript. See [Computer use](zeron://docs/computer-use).
+> An agent that wants to open a site, sign in to one, or use an app on your Mac asks on a card of its own over the message box. See [Browser](zeron://docs/browser) and [Computer use](zeron://docs/computer-use).

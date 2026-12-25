@@ -9672,15 +9672,13 @@ impl DocHost {
         from_chat_id: Option<&str>,
         stamped_generation: Option<u64>,
     ) -> bool {
-        sessions.computer().is_some_and(|computer| {
-            computer.resolve_computer_control(
-                &handle.chat_id,
-                handle.doc.computer_generation(),
-                text,
-                from_chat_id.is_none(),
-                stamped_generation,
-            )
-        })
+        sessions.resolve_computer_control(
+            &handle.chat_id,
+            handle.doc.computer_generation(),
+            text,
+            from_chat_id.is_none(),
+            stamped_generation,
+        )
     }
 
     /// d38: a Computer flag flip waits for the turn boundary, never interrupts.

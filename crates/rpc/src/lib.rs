@@ -273,6 +273,8 @@ pub mod methods {
     /// no `secret` declining. Served only to connections on this device; the
     /// value goes to an owner-only file and never into the chat.
     pub const ANSWER_SECRET: &str = "AnswerSecret";
+    /// The person's answer on a sign-in card. It never carries what they typed. This Mac only.
+    pub const ANSWER_SIGN_IN: &str = "AnswerSignIn";
     /// Fork `sourceChatId` after the assistant entry `entryId` into the
     /// client-minted `chatId`, replying with the created `Chat` row.
     pub const FORK_CHAT: &str = "ForkChat";
@@ -578,6 +580,19 @@ pub mod methods {
     pub const COMPUTER_REVOKE_DESKTOP: &str = "ComputerRevokeDesktop";
     /// No params → stream of `ComputerEvent`, across desktop host changes.
     pub const WATCH_COMPUTER_EVENTS: &str = "WatchComputerEvents";
+    /// What a chat's agent does in the browser or the Mac's apps (`zeron_proto::control`).
+    /// `{chatId}` → stream of `{session: ControlSession | null}`, the newest at once.
+    pub const WATCH_CONTROL: &str = "WatchControl";
+    /// `{chatId, turn}` → `{session}`, of a turn long over too.
+    pub const GET_CONTROL_SESSION: &str = "GetControlSession";
+    /// `{chatId, turn, seq}` → `{picture: ControlPicture | null}`.
+    pub const GET_CONTROL_PICTURE: &str = "GetControlPicture";
+    /// Ends the browser and the apps for the rest of the turn; the agent goes on. `{chatId}` → `{}`.
+    pub const STOP_CONTROL: &str = "StopControl";
+    /// The person takes over or hands back, on the engine's own machine. `{chatId, held}` → `{}`.
+    pub const HOLD_CONTROL: &str = "HoldControl";
+    /// The desktop app's own sightings: `ReportControlParams` → `{}`.
+    pub const REPORT_CONTROL: &str = "ReportControl";
     /// Device-local agent CLI update lifecycle. The stream emits the complete
     /// ordered status list initially and after every transition.
     pub const WATCH_HARNESS_UPDATES: &str = "WatchHarnessUpdates";

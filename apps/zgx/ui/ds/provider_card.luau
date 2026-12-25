@@ -525,9 +525,7 @@ local function key_row(provider: Provider, method: LoginMethod, c: CardProps): N
 							password = true,
 							size = "sm",
 							autofocus = true,
-							on_commit = function()
-								save()
-							end,
+							on_enter = save,
 						},
 					},
 					if method.link
@@ -767,9 +765,7 @@ local function code_row(
 						placeholder = locale.t("ds.provider_card.code"),
 						size = "sm",
 						autofocus = true,
-						on_commit = function()
-							finish()
-						end,
+						on_enter = finish,
 					},
 				},
 				Button {
