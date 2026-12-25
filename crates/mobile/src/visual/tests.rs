@@ -611,7 +611,7 @@ fn a_view_still_reading_leaves_the_height_of_another_visit() {
 
     let next = open_slot(
         slot,
-        "return ui.column { ui.canvas { height = 300 } }",
+        "return ui.canvas { height = 300, draw = function(g) end }",
         300.0,
     );
     let (shown, _) = next.display_where(|d| d.height > 300.0);

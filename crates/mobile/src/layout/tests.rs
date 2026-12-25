@@ -2823,7 +2823,7 @@ fn files_a_reply_names_are_cards_once_their_folder_lists_them() {
     assert!(links.is_empty(), "a chat moved to another folder knows none of its files: {links:?}");
     answer(&mut w);
     let (text, _) = shown(&w.pass());
-    assert!(text.iter().any(|t| t.starts_with("atlas-24 files")), "{text:?}");
+    assert!(text.iter().any(|t| t.starts_with("atlas-22 files")), "a whole path into the old folder names none of the new one's: {text:?}");
 
     let r = |target: &str| files::resolve(target, "/work/atlas").map(|p| (p.path, p.outside));
     assert_eq!(r("src/a.rs:12:3"), Some(("src/a.rs".into(), false)));
