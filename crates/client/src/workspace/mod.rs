@@ -288,12 +288,15 @@ impl WorkspaceStore {
         *lock(&self.sidebar) = view;
     }
 
-    pub(crate) fn set_today_refresh(&self, loaded: bool) {
+    /// Runs to a question that is not the `last` leave the card telling of the later one that failed.
+    pub(crate) fn today_loaded(&self, last: bool) {
         let mut refresh = lock(&self.today_refresh);
-        if loaded {
-            refresh.updated = Some(chrono::Local::now());
-        }
-        refresh.failed = !loaded;
+        refresh.updated = Some(chrono::Local::now());
+        refresh.failed &= !last;
+    }
+
+    pub(crate) fn today_failed(&self) {
+        lock(&self.today_refresh).failed = true;
     }
 
     /// A host's stream also carries other devices' registry copies, whose

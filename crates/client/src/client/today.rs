@@ -117,7 +117,7 @@ impl Client {
                     })
                 });
             if failed {
-                self.inner.workspace.set_today_refresh(false);
+                self.inner.workspace.today_failed();
                 self.inner.recompute_workspace();
             }
         };
@@ -159,10 +159,7 @@ impl Client {
                     self.today_asked(device_id, |asked| {
                         if asked.day_start == day_start && asked.runs.0 < question {
                             asked.runs = (question, at);
-                            // A later question that failed is what the card tells of.
-                            if asked.lost < question {
-                                workspace.set_today_refresh(true);
-                            }
+                            workspace.today_loaded(asked.lost < question);
                             workspace.put_today(device_id, Some(runs), None);
                         }
                     });
