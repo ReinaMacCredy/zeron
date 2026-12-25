@@ -118,9 +118,10 @@ final class DrawerViewController: UIViewController, DrawerContent, UIGestureReco
         view.addGestureRecognizer(edge)
 
         NotificationCenter.default.addObserver(self, selector: #selector(voiceOverChanged), name: UIAccessibility.voiceOverStatusDidChangeNotification, object: nil)
-        token = app.observe { [weak self] in
-            self?.syncDevices()
-            self?.syncHead()
+        token = app.observeList { [weak self] change in
+            guard let self, view.window != nil else { return }
+            if change?.inPlace != true { syncDevices() }
+            syncHead()
         }
         syncDevices()
     }
@@ -129,6 +130,7 @@ final class DrawerViewController: UIViewController, DrawerContent, UIGestureReco
         super.viewWillAppear(animated)
         navigationController?.setNavigationBarHidden(true, animated: animated)
         list.rowSwipe.close(animated: false)
+        syncDevices()
         syncHead()
     }
 

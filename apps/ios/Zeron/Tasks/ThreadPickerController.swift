@@ -34,6 +34,8 @@ final class ThreadPickerController: SessionListController, UISearchResultsUpdati
         reload(animated: true)
     }
 
+    override var goesByWords: Bool { !query.trimmingCharacters(in: .whitespaces).isEmpty }
+
     override func buildSections() -> [(id: String, header: String?, folders: [FolderRowVM], sessions: [SessionRowVM])] {
         [("threads", nil, [], app.search(query).filter { include($0.id) })]
     }
