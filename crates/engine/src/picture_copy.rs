@@ -6,8 +6,11 @@ use std::io::Cursor;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use image::codecs::{jpeg::JpegEncoder, webp::WebPEncoder};
-use image::{DynamicImage, ImageDecoder, ImageEncoder, ImageFormat, ImageReader, Limits};
+use image::codecs::jpeg::JpegEncoder;
+use image::codecs::png::PngDecoder;
+use image::codecs::webp::{WebPDecoder, WebPEncoder};
+use image::imageops::FilterType;
+use image::{DynamicImage, ImageDecoder, ImageEncoder, ImageFormat, ImageReader, Limits, Rgba};
 
 /// One piece on its way: nothing to gain below it.
 const SMALL_BYTES: usize = 48 * 1024;
@@ -62,6 +65,43 @@ pub(crate) fn copy(
     copy
 }
 
+/// Whether a copy would stop it.
+fn moves(bytes: &[u8], format: ImageFormat, limits: &Limits) -> bool {
+    let bytes = Cursor::new(bytes);
+    match format {
+        ImageFormat::Gif => true,
+        ImageFormat::Png => {
+            let png = PngDecoder::with_limits(bytes, limits.clone());
+            png.is_ok_and(|png| png.is_apng().unwrap_or_default())
+        }
+        ImageFormat::WebP => WebPDecoder::new(bytes).is_ok_and(|webp| webp.has_animation()),
+        _ => false,
+    }
+}
+
+/// Each color counts by how solid its pixel is, or a shape on nothing gets a rim of the color that the nothing has,
+/// mostly black.
+fn smaller(image: DynamicImage, [width, height]: [u32; 2]) -> DynamicImage {
+    let resize = |image: DynamicImage| image.resize(width, height, FilterType::Triangle);
+    if !image.has_alpha() {
+        return resize(image);
+    }
+    let mut image = image.into_rgba8();
+    for Rgba([colors @ .., alpha]) in image.pixels_mut() {
+        for color in colors {
+            *color = ((u16::from(*color) * u16::from(*alpha) + 127) / 255) as u8;
+        }
+    }
+    let mut image = resize(image.into()).into_rgba8();
+    for Rgba([colors @ .., alpha]) in image.pixels_mut() {
+        let alpha = u16::from(*alpha).max(1);
+        for color in colors {
+            *color = ((u16::from(*color) * 255 + alpha / 2) / alpha).min(255) as u8;
+        }
+    }
+    image.into()
+}
+
 fn make(bytes: &[u8], [width, height]: [u32; 2]) -> Option<PictureCopy> {
     if bytes.len() <= SMALL_BYTES {
         return None;
@@ -69,12 +109,11 @@ fn make(bytes: &[u8], [width, height]: [u32; 2]) -> Option<PictureCopy> {
     let mut reader = ImageReader::new(Cursor::new(bytes))
         .with_guessed_format()
         .ok()?;
-    // It may move.
-    if reader.format()? == ImageFormat::Gif {
-        return None;
-    }
     let mut limits = Limits::default();
     limits.max_alloc = Some(MAX_DECODED_BYTES);
+    if moves(bytes, reader.format()?, &limits) {
+        return None;
+    }
     reader.limits(limits);
     let mut decoder = reader.into_decoder().ok()?;
     let (w, h) = decoder.dimensions();
@@ -86,7 +125,7 @@ fn make(bytes: &[u8], [width, height]: [u32; 2]) -> Option<PictureCopy> {
     let mut image = DynamicImage::from_decoder(decoder).ok()?;
     image.apply_orientation(orientation);
     if image.width() > width || image.height() > height {
-        image = image.resize(width, height, image::imageops::FilterType::Triangle);
+        image = smaller(image, [width, height]);
     }
     // The copy is in RGB: a profile of another kind says nothing about it.
     let profile = profile.filter(|icc| icc.get(16..20) == Some(b"RGB "));

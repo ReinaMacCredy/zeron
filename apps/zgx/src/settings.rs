@@ -444,7 +444,9 @@ pub fn install(_cx: &mut WindowContext, host: &ScriptHost) {
     host.async_action("settings.engine", |args| {
         let method = args.field("method").map(text).unwrap_or_default();
         let params = args.field("params").map(value_json).unwrap_or(json!({}));
+        let allowed = if grants_nothing(&method) { Ok(()) } else { crate::plugins::preview::refuse("settings.engine") };
         async move {
+            allowed?;
             if !ENGINE_METHODS.contains(&method.as_str()) {
                 return Err("refused".into());
             }
@@ -470,6 +472,11 @@ pub fn install(_cx: &mut WindowContext, host: &ScriptHost) {
                 })
         }
     });
+}
+
+/// Reading, and whether this window has the keys: open to every script.
+fn grants_nothing(method: &str) -> bool {
+    method.starts_with("Get") || method.starts_with("List") || method == "SetViewportFocus"
 }
 
 /// Settings → Routing's PreviewRoutes, read as gpui's page does: each role's
@@ -514,8 +521,7 @@ fn tool_groups(disabled: &[String]) -> Json {
 }
 
 /// Settings → Computer use's status line, its attention row and Advanced's driver, as gpui's
-/// `availability_view`, `needs_setup` and `status_line` say them; this app checks no permission
-/// of its own yet, so none is missing here.
+/// `availability_view`, `needs_setup` and `status_line` say them.
 fn computer_status_value(answer: Result<&Json, &str>) -> Value {
     use zeron_proto::computer::{ComputerAvailability as A, ComputerHealthStatus as H, ComputerHostStatus, CUA_NATIVE_REVISION, list_computer_permissions};
     let host: Option<ComputerHostStatus> = answer.ok().and_then(|j| serde_json::from_value(j.clone()).ok());
@@ -529,12 +535,12 @@ fn computer_status_value(answer: Result<&Json, &str>) -> Value {
         ),
         Some(s) => match &s.availability {
             A::Available { .. } if s.health.status != H::Connected => {
-                ("checking", "Computer access has not been checked".into(), "Choose Set up to check that Zeron can see and control the desktop.".into())
+                ("checking", "Computer access has not been checked".into(), "Zeron checks it when an agent first uses an app.".into())
             }
             A::Available { .. } if !s.health.capture_available => (
                 "blocked",
                 "Screen capture is unavailable".into(),
-                "Desktop input is connected, but Zeron cannot take screenshots. Choose Set up to check access.".into(),
+                "Desktop input is connected, but Zeron cannot take screenshots. Check Screen Recording under macOS permissions.".into(),
             ),
             A::Available { .. } => ("ready", "Computer control available".into(), "The agent can use the desktop through its computer tools.".into()),
             A::UnsupportedPlatform { platform } => {
@@ -557,7 +563,9 @@ fn computer_status_value(answer: Result<&Json, &str>) -> Value {
                 || !s.capabilities.capture)
     });
     let reconnecting = status.is_some_and(|s| s.health.status == H::Reconnecting);
-    let attention = kind == "blocked" || (kind == "checking" && (setup || reconnecting));
+    // (A missing permission has a row of its own, with its button.)
+    let asks = status.is_some_and(|s| matches!(s.availability, A::PermissionRequired { .. }));
+    let attention = !asks && (kind == "blocked" || (kind == "checking" && (setup || reconnecting)));
     let line = match (answer, host.as_ref()) {
         (Err(error), _) => format!("Status unavailable: {error}"),
         (Ok(_), None) => "Checking the desktop host…".into(),
@@ -1188,6 +1196,7 @@ mod tests {
             "connected", true, 0,
         )));
         assert_eq!((f(&asks, "title"), f(&asks, "description")), ("Computer control needs Accessibility and Input Monitoring".into(), "Allow it.".into()));
+        assert!(!on(&asks, "attention"));
         let away = computer_status_value(Err("offline"));
         assert_eq!((f(&away, "kind"), f(&away, "line")), ("checking".into(), "Status unavailable: offline".into()));
         assert!(f(&away, "driver").starts_with("Not started yet."));

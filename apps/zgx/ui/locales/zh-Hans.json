@@ -2060,6 +2060,26 @@
       "show_less": "显示更少",
       "more_items": "再显示 {n} 个（剩余 {rest} 个）"
     },
+    "control_card": {
+      "browser": "浏览器",
+      "app": "Mac 应用",
+      "waiting": "等待你的回答",
+      "waiting_sign_in": "等待你登录",
+      "yours": "由你控制",
+      "stopped": "已停止",
+      "stopped_by_you": "已由你停止",
+      "used": "使用了 {name}",
+      "steps": "{n, plural, other {# 步}}",
+      "took": "{steps} · {time}",
+      "done": "{n, plural, other {完成，共 # 步}}",
+      "take_over": "接管",
+      "give_back": "交还",
+      "stop": "停止",
+      "show": "显示",
+      "hide": "隐藏",
+      "open_in_panel": "在面板中打开",
+      "show_in_chat": "在聊天中显示"
+    },
     "compare_card": {
       "title": "对比",
       "each": "· {n, plural, other {# 个智能体}}，各自在独立的对话中",
@@ -2083,6 +2103,35 @@
       "from_agent": "来自 {name}",
       "stopped": "已停止",
       "none_done": "没有可保留的回答"
+    },
+    "sign_in_card": {
+      "title": "登录 {site}",
+      "password": "{site} 的密码",
+      "code": "{site} 的验证码",
+      "as": "Zeron 只会以 {account} 的身份将其填入该页面。智能体看不到它。",
+      "only": "Zeron 只会将其填入该页面。智能体看不到你的密码。",
+      "only_account": "Zeron 只会将其填入该页面。",
+      "only_code": "Zeron 只会将其填入该页面。智能体看不到它。",
+      "sends_to": "此表单会把你输入的内容发送到 {site}。",
+      "field": {
+        "account": "邮箱或用户名",
+        "password": "密码",
+        "code": "验证码",
+        "digits": "{n} 位验证码"
+      },
+      "fill": "填入",
+      "on_page": "在页面上登录",
+      "not_now": "暂不",
+      "filled": "已在 {site} 填入",
+      "not_filled": "未在 {site} 填入任何内容",
+      "why": {
+        "rejected": "页面没有接受。请重试，或在页面上登录。",
+        "elsewhere": "请在显示此标签页的窗口中填写。",
+        "moved": "页面已变化，因此没有填入任何内容。",
+        "unknown": "页面没有响应。重试前请先查看页面。",
+        "offline": "无法连接到 Zeron 的引擎。",
+        "failed": "没有填入任何内容。请重试，或在页面上登录。"
+      }
     }
   },
   "settings": {
@@ -3853,18 +3902,54 @@
       }
     },
     "computer": {
-      "title": "电脑操控",
-      "terms": "电脑操控, 桌面, 光标, 权限, computer use",
-      "note": "让智能体查看并操作这台电脑上的应用。",
+      "title": "浏览器与电脑",
+      "terms": "浏览器, 电脑操控, 桌面, 网站, 光标, 权限, browser, computer use",
+      "note": "智能体可以在真实网页和 Mac 应用中做什么。",
       "unread": "无法读取电脑操控的设置",
       "loading": "正在加载…",
       "checking": "正在检查桌面主机…",
+      "browser": {
+        "title": "浏览器",
+        "label": "允许智能体在任何对话中使用浏览器",
+        "description": "智能体在对话自己的浏览器中打开真实网页，任何访问模式都可以。新网站在每个对话中只询问一次；localhost 不询问。",
+        "terms": "浏览器, 网页, 网站, browser"
+      },
+      "developer": {
+        "title": "开发者访问",
+        "label": "Zeron 浏览器的开发者访问",
+        "description": "允许所有任务在其 Zeron 浏览器标签页中运行 JavaScript。即使不开启，每一步也会附带控制台错误和失败的请求。页面脚本可以访问敏感的网站数据。这不会启用完整的 CDP。",
+        "terms": "开发者, javascript, 浏览器, 诊断"
+      },
+      "sites": {
+        "title": "始终允许的网站",
+        "description": "智能体在任何对话中打开这些网站都不再询问。移除后，新对话会重新询问。",
+        "empty": "暂无网站。智能体询问某个网站时选择“始终”，以后任何对话都不再询问它。",
+        "remove": "从始终允许的网站中移除 {name}",
+        "terms": "始终允许, 网站, 授权"
+      },
       "control": {
-        "title": "电脑控制",
+        "title": "电脑",
         "label": "允许智能体在任何对话中使用桌面",
-        "description": "在任何对话中默认启用电脑操控。关闭时，可用 /computer-use 只为一次请求启用，普通回合不会加入电脑工具。",
+        "description": "在拥有完全访问权限的对话中，智能体可以查看并操作 Mac 上的应用。关闭时，输入 /computer-use 可只为一次请求启用。",
         "elsewhere": "电脑控制在运行此引擎的 Mac 上设置。",
         "terms": "电脑控制, 桌面, 智能体, 任何对话"
+      },
+      "permissions": {
+        "title": "macOS 权限",
+        "open": "打开系统设置",
+        "open_label": "打开系统设置：{name}",
+        "on": "已开启",
+        "text": "让智能体在你的应用中点击和输入。",
+        "input": "让 Zeron 察觉到你接手操作，智能体随即停下。",
+        "capture": "让智能体看到屏幕。没有它，其余功能照常工作。",
+        "terms": "辅助功能, 输入监控, 屏幕录制, 权限, 系统设置"
+      },
+      "allowed": {
+        "title": "始终允许的应用",
+        "description": "Zeron 在智能体使用应用前会询问时，这些应用跳过询问。",
+        "empty": "暂无应用。智能体询问某个应用时选择“始终”，以后就跳过这个询问。",
+        "remove": "从始终允许的应用中移除 {name}",
+        "terms": "始终允许, 应用, 授权"
       },
       "cursor": {
         "label": "光标颜色",
@@ -3876,23 +3961,6 @@
         "reset": "将光标颜色恢复默认",
         "terms": "光标, 指针, 颜色, 填充, 边缘"
       },
-      "preview": {
-        "label": "预览",
-        "description": "智能体在对话中首次操作桌面时显示实时预览。紧凑保持小巧便于一瞥；大号显示完整的宽卡片。",
-        "auto": "智能体操作桌面时自动显示电脑预览",
-        "compact": "紧凑",
-        "large": "大号",
-        "reset": "将预览恢复默认",
-        "terms": "预览, 实时, 紧凑, 大号"
-      },
-      "placement": {
-        "label": "位置",
-        "description": "浮动卡片位于对话记录上方。侧栏会在右侧栏的“电脑”下放一个小缩略图，点击即可弹出。",
-        "card": "浮动卡片",
-        "rail": "侧栏 + 缩略图",
-        "reset": "将位置恢复默认",
-        "terms": "位置, 浮动卡片, 侧栏, 缩略图"
-      },
       "sounds": {
         "label": "点击声音",
         "description": "智能体在应用中点击时播放轻柔的点击声。",
@@ -3900,19 +3968,6 @@
         "all": "前台和后台点击",
         "off": "关闭",
         "terms": "点击, 声音"
-      },
-      "developer": {
-        "title": "开发者访问",
-        "label": "Zeron 浏览器的开发者访问",
-        "description": "允许所有任务在其 Zeron 浏览器标签页中运行 JavaScript。即使不开启，每一步也会附带控制台错误和失败的请求。页面脚本可以访问敏感的网站数据。这不会启用完整的 CDP。",
-        "terms": "开发者, javascript, 浏览器, 诊断"
-      },
-      "allowed": {
-        "title": "始终允许的应用",
-        "description": "在“询问”模式下，这些应用会跳过逐个应用的授权卡片。其他应用仍会询问。",
-        "empty": "暂无应用。在电脑授权卡片上选择“始终允许”，以后的任务就会跳过该应用的卡片。",
-        "remove": "从始终允许的应用中移除 {app}",
-        "terms": "始终允许, 应用, 授权"
       },
       "guide": {
         "title": "入门",
@@ -3922,15 +3977,15 @@
         "appshots": "Appshots 是另一回事：它附上窗口图片，但不让智能体控制。",
         "ask": {
           "title": "提出任务",
-          "body": "输入 /computer-use 后跟你的任务，例如：“/computer-use 打开计算器并计算 123 × 45。”这只为那次请求启用电脑操控。上方的电脑控制开关可以让每个回合都启用。"
+          "body": "输入 /computer-use 后跟你的任务，例如：“/computer-use 打开计算器并计算 123 × 45。”这只为那次请求启用电脑操控。上方的电脑开关可以让每个回合都启用。"
         },
         "approve": {
-          "title": "批准任务",
-          "body": "如有询问，为任务批准电脑操控。缺少桌面访问权限时请使用权限指南。Zeron 在执行重要操作前仍可能询问。"
+          "title": "回答它的询问",
+          "body": "缺少某项 macOS 权限时，对话中会询问，并提供打开系统设置的按钮。开启后智能体会自行继续。Zeron 在执行重要操作前仍可能询问。"
         },
         "follow": {
           "title": "跟随与停止",
-          "body": "智能体工作时观看预览。在智能体正在使用的应用中按 Esc 或点按，即可中断它的输入。对话的停止按钮会结束回合。关闭预览只是将其隐藏。"
+          "body": "智能体工作时，在对话中的卡片上观看。在它正在使用的应用中点按即可接手。卡片上的停止只结束它在这一回合中对应用的使用；对话的停止按钮会结束回合。隐藏卡片不会停止任何操作。"
         },
         "terms": "入门, 指南, 如何使用"
       },
@@ -4024,7 +4079,8 @@
       },
       "needs": "{tool} 关闭时此项也关闭",
       "linked": {
-        "computer": "与“设置 > 电脑操控”为同一开关",
+        "browser": "与“设置 > 浏览器与电脑”为同一开关",
+        "computer": "与“设置 > 浏览器与电脑”为同一开关",
         "devices": "与“设置 > 设备中心”中的智能体访问为同一开关"
       },
       "show_tools": "显示{group}的工具",
@@ -5523,8 +5579,8 @@
       "placeholder": "想做什么都可以…",
       "comments": "{n, plural, other {# 条评论}}",
       "edit_conflict": "队列中的消息已更改：你的编辑未保存",
-      "edit_not_saved_why": "你的编辑未保存：{err}",
       "edit_not_saved": "你的编辑未保存",
+      "edit_not_saved_why": "你的编辑未保存：{err}",
       "didnt_send": "消息未发送",
       "file_too_large": "文件太大，无法上传（最大 24 MB）。",
       "didnt_remove": "无法移除这条消息",
@@ -5534,8 +5590,8 @@
       "didnt_start": "对话未能开始",
       "attach_files": "附加文件",
       "edit_locked": "该消息正在其他设备上编辑",
-      "edit_unavailable_why": "暂时无法编辑该消息：{err}",
       "edit_unavailable": "暂时无法编辑该消息",
+      "edit_unavailable_why": "暂时无法编辑该消息：{err}",
       "couldnt_stop_task": "无法停止该进程",
       "commands_or_skills": "命令或技能",
       "drop_to_mention": "松开以提及",
@@ -6113,10 +6169,12 @@
       "address": "地址",
       "address_placeholder": "网站或 localhost:3000",
       "page_controls": "页面",
-      "agent_stop": "停止",
       "agent_stop_label": "停止此标签页中的智能体",
-      "agent_resume": "恢复智能体",
-      "agent_resume_label": "让智能体重新控制此标签页",
+      "agent_take_over": "接管",
+      "agent_yours": "由你控制",
+      "agent_give_back": "交还",
+      "agent_stopped": "已由你停止",
+      "agent_show_in_chat": "在聊天中显示",
       "stop": "停止",
       "annotate": "标注",
       "annotate_tooltip": "标注元素  {key}",

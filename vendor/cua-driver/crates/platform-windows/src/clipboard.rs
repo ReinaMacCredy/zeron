@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Cua AI, Inc.
+
 use std::{path::Path, sync::Mutex};
 
 use clipboard_rs::{common::RustImage, Clipboard, ClipboardContext, ContentFormat};
@@ -77,7 +80,9 @@ mod tests {
 
     #[test]
     fn rejects_relative_local_paths_before_clipboard_access() {
-        let backend = WindowsClipboard::new();
+        let backend = WindowsClipboard {
+            context: Err("unexpected clipboard access".into()),
+        };
         assert!(backend
             .write_file_url("relative.txt")
             .unwrap_err()
@@ -89,8 +94,12 @@ mod tests {
     }
 
     #[test]
-    fn native_clipboard_round_trips_text_in_ci() {
-        if std::env::var_os("CI").is_none() {
+    fn native_clipboard_round_trips_text_when_opted_in() {
+        // Overwrites the system clipboard, so it runs only where a job opts
+        // in explicitly. `CI` alone is not enough: developers export it too.
+        if std::env::var_os("CUA_TEST_ALLOW_CLIPBOARD").as_deref()
+            != Some(std::ffi::OsStr::new("1"))
+        {
             return;
         }
         let backend = WindowsClipboard::new();

@@ -15,6 +15,8 @@ use super::Client;
 use crate::error::{ClientError, Result};
 
 const CHECKOUTS_FRESH_MS: i64 = 10 * 60_000;
+/// How old a page a computer kept may be for Today: it gives that one for a month.
+const KEPT_PAGE_MS: i64 = 10 * 60_000;
 
 /// The repositories found in a device's projects: which folders were asked, when, and what they said.
 pub(super) struct Checkouts {
@@ -149,47 +151,76 @@ impl Client {
             .collect()
     }
 
-    fn known_repositories(&self, device_id: &str) -> Option<Vec<(String, String)>> {
+    pub(super) fn known_repositories(&self, device_id: &str) -> Option<Vec<(String, String)>> {
         let projects = self.git_projects(device_id);
         let checkouts = crate::lock(&self.inner.checkouts);
         let known = checkouts.get(device_id)?;
-        (known.projects == projects && super::fresh(known.at, CHECKOUTS_FRESH_MS))
-            .then(|| known.found.clone())
+        let since = crate::now_ms() - CHECKOUTS_FRESH_MS;
+        (known.projects == projects && super::fresh(known.at, since)).then(|| known.found.clone())
     }
 
+    /// `anew` asks every folder for its repository and GitHub for its pull requests, whatever is kept.
     pub(crate) async fn attention_candidates(
         &self,
         device_id: &str,
+        anew: bool,
     ) -> Option<Vec<ChangeRequestListItem>> {
         let repositories = match self.known_repositories(device_id) {
-            Some(known) => known,
-            None => self.pull_request_repositories(device_id).await.ok()?,
+            Some(known) if !anew => known,
+            _ => self.pull_request_repositories(device_id).await.ok()?,
         };
+        let asks = repositories
+            .iter()
+            .map(|(repository, _)| self.attention_of(device_id, repository, anew));
         let mut items = Vec::new();
         let (mut answered, mut refused) = (false, false);
-        for (repository, _) in repositories {
-            for filter in [
-                ChangeRequestFilter::Authored,
-                ChangeRequestFilter::Reviewing,
-            ] {
-                match self
-                    .pull_request_page(device_id, &repository, filter, None, false)
-                    .await
-                {
-                    Ok(page) => {
-                        answered = true;
-                        items.extend(page.items);
-                    }
-                    // One repository the account can't read does not hide the others.
-                    Err(ClientError::HostError(_)) => {
-                        refused = true;
-                        break;
-                    }
-                    Err(_) => return None,
+        for reply in futures::future::join_all(asks).await {
+            match reply {
+                Ok(of) => {
+                    answered = true;
+                    items.extend(of);
                 }
+                // One repository the account can't read does not hide the others.
+                Err(ClientError::HostError(_)) => refused = true,
+                Err(_) => return None,
             }
         }
         (answered || !refused).then_some(items)
+    }
+
+    async fn attention_of(
+        &self,
+        device_id: &str,
+        repository: &str,
+        anew: bool,
+    ) -> Result<Vec<ChangeRequestListItem>> {
+        let mut items = Vec::new();
+        for filter in [
+            ChangeRequestFilter::Authored,
+            ChangeRequestFilter::Reviewing,
+        ] {
+            let ask =
+                |refresh| self.pull_request_page(device_id, repository, filter, None, refresh);
+            let kept = match anew {
+                true => None,
+                false => Some(ask(false).await?),
+            };
+            let young = |page: &ChangeRequestPage| {
+                page.fetched_at
+                    .is_none_or(|at| crate::now_ms() - at.timestamp_millis() < KEPT_PAGE_MS)
+            };
+            let page = match kept {
+                Some(kept) if young(&kept) => kept,
+                kept => match (ask(true).await, kept) {
+                    (Ok(page), _) | (Err(ClientError::HostError(_)), Some(page)) => page,
+                    // GitHub is out of reach, or the account can't read this one.
+                    (Err(ClientError::HostError(_)), None) => ask(false).await?,
+                    (Err(error), _) => return Err(error),
+                },
+            };
+            items.extend(page.items);
+        }
+        Ok(items)
     }
 
     pub async fn pull_request(

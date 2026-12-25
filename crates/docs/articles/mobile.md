@@ -24,6 +24,8 @@ Tap the magnifying glass at the bottom of the drawer, or **Search** on **More**.
 
 Your computers look through the messages and the files, so one that is offline is left out, and a line at the end names it. Threads on [Cloud](zeron://docs/devices) machines are found by name only. Accents do not matter: `tim lai` finds `tìm lại`. When you write several words, all of them have to be there.
 
+On **More** > **Plugins** the same field searches that page: the plugins, skills and MCP servers of the computer it shows (see [Settings on iPhone](zeron://docs/mobile-settings)).
+
 **Search** on the keyboard, or a pull down on the results, puts the keyboard away and keeps the results. The **X** closes the search.
 
 On Home, the capsule above the tab bar holds **New session** and a live count such as "2 working", with a chip when sessions need you. Tap the chip to answer without leaving Home: the question opens in a card, and when you send, the next one that waits takes its place. With several, **3 waiting** on the card lists them all. An approval that deletes, pushes or changes files is answered in its session, behind **Open thread**. Tap the count for a sheet of the sessions that are working; each row opens its session.
@@ -70,7 +72,7 @@ You can hold the phone to your ear (the screen turns off and Codex plays through
 - [The sessions list on iPhone](zeron://docs/mobile-inbox): organizing sessions.
 - [Pull requests and Git on iPhone](zeron://docs/mobile-git): the board, a pull request's page, and a checkout's working tree and history.
 - [Settings on iPhone](zeron://docs/mobile-settings): your Macs' accounts, usage, providers, profiles, routing and tools, the phone's own settings, What's New and Docs.
-- [Devices and computer use on iPhone](zeron://docs/mobile-devices): consent, the still preview, stopping computer use, terminals and project actions.
+- [Devices and computer use on iPhone](zeron://docs/mobile-devices): watching the browser and apps an agent uses, answering its questions, stopping it, terminals and project actions.
 
 ## iPad keyboard shortcuts
 

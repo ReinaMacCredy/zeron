@@ -2,6 +2,7 @@
 # Runs one command for this checkout on Reina's PC as if it ran here: sends the files as they are now
 # (uncommitted ones included), waits for the PC's turn, prints its output and returns its exit code.
 # Usage: scripts/pc-run.sh cargo <check|test|clippy ...> | ui [regex on test file names]
+# (A ui run of at most 4 files has a line of its own and starts at once.)
 # Exits 69 when the PC can't be reached, 75 when its disk is full. Files a command writes there stay there.
 set -euo pipefail
 
@@ -48,7 +49,7 @@ args="$(printf '%s\0' "$@" | base64 | tr -d '\n')"
 send() { # $sent names the last snapshot the PC got from each checkout: only what they lack goes
   local job="$tmp/$1" have=() code=0
   mkdir "$job"
-  cp "$SCRIPTS"/pc-*.ps1 "$job/"
+  cp "$SCRIPTS"/pc-*.ps1 "$SCRIPTS/pc-rustc.rs" "$job/"
   sort -u "$SCRIPTS/pc-known-failures.txt" "$own/pc-known-failures.txt" >"$job/pc-known-failures.txt"
   [ "$2" = all ] || while read -r old; do
     ! git cat-file -e "$old" 2>/dev/null || have+=("$old")

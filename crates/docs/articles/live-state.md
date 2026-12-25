@@ -12,7 +12,7 @@ The Sidecar is not shown on New chat or while a [split view](zeron://docs/split-
 
 ## Workspace
 
-The device the chat runs on (or **Local**) and its folder (or **No workspace**). In a git project, a row shows the branch (or **No branch**), and the next one the short commit and how far the branch is ahead of main, such as **2 ahead of main**. On main itself it shows the commit alone, or **up to date**. While an agent uses [computer use](zeron://docs/computer-use), a **Computer** row names the app it is in; click it to show or hide the preview. Each device open for this chat gets a row too, marked **You** or **Agent** for who opened it. See [Device hub](zeron://docs/device-hub).
+The device the chat runs on (or **Local**) and its folder (or **No workspace**). In a git project, a row shows the branch (or **No branch**), and the next one the short commit and how far the branch is ahead of main, such as **2 ahead of main**. On main itself it shows the commit alone, or **up to date**. Each device open for this chat gets a row too, marked **You** or **Agent** for who opened it. See [Device hub](zeron://docs/device-hub).
 
 ## Beside this thread
 

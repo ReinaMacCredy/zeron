@@ -439,7 +439,7 @@ final class ActivityAskCell: ActivityCell {
         quiet?.removeFromSuperview()
         quiet = nil
         sent = nil
-        if ask?.isApproval == true {
+        if let ask, ask.isApproval, !ask.destructive {
             buttons = [
                 button("Deny", id: "delegated-deny", .soft, .deny),
                 button("Allow", id: "delegated-allow", .solid, .allow),

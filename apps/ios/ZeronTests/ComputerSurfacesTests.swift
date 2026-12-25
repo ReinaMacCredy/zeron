@@ -26,9 +26,10 @@ final class ComputerSurfacesTests: XCTestCase {
         XCTAssertEqual(CardButtonControl.identifier(.enableComputer), "computer-denied-enable")
     }
 
-    func testStillFitsInsideThePreviewBox() {
-        XCTAssertEqual(ComputerStillPreview.fitted(CGSize(width: 640, height: 400)), CGSize(width: 168, height: 105))
-        XCTAssertEqual(ComputerStillPreview.fitted(CGSize(width: 400, height: 800)), CGSize(width: 60, height: 120))
-        XCTAssertEqual(ComputerStillPreview.fitted(.zero), ComputerStillPreview.maxSize)
+    func testAPageFillsTheWidthAndAnAppsWindowShowsWhole() {
+        let area = CGRect(x: 0, y: 0, width: 328, height: 200)
+        XCTAssertEqual(ControlPictureView.fit(CGSize(width: 656, height: 1000), in: area, app: false), CGRect(x: 0, y: 0, width: 328, height: 500))
+        XCTAssertEqual(ControlPictureView.fit(CGSize(width: 300, height: 344), in: area, app: true), CGRect(x: 89, y: 14, width: 150, height: 172))
+        XCTAssertEqual(ControlPictureView.fit(.zero, in: area, app: true), area)
     }
 }

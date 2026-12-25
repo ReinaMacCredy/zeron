@@ -847,7 +847,7 @@ mod tests {
         std::fs::write(&archive, bytes).unwrap();
         let error = extract_zip(&archive, dir.path()).await.unwrap_err();
         assert!(
-            error.to_string().contains("more than the 10 bytes"),
+            error.to_string().contains("larger than its declared"),
             "{error}"
         );
         assert!(std::fs::metadata(dir.path().join("server")).unwrap().len() <= 10);

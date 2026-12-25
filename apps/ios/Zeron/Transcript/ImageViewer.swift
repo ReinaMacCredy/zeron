@@ -123,10 +123,10 @@ extension Data {
 }
 
 extension PictureFit {
-    /// The largest a picture is shown before it is zoomed.
+    /// The largest a picture is shown before it is zoomed, with the device as it is held.
     @MainActor static var screen: PictureFit {
-        let pixels = UIScreen.main.nativeBounds.size
-        return PictureFit(width: UInt32(pixels.width), height: UInt32(pixels.height))
+        let (size, scale) = (UIScreen.main.bounds.size, UIScreen.main.nativeScale)
+        return PictureFit(width: UInt32(size.width * scale), height: UInt32(size.height * scale))
     }
 }
 

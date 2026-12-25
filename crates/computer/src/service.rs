@@ -1,5 +1,6 @@
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde_json::json;
 use zeron_proto::computer::{ComputerAvailability, host_runs_computer_use};
@@ -54,6 +55,7 @@ pub struct ComputerService {
     pub availability: ComputerAvailability,
     pub manager: Arc<ComputerManager>,
     pub tools: Arc<ComputerTools>,
+    permitted: AtomicBool,
 }
 
 fn unavailable_backend(platform: &str) -> UnavailableComputerBackend {
@@ -131,6 +133,26 @@ impl ComputerService {
             availability,
             tools: ComputerTools::new(manager.clone(), computer_tool_families(&manager)),
             manager,
+            permitted: AtomicBool::new(false),
+        }
+    }
+
+    /// Whether macOS lets Zeron control apps. Asked of the host once; after that a call reads
+    /// only what the last look at the desktop found.
+    pub(crate) async fn permitted(&self) -> bool {
+        if self.permitted.load(Ordering::SeqCst)
+            && self.manager.missing_permissions().await.is_empty()
+        {
+            return true;
+        }
+        match self.manager.permissions_missing(false).await {
+            Some(missing) if missing.is_empty() => {
+                self.permitted.store(true, Ordering::SeqCst);
+                true
+            }
+            Some(_) => false,
+            // No host answers: the call itself says so.
+            None => true,
         }
     }
 

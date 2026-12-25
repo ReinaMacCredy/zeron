@@ -16,11 +16,10 @@ local ContextMenu = require("@ds/context_menu")
 local SCRIPT = require("@app/screens/panel/annotate_script")
 local Builtins = require("@app/screens/plugins/builtins")
 local FIND_SCRIPT = require("@app/screens/panel/find_script")
-local PERSON_SCRIPT = require("@app/screens/panel/person_script")
-local FRAME_SCRIPT = require("@app/screens/panel/frame_script")
-local DIAG_SCRIPT = require("@app/screens/panel/diag_script")
 local AgentPage = require("@app/screens/panel/agent_page")
+local Pages = require("@app/screens/panel/page_view")
 local Presence = require("@app/screens/panel/browser_presence")
+local Stage = require("@app/screens/panel/stage")
 local boundary = require("@app/screens/shell/boundary")
 -- The composer's cargo (screens/chat/shared), if the chat page is here (a
 -- fixture mounts the panel alone).
@@ -41,30 +40,26 @@ type Tab = state.Tab
 
 local M = {}
 
-local titles = ui.state("panel_browser_titles", {} :: { [string]: string })
+local titles, icons, downloads = Pages.titles, Pages.icons, Pages.downloads
 local annotating = ui.state("panel_browser_annotating", {} :: { [string]: boolean })
-export type Download = { id: string, name: string, phase: string, received: number?, total: number?, path: string?, why: string? }
-local downloads = ui.state("panel_browser_downloads", {} :: { [string]: { Download } })
-local download_seq = 0
+type Download = Pages.Download
 
 local marked = ui.state("panel_browser_marked", {} :: { [string]: boolean })
 local session_picks = ui.state("panel_browser_session_picks", {} :: { [string]: number })
 local focused_once = ui.state("panel_browser_focused", {} :: { [string]: boolean })
-local webs: { [string]: any } = {}
 local nonces = ui.state("panel_browser_nonces", {} :: { [string]: number })
 local last_chips = ui.state("panel_browser_last_chip", {} :: { [string]: string })
 local FIND_FIELD, FIND_TALLY = 360, 96
 local MOST_PICKS = 24
 
 local DOTS = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="currentColor"><circle cx="5.25" cy="12" r="1.75"/><circle cx="12" cy="12" r="1.75"/><circle cx="18.75" cy="12" r="1.75"/></svg>'
+local TO_CHAT = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M20 12v3a3 3 0 0 1-3 3H9l-4 3v-3.4A3 3 0 0 1 4 15V8a3 3 0 0 1 3-3h4"/><path d="M20 4l-5 5m0-4v4h4"/></svg>'
 local GLYPH = require("@ds/icon_button").glyph_size("md")
 local function glyph(svg: string): Node
 	return ui.svg { src = `code:{svg}`, w = GLYPH, h = GLYPH, shrink = 0, aria_hidden = true, tint = "currentColor" }
 end
 
 local FIELD_CORNER = 14
-
-local heard = ui.state("panel_browser_heard", nil :: any)
 
 -- The browser tab showing now, for the app's ⌘⇧I.
 -- The browser tab showing now, for the app's keys (the shipping app's
@@ -184,9 +179,6 @@ zoom_command("panel.zoom_in", ui.t("panel.browser.command.zoom_in"):get(), "cmd+
 zoom_command("panel.zoom_out", ui.t("panel.browser.command.zoom_out"):get(), "cmd+-", -1)
 zoom_command("panel.zoom_reset", ui.t("panel.browser.command.zoom_reset"):get(), "cmd+0", 0)
 
-local icons = ui.state("panel_browser_icons", {} :: { [string]: string })
-local ICON_JS = "(() => { const link = document.querySelector('link[rel~=\"icon\"]'); return link ? link.href : new URL('/favicon.ico', location.href).href; })()"
-
 function M.icon(tab: Tab): string?
 	return icons:get()[tab.id]
 end
@@ -195,7 +187,7 @@ local finding = ui.state("panel_browser_finding", {} :: { [string]: boolean })
 local find_focus = ui.state("panel_browser_find_focus", 0)
 
 function M.page_has_keyboard(tab: Tab): boolean
-	local web = webs[tab.id]
+	local web = Pages.page(tab.id)
 	local ok, focused = pcall(function(): any
 		return if web then web.focused else false
 	end)
@@ -228,17 +220,11 @@ function M.open_settings(page: string?)
 	end)
 end
 
-local function has_page(web: any): boolean
-	local u = web.url
-	return type(u) == "string" and u ~= "" and u ~= "about:blank"
-end
+local has_page = Pages.has_page
 
-function M.page(id: string): any?
-	return webs[id]
-end
-
-function M.agent_line(id: string): Node
-	return Presence.line(id)
+-- (screens/panel/init draws it over the tab: the bar under the page says it now.)
+function M.agent_line(_id: string): Node
+	return ui.div {}
 end
 
 function M.title(tab: Tab): string?
@@ -250,13 +236,7 @@ function M.title(tab: Tab): string?
 end
 
 function M.close(tab: Tab)
-	local web = webs[tab.id] or api.web(`panel-browser-{tab.id}`)
-	webs[tab.id] = nil
-	pcall(function()
-		web:close()
-	end)
-	titles:set_key(tab.id, nil)
-	icons:set_key(tab.id, nil)
+	Pages.close(tab.id)
 	finding:set_key(tab.id, nil)
 	annotating:set_key(tab.id, nil)
 	nonces:set_key(tab.id, nil)
@@ -331,35 +311,6 @@ end
 
 export type Props = { key: string, tab: string, project: any?, session: any?, open_url: ((url: string) -> ())?, profile: string?, [any]: any }
 
-local made_for = ui.state("panel_browser_profile", {} :: { [string]: string })
-
-local function page_for(id: string, profile: string): any
-	local was = made_for:peek()[id]
-	local web = webs[id]
-	if was and was ~= profile then
-		local old = web or api.web(`panel-browser-{id}`)
-		pcall(function()
-			old:close()
-		end)
-		web = nil
-		webs[id] = nil
-	end
-	if not web then
-		web = api.web(`panel-browser-{id}`, {
-			profile = profile,
-			messages = true,
-			new_windows = true,
-			inspectable = data.inspectable:peek(),
-			isolated = { PERSON_SCRIPT, DIAG_SCRIPT, { source = FRAME_SCRIPT, all_frames = true } },
-		})
-		webs[id] = web
-	end
-	if was ~= profile then
-		made_for:set_key(id, profile)
-	end
-	return web
-end
-
 local function is_file_error(e: any): boolean
 	if type(e) ~= "string" then
 		return false
@@ -387,27 +338,17 @@ Page = ui.component(function(props: Props): Node
 		return state.find(key, id)
 	end
 	local t0 = tab()
-	local web = page_for(id, profile)
+	local web = Pages.web(id, profile)
 	local address = ui.use_state(if t0 and t0.url then t0.url else "")
 	local last_url: string = address:peek()
 	local problem = ui.use_state(nil :: string?)
 	local mode = ui.use_state(annotating:peek()[id] == true)
 
-	local committed = ui.use_state(false)
-	local crashed = ui.use_state(false)
-	local dismissed = ui.use_state(false)
 	local function failed(): boolean
-		if not has_page(web) or web.error == nil or dismissed:get() then
-			return false
-		end
-		return crashed:get() or not committed:get()
+		return Pages.failed(id)
 	end
 	local function dismiss(): boolean
-		if not failed() then
-			return false
-		end
-		dismissed:set(true)
-		return true
+		return Pages.dismiss(id)
 	end
 
 	if t0 and t0.url and not has_page(web) then
@@ -438,16 +379,6 @@ Page = ui.component(function(props: Props): Node
 	local function zoom_now(): number
 		return data.zoom_of(site())
 	end
-	local shown_zoom: number = 1
-	ui.effect(function()
-		local z = zoom_now()
-		if z ~= shown_zoom then
-			shown_zoom = z
-			pcall(function()
-				web:zoom(z)
-			end)
-		end
-	end)
 	local function zoom(by: number)
 		local host = site()
 		if not host then
@@ -456,20 +387,6 @@ Page = ui.component(function(props: Props): Node
 		local z = if by == 0 then data.default_zoom:peek() else data.step_zoom(data.zoom_of(host), by)
 		data.set_zoom(host, z)
 	end
-
-	local function record(url: string?)
-		if type(url) == "string" and has_page(web) and not web.error then
-			local t = web.title
-			data.visit(profile, url, if type(t) == "string" then t else nil)
-		end
-	end
-	ui.effect(function()
-		local t = web.title
-		local u = web.url
-		if type(t) == "string" and t ~= "" and type(u) == "string" then
-			data.retitle(profile, u, t)
-		end
-	end)
 
 	local suggestions: any = nil
 
@@ -487,18 +404,6 @@ Page = ui.component(function(props: Props): Node
 		end
 		submitted = nil
 		last_url = u
-		state.set_url(key, id, u)
-		ui.after(0, function()
-			record(u)
-		end)
-	end)
-	ui.effect(function()
-		local t = web.title
-		local now = titles:peek()[id]
-		local next_title = if type(t) == "string" and t ~= "" then t else nil
-		if now ~= next_title then
-			titles:set_key(id, next_title)
-		end
 	end)
 
 	local function stop_annotating()
@@ -589,7 +494,6 @@ Page = ui.component(function(props: Props): Node
 	end)
 
 	local on_state: (ended: string) -> ()
-	local take_download: (d: any) -> ()
 	local function on_pick(pick: { [string]: any })
 		local made = session_picks:peek()[id] or 0
 		if not shared or made >= MOST_PICKS then
@@ -673,27 +577,6 @@ Page = ui.component(function(props: Props): Node
 		end
 	end)
 
-	local function find_icon()
-		web:eval(ICON_JS, function(value: any, err: string?)
-			if err or type(value) ~= "string" or not api.allowed(value) then
-				if icons:peek()[id] then
-					icons:set_key(id, nil)
-				end
-				return
-			end
-			ui.call("favicon.fetch", { url = value }):after(function(path: any)
-				local now = if type(path) == "string" and path ~= "" then path else nil
-				if icons:peek()[id] ~= now then
-					icons:set_key(id, now)
-				end
-				local u = web.url
-				if now and type(u) == "string" then
-					data.set_icon(profile, u, now)
-				end
-			end, function() end)
-		end)
-	end
-
 	local function same_page(a: string?, b: any): boolean
 		if type(a) ~= "string" or type(b) ~= "string" then
 			return false
@@ -717,6 +600,26 @@ Page = ui.component(function(props: Props): Node
 		web:run(`{SCRIPT}\n;window.__zeronAnnotator.restore([{table.concat(items, ",")}]);`)
 		marked:set_key(id, true)
 	end
+
+	ui.on_cleanup(Pages.use(id, {
+		annotation = function(value: any)
+			if value.nonce ~= nonces:peek()[id] then
+				return
+			end
+			if value.event == "pick" and type(value.pick) == "table" then
+				on_pick(value.pick)
+			elseif value.event == "state" and type(value.state) == "string" then
+				on_state(value.state)
+			end
+		end,
+		committed = function()
+			if annotating:peek()[id] then
+				on_state("cancelled")
+			end
+		end,
+		finished = restore_marks,
+		open_url = props.open_url,
+	}))
 
 	local function loading(): boolean
 		return web.loading == true
@@ -960,7 +863,22 @@ Page = ui.component(function(props: Props): Node
 		shrink = 0,
 		gap = "$space.1",
 		items = "center",
-		Presence.resume(id),
+		ui.show(function(): boolean
+			local r = Presence.all()[id]
+			return r ~= nil and r.current
+		end, IconButton {
+			id = `panel-browser-to-chat-{id}`,
+			label = ui.t("panel.browser.agent_show_in_chat"),
+			tooltip_side = "bottom",
+			tone = "quiet",
+			glyph(TO_CHAT),
+			on_click = function()
+				local r = Presence.all(true)[id]
+				if r then
+					Stage.move(r.chat, "card")
+				end
+			end,
+		}),
 		ui.show(function(): boolean
 			return Builtins.on("browser_annotate")
 		end, ds.ToggleButton {
@@ -1114,66 +1032,6 @@ Page = ui.component(function(props: Props): Node
 	local function list(): { Download }
 		return downloads:get()[id] or {}
 	end
-	local function change(did: string, edit: ((Download) -> Download)?)
-		local now = downloads:peek()[id] or {}
-		local next: { Download } = {}
-		for _, one in now do
-			if one.id ~= did then
-				table.insert(next, one)
-			elseif edit then
-				table.insert(next, edit(table.clone(one)))
-			end
-		end
-		downloads:set_key(id, if #next > 0 then next else nil)
-	end
-	take_download = function(d: any)
-		download_seq += 1
-		local did = `{os.time()}-{download_seq}`
-		local name = if type(d.name) == "string" and d.name ~= "" then d.name else ui.t("panel.browser.download.untitled"):get()
-		local now = table.clone(downloads:peek()[id] or {})
-		table.insert(now, { id = did, name = name, phase = "asking" })
-		downloads:set_key(id, now)
-		local ok, promise = pcall(function(): any
-			return d:ask({
-				on_progress = function(received: number, total: number?)
-					change(did, function(one: Download): Download
-						one.phase = "saving"
-						one.received, one.total = received, total
-						return one
-					end)
-				end,
-				on_finish = function(done: boolean, err: string?)
-					change(did, function(one: Download): Download
-						one.phase = if done then "saved" else "failed"
-						one.why = if done then nil else err
-						return one
-					end)
-				end,
-			})
-		end)
-		if not ok or not promise then
-			change(did, nil)
-			return
-		end
-		promise:after(function(file: any)
-			if type(file) ~= "table" then
-				change(did, nil)
-				return
-			end
-			change(did, function(one: Download): Download
-				if one.phase == "asking" then
-					one.phase = "saving"
-				end
-				one.path = file.path
-				if type(file.name) == "string" and file.name ~= "" then
-					one.name = file.name
-				end
-				return one
-			end)
-		end, function()
-			change(did, nil)
-		end)
-	end
 	local function size_of(bytes: number): string
 		if bytes >= 1024 * 1024 then
 			return string.format("%.1f MB", bytes / (1024 * 1024))
@@ -1263,7 +1121,7 @@ Page = ui.component(function(props: Props): Node
 				tone = "quiet",
 				label = ui.t("panel.browser.download.dismiss", { name = one.name }),
 				on_click = function()
-					change(one.id, nil)
+					Pages.change_download(id, one.id, nil)
 				end,
 			}),
 		}
@@ -1388,8 +1246,6 @@ Page = ui.component(function(props: Props): Node
 	end
 	preview_list = services
 
-	local failed_url: string? = nil
-
 	local content = ui.presence(function(): string
 		return if has_page(web) then "page" else "start"
 	end, function(which: string): Node
@@ -1411,82 +1267,7 @@ Page = ui.component(function(props: Props): Node
 				},
 			}
 		end
-		return api.view {
-			id = `panel-browser-page-{id}`,
-			label = ui.t("panel.browser.web_page"),
-			web = web,
-			w_full = true,
-			grow = 1,
-			min_h = 0,
-			on_message = function(value: any, _origin: string, main_frame: boolean)
-				heard:set({ value = value, main_frame = main_frame })
-				if not main_frame and type(value) == "table" and (value.kind == "zeron.frame" or value.kind == "zeron.frame_gone") then
-					AgentPage.frame(id, value)
-					return
-				end
-				if main_frame and type(value) == "table" and value.kind == "zeron.person" then
-					pcall(ui.invoke, "browser_control.person", { tab = id })
-					return
-				end
-				if not main_frame or type(value) ~= "table" or value.kind ~= "zeron.annotation" then
-					return
-				end
-				if value.nonce ~= nonces:peek()[id] then
-					return
-				end
-				if value.event == "pick" and type(value.pick) == "table" then
-					on_pick(value.pick)
-				elseif value.event == "state" and type(value.state) == "string" then
-					on_state(value.state)
-				end
-			end,
-			on_error = function(url: string, _why: string)
-				if url == "" then
-					crashed:set(true)
-				end
-			end,
-			on_navigate = function(e: any)
-				if type(e) == "table" and e.kind == "started" then
-					committed:set(false)
-					crashed:set(false)
-					dismissed:set(false)
-				elseif type(e) == "table" and e.kind == "committed" then
-					committed:set(true)
-					AgentPage.frames_reset(id)
-					Presence.navigated(id)
-				end
-				if type(e) == "table" and e.kind == "committed" and annotating:peek()[id] then
-					on_state("cancelled")
-				end
-				if type(e) == "table" and e.kind == "failed" and type(e.url) == "string" and e.url ~= "" then
-					failed_url = e.url
-					AgentPage.failed(id, e.url, web.error)
-				end
-				if type(e) == "table" and e.kind == "finished" then
-					restore_marks()
-					find_icon()
-				end
-			end,
-			on_download = function(d: any)
-				if not AgentPage.download(id, d, web.url) then
-					take_download(d)
-				end
-			end,
-			on_dialog = function(d: any)
-				AgentPage.dialog(id, d)
-			end,
-			on_choose_files = function(f: any)
-				AgentPage.choose(id, f)
-			end,
-			on_new_window = function(url: string)
-				if AgentPage.popup(key, id, url) then
-					return
-				end
-				if props.open_url and api.allowed(url) then
-					props.open_url(url)
-				end
-			end,
-		}
+		return Stage.Panel { tab = id, profile = profile }
 	end, { w_full = true, grow = 1, min_h = 0 })
 
 	local function offline(): boolean
@@ -1522,7 +1303,7 @@ Page = ui.component(function(props: Props): Node
 					action = {
 						label = ui.t("panel.browser.open_in_browser") :: any,
 						on_click = function()
-							local u = failed_url or web.url
+							local u = Pages.failed_url(id) or web.url
 							if type(u) == "string" then
 								api.open_externally(u)
 							end
@@ -1580,9 +1361,9 @@ Page = ui.component(function(props: Props): Node
 			grow = 1,
 			min_h = 0,
 			content,
-			Presence.overlay(id),
 			trouble,
 		},
+		Presence.Bar(id),
 		suggestions.list(field_box, root_ref, FIELD_CORNER),
 	}
 end)

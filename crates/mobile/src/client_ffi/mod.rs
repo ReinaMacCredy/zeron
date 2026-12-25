@@ -130,6 +130,11 @@ impl CoreClient {
         (&*self.client.workspace()).into()
     }
 
+    /// What moved since `revision`, for an app that keeps a copy of [`Self::workspace`].
+    pub fn workspace_since(&self, revision: u64) -> WorkspaceChange {
+        (&self.client.workspace_since(revision)).into()
+    }
+
     pub fn front_page(&self) -> FrontPage {
         (&self.client.workspace().front).into()
     }

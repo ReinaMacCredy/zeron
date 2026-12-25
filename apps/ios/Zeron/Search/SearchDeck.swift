@@ -1,5 +1,10 @@
 import UIKit
 
+/// What a search lists, told the words as they are typed.
+protocol SearchList: UIView {
+    func search(_ text: String)
+}
+
 /// The one search of More and the sidebar: the control that opens it grows into the field, which then rides the keyboard.
 final class SearchDeck: UIView, UITextFieldDelegate {
     /// The closed control: the field starts from it and goes back to it.
@@ -14,7 +19,18 @@ final class SearchDeck: UIView, UITextFieldDelegate {
         var worded = false
     }
 
-    let results: SearchResults
+    /// What it searches: everything, unless a page has a list of its own.
+    struct Subject {
+        let list: any SearchList
+        /// In the field while it is empty.
+        let words: String
+        /// In the middle until something is typed.
+        let hint: String
+    }
+
+    private let everything: Subject
+    private var results: any SearchList
+    private let hint = UILabel()
     /// The results and the prompt, and the glass over them.
     let panel = UIView()
     var glass: [UIView] { [bar, close] }
@@ -23,7 +39,7 @@ final class SearchDeck: UIView, UITextFieldDelegate {
 
     private let rest: () -> Rest
     private let covers: () -> [UIView]
-    private let bar = Glass.surface()
+    private let bar = Glass.field()
     private let close = Glass.surface(interactive: true)
     private let mark = SearchDeck.glyph("magnifyingglass")
     private let tail = SearchDeck.glyph(nil)
@@ -41,6 +57,7 @@ final class SearchDeck: UIView, UITextFieldDelegate {
     private static let gap: CGFloat = 12
 
     init(results: SearchResults, rest: @escaping () -> Rest, covers: @escaping () -> [UIView]) {
+        everything = Subject(list: results, words: "Search", hint: "Search threads, files, and projects")
         self.results = results
         self.rest = rest
         self.covers = covers
@@ -51,13 +68,12 @@ final class SearchDeck: UIView, UITextFieldDelegate {
 
         let magnifier = Self.glyph("magnifyingglass", size: 21)
         magnifier.tintColor = Palette.secondary
-        let words = UILabel()
-        words.text = "Search threads, files, and projects"
-        words.font = Fonts.ui(.sansMedium, TypeScale.size(16.5))
-        words.textColor = Palette.text
-        words.textAlignment = .center
-        words.numberOfLines = 0
-        for v in [magnifier, words] as [UIView] { prompt.addArrangedSubview(v) }
+        hint.text = everything.hint
+        hint.font = Fonts.ui(.sansMedium, TypeScale.size(16.5))
+        hint.textColor = Palette.text
+        hint.textAlignment = .center
+        hint.numberOfLines = 0
+        for v in [magnifier, hint] as [UIView] { prompt.addArrangedSubview(v) }
         prompt.axis = .vertical
         prompt.alignment = .center
         prompt.spacing = 12
@@ -66,7 +82,7 @@ final class SearchDeck: UIView, UITextFieldDelegate {
         results.mask = fades
         for v in [results, prompt] as [UIView] { panel.addSubview(v) }
 
-        word.text = "Search"
+        word.text = everything.words
         word.font = Fonts.ui(.sansMedium, 16)
         word.textColor = Palette.tertiary
         word.isAccessibilityElement = false
@@ -163,6 +179,22 @@ final class SearchDeck: UIView, UITextFieldDelegate {
     override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
         let hit = super.hitTest(point, with: event)
         return hit === self ? nil : hit
+    }
+
+    /// Searches a page's own list, or everything again.
+    func turn(to subject: Subject?) {
+        let next = subject ?? everything
+        guard next.list !== results else { return }
+        close(animated: false)
+        results.search("")
+        results.mask = nil
+        results.removeFromSuperview()
+        results = next.list
+        results.mask = fades
+        panel.insertSubview(results, at: 0)
+        word.text = next.words
+        hint.text = next.hint
+        setNeedsLayout()
     }
 
     // MARK: Opening and closing

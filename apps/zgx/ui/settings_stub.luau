@@ -122,17 +122,18 @@ local engine: { [string]: any } = {
 		beforeResume = true,
 	},
 	GetToolSettings = { settings = { disabledTools = {}, disabledGroups = {}, agentsUseFullToken = false }, disabled = { "computer_screenshot", "device_open" } },
-	-- (Settings → Computer use: the engine's defaults, and two apps once allowed always.)
+	-- (Settings → Browser and computer: the engine's defaults, and two apps and a site once allowed always.)
 	GetComputerSettings = {
 		computerControlEnabled = false,
 		browserDeveloperAccess = false,
-		autoOpenComputerPane = true,
-		computerPreviewSize = "compact",
-		computerPreviewPlacement = "rail",
 		agentCursorColorMode = "stock",
 		agentCursorFillColor = "",
 		agentCursorRimColor = "",
-		alwaysAllowedApps = { { bundleId = "com.mitchellh.ghostty", name = "Ghostty" }, { bundleId = "com.example.tool" } },
+		alwaysAllowedApps = {
+			{ bundleId = "com.mitchellh.ghostty", name = "Ghostty" },
+			{ bundleId = "com.example.tool" },
+			{ bundleId = "site:https://shop.example", name = "https://shop.example" },
+		},
 	},
 	-- (General → Predictions: the engine's defaults.)
 	GetPredictionSettings = { enabled = false },
@@ -166,6 +167,9 @@ local TOOL_GROUPS = {
 	{ group = "workspace", title = "Workspace", summary = "Files and shells.", tools = {
 		{ name = "run_shell", summary = "Run a shell." },
 		{ name = "read_file", summary = "Read a file." },
+	} },
+	{ group = "browser", title = "Browser", summary = "Real web pages.", tools = {
+		{ name = "browser", summary = "" },
 	} },
 	{ group = "computer", title = "Computer", summary = "Use the desktop.", tools = {
 		{ name = "computer_screenshot", summary = "" },

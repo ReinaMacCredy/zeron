@@ -3,11 +3,9 @@ use serde_json::{Map, Value};
 
 use super::bounds::{js_len, js_slice, safe_integer};
 
-pub const CUA_DRIVER_VERSION: &str = "0.28.2";
+pub const CUA_DRIVER_VERSION: &str = "0.84.1";
 pub const CUA_NATIVE_REVISION: u64 = 39;
-pub const CUA_DRIVER_SOURCE: &str = "7fe7c33f741ee2dd5961ba80044d59f93b48ba47";
-pub const CUA_DRIVER_ARCHIVE_SHA256: &str =
-    "d0c276a933465e70765d60e1c244d803276b5b5805e6b9e4311841169620470e";
+pub const CUA_DRIVER_SOURCE: &str = "7146d0d8ae3869bc5ddff8738603231f3a50bcbc";
 pub const CUA_SETUP_TIMEOUT_MS: u64 = 120_000;
 pub const CUA_MAX_REQUEST_BYTES: usize = 1024 * 1024;
 pub const CUA_MAX_RESPONSE_BYTES: usize = 96 * 1024 * 1024;
@@ -370,10 +368,8 @@ mod tests {
         "get_agent_cursor_state",
         "start_session",
         "end_session",
-        "escalate_session",
         "get_session",
         "list_sessions",
-        "get_session_state",
         "set_agent_cursor_enabled",
         "set_agent_cursor_motion",
         "set_agent_cursor_theme",
@@ -382,12 +378,8 @@ mod tests {
         "start_recording",
         "stop_recording",
         "get_recording_state",
-        "replay_trajectory",
-        "install_ffmpeg",
         "health_report",
         "check_for_update",
-        "history_status",
-        "history_query",
         "page",
         "get_browser_state",
         "browser_prepare",
@@ -398,6 +390,15 @@ mod tests {
         "browser_set_input_files",
         "browser_download",
         "browser_pointer",
+        "agent_display",
+        "browser_motion_policy",
+        "browser_select",
+        "get_guide",
+        "install_extension",
+        "parse_visual_regions",
+        "run_script",
+        "run_steps",
+        "set_agent_cursor_badge",
     ];
 
     fn sorted(names: &[&'static str]) -> Vec<&'static str> {
@@ -466,10 +467,8 @@ mod tests {
                 "right_click",
                 "start_session",
                 "end_session",
-                "escalate_session",
                 "get_session",
                 "list_sessions",
-                "get_session_state",
                 "set_agent_cursor_enabled",
                 "set_agent_cursor_motion",
                 "set_agent_cursor_theme",
@@ -478,12 +477,8 @@ mod tests {
                 "start_recording",
                 "stop_recording",
                 "get_recording_state",
-                "replay_trajectory",
-                "install_ffmpeg",
                 "health_report",
                 "check_for_update",
-                "history_status",
-                "history_query",
                 "page",
                 "get_browser_state",
                 "browser_prepare",
@@ -494,6 +489,15 @@ mod tests {
                 "browser_set_input_files",
                 "browser_download",
                 "browser_pointer",
+                "agent_display",
+                "browser_motion_policy",
+                "browser_select",
+                "get_guide",
+                "install_extension",
+                "parse_visual_regions",
+                "run_script",
+                "run_steps",
+                "set_agent_cursor_badge",
             ])
         );
     }
