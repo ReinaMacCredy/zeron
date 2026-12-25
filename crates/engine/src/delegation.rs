@@ -253,10 +253,12 @@ impl Delegations {
             .collect()
     }
 
-    pub fn views(&self, parent: &str, sessions: &[Session]) -> Vec<DelegatedTaskView> {
+    pub fn views(&self, parent: &str, sessions: impl FnOnce() -> Vec<Session>) -> Vec<DelegatedTaskView> {
         let now = Utc::now();
         let stopped = lock(&self.inner.state).stopped.clone();
-        self.of_parent(parent)
+        let tasks = self.of_parent(parent);
+        let sessions = if tasks.iter().any(DelegatedTask::is_open) { sessions() } else { Vec::new() };
+        tasks
             .into_iter()
             .map(|task| DelegatedTaskView {
                 cohort: if stopped.contains(&(task.parent_chat_id.clone(), task.parent_turn_id.clone())) {
@@ -266,7 +268,7 @@ impl Delegations {
                 },
                 unreachable: task.is_open()
                     && task.status != DelegatedStatus::Queued
-                    && row_of(sessions, &task)
+                    && row_of(&sessions, &task)
                         .is_none_or(|row| zeron_proto::view::session_stale(row, now)),
                 task,
             })
@@ -1281,8 +1283,8 @@ mod tests {
         assert!(store.waiting_on("parent", None).is_none(), "the finished one's result is disposed too");
         assert!(store.register(new_task("c", "t1")).is_err());
         store.register(new_task("c", "t2")).expect("the person's next turn starts work again");
-        assert_eq!(store.views("parent", &[])[0].cohort, CohortDisposition::Stopped);
-        assert_eq!(store.views("parent", &[])[2].cohort, CohortDisposition::Open);
+        assert_eq!(store.views("parent", Vec::new)[0].cohort, CohortDisposition::Stopped);
+        assert_eq!(store.views("parent", Vec::new)[2].cohort, CohortDisposition::Open);
     }
 
     #[test]
