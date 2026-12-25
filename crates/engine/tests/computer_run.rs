@@ -828,8 +828,14 @@ async fn the_engine_s_endpoint_serves_a_computer_run_its_tools_and_keeps_the_sec
         .serve_mcp_endpoint(rig.core.rpc_service())
         .await
         .unwrap();
+    // Off macOS an engine with no desktop app to act through lists no computer tool.
+    let host = fake_host(&rig, ComputerHostMethod::Stop);
     let computer = rig.core.computer.clone();
-    wait_for(|| computer.service().is_some(), "the computer service").await;
+    wait_for(
+        || computer.service().is_some_and(|service| service.supported),
+        "the hosted service",
+    )
+    .await;
     rig.run(
         "c1",
         "/computer-use open Calculator",
@@ -860,6 +866,7 @@ async fn the_engine_s_endpoint_serves_a_computer_run_its_tools_and_keeps_the_sec
         "the catalog the run's secret opens is listed: {listed}"
     );
     assert!(listed.contains("\"name\":\"create_chat\""), "{listed}");
+    host.abort();
     rig.core.shutdown().await;
 }
 
@@ -2114,6 +2121,7 @@ impl Rig {
     }
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn request_secret_saves_a_private_file_and_the_value_stays_out_of_the_chat() {
     use std::os::unix::fs::PermissionsExt;
