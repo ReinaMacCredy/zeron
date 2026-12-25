@@ -157,13 +157,26 @@ fn net(err: reqwest::Error) -> ClientError {
     ClientError::Network(err.to_string())
 }
 
+/// A sign-in that confirms this phone: a fresh one, whatever session the browser holds.
+pub fn device_confirm_url(state: &str) -> String {
+    format!("{}&max_age=0", workos_authorize_url(state))
+}
+
+/// The edge's tokens, and its step-up ticket kept for registering this phone's key
+/// ([`crate::device_key`]): it never leaves the core.
 pub async fn exchange_code(edge_url: &str, code: &str) -> Result<AuthExchange> {
+    #[derive(Deserialize)]
+    struct StepUp {
+        token: String,
+    }
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase")]
     struct Reply {
         user: AuthUser,
         access_token: String,
         refresh_token: String,
+        #[serde(default)]
+        step_up: Option<StepUp>,
     }
     let url = endpoint(edge_url, "auth/exchange");
     let code = code.trim().to_owned();
@@ -175,6 +188,9 @@ pub async fn exchange_code(edge_url: &str, code: &str) -> Result<AuthExchange> {
             .await
             .map_err(net)?;
         let reply: Reply = check(response).await?.json().await.map_err(net)?;
+        if let Some(step_up) = reply.step_up.filter(|s| !s.token.is_empty()) {
+            crate::device_key::keep_ticket(&reply.user.id, step_up.token);
+        }
         Ok(AuthExchange {
             user: reply.user,
             tokens: AuthTokens {

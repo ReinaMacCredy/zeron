@@ -5,7 +5,6 @@ local route = require("@app/screens/shell/route")
 local FileLinks = require("@app/screens/chat/file_links")
 local FileCards = require("@app/screens/chat/file_cards")
 local Shared = require("@app/screens/chat/shared")
-local Computer = require("@app/screens/settings/computer")
 local FilePaths = require("@app/screens/files/paths")
 local boundary = require("@app/screens/shell/boundary")
 local ConfigPanel = require("@app/screens/chat/config_panel")
@@ -46,18 +45,12 @@ function M.add(props: { [string]: any }, chat: () -> string?, session: () -> any
 		local id = chat()
 		return if id then store.answer_secret(id, request, secret) else nil
 	end
-	props.on_computer = function(request: string, question: string, answer: string): any
-		local id = chat()
-		return if id then store.answer_computer(id, request, question, answer) else nil
-	end
 	props.on_config_reopen = function()
 		local id = chat()
 		if id then
 			ConfigPanel.reopen(id)
 		end
 	end
-	props.computer_disclosure = Computer.shows_disclosure
-	props.on_computer_approved = Computer.mark_approved
 	props.on_computer_enable = function()
 		local id = chat()
 		if not id then
@@ -98,6 +91,11 @@ function M.add(props: { [string]: any }, chat: () -> string?, session: () -> any
 		answer = function(request: string, answer: any): any
 			local id = chat()
 			return if id then store.answer(id, request, { values = answer.values, text = "", note = answer.note }) else nil
+		end,
+		signs_in = function(request: string): boolean
+			local s = session()
+			local a = if s then s.ask else nil
+			return a ~= nil and a.request == request and a.kind == "sign_in"
 		end,
 	}
 	props.on_visual_send = function(text: string, title: string): boolean

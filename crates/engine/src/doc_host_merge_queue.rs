@@ -11,8 +11,8 @@ use super::delegation::{TITLE_CHARS, one_line};
 use super::*;
 use crate::commands::Commands;
 use crate::merge_queue::{
-    ALLOW, ASK_ID, AskKind, Check, Entry, EntryState, LET_THROUGH, MERGE, MergeQueue, Submission,
-    short,
+    ALLOW, ASK_ID, AskKind, Check, Entry, EntryState, LET_THROUGH, MERGE, MergeQueue, PictureKind,
+    ProposedCheck, Shown, Submission, Tell, short,
 };
 
 const RULES: &str = "\
@@ -21,10 +21,11 @@ You run this project's merge queue: every finished branch is handed in here, and
 1. `batch` puts the waiting branches together in the batch worktree it names. On a conflict, resolve it there, git add, git commit, then call `batch` again.
 2. `check` runs what the batch needs, with a second try for a red one and a run on the target branch to see whose fault it is. You are woken with the result.
 3. A red check that passes without the batch: read its log and the changed files to find the branch. Fix a conflict, a compile error or a test that pins the old words yourself, as a commit in the batch worktree, then `check` again. A fault in the logic goes back with `return`, with what failed and how to see it; call `batch` and go on with the rest. When you cannot tell which branch it is, batch half of them.
-4. Compare the result with what each thread was asked for (`asked`). Read a branch with `git diff <target>...<branch>`, three dots: cut from an older target it is still fine, since the batch merges it and removes nothing that landed since. A change the person can see needs their yes: build and look at it yourself, show them a picture here, then `ask_merge`. If a branch says nothing shows and something does, `mark_visible`.
+4. Compare the result with what each thread was asked for (`asked`). Read a branch with `git diff <target>...<branch>`, three dots: cut from an older target it is still fine, since the batch merges it and removes nothing that landed since. A change the person can see needs their yes: build and look at it yourself, show them a picture here, then `ask_merge`. Its card on the Git page shows the `before` and `after` pictures it was handed in with; when it has none, or the batch shows it otherwise, give it yours with `pictures`. If a branch says nothing shows and something does, `mark_visible`.
 5. `merge` lands the batch once nothing is left in its `todo`. It never pushes. The threads are told by Zeron; tell the person once for the whole batch, in their language.
 6. While a branch waits for the person, do not hold up the others: `batch` with the other entryIds, and take it in later. Its approval stays valid for that commit.
 7. A project without checks: read how it is tested (its scripts, CI, docs), then propose them with `ask_checks`.
+8. When the person wants a check to run on other devices too, name them in its `devices`; the one that is free and has the most memory runs it, and one with a full-screen game is left alone. To add devices to checks that are already there, pass only `name` and `devices`. A check that waits for a device, or that a device could not run, is not red: Zeron keeps trying, and `status` says what it waits for.
 
 Never commit to, merge into or push the target branch yourself, and never answer Zeron's own cards for the person.";
 
@@ -82,6 +83,17 @@ pub enum MergeAction {
         visible: bool,
         #[serde(default)]
         note: Option<String>,
+        #[serde(default)]
+        before: Option<String>,
+        #[serde(default)]
+        after: Option<String>,
+    },
+    Pictures {
+        entry_id: String,
+        #[serde(default)]
+        before: Option<String>,
+        #[serde(default)]
+        after: Option<String>,
     },
     Return {
         entry_id: String,
@@ -101,7 +113,7 @@ pub enum MergeAction {
     Stop,
     AskChecks {
         #[serde(default)]
-        checks: Option<Vec<Check>>,
+        checks: Option<Vec<ProposedCheck>>,
     },
     AskMerge,
     AskWaive {
@@ -133,13 +145,14 @@ struct Place {
 impl DocHost {
     pub fn set_merge_queue(&self, queue: MergeQueue, commands: Commands) {
         let unfinished = queue.unfinished();
+        queue.sweep();
         let _ = self.inner.merge_queue.set((queue, commands));
         for space in unfinished {
             self.spawn_checks(&space);
         }
     }
 
-    fn merge_queue(&self) -> Result<&MergeQueue, String> {
+    pub fn merge_queue(&self) -> Result<&MergeQueue, String> {
         self.inner
             .merge_queue
             .get()
@@ -220,7 +233,14 @@ impl DocHost {
             });
         }
         match p.action {
-            MergeAction::Status => queue.view(space).await,
+            MergeAction::Status => {
+                let mut view = queue.view(space).await?;
+                let devices = queue.looks(space).await?;
+                if !devices.is_empty() {
+                    view["devices"] = json!(devices);
+                }
+                Ok(view)
+            }
             MergeAction::Manage { target } => {
                 if chat.is_system() || chat.child_kind.is_some() || chat.delegation.is_some() {
                     return Err("only one of the person's own chats runs a merge queue".into());
@@ -252,6 +272,8 @@ impl DocHost {
                 asked,
                 visible,
                 note,
+                before,
+                after,
             } => {
                 let asked = asked.trim();
                 if asked.is_empty() {
@@ -280,6 +302,7 @@ impl DocHost {
                             asked: asked.to_owned(),
                             visible,
                             note: note.map(|n| n.trim().to_owned()).filter(|n| !n.is_empty()),
+                            shown: shown(&chat, before, after),
                         },
                     )
                     .await?;
@@ -339,6 +362,14 @@ impl DocHost {
                 }
                 Ok(json!({ "entry": entry }))
             }
+            MergeAction::Pictures {
+                entry_id,
+                before,
+                after,
+            } => {
+                let entry = queue.show(space, &entry_id, &shown(&chat, before, after))?;
+                Ok(json!({ "entry": entry }))
+            }
             MergeAction::MarkVisible { entry_id } => {
                 queue.mark_visible(space, &entry_id)?;
                 queue.view(space).await
@@ -362,7 +393,7 @@ impl DocHost {
                 let question = ask(
                     "checks",
                     "Merge checks",
-                    checks_question(&checks),
+                    checks_question(&checks, &queue.named_devices(checks.iter())),
                     [ALLOW, "Not these"],
                 );
                 self.ask_for_merge(
@@ -503,6 +534,11 @@ impl DocHost {
         Ok(out)
     }
 
+    /// The projects on this device whose merge queue waits for the person.
+    pub fn merge_queue_waits(&self) -> Result<tokio::sync::watch::Receiver<Vec<String>>, String> {
+        Ok(self.merge_queue()?.waits())
+    }
+
     /// A project's queue as the person's page shows it, null when it has none.
     pub async fn merge_queue_page(&self, space: &str) -> Result<Value, String> {
         self.merge_queue()?.page(space).await
@@ -522,7 +558,7 @@ impl DocHost {
             let mut hasher = std::collections::hash_map::DefaultHasher::new();
             page.to_string().hash(&mut hasher);
             let stamp = format!("{:016x}", hasher.finish());
-            let tick = if queue.running(space) {
+            let tick = if queue.printing(space) {
                 Duration::from_secs(1)
             } else {
                 Duration::from_secs(20)
@@ -669,7 +705,15 @@ impl DocHost {
         let space = space.to_owned();
         self.spawn_worker(async move {
             let setup = host.project_setup(&space);
-            let Some(mut text) = queue.drive(&space, &commands, setup).await else {
+            let tell: Tell = std::sync::Arc::new({
+                let (host, queue, space) = (host.clone(), queue.clone(), space.clone());
+                move |text| {
+                    if let Some(manager) = host.live_manager(&queue, &space) {
+                        host.wake_later(vec![(manager.id, text)]);
+                    }
+                }
+            });
+            let Some(mut text) = queue.drive(&space, &commands, setup, tell).await else {
                 return;
             };
             if let Some(manager) = host.live_manager(&queue, &space) {
@@ -748,16 +792,66 @@ fn handed_in(entry: &Entry, by: &Chat) -> String {
     if let Some(note) = &entry.note {
         text.push_str(&format!("\nNote: {note}"));
     }
+    if entry.visible {
+        let has = |kind| entry.pictures.iter().any(|p| p.kind == kind);
+        text.push_str(match (has(PictureKind::Before), has(PictureKind::After)) {
+            (true, true) => "\nPictures: before and after",
+            (false, true) => "\nPictures: after only",
+            (true, false) => "\nPictures: before only",
+            (false, false) => "\nPictures: none",
+        });
+    }
     text
 }
 
-fn checks_question(checks: &[Check]) -> String {
+/// Paths an agent gave, a relative one from its chat's folder.
+fn shown(chat: &Chat, before: Option<String>, after: Option<String>) -> Shown {
+    let path = |given: Option<String>| {
+        let given = given
+            .map(|p| p.trim().to_owned())
+            .filter(|p| !p.is_empty())?;
+        let path = PathBuf::from(given);
+        Some(match chat.work_path() {
+            Some(folder) if path.is_relative() => std::path::Path::new(folder).join(path),
+            _ => path,
+        })
+    };
+    Shown {
+        before: path(before),
+        after: path(after),
+    }
+}
+
+fn checks_question(checks: &[Check], devices: &Value) -> String {
     if checks.is_empty() {
         return "Merge without running any check in this project?".into();
     }
-    let mut text = "Run these commands on this device before every merge?".to_owned();
+    let elsewhere = checks.iter().any(|check| !check.devices.is_empty());
+    let mut text = if elsewhere {
+        "Run these commands before every merge, each on one of the devices it names?"
+    } else {
+        "Run these commands on this device before every merge?"
+    }
+    .to_owned();
     for check in checks {
         text.push_str(&format!("\n\n{}\n{}", check.name, check.command));
+        if elsewhere {
+            let on: Vec<String> = check
+                .devices
+                .iter()
+                .map(|id| {
+                    let name = devices[id]["name"].as_str().unwrap_or(id);
+                    match devices[id]["shell"].as_str() {
+                        Some(shell) => format!("{name} ({shell})"),
+                        None => name.to_owned(),
+                    }
+                })
+                .collect();
+            text.push_str(&match on.is_empty() {
+                true => "\non this device".to_owned(),
+                false => format!("\non {}", on.join(" or ")),
+            });
+        }
         if !check.paths.is_empty() {
             text.push_str(&format!(
                 "\nonly when these change: {}",

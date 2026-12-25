@@ -11,6 +11,7 @@
 
 mod background;
 mod compaction;
+mod control;
 mod freshness;
 mod memo;
 mod prediction;
@@ -38,6 +39,7 @@ use zeron_proto::{
 };
 
 pub use background::BackgroundRoster;
+pub use control::ControlSessions;
 pub use memo::Memo;
 pub use review::{NextReviewer, ReviewChip, ReviewSnapshot, model_levels};
 pub use snapshot::{
@@ -186,6 +188,7 @@ struct CoreState {
     transcript_revision: u64,
     composer_revision: u64,
     token_rate: Option<u32>,
+    control: control::ControlLog,
     compaction: Option<(CompactionWait, i64)>,
     /// This device's own `CompactChat` is in flight.
     compacting: bool,
@@ -219,6 +222,7 @@ pub(crate) struct SessionCore {
     recompute_gate: Mutex<()>,
     view_attached: AtomicBool,
     rate_watch: Mutex<Option<tokio_util::sync::CancellationToken>>,
+    control_watch: Mutex<Option<tokio_util::sync::CancellationToken>>,
     prediction_watch: Mutex<Option<tokio_util::sync::CancellationToken>>,
     output_watch: Mutex<Option<tokio_util::sync::CancellationToken>>,
     freshness_watch: Mutex<Option<tokio_util::sync::CancellationToken>>,
@@ -294,6 +298,7 @@ impl SessionCore {
                 transcript_revision: 0,
                 composer_revision: 0,
                 token_rate: None,
+                control: Default::default(),
                 compaction: None,
                 compacting: false,
                 kept_full_history: None,
@@ -311,6 +316,7 @@ impl SessionCore {
             recompute_gate: Mutex::new(()),
             view_attached: AtomicBool::new(false),
             rate_watch: Mutex::new(None),
+            control_watch: Mutex::new(None),
             prediction_watch: Mutex::new(None),
             output_watch: Mutex::new(None),
             freshness_watch: Mutex::new(None),
@@ -621,6 +627,7 @@ impl SessionCore {
                 working_since_ms,
                 cloud_booting,
                 token_rate: st.token_rate.filter(|_| working),
+                controls: st.control.sessions(),
                 limits_rev: client.workspace.limits_rev(),
                 compaction: st.compaction.clone(),
                 restored_at_ms,
@@ -632,6 +639,7 @@ impl SessionCore {
                 || previous.compaction != live.compaction
                 || previous.working_since_ms != live.working_since_ms
                 || previous.token_rate != live.token_rate
+                || !Arc::ptr_eq(&previous.controls, &live.controls)
                 || previous.limits_rev != live.limits_rev
                 || previous.hydrated != st.hydrated
                 || previous.restored_at_ms != live.restored_at_ms
@@ -1464,6 +1472,7 @@ struct LiveFlags {
     #[allow(dead_code)]
     cloud_booting: bool,
     token_rate: Option<u32>,
+    controls: Arc<ControlSessions>,
     limits_rev: u64,
     compaction: Option<(CompactionWait, i64)>,
     /// Its Cloud machine rebuilt its chat store then (a note until dismissed).
@@ -1617,6 +1626,7 @@ fn build_snapshot(
         catching_up: live.catching_up,
         working_since_ms: live.working_since_ms,
         token_rate: live.token_rate,
+        controls: live.controls,
         limits_rev: live.limits_rev,
         compaction: live.compaction,
         pending: st.pending.clone(),
@@ -1803,6 +1813,7 @@ impl SessionHandle {
         }
         if attached != was {
             self.core.follow_token_rate(attached);
+            self.core.follow_control(attached);
         }
     }
 
@@ -2149,22 +2160,6 @@ impl SessionHandle {
         Ok(true)
     }
 
-    pub async fn computer_still_frame(&self) -> Result<Option<crate::computer::ComputerStill>> {
-        let host = self.composer().host.clone();
-        if host.device_id.is_empty() || !host.online {
-            return Ok(None);
-        }
-        let client = self.core.client()?;
-        let reply = client
-            .host_rpc(
-                &host.device_id,
-                zeron_rpc::methods::GET_COMPUTER_STILL_FRAME,
-                serde_json::json!({ "chatId": self.core.chat_id }),
-            )
-            .await?;
-        Ok(crate::computer::parse_still_reply(&reply))
-    }
-
     async fn chat_host_rpc<T: serde::de::DeserializeOwned>(
         &self,
         method: &'static str,
@@ -2181,17 +2176,6 @@ impl SessionHandle {
             .host_rpc(&host.device_id, method, params)
             .await?;
         serde_json::from_value(reply).map_err(|e| ClientError::Internal(e.to_string()))
-    }
-
-    /// Per chat, as the host's revoke is: other chats keep their access.
-    pub async fn computer_stop(&self) -> Result<bool> {
-        let reply: serde_json::Value = self
-            .chat_host_rpc(
-                zeron_rpc::methods::COMPUTER_REVOKE_DESKTOP,
-                serde_json::json!({}),
-            )
-            .await?;
-        Ok(reply["revoked"].as_bool().unwrap_or(false))
     }
 
     pub async fn close_pick_page(&self, title: &str) -> Result<()> {
@@ -2825,6 +2809,7 @@ mod setup_placeholder_tests {
             transcript_revision: 0,
             composer_revision: 0,
             token_rate: None,
+            control: Default::default(),
             compaction: None,
             compacting: false,
             kept_full_history: None,

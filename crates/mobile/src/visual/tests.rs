@@ -236,6 +236,19 @@ fn tables_lay_cells_in_columns_under_a_header() {
     let right = 300.0 - layout::metrics::TABLE_CELL_PAD;
     assert!((value.x + value.width - right).abs() < 0.5, "{value:?}");
     assert!((p95.x + p95.width - right).abs() < 0.5, "{p95:?}");
+
+    for width in (250..450).step_by(5) {
+        let laid = lay(
+            r#"return ui.table { columns = { "Name", "Meaning", "Free" }, rows = { { "Reefade", "Reef + ADE: many agents build one thing", ".dev, .app, .com, npm" } } }"#,
+            width as f32,
+        );
+        let units: Vec<u16> = laid.paint.text.encode_utf16().collect();
+        let whole = laid.paint.runs.iter().any(|r| {
+            String::from_utf16_lossy(&units[r.start as usize..(r.start + r.len) as usize])
+                .contains(".com,")
+        });
+        assert!(whole, "a name is cut at {width}");
+    }
 }
 
 #[test]

@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 
+use zeron_text::SegmentBreak;
 use zeron_visual::{Align, Axis, HandlerId, Justify, Node, NodeKind, TextSize, Weight};
 
 use super::chart;
@@ -493,12 +494,21 @@ impl<'a, 'b> Layouter<'a, 'b> {
         let color = super::Rgba::default();
         let whole = self.ctx.line(text, face, color);
         let text = whole.p.text();
-        // (".ts, .tsx" is one piece: no line starts with a dot.)
-        let pieces = whole.p.segment_ranges();
-        let pieces = pieces.iter().map(|(words, ..)| &text[words.clone()]);
+        // (No line starts with a dot, so ".ts, .tsx" is one piece, though two segments.)
+        let mut from = None;
+        let segments = whole.p.segment_ranges().into_iter();
+        let pieces = segments
+            .zip(whole.p.segment_breaks())
+            .filter_map(|((words, ..), after)| {
+                let start = *from.get_or_insert(words.start);
+                (after != SegmentBreak::WhitespaceOverflow).then(|| {
+                    from = None;
+                    &text[start..words.end]
+                })
+            });
         let word = text
             .split_whitespace()
-            .chain(pieces.filter(|piece| piece.contains(' ')))
+            .chain(pieces.filter(|piece| piece.contains(char::is_whitespace)))
             .map(|w| self.ctx.line(w, face, color).natural())
             .fold(0.0, f32::max);
         word.min(self.ctx.typo.px(WORD_MAX))

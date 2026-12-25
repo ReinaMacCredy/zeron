@@ -116,22 +116,20 @@ final class AppModel {
     @MainActor lazy var cloud = CloudStore(app: self)
     private(set) var client: CoreClient?
     private var credentials: Credentials?
-    private(set) var frontPage = FrontPage()
-    private(set) var archived: [SessionRowVM] = []
+    private(set) var list = ListCopy()
+    var frontPage: FrontPage { list.page }
+    var archived: [SessionRowVM] { list.archived }
     private(set) var connectivity: Connectivity?
     var live: LiveCounts { LiveCounts(working: working.count, awaiting: needsYou.count) }
-    private(set) var tasks = TasksPage(needsYou: [], working: [], toDo: [], done: [], board: [], needsYouCount: 0)
+    var tasks: TasksPage { list.tasks }
     private(set) var needsYou: [NeedsYouAsk] = []
     /// Answered here: the question closes before the host's row stops saying it waits.
     private var answeredChats: Set<String> = []
-    private(set) var today = TodayPage(greeting: "", summary: "", tasks: [], openTasks: 0, prompts: 0, digest: [], slots: [], usage: nil, pullRequests: nil, runsLoaded: false, updated: nil)
+    var today: TodayPage { list.today }
     private var needsYouObservers: [UUID: () -> Void] = [:]
-    private var rows: [String: SessionRow] = [:]
-    private var rawProjects: [ProjectView] = []
-    private var lastHosts: [HostOption] = []
+    private(set) var lastHosts: [HostOption] = []
     /// What each computer last said about its accounts, so the model sheet opens on numbers.
     var deviceAccounts: [String: [DeviceAccountInfo]] = [:]
-    private var workspaceRevision: UInt64 = 0
     private var observers: [UUID: () -> Void] = [:]
     private var sessionObservers: [String: [UUID: () -> Void]] = [:]
     private var workspaceObservers: [UUID: () -> Void] = [:]
@@ -281,6 +279,8 @@ final class AppModel {
         )
         do {
             client = try CoreClient(config: config, credentials: credentials, listener: bridge)
+            // Another core counts its revisions from the start.
+            list = ListCopy()
             self.credentials = credentials
             applySidebarView()
             // Only real accounts persist; dev bearers come from launch args
@@ -357,15 +357,11 @@ final class AppModel {
         if forgetOnSignOut { try? FileManager.default.removeItem(at: Self.coreDir) }
         cloud.reset()
         forgetOnSignOut = false
-        frontPage = FrontPage()
-        archived = []
-        rows = [:]
-        rawProjects = []
+        list = ListCopy()
         lastHosts = []
         deviceAccounts = [:]
         connectivity = nil
         needsYou = []
-        workspaceRevision = 0
         lastDraft = NewSessionDraft()
         newSessionText = ""
         newSessionImages = []
@@ -389,7 +385,7 @@ final class AppModel {
     func didEnterBackground() {
         endDeliveryBackgroundTask()
         if client != nil, !isDemo,
-           Date().timeIntervalSince(lastDeliveryActivity) < 120 || rows.values.contains(where: { $0.sendState == .sending || $0.sendState == .queued }) {
+           Date().timeIntervalSince(lastDeliveryActivity) < 120 || sessionRows.contains(where: { $0.sendState == .sending || $0.sendState == .queued }) {
             deliveryBackgroundTask = UIApplication.shared.beginBackgroundTask(withName: "Finish message delivery") { [weak self] in
                 self?.endDeliveryBackgroundTask()
             }
@@ -433,16 +429,16 @@ final class AppModel {
         }
         client?.onForeground()
         refreshWorkspace()
-        refreshToday()
+        refreshToday(now: true)
         DispatchQueue.main.asyncAfter(deadline: .now() + maximum) {
             finish()
             _ = token
         }
     }
 
-    func refreshToday() {
+    func refreshToday(now: Bool = false) {
         guard let client else { return }
-        Task { await client.refreshToday() }
+        Task { now ? await client.refreshTodayNow() : await client.refreshToday() }
     }
 
     func addTodayTask(_ title: String) async throws {
@@ -492,7 +488,7 @@ final class AppModel {
             sessionObservers[chatId]?.values.forEach { $0() }
         case let .composerChanged(chatId, _):
             sessionObservers[chatId]?.values.forEach { $0() }
-            if rows[chatId]?.indicator == .awaitingInput { setNeedsYou(waitingAsks()) }
+            if list.rows[chatId]?.row.indicator == .awaitingInput { setNeedsYou(waitingAsks()) }
         case let .connectivityChanged(c):
             connectivity = c
             observers.values.forEach { $0() }
@@ -507,12 +503,13 @@ final class AppModel {
         guard let client else { return }
         guard !refreshing else { return refreshAgain = true }
         refreshing = true
+        let since = list.revision
         listQueue.async { [weak self] in
-            let list = ListCopy(client)
+            let news = ListNews(client, since: since)
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.refreshing = false
-                if self.client === client, list.revision >= self.workspaceRevision { self.show(list) }
+                if self.client === client { self.show(news) }
                 guard self.refreshAgain else { return }
                 self.refreshAgain = false
                 self.scheduleRefresh()
@@ -525,78 +522,22 @@ final class AppModel {
     /// What the person just did shows in the same frame.
     private func refreshWorkspace() {
         guard let client else { return }
-        show(ListCopy(client))
+        show(ListNews(client, since: list.revision))
     }
 
-    private struct ListCopy {
-        let revision: UInt64
-        let pinsReady: Bool
-        let projects: [ProjectView]
-        let page: FrontPage
-        let archived: [SessionRowVM]
-        let rows: [String: SessionRow]
-        let tasks: TasksPage
-        let today: TodayPage
-
-        init(_ client: CoreClient) {
-            let ws = client.workspace()
-            var all: [String: SessionRow] = [:]
-            func vm(_ r: SessionRow) -> SessionRowVM {
-                all[r.id] = r
-                return AppModel.vm(r)
-            }
-            var page = FrontPage()
-            let pinned = ws.front.pinned.map(vm)
-            if !pinned.isEmpty {
-                page.folders.append(FolderRowVM(id: "pinned", name: "Pinned", count: pinned.count, symbol: "pin"))
-            }
-            page.sectionSessions["pinned"] = pinned
-            for s in ws.front.sections {
-                let list = s.sessions.map(vm).map { row -> SessionRowVM in
-                    var on = row
-                    on.railed = true
-                    return on
-                }
-                let pinnedGroup = s.sessions.first?.pinned == true
-                page.folders.append(FolderRowVM(id: s.id, name: s.name, count: list.count, symbol: pinnedGroup ? "pin" : "list.bullet.indent", collapsed: s.collapsed))
-                page.sectionSessions[s.id] = list
-            }
-            page.sessions = ws.front.recent.map(vm)
-            page.groups = ws.front.groups.map { GroupVM(id: "group:" + $0.id, name: $0.name, sessions: $0.sessions.map(vm)) }
-            page.settled = ws.front.settled.map(vm)
-            page.nested = ws.front.nested.mapValues { $0.map(vm) }
-            for p in ws.projects {
-                for r in p.sessions where all[r.id] == nil { all[r.id] = r }
-            }
-            archived = ws.archived.map(vm)
-            revision = ws.revision
-            pinsReady = ws.pinsReady
-            projects = ws.projects
-            self.page = page
-            rows = all
-            tasks = client.tasksPage()
-            today = client.todayPage()
+    private func show(_ news: ListNews) {
+        guard let change = list.take(news) else {
+            if news.change.revision > list.revision { scheduleRefresh() }
+            return
         }
-    }
-
-    private func show(_ list: ListCopy) {
-        workspaceRevision = list.revision
-        rawProjects = list.projects
-        let rowsChanged = list.rows.count != rows.count || list.rows.contains { rows[$0.key]?.revision != $0.value.revision }
-        rows = list.rows
         let nextNeeds = waitingAsks(loading: true)
         // Devices coming and going (Settings, host pickers) count as changes.
-        let hosts = hostOptions
-        let changed = rowsChanged || list.page != frontPage || list.archived != archived || hosts != lastHosts
-            || list.tasks != tasks || nextNeeds != needsYou || list.today != today
+        let hosts = news.change.devices == nil ? lastHosts : hostOptions
+        let changed = !change.isEmpty || hosts != lastHosts || nextNeeds != needsYou
         let needsChanged = nextNeeds != needsYou
         if hosts != lastHosts { refreshToday() }
         lastHosts = hosts
-        today = list.today
-        tasks = list.tasks
         if !freshSideChats.isEmpty { sweepFreshSideChats() }
-        frontPage = list.page
-        archived = list.archived
         needsYou = nextNeeds
         if changed { observers.values.forEach { $0() } }
         if needsChanged { needsYouObservers.values.forEach { $0() } }
@@ -639,7 +580,7 @@ final class AppModel {
 
     private func waitingAsks(loading: Bool = false) -> [NeedsYouAsk] {
         guard let client else { return [] }
-        let waiting = rows.values.filter { !$0.archived && $0.indicator == .awaitingInput }
+        let waiting = sessionRows.filter { !$0.archived && $0.indicator == .awaitingInput }
         answeredChats.formIntersection(waiting.map(\.id))
         return waiting
             .sorted { ($0.workingSinceMs ?? $0.lastActivityMs, $0.id) > ($1.workingSinceMs ?? $1.lastActivityMs, $1.id) }
@@ -719,7 +660,7 @@ final class AppModel {
     }
 
     func session(_ id: String) -> SessionRowVM? {
-        rows[id].map(Self.vm) ?? client?.sessionRow(chatId: id).map(Self.vm)
+        list.rows[id]?.vm ?? client?.sessionRow(chatId: id).map(Self.vm)
     }
 
     var working: [SessionRowVM] {
@@ -729,10 +670,10 @@ final class AppModel {
     }
 
     func row(_ id: String) -> SessionRow? {
-        rows[id] ?? client?.sessionRow(chatId: id)
+        list.rows[id]?.row ?? client?.sessionRow(chatId: id)
     }
 
-    var sessionRows: Dictionary<String, SessionRow>.Values { rows.values }
+    var sessionRows: some Collection<SessionRow> { list.rows.values.lazy.map(\.row) }
 
     func interrupt(_ chatId: String) {
         guard let client else { return }
@@ -942,7 +883,7 @@ final class AppModel {
     private func sweepFreshSideChats() {
         let now = Int64(Date().timeIntervalSince1970 * 1000)
         for id in freshSideChats {
-            guard let row = rows[id] ?? client?.sessionRow(chatId: id) else { continue }
+            guard let row = self.row(id) else { continue }
             if row.preview != nil {
                 freshSideChats.remove(id)
             } else if SessionViewController.live(id) == nil, now - row.createdAtMs > 60_000 {
@@ -967,7 +908,7 @@ final class AppModel {
     func openThread(from chatId: String, prompt: String?) -> String? {
         do {
             let id = try client?.openThread(from: chatId, prompt: prompt)
-            if prompt == nil, let id, rows[id]?.preview == nil { freshSideChats.insert(id) }
+            if prompt == nil, let id, list.rows[id]?.row.preview == nil { freshSideChats.insert(id) }
             refreshWorkspace()
             return id
         } catch {
@@ -1022,7 +963,7 @@ final class AppModel {
     }
 
     @MainActor var projectOptions: [ProjectOption] {
-        rawProjects.filter { !$0.isCloud || isDemo || cloud.available }.map { ProjectOption(id: $0.id, name: $0.name, path: $0.path, device: $0.deviceId, deviceName: $0.deviceName ?? deviceName($0.deviceId), online: $0.deviceOnline, git: $0.gitDetected, groupKey: $0.groupKey, groupName: $0.groupName, colorIndex: Int($0.colorIndex), isCloud: $0.isCloud, githubRepo: $0.githubRepo) }
+        list.projects.filter { !$0.isCloud || isDemo || cloud.available }.map { ProjectOption(id: $0.id, name: $0.name, path: $0.path, device: $0.deviceId, deviceName: $0.deviceName ?? deviceName($0.deviceId), online: $0.deviceOnline, git: $0.gitDetected, groupKey: $0.groupKey, groupName: $0.groupName, colorIndex: Int($0.colorIndex), isCloud: $0.isCloud, githubRepo: $0.githubRepo) }
     }
 
     var hostOptions: [HostOption] {
@@ -1072,7 +1013,7 @@ final class AppModel {
     }
 
     func refs(projectId: String) async -> [String] {
-        guard let client, let p = rawProjects.first(where: { $0.id == projectId }) else { return [] }
+        guard let client, let p = list.projects.first(where: { $0.id == projectId }) else { return [] }
         let refs = (try? await client.listRefs(deviceId: p.deviceId, repoPath: p.path)) ?? []
         return refs.sorted { $0.current && !$1.current }.map(\.name)
     }
@@ -1111,7 +1052,7 @@ final class AppModel {
     func createSession(draft: NewSessionDraft, text: String, images: [StagedImage]) -> String? {
         guard let client, let session = newSession(draft) else { return nil }
         do {
-            let worktree = Self.worktreeSpec(draft: draft, project: rawProjects.first { $0.id == draft.projectId })
+            let worktree = Self.worktreeSpec(draft: draft, project: list.projects.first { $0.id == draft.projectId })
             var session = session
             session.branch = worktree == nil ? draft.branch : nil
             let chatId = try client.createSession(newSession: session)

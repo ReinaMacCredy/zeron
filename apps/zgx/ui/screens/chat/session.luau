@@ -150,7 +150,7 @@ local function Session(id: Id?): Node
 		store.open(which())
 	end)
 	ui.effect(function()
-		Pages.heard(store.messages:get())
+		Pages.heard(store.messages)
 	end)
 	ui.effect(function()
 		local id = which()

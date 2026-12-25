@@ -91,19 +91,13 @@ final class MoreGridViewController: UIViewController {
         TileZoom.prepare(page, from: tile)
         opened = page
         navigationController?.pushViewController(page, animated: true)
-    }
-
-    override func viewWillDisappear(_ animated: Bool) {
-        super.viewWillDisappear(animated)
-        if let opened, let coordinator = transitionCoordinator, coordinator.viewController(forKey: .to) === opened {
-            TileZoom.tint(opened, with: coordinator, opening: true)
-        }
+        TileZoom.land(page)
     }
 
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
         if let opened, let coordinator = transitionCoordinator, coordinator.viewController(forKey: .from) === opened {
-            TileZoom.tint(opened, with: coordinator, opening: false)
+            TileZoom.lift(opened, with: coordinator)
         }
     }
 

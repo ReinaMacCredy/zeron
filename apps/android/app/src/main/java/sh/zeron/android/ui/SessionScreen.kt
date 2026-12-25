@@ -56,8 +56,10 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.graphics.ImageBitmap
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -85,6 +87,7 @@ import sh.zeron.android.design.GeistMono
 import sh.zeron.android.transcript.Transcript
 import sh.zeron.android.transcript.TranscriptActions
 import sh.zeron.android.transcript.TranscriptState
+import sh.zeron.android.ui.session.runPicture
 import uniffi.zeron_core.ComposerState
 import uniffi.zeron_core.ConnectivityState
 import uniffi.zeron_core.SendState
@@ -144,6 +147,7 @@ fun SessionScreen(
     DisposableEffect(chatId) { onDispose { extras.close() } }
     val density = LocalDensity.current.density
     DisposableEffect(chatId) {
+        transcript.hideRuns(model.hiddenRuns.contains(chatId))
         transcript.engine.attach(core, chatId)
         model.row(chatId)?.deviceId?.let { transcript.setVisualSource(core, it, maxOf(2f, density)) }
         handle.setViewAttached(true)
@@ -189,8 +193,8 @@ fun SessionScreen(
     var info by remember(chatId) { mutableStateOf(false) }
     var projectActions by remember(chatId) { mutableStateOf(false) }
     var limitFor by remember(chatId) { mutableStateOf<String?>(null) }
-    var stopComputer by remember(chatId) { mutableStateOf(false) }
-    var stillReceiving by remember(chatId) { mutableStateOf(false) }
+    var openRun by remember(chatId) { mutableStateOf<String?>(null) }
+    fun stopRun() = extras.launch("Couldn't reach the host. Try again.") { handle.stopControl() }
     fun openSkill(name: String, path: String?) = scope.launch {
         try {
             val file = handle.skillFile(name, path)
@@ -273,6 +277,10 @@ fun SessionScreen(
             act = { action -> if (action == "sign-in") signInTarget(model, chatId)?.let { onOpenAccounts(it, true) } },
             loadHtml = { device, path -> core.openAttachment(device.ifEmpty { extras.hostDevice }, path, false, null) },
             card = { action -> performCard(action) },
+            runPicture = { turn, seq -> handle.runPicture(turn, seq) },
+            openRun = { turn -> openRun = turn },
+            hideRuns = { hidden -> model.hiddenRuns.set(chatId, hidden) },
+            stopRun = { stopRun() },
             quote = { text -> quotes.tryEmit(text) },
             branchBlocked = { rewind -> runCatching { handle.branchBlocked(rewind) }.getOrNull() },
             branch = { branchOffer = it },
@@ -338,7 +346,6 @@ fun SessionScreen(
             which == "changes" -> changes = "Changes"
             which == "info" -> info = true
             which == "actions" -> projectActions = true
-            which == "stop" -> stopComputer = true
             which == "limit" -> limitFor = chatId
             which == "sidechat" -> openThread(null)
             which.startsWith("side-chat:") -> onOpenSideChat(which.removePrefix("side-chat:"))
@@ -407,7 +414,6 @@ fun SessionScreen(
                             true,
                             { overflow = false },
                             listOf(
-                                listOfNotNull(if (stillReceiving) sh.zeron.android.ui.session.SessionMenuItem("Stop Computer Use", ZIcons.Stop, destructive = true) { stopComputer = true } else null),
                                 listOf(
                                     sh.zeron.android.ui.session.SessionMenuItem("New thread from this chat", ZIcons.SideChats) { newSideChat() },
                                     sh.zeron.android.ui.session.SessionMenuItem("Fork this chat", ZIcons.Fork) { fork() },
@@ -465,12 +471,6 @@ fun SessionScreen(
             LaunchedEffect(stack) { transcript.bottomInset = stack.value + 12f }
             sh.zeron.android.design.ChatBackground(model, chatId, Modifier.matchParentSize())
             Transcript(transcript, actions, Modifier.fillMaxSize())
-            sh.zeron.android.ui.session.ComputerStillPreview(
-                extras,
-                working = composer.live.turnRunning,
-                onReceiving = { stillReceiving = it },
-                modifier = Modifier.align(Alignment.TopEnd).padding(top = 12.dp, end = 12.dp),
-            )
             // Why a transcript with nothing in it has nothing in it.
             androidx.compose.animation.Crossfade(
                 EmptyNotice.of(composer.transcriptLoad),
@@ -596,12 +596,12 @@ fun SessionScreen(
             }
         })
     }
-    if (stopComputer) {
-        sh.zeron.android.ui.session.StopComputerDialog(composer.host.name ?: "the Mac", onDismiss = { stopComputer = false }, onStop = {
-            extras.launch("Couldn't reach the host. Try again.") {
-                model.toast(if (handle.computerStop()) "Stopped computer use" else "Computer use had already stopped")
-            }
-        })
+    openRun?.let { turn ->
+        // Read again as the transcript repaints: the run may have gone on.
+        val run = remember(turn, transcript.frame) { handle.controlRun(turn) }
+        if (run != null) {
+            sh.zeron.android.ui.session.ControlRunView(run, picture = { seq -> handle.runPicture(turn, seq) }, onStop = { stopRun() }) { openRun = null }
+        }
     }
     if (handoff) sh.zeron.android.ui.session.HandoffSheet(extras, onOpenChat = onOpenChat) { handoff = false }
     if (limitActions) {

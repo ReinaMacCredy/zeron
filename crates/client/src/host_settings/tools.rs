@@ -37,7 +37,9 @@ pub(super) async fn act(client: &Client, device_id: &str, action: &str, on: bool
 
 fn own_switch(group: ToolGroup) -> Option<&'static str> {
     match group {
-        ToolGroup::Computer => Some("Same switch as Settings > Computer on the Mac"),
+        ToolGroup::Browser | ToolGroup::Computer => {
+            Some("Same switch as Settings > Browser and computer on the Mac")
+        }
         ToolGroup::Devices => {
             Some("Same switch as agent access in Settings > Device hub on the Mac")
         }

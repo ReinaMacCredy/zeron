@@ -154,6 +154,10 @@ debug = "line-tables-only"
 [profile.dev.package.naga]
 opt-level = 1
 
+# Its message checks refuse the proxy WebKit hands over for an https challenge, which ends the app.
+[profile.dev.package.objc2]
+debug-assertions = false
+
 [profile.dev.package.zeron-zgx-pixels]
 opt-level = 3
 

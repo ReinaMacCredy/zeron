@@ -24,7 +24,7 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
     private var sendingSince: Date?
     private static let sendingQuiet: TimeInterval = 0.6
     private var pendingToken: AnyObject?
-    private let still = ComputerStillPreview()
+    private weak var runView: ControlRunViewController?
     private let titleView = SessionTitleView()
     private var companionsItem: UIBarButtonItem!
     private var drawerItem: UIBarButtonItem?
@@ -46,6 +46,8 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
     private var routedPanel = false
     private var sought: MessagePlace?
     private var landedOnSought = false
+    /// The words sought are in work that is just unfolding.
+    private var unfolding = false
 
     init(app: AppModel, chatId: String, embedded: Bool = false) {
         self.app = app
@@ -195,14 +197,12 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
             self.list.quotes = self.composer.quotes
         }
         list.onVisualSend = { [weak self] text in self?.sendFromVisual(text) ?? false }
+        engine.setControlHidden(hidden: HiddenRuns.contains(chatId))
+        list.onRunHidden = { [chatId] hidden in HiddenRuns.set(chatId, hidden) }
+        list.runPicture = { [weak self] turn, seq in await self?.source.controlPicture(turn, seq) }
+        list.onRunOpen = { [weak self] turn, view in self?.openRun(turn, from: view) }
+        list.onRunStop = { [weak self] in self?.stopRun() }
         view.addSubview(list)
-        still.translatesAutoresizingMaskIntoConstraints = false
-        still.fetch = { [weak self] in await self?.source.computerStill() }
-        view.addSubview(still)
-        NSLayoutConstraint.activate([
-            still.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 12),
-            still.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -12),
-        ])
         // Tapping the transcript puts the composer (and keyboard) away.
         let dismissTap = UITapGestureRecognizer(target: self, action: #selector(dismissComposer))
         dismissTap.cancelsTouchesInView = false
@@ -750,7 +750,7 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
     }
 
     private func showTranscriptIfReady() {
-        guard holdingTranscript, landed, reportedOpen else { return }
+        guard holdingTranscript, landed, reportedOpen, !unfolding else { return }
         holdingTranscript = false
         list.settleEdgeEffect()
         let reveal = {
@@ -1134,26 +1134,25 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
         present(nav, animated: true)
     }
 
-    private func confirmComputerStop() {
-        let host = shown.hostName ?? "the Mac"
-        let alert = UIAlertController(
-            title: "Stop computer use?",
-            message: "Zeron stops using apps on \(host) for this chat now. Other chats keep their access.",
-            preferredStyle: .alert
+    private func openRun(_ turn: String, from view: UIView) {
+        let run = ControlRunViewController(
+            run: { [weak self] in self?.source.controlRun(turn) },
+            picture: { [weak self] seq in await self?.source.controlPicture(turn, seq) },
+            onStop: { [weak self] in self?.stopRun() },
+            source: view
         )
-        alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
-        alert.addAction(UIAlertAction(title: "Stop", style: .destructive) { [weak self] _ in
-            Task { @MainActor in
-                guard let self else { return }
-                do {
-                    let stopped = try await self.source.computerStop()
-                    Toast.show(stopped ? "Stopped computer use" : "Computer use had already stopped", in: self.view.window)
-                } catch {
-                    Toast.show(Self.hostFailure(error, fallback: "Couldn't reach the host. Try again."), in: self.view.window)
-                }
+        runView = run
+        present(run, animated: true)
+    }
+
+    private func stopRun() {
+        Task { @MainActor [weak self] in
+            do {
+                try await self?.source.stopControl()
+            } catch {
+                Toast.show(Self.hostFailure(error, fallback: "Couldn't reach the host. Try again."), in: self?.view.window)
             }
-        })
-        present(alert, animated: true)
+        }
     }
 
     private func openRoutedPanel() {
@@ -1165,7 +1164,6 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
         switch parts[1] {
         case "terminal": openAgentTerminal()
         case "actions": openProjectActions()
-        case "stop": confirmComputerStop()
         default: break
         }
     }
@@ -1376,21 +1374,41 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
     func seek(_ place: MessagePlace) {
         sought = place
         landedOnSought = false
-        landOnSought()
+        landOnSought(asked: true)
     }
 
-    private func landOnSought() {
+    private func landOnSought(asked: Bool = false) {
         guard let place = sought else { return }
         // The person has scrolled off on their own.
-        guard landedOnSought || list.following else { return sought = nil }
-        guard list.land(on: place, flash: hasAppeared) else { return }
+        guard asked || landedOnSought || list.following else { return sought = nil }
+        let landing = list.land(on: place, flash: hasAppeared)
+        guard landing != .missing else { return }
         landedOnSought = true
-        if hasAppeared { sought = nil }
+        if landing == .opening {
+            unfolding = true
+            // (Opened from the sidebar, the chat stands on screen already, at its end.)
+            holdingTranscript = true
+            list.alpha = 0
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in self?.unfolded() }
+            return
+        }
+        if hasAppeared {
+            sought = nil
+            list.stirEdgeEffect()
+        }
+        unfolded()
+    }
+
+    private func unfolded() {
+        guard unfolding else { return }
+        unfolding = false
+        showTranscriptIfReady()
     }
 
     private func applyFrame() {
         let frame = engine.frame()
         list.apply(frame)
+        runView?.refresh()
         if holdingTranscript, !landedOnSought { list.scrollToBottom(animated: false) }
         landOnSought()
         if !reportedOpen, frame.rowCount() > 0 {
@@ -1499,7 +1517,6 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
         renderEmptyNotice(c.emptyNotice)
         composer.running = c.running
         composer.resumable = c.resumable
-        still.working = c.running
         composer.canSteer = c.canSteer
         composer.placeholder = c.placeholder
         composer.closed = c.closed
@@ -1652,9 +1669,6 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
             },
             UIAction(title: "Fork This Chat", image: UIImage(systemName: "arrow.triangle.branch")) { _ in self.fork() },
         ])
-        let stop = self.still.receiving
-            ? [UIAction(title: "Stop Computer Use", image: UIImage(systemName: "stop.circle"), attributes: .destructive) { _ in self.confirmComputerStop() }]
-            : []
         let items: [UIMenuElement?] = [
             self.leadAction(),
             companions,
@@ -1681,7 +1695,7 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
         let voice = self.app.voice.available && !self.app.voice.live
             ? [UIAction(title: "Voice", image: UIImage(systemName: "waveform")) { _ in self.openVoice(app: self.app, source: nil) }]
             : []
-        let all: [UIMenuElement] = stop + voice + items.compactMap { $0 }
+        let all: [UIMenuElement] = voice + items.compactMap { $0 }
         guard let header else { return all }
         return [UIMenu(title: header, options: .displayInline, children: all)]
     }

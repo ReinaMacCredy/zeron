@@ -6,6 +6,7 @@ local Dialog = require("@ds/dialog").Dialog
 local FadeText = require("@ds/fade_text")
 local Icon = require("@ds/icon")
 local IconButton = require("@ds/icon_button").IconButton
+local Lightbox = require("@ds/lightbox")
 local ListRow = require("@ds/list_row").ListRow
 local TextArea = require("@ds/text_area")
 local progress = require("@ds/progress")
@@ -13,6 +14,7 @@ local progress = require("@ds/progress")
 local ACTION = "plugin.git.merge_queue"
 local HEAD, ROW, BOX = 36, 36, "$radius.lg"
 local AGAIN_MS = 2000
+local PICTURE_H = 220
 
 -- The project's merge queue on the Git page: what the engine says of it,
 -- followed as it changes, and the person's own decisions about it.
@@ -323,12 +325,6 @@ return function(zeron: any)
 		return nil
 	end
 
-	-- The person is needed: for the rail's dot.
-	function M.needs_you(q: any): boolean
-		local p = type(q) == "table" and M.phase(q)
-		return p and p.glyph == "ask" or false
-	end
-
 	local function glyph(kind: string): Node
 		local inside: Node
 		if kind == "run" then
@@ -347,6 +343,54 @@ return function(zeron: any)
 			inside = ui.div { color = "$accent", Icon { name = "git-merge", size = 14 } }
 		end
 		return ui.row { w = 14, h = 14, shrink = 0, items = "center", justify = "center", inside }
+	end
+
+	-- What a branch was handed in with to show its change, at the commit it waits at: before, then after.
+	local function pictures_of(e: any): { any }
+		local out: { any } = {}
+		for _, p in e.pictures or {} do
+			if p.commit == e.commit then
+				table.insert(out, p)
+			end
+		end
+		return out
+	end
+
+	local function pictures_row(e: any, list: { any }): Node
+		local items: { any } = {}
+		for _, p in list do
+			table.insert(items, { src = p.path, path = p.path, name = zeron.s(if p.kind == "before" then "queue.before" else "queue.after"), w = p.w, h = p.h, key = p.path })
+		end
+		local cells: { Node } = {}
+		for i, p in list do
+			table.insert(cells, ui.column {
+				class = "git-queue-picture",
+				grow = 1,
+				basis = 0,
+				min_w = 0,
+				gap = "$space.1",
+				Lightbox.Thumb {
+					id = `git-queue-picture-{e.id}-{p.kind}`,
+					group = `git-queue:{e.id}`,
+					index = i,
+					items = items,
+					radius = 8,
+					w_full = true,
+					h = PICTURE_H,
+					rounded = "$radius.md",
+					border = 1,
+					border_color = "$zeron.settings.edge",
+					overflow = "hidden",
+					ui.image { src = p.path, aria_hidden = true, w_full = true, h_full = true, fit = "contain" },
+				},
+				ui.text { literal = true, items[i].name, text_size = "$font.size.sm", color = "$text.secondary" },
+			})
+		end
+		-- Alone, a picture keeps the width it has beside another.
+		if #cells == 1 then
+			table.insert(cells, ui.div { grow = 1, basis = 0 })
+		end
+		return ui.row { w_full = true, pt = "$space.2", gap = "$space.3", items = "start", table.unpack(cells) }
 	end
 
 	local function took(ms: number?): string
@@ -464,9 +508,28 @@ return function(zeron: any)
 		}
 	end
 
+	-- Why a device does not run the check now.
+	local function held_words(held: any): string
+		return zeron.s("queue.check.held." .. held["is"], { why = held.detail or "" })
+	end
+
+	local function waiting_words(list: { any }): string
+		if #list == 1 then
+			local one = list[1]
+			return zeron.s(if one["is"] == "failed" then "queue.check.not_run_on" else "queue.check.waiting", { device = one.name, why = held_words(one) })
+		end
+		local out: { string } = {}
+		for _, held in list do
+			table.insert(out, zeron.s("queue.check.held_on", { device = held.name, why = held_words(held) }))
+		end
+		return zeron.s("queue.check.waiting_any", { devices = table.concat(out, "; ") })
+	end
+
 	local function check_words(c: any, target: string): string
 		local is = c["is"]
-		if is == "running" then
+		if is == "waiting" then
+			return waiting_words(c.waiting or {})
+		elseif is == "running" then
 			return zeron.s(if c.onTarget then "queue.check.on_target" else "queue.check.running", { target = target })
 		elseif is == "queued" then
 			return zeron.s("queue.check.queued")
@@ -484,6 +547,14 @@ return function(zeron: any)
 			return zeron.s("queue.check.skipped")
 		end
 		return zeron.s("queue.check.not_run")
+	end
+
+	local function with_device(words: string, device: string?): string
+		if not device then
+			return words
+		end
+		local on = zeron.s("queue.check.on", { device = device })
+		return if words == "" then on else on .. " · " .. words
 	end
 
 	local function check_glyph(is: string): string
@@ -530,7 +601,7 @@ return function(zeron: any)
 				id = prefix .. c.name,
 				glyph = glyph(check_glyph(c["is"])),
 				name = c.name,
-				words = check_words(c, target),
+				words = with_device(check_words(c, target), c.device),
 				right = if c["is"] == "running" and type(c.startedAt) == "number"
 					then Elapsed { since = c.startedAt }
 					else ui.text { literal = true, took(c.durationMs), tabular = true, shrink = 0, text_size = "$font.size.sm", color = "$text.tertiary" },
@@ -665,13 +736,26 @@ return function(zeron: any)
 		}
 	end
 
-	local function check_list_box(checks: { any }): Node
+	-- Where each check runs is said only when one of them may leave this device.
+	local function check_list_box(checks: { any }, devices: any): Node
 		local rows: { Node } = {}
+		local elsewhere = false
+		for _, c in checks do
+			elsewhere = elsewhere or (c.devices ~= nil and #c.devices > 0)
+		end
 		for i, c in checks do
 			if i > 1 then
 				table.insert(rows, rule())
 			end
 			local when = if c.paths and #c.paths > 0 then zeron.s("queue.setup.when", { paths = table.concat(c.paths, ", ") }) else zeron.s("queue.setup.every")
+			if elsewhere then
+				local on: { string } = {}
+				for _, id in c.devices or {} do
+					local d = devices[id] or { name = id }
+					table.insert(on, if d.shell then `{d.name} ({d.shell})` else d.name)
+				end
+				when = (if #on > 0 then zeron.s("queue.setup.on", { devices = table.concat(on, ", ") }) else zeron.s("queue.setup.on_this")) .. " · " .. when
+			end
 			table.insert(rows, ui.row {
 				w_full = true,
 				h = ROW,
@@ -714,7 +798,7 @@ return function(zeron: any)
 				local asked = ask_of(now, "checks")
 				if now.checks ~= nil and not asked then
 					add(heading(zeron.s("queue.title.checks"), zeron.s("queue.lead.checks")))
-					add(if #now.checks > 0 then check_list_box(now.checks) else ui.text { literal = true, zeron.s("queue.setup.none"), text_size = "$font.size.md", color = "$text.secondary" })
+					add(if #now.checks > 0 then check_list_box(now.checks, now.devices or {}) else ui.text { literal = true, zeron.s("queue.setup.none"), text_size = "$font.size.md", color = "$text.secondary" })
 					add(act(sec(zeron.s("queue.change"), function()
 						if manager then
 							zeron.open({ session = manager })
@@ -724,7 +808,7 @@ return function(zeron: any)
 					add(heading(zeron.s("queue.title.setup"), zeron.s(if asked then "queue.lead.setup" else "queue.lead.setup_wait")))
 					if asked then
 						add(bot_line(zeron.s("queue.setup.proposed"), asked.chat))
-						add(check_list_box(asked.kind.checks or {}))
+						add(check_list_box(asked.kind.checks or {}, now.devices or {}))
 						add(act(
 							pri(zeron.s("queue.approve_checks"), nil, function()
 								answer(props.space, q, { action = "allow_checks", requestId = asked.requestId })
@@ -811,11 +895,13 @@ return function(zeron: any)
 							ui.text { literal = true, title_of(e), text_size = "$font.size.md", weight = "$font.weight.semibold", color = "$text.primary" },
 							ui.text { literal = true, zeron.s("queue.you_asked", { asked = e.asked }), w_full = true, text_size = "$font.size.md", color = "$text.secondary" },
 							if e.note then ui.text { literal = true, e.note, w_full = true, text_size = "$font.size.sm", color = "$text.tertiary" } else nil,
+							if #pictures_of(e) > 0 then pictures_row(e, pictures_of(e)) else nil,
 							ui.row {
+								w_full = true,
 								pt = "$space.2",
 								gap = "$space.2",
 								items = "center",
-								ui.text { literal = true, zeron.s("queue.pictures"), grow = 1, min_w = 0, text_size = "$font.size.sm", color = "$text.tertiary" },
+								ui.text { literal = true, if #pictures_of(e) > 0 then "" else zeron.s("queue.pictures"), grow = 1, min_w = 0, text_size = "$font.size.sm", color = "$text.tertiary" },
 								Button { zeron.s("queue.see_changes"), tone = "ghost", size = "xs", on_click = function()
 									props.on.compare(e.branch, e.commit)
 								end },
@@ -959,6 +1045,7 @@ return function(zeron: any)
 					end,
 				},
 			},
+			Lightbox.Host(),
 		}
 	end)
 

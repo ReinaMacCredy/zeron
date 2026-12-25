@@ -1148,3 +1148,43 @@ async fn the_next_window_is_on_its_way_before_this_one_ends() {
     let waited = took - line;
     assert!(waited < TRIP * 2 + (TRIP * 2 - Duration::from_millis(80)) * windows as u32, "waited {waited:?}");
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_host_that_joins_right_behind_a_viewer_answers_it_once() {
+    // The request takes 110 ms: one host is there in time to get it, the other isn't.
+    for behind in [50, 150] {
+        let room = Room::default();
+        room.0.lock().unwrap().trip = TRIP;
+        let host = Device::host("host");
+        let text = noise(20_000);
+        host.commit(&text);
+        let viewer = opened_by("viewer");
+        let _socket = room.join("viewer", &viewer.relay);
+        tokio::time::sleep(Duration::from_millis(behind)).await;
+        let _host_socket = room.join("host", &host.relay);
+        let took = text_after(&viewer, &text).await;
+        tokio::time::sleep(Duration::from_secs(60)).await;
+        let sent = room.0.lock().unwrap().sync_bytes;
+        eprintln!("host {behind} ms behind the viewer: text after {took:?}, {sent} bytes");
+        assert_eq!(host.sink.exports.load(Ordering::SeqCst), 1, "{behind} ms behind");
+        assert!(took < TRIP * 4, "{behind} ms behind: {took:?}");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_answer_on_its_way_settles_no_question_asked_since() {
+    let room = Room::default();
+    room.0.lock().unwrap().trip = TRIP;
+    let host = Device::host("host");
+    host.commit("before");
+    let viewer = opened_by("viewer");
+    let _socket = room.join("viewer", &viewer.relay);
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    // Its hello starts the viewer's round over, after the request got here.
+    let _host_socket = room.join("host", &host.relay);
+    tokio::time::sleep(Duration::from_millis(70)).await;
+    host.commit(", after");
+    let ticket = viewer.relay.ask_host();
+    until("an answer", || viewer.relay.host_answered(ticket)).await;
+    assert_eq!(viewer.body(), "before, after");
+}

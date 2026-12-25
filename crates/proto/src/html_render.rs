@@ -1270,7 +1270,7 @@ pub fn also_shown(chats: &[String]) -> String {
 pub fn taken_message(page: &HtmlRenderRef) -> String {
     let from = page.from.as_ref();
     let mut out = format!(
-        "Shown to the reader here: the page \"{}\" of thread {} (\"{}\"). It is that thread's page: what the person picks goes there as their message, and you hear of it with their next message here. Don't describe the page or relay the picks.",
+        "Shown to the reader here: the page \"{}\" of thread {} (\"{}\"). The person picks on it here, in this chat, and the picks go to that thread by themselves as their message; you hear of them with the person's next message here. Don't send the person there to pick, describe the page or relay the picks.",
         page.title,
         from.map(|f| f.chat.as_str()).unwrap_or_default(),
         from.map(|f| f.name.as_str()).unwrap_or_default(),

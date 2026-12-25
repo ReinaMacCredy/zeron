@@ -22,6 +22,7 @@ import {
   creditRate,
   creditsGranted,
   creditsPerDay,
+  dayEnd,
   ensureBillingTables,
   firstSeen,
   hasGrant,
@@ -281,7 +282,6 @@ interface AccountRecord {
   sweepDevicesAt?: number;
   nextOrphanSweepAt?: number;
   retiredDeviceIds?: string[];
-  lastReconcileAt?: number;
   machine?: SandboxMachine;
   reach?: RunnerReach;
   maxAwake?: number;
@@ -568,13 +568,19 @@ export class CloudAccount extends DurableObject<Env> {
 
   private balance(now = Date.now()): number {
     if (!this.acct.orgId) return 0;
-    const credits = this.breakdown(now);
+    const rows = listUsage(this.sql());
+    const credits = this.breakdown(now, rows);
+    const meteredTo = new Map<string, number>();
+    for (const row of rows) {
+      const to = Math.min(row.reconciledAt, dayEnd(row.day));
+      meteredTo.set(row.sandboxId, Math.max(meteredTo.get(row.sandboxId) ?? 0, to));
+    }
     let unmetered = 0;
     const rate = this.rate();
     let sizes: Map<string, string> | undefined;
     for (const s of this.sessions.values()) {
       if (!AWAKE_STATES.has(s.state)) continue;
-      const since = Math.max(s.awakeSince ?? now, this.acct.lastReconcileAt ?? 0);
+      const since = Math.max(s.awakeSince ?? now, meteredTo.get(s.sandboxId ?? "") ?? 0);
       sizes ??= new Map(listSandboxes(this.sql()).map((row) => [row.sandboxId, row.type]));
       const type = s.machine ?? (s.sandboxId ? sizes.get(s.sandboxId) : this.acct.machine);
       unmetered += unmeteredCredits(since, now, sizeMultiplier(type), rate);
@@ -582,9 +588,9 @@ export class CloudAccount extends DurableObject<Env> {
     return credits.monthly + credits.extra - unmetered;
   }
 
-  private breakdown(now = Date.now()) {
+  private breakdown(now = Date.now(), rows = listUsage(this.sql())) {
     const sql = this.sql();
-    return creditBreakdown(creditsGranted(sql), listPeriods(sql), listUsage(sql), now, this.rate());
+    return creditBreakdown(creditsGranted(sql), listPeriods(sql), rows, now, this.rate());
   }
 
   private rate(): CreditRate {
@@ -2061,10 +2067,7 @@ export class CloudAccount extends DurableObject<Env> {
         recordUsageFailure(sql, task, explain(e), gone && task.close);
       }
     }
-    if (allOk) {
-      this.acct.lastReconcileAt = now;
-      if (full) this.acct.lastFullReconcileAt = now;
-    }
+    if (full) this.acct.lastFullReconcileAt = now;
     if (this.balance(now) <= 0) {
       for (const s of [...this.sessions.values()]) {
         if (s.state === "ready" && !s.pendingDelete) await this.beginSleep(s, "out of credits", true);

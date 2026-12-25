@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Cua AI, Inc.
+
 //! Universal background mouse actuator: coordinate-routed pointer/touch
 //! injection that delivers a click to whatever window sits under a screen
 //! point **without** `SetForegroundWindow` and **without** moving the user's
@@ -29,11 +32,15 @@
 
 use anyhow::{bail, Result};
 use core::ffi::c_void;
+use cua_driver_core::desktop_state::{desktop, Dispatch};
 use std::sync::Mutex;
 use std::thread::sleep;
 use std::time::Duration;
 
-use windows::Win32::Foundation::{HANDLE, HWND, POINT, RECT};
+use windows::Win32::Foundation::{HANDLE, HWND, LPARAM, POINT, RECT, WPARAM};
+use windows::Win32::System::Com::{
+    CoCreateInstance, CoInitializeEx, CLSCTX_ALL, COINIT_MULTITHREADED,
+};
 use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
 use windows::Win32::UI::Controls::{
     CreateSyntheticPointerDevice, DestroySyntheticPointerDevice, HSYNTHETICPOINTERDEVICE,
@@ -43,14 +50,16 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     keybd_event, KEYBD_EVENT_FLAGS, KEYEVENTF_KEYUP,
 };
 use windows::Win32::UI::Input::Pointer::{
-    InjectSyntheticPointerInput, POINTER_FLAG_DOWN, POINTER_FLAG_INCONTACT, POINTER_FLAG_INRANGE,
-    POINTER_FLAG_UP, POINTER_FLAG_UPDATE, POINTER_INFO, POINTER_PEN_INFO, POINTER_TOUCH_INFO,
+    InjectSyntheticPointerInput, POINTER_FLAGS, POINTER_FLAG_DOWN, POINTER_FLAG_INCONTACT,
+    POINTER_FLAG_INRANGE, POINTER_FLAG_UP, POINTER_FLAG_UPDATE, POINTER_INFO, POINTER_PEN_INFO,
+    POINTER_TOUCH_INFO,
 };
+use windows::Win32::UI::Shell::{IVirtualDesktopManager, VirtualDesktopManager};
 use windows::Win32::UI::WindowsAndMessaging::{
     GetAncestor, GetCursorPos, GetForegroundWindow, GetWindowLongPtrW, GetWindowThreadProcessId,
-    IsWindow, LockSetForegroundWindow, SetCursorPos, SetForegroundWindow, SetWindowLongPtrW,
-    WindowFromPoint, GA_ROOT, GWL_EXSTYLE, LSFW_LOCK, LSFW_UNLOCK, PT_PEN, PT_TOUCH,
-    WS_EX_NOACTIVATE,
+    IsWindow, LockSetForegroundWindow, SendMessageTimeoutW, SetCursorPos, SetForegroundWindow,
+    SetWindowLongPtrW, WindowFromPoint, GA_ROOT, GWL_EXSTYLE, LSFW_LOCK, LSFW_UNLOCK, PT_PEN,
+    PT_TOUCH, SMTO_ABORTIFHUNG, SMTO_BLOCK, WM_NULL, WS_EX_NOACTIVATE,
 };
 
 #[derive(Default)]
@@ -132,24 +141,54 @@ pub(crate) unsafe fn force_foreground_attached(target: HWND) -> bool {
     GetForegroundWindow() == target
 }
 
+pub(crate) fn answers_within(window: HWND, timeout_ms: u32) -> bool {
+    let sent = unsafe {
+        SendMessageTimeoutW(
+            window,
+            WM_NULL,
+            WPARAM(0),
+            LPARAM(0),
+            SMTO_ABORTIFHUNG | SMTO_BLOCK,
+            timeout_ms,
+            None,
+        )
+    };
+    sent.0 != 0
+}
+
 /// Retry an explicit visible foreground transition after a reserved no-name
 /// key grants this process the most-recent-input token. The key has no
 /// application meaning; the retry count keeps the transition bounded.
 pub(crate) unsafe fn force_foreground_assisted(target: HWND) -> (bool, bool) {
+    let dispatch = Dispatch::current();
+    if dispatch.check().is_err() {
+        return (false, false);
+    }
     if unsafe { force_foreground_attached(target) } {
         return (true, false);
     }
 
+    if dispatch.check().is_err() {
+        return (false, false);
+    }
     const VK_NONAME: u8 = 0xFC;
     unsafe {
         keybd_event(VK_NONAME, 0, KEYBD_EVENT_FLAGS(0), 0);
         keybd_event(VK_NONAME, 0, KEYEVENTF_KEYUP, 0);
     }
     for _ in 0..3 {
+        if dispatch.check().is_err() {
+            break;
+        }
         if unsafe { force_foreground_attached(target) } {
             return (true, true);
         }
-        sleep(Duration::from_millis(25));
+        if desktop().confirm(
+            dispatch.limit(std::time::Instant::now() + Duration::from_millis(25)),
+            || unsafe { GetForegroundWindow() } == target,
+        ) {
+            return (true, true);
+        }
     }
     (false, true)
 }
@@ -166,6 +205,11 @@ pub(crate) unsafe fn force_foreground_assisted(target: HWND) -> (bool, bool) {
 /// while the window still RECEIVES the click/key. It is per-window (no session
 /// side effects) and reversed on drop. Covers the self-activation that the
 /// EnableWindow/UWP bypass cannot (WPF `UIElement.Focus()`→SetForegroundWindow).
+///
+/// Not armed on a window parked on another Task View desktop (Win+Ctrl+D):
+/// toggling the style re-registers its taskbar button, and the shell files it
+/// under the desktop the user is viewing, so it lands there still cloaked
+/// (#5711).
 pub struct NoActivateGuard {
     // Store the handle as an integer so the guard is `Send` and can be held
     // across `.await` in the async tools.
@@ -176,30 +220,80 @@ pub struct NoActivateGuard {
 impl NoActivateGuard {
     /// Arm on the top-level (GA_ROOT) ancestor of `hwnd`.
     pub fn arm(hwnd: HWND) -> Self {
-        unsafe {
-            let root = {
-                let r = GetAncestor(hwnd, GA_ROOT);
-                if r.0.is_null() {
-                    hwnd
-                } else {
-                    r
-                }
-            };
-            let prev = GetWindowLongPtrW(root, GWL_EXSTYLE);
-            let want = WS_EX_NOACTIVATE.0 as isize;
-            // Apply WS_EX_NOACTIVATE if not already set (prev can be 0, so don't
-            // gate on it — we just need to check the bit and set it if absent).
-            let applied = (prev & want) == 0 && {
-                SetWindowLongPtrW(root, GWL_EXSTYLE, prev | want);
-                // Confirm it took (cross-process SetWindowLongPtr can be denied
-                // by UIPI on higher-integrity targets).
-                (GetWindowLongPtrW(root, GWL_EXSTYLE) & want) != 0
-            };
-            Self {
-                root_addr: root.0 as isize,
-                applied,
+        Self::arm_now(hwnd).0
+    }
+
+    /// Removing WS_EX_NOACTIVATE after the previous action can briefly leave a
+    /// visible window without a Task View assignment. Wait for Explorer to
+    /// register it before the next action. Never sleep while holding a style
+    /// change and never move a window between desktops.
+    pub(crate) async fn for_action(window: u64) -> Result<Self> {
+        let (guard, assignment) = Self::arm_now(HWND(window as *mut _));
+        if assignment != Desktop::Pending {
+            return Ok(guard);
+        }
+        let root = guard.root_addr as u64;
+        let Some(pid) = crate::win32::window_owner_pid(root) else {
+            bail!("background window closed");
+        };
+        let end = std::time::Instant::now() + Duration::from_millis(80);
+        while std::time::Instant::now() < end {
+            let before = desktop().snapshot();
+            desktop()
+                .changed_since(
+                    before,
+                    end.saturating_duration_since(std::time::Instant::now()),
+                )
+                .await;
+            Dispatch::current().check()?;
+            if crate::win32::window_owner_pid(root) != Some(pid)
+                || root_window(HWND(window as *mut _)).0 as u64 != root
+            {
+                bail!("background window changed");
+            }
+            match Self::arm_now(HWND(root as *mut _)) {
+                (guard, Desktop::Current) => return Ok(guard),
+                (_, Desktop::Other) => bail!("background window changed desktops"),
+                (_, Desktop::Pending) => {}
             }
         }
+        bail!("Windows has not assigned the background window to a desktop")
+    }
+
+    fn arm_now(hwnd: HWND) -> (Self, Desktop) {
+        let root = root_window(hwnd);
+        let mut guard = Self {
+            root_addr: root.0 as isize,
+            applied: false,
+        };
+        unsafe {
+            let want = WS_EX_NOACTIVATE.0 as isize;
+            if GetWindowLongPtrW(root, GWL_EXSTYLE) & want != 0 {
+                return (guard, Desktop::Current);
+            }
+            let desktop = task_view_desktop(root);
+            if desktop != Desktop::Current {
+                return (guard, desktop);
+            }
+            // Re-read after the shell query. Preserve unrelated style changes
+            // and never take ownership of a bit already set by the application.
+            let prev = GetWindowLongPtrW(root, GWL_EXSTYLE);
+            if prev & want == 0 {
+                SetWindowLongPtrW(root, GWL_EXSTYLE, prev | want);
+                // Cross-process writes can be denied by UIPI.
+                guard.applied = GetWindowLongPtrW(root, GWL_EXSTYLE) & want != 0;
+            }
+        }
+        (guard, Desktop::Current)
+    }
+}
+
+fn root_window(hwnd: HWND) -> HWND {
+    let root = unsafe { GetAncestor(hwnd, GA_ROOT) };
+    if root.0.is_null() {
+        hwnd
+    } else {
+        root
     }
 }
 
@@ -219,6 +313,56 @@ impl Drop for NoActivateGuard {
     }
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum Desktop {
+    Current,
+    Other,
+    Pending,
+}
+
+fn classify_desktop(on_current: bool, unassigned: bool, cloaked: Option<bool>) -> Desktop {
+    if on_current {
+        Desktop::Current
+    } else if unassigned && cloaked == Some(false) {
+        Desktop::Pending
+    } else {
+        Desktop::Other
+    }
+}
+
+/// A successful negative answer with an empty desktop ID can be transient.
+/// Retain the existing no-shell behavior when the manager is unavailable.
+fn task_view_desktop(root: HWND) -> Desktop {
+    use windows::core::GUID;
+    use windows::Win32::System::Com::CoUninitialize;
+    use windows::Win32::UI::WindowsAndMessaging::IsWindowVisible;
+    unsafe {
+        let init = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let desktop =
+            CoCreateInstance::<_, IVirtualDesktopManager>(&VirtualDesktopManager, None, CLSCTX_ALL)
+                .map_or(Desktop::Current, |manager| {
+                    let current = manager
+                        .IsWindowOnCurrentVirtualDesktop(root)
+                        .map_or(true, |on| on.as_bool());
+                    let unassigned = !current
+                        && IsWindowVisible(root).as_bool()
+                        && manager
+                            .GetWindowDesktopId(root)
+                            .is_ok_and(|id| id == GUID::zeroed());
+                    let cloaked = if unassigned {
+                        crate::win32::windows::window_is_cloaked(root)
+                    } else {
+                        None
+                    };
+                    classify_desktop(current, unassigned, cloaked)
+                });
+        if init.is_ok() {
+            CoUninitialize();
+        }
+        desktop
+    }
+}
+
 /// PEN_FLAG_BARREL (winuser.h) — pen barrel button held == secondary (right)
 /// button. `penFlags` is a raw u32 in the bindings, so use the literal.
 const PEN_FLAG_BARREL: u32 = 0x00000001;
@@ -229,12 +373,63 @@ const PEN_FLAG_BARREL: u32 = 0x00000001;
 // as `background_unavailable` (see `target_visible_at_point`) and the agent
 // escalates to `delivery_mode:"foreground"` instead of the driver raising it.
 
+/// An `InjectSyntheticPointerInput` call failed partway through a stroke, so
+/// part of the stroke may already have reached the target. A refusal built
+/// from it reports the effect as `unverifiable` rather than `refused`.
+#[derive(Debug)]
+pub struct StrokeInterrupted(pub(crate) String);
+
+impl std::fmt::Display for StrokeInterrupted {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for StrokeInterrupted {}
+
+/// `InjectSyntheticPointerInput` measures `ptPixelLocation` from the top-left
+/// corner of the virtual desktop, not from the primary monitor's origin like
+/// every other screen coordinate. On a layout with a monitor left of (or above)
+/// the primary, passing screen coordinates through unchanged lands the input
+/// `SM_XVIRTUALSCREEN`/`SM_YVIRTUALSCREEN` pixels away, on another monitor.
+/// See #1981.
+fn screen_to_injection_point(sx: i32, sy: i32, virtual_left: i32, virtual_top: i32) -> (i32, i32) {
+    (
+        sx.saturating_sub(virtual_left),
+        sy.saturating_sub(virtual_top),
+    )
+}
+
+/// [`screen_to_injection_point`] against the live virtual-desktop origin.
+fn injection_point(sx: i32, sy: i32) -> (i32, i32) {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetSystemMetrics, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
+    };
+    let (left, top) = unsafe {
+        (
+            GetSystemMetrics(SM_XVIRTUALSCREEN),
+            GetSystemMetrics(SM_YVIRTUALSCREEN),
+        )
+    };
+    screen_to_injection_point(sx, sy, left, top)
+}
+
 /// One down→up **pen** tap at screen `(sx, sy)`. When `barrel` is set the pen's
 /// barrel button is held for the contact, which the system maps to a secondary
 /// (right) click — both for `WM_POINTER`-aware apps (Chromium/WPF/UWP) and via
 /// pen→mouse promotion for legacy Win32. A fresh synthetic pen device is
 /// created and destroyed per tap (right/middle clicks are rare).
-fn pen_taps(sx: i32, sy: i32, barrel: bool, count: usize) -> Result<()> {
+fn pen_taps(
+    target_h: HWND,
+    prev_fg: HWND,
+    sx: i32,
+    sy: i32,
+    barrel: bool,
+    count: usize,
+) -> Result<()> {
+    let target_root = root_window(target_h);
+    let (raw_sx, raw_sy) = (sx, sy);
+    let (sx, sy) = injection_point(sx, sy);
     unsafe {
         let dev = CreateSyntheticPointerDevice(PT_PEN, 1, POINTER_FEEDBACK_DEFAULT)
             .map_err(|e| anyhow::anyhow!("CreateSyntheticPointerDevice(PEN): {e}"))?;
@@ -271,18 +466,54 @@ fn pen_taps(sx: i32, sy: i32, barrel: bool, count: usize) -> Result<()> {
         let mut result: Result<()> = Ok(());
         let n = count.max(1);
         for i in 0..n {
+            if let Err(error) = Dispatch::current().admit() {
+                let target_ok = IsWindow(Some(target_h)).as_bool()
+                    && target_visible_at_point(target_h, raw_sx, raw_sy);
+                let fg_id = GetForegroundWindow().0 as u64;
+                let snapshot = desktop().snapshot();
+                let snapshot_focus_id = snapshot.focus.map(|w| w.id);
+                let menu_open = snapshot.menu.is_some();
+                if !(i > 0
+                    && crate::focus::allow_target_self_activated_followup(
+                        &error,
+                        target_ok,
+                        fg_id,
+                        snapshot_focus_id,
+                        target_root.0 as u64,
+                        prev_fg.0 as u64,
+                        menu_open,
+                    ))
+                {
+                    if i > 0 {
+                        tracing::warn!(
+                            click_index = i,
+                            target_ok,
+                            fg_id,
+                            ?snapshot_focus_id,
+                            target_root = target_root.0 as u64,
+                            prev_fg = prev_fg.0 as u64,
+                            menu_open,
+                            %error,
+                            "pen_taps aborting follow-up tap"
+                        );
+                    }
+                    result = Err(error);
+                    break;
+                }
+            }
             let r1 = InjectSyntheticPointerInput(dev, &[down]);
             sleep(Duration::from_millis(25));
             let r2 = InjectSyntheticPointerInput(dev, &[up]);
             if let Err(e) = r1.and(r2) {
-                result = Err(anyhow::anyhow!("InjectSyntheticPointerInput(pen): {e}"));
+                result =
+                    Err(StrokeInterrupted(format!("InjectSyntheticPointerInput(pen): {e}")).into());
                 break;
             }
             if i + 1 < n {
                 sleep(Duration::from_millis(70));
             }
         }
-        let _ = DestroySyntheticPointerDevice(dev);
+        DestroySyntheticPointerDevice(dev);
         result?;
     }
     Ok(())
@@ -316,7 +547,7 @@ pub fn inject_click_screen(
     }
     let target_h = HWND(target as *mut _);
     unsafe {
-        if !IsWindow(target_h).as_bool() {
+        if !IsWindow(Some(target_h)).as_bool() {
             bail!("inject_click_screen: invalid or stale target HWND");
         }
     }
@@ -345,28 +576,10 @@ pub fn inject_click_screen(
              no-foreground contract). Escalate to delivery_mode:\"foreground\"."
         );
     }
-    // Remember who the user had in front so we can re-assert it below.
     let prev_fg = unsafe { GetForegroundWindow() };
-    // Make the target non-activatable for the click so click-activation can't
-    // steal foreground. No z-order raise.
-    let result = {
-        let _noact = NoActivateGuard::arm(target_h);
-        // One synthetic device does all `count` taps (single/double/triple click).
-        pen_taps(sx, sy, barrel, count)
-    };
-    // `WS_EX_NOACTIVATE` is NOT categorical against a Chromium/Electron content
-    // window that calls `SetForegroundWindow(self)` from its (async) click
-    // handler. Re-assert the USER's foreground (this restores focus where the
-    // user left it — it never raises the target). Short settle + repeat to win
-    // the race against the async self-activation.
-    unsafe {
-        if result.is_ok() && !prev_fg.0.is_null() && prev_fg != target_h {
-            force_foreground_attached(prev_fg);
-            sleep(Duration::from_millis(12));
-            force_foreground_attached(prev_fg);
-        }
-    }
-    result
+    let _worker = crate::focus::pointer(target_h, prev_fg, false)?;
+    let _noact = NoActivateGuard::arm(target_h);
+    pen_taps(target_h, prev_fg, sx, sy, barrel, count)
 }
 
 /// True when `target`'s top-level root is the window actually visible at screen
@@ -374,7 +587,8 @@ pub fn inject_click_screen(
 /// rather than an occluder. Used to enforce the macOS-aligned rule that a
 /// `background` actuation never raises: when this is false the injection bails
 /// and the tool returns `background_unavailable` (escalate to foreground).
-unsafe fn target_visible_at_point(target: HWND, sx: i32, sy: i32) -> bool {
+/// The foreground SendInput drag uses the same check before its button-down.
+pub(crate) unsafe fn target_visible_at_point(target: HWND, sx: i32, sy: i32) -> bool {
     let top = WindowFromPoint(POINT { x: sx, y: sy });
     if top.0.is_null() {
         return false;
@@ -461,66 +675,180 @@ pub fn window_is_iconic(hwnd: u64) -> bool {
 }
 
 #[cfg(test)]
-mod iconic_sentinel_tests {
+mod task_view_desktop_tests {
     use super::*;
+    use std::time::Instant;
+    use windows::core::{w, GUID};
+    use windows::Win32::Foundation::{ERROR_SUCCESS, LPARAM, LRESULT, WPARAM};
+    use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_BINARY};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, PeekMessageW,
+        RegisterClassW, ShowWindow, UnregisterClassW, MSG, PM_REMOVE, SW_SHOWNOACTIVATE,
+        WINDOW_EX_STYLE, WNDCLASSW, WS_OVERLAPPEDWINDOW,
+    };
 
-    /// The exact rect Win32 hands back for a minimized window, as documented on
-    /// the capture-path guard in `capture.rs`.
-    const ICONIC_RECT: (i32, i32, i32, i32) = (-32000, -32000, -31840, -31972);
+    /// How long Explorer gets to act on a style change before we look.
+    const SETTLE: Duration = Duration::from_millis(1500);
+    /// Roughly how long a posted click burst keeps the guard armed.
+    const HOLD: Duration = Duration::from_millis(100);
 
-    #[test]
-    fn iconic_rect_passes_the_positive_extent_check_that_guards_the_bounds_path() {
-        // This is why #2015 is silent rather than refused: the sentinel rect is
-        // a *well-formed* rectangle, so validity checks phrased as
-        // "right > left && bottom > top" admit it.
-        let (left, top, right, bottom) = ICONIC_RECT;
-        assert!(right > left, "sentinel width is positive: {right} > {left}");
-        assert!(
-            bottom > top,
-            "sentinel height is positive: {bottom} > {top}"
-        );
+    unsafe extern "system" fn window_proc(
+        hwnd: HWND,
+        msg: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+    ) -> LRESULT {
+        DefWindowProcW(hwnd, msg, wparam, lparam)
     }
 
-    #[test]
-    fn virtual_desktop_membership_has_no_magic_negative_ceiling() {
-        assert!(point_in_rect(-31920, 50, -40000, 0, 50000, 2000));
-    }
-
-    #[test]
-    fn iconic_center_is_outside_an_ordinary_virtual_desktop() {
-        let (left, top, right, bottom) = ICONIC_RECT;
-        let (cx, cy) = ((left + right) / 2, (top + bottom) / 2);
-        assert!(!point_in_rect(cx, cy, -2560, -1080, 6400, 3240));
-    }
-
-    #[test]
-    fn iconic_value_on_either_axis_is_outside_the_desktop() {
-        assert!(!point_in_rect(640, -32000, -2560, -1080, 6400, 3240));
-        assert!(!point_in_rect(-32000, 480, -2560, -1080, 6400, 3240));
-    }
-
-    #[test]
-    fn real_negative_origin_monitor_points_remain_valid() {
-        for (x, y) in [
-            (-1920, 0),
-            (-1795, 383),
-            (-2560, 0),
-            (0, -1080),
-            (-1920, -1080),
-            (0, 0),
-            (1920, 1080),
-        ] {
-            assert!(point_in_rect(x, y, -2560, -1080, 6400, 3240));
+    /// Pump this thread's messages until `done` holds or `timeout` passes.
+    fn pump_until(timeout: Duration, mut done: impl FnMut() -> bool) -> bool {
+        let deadline = Instant::now() + timeout;
+        loop {
+            unsafe {
+                let mut msg = MSG::default();
+                while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                    DispatchMessageW(&msg);
+                }
+            }
+            if done() {
+                return true;
+            }
+            if Instant::now() >= deadline {
+                return false;
+            }
+            sleep(Duration::from_millis(20));
         }
     }
 
+    /// Task View desktop ids as Explorer persists them (16-byte GUIDs).
+    fn task_view_desktop_ids() -> Vec<GUID> {
+        let mut bytes = vec![0u8; 16 * 64];
+        let mut len = bytes.len() as u32;
+        let status = unsafe {
+            RegGetValueW(
+                HKEY_CURRENT_USER,
+                w!(r"Software\Microsoft\Windows\CurrentVersion\Explorer\VirtualDesktops"),
+                w!("VirtualDesktopIDs"),
+                RRF_RT_REG_BINARY,
+                None,
+                Some(bytes.as_mut_ptr().cast()),
+                Some(&mut len),
+            )
+        };
+        if status != ERROR_SUCCESS {
+            return Vec::new();
+        }
+        bytes[..len as usize]
+            .chunks_exact(16)
+            .map(|b| {
+                GUID::from_values(
+                    u32::from_le_bytes([b[0], b[1], b[2], b[3]]),
+                    u16::from_le_bytes([b[4], b[5]]),
+                    u16::from_le_bytes([b[6], b[7]]),
+                    [b[8], b[9], b[10], b[11], b[12], b[13], b[14], b[15]],
+                )
+            })
+            .collect()
+    }
+
     #[test]
-    fn virtual_desktop_edges_and_invalid_extents_fail_closed() {
-        assert!(point_in_rect(-1795, 383, -2560, -1080, 6400, 3240));
-        assert!(!point_in_rect(-2561, 383, -2560, -1080, 6400, 3240));
-        assert!(!point_in_rect(3840, 0, -2560, -1080, 6400, 3240));
-        assert!(!point_in_rect(0, 0, 0, 0, 0, 1080));
-        assert!(!point_in_rect(0, 0, 0, 0, 1920, -1));
+    fn only_an_uncloaked_window_with_no_desktop_id_needs_a_recheck() {
+        assert_eq!(classify_desktop(true, false, None), Desktop::Current);
+        assert_eq!(classify_desktop(false, true, Some(false)), Desktop::Pending);
+        assert_eq!(classify_desktop(false, false, Some(false)), Desktop::Other);
+        assert_eq!(classify_desktop(false, true, Some(true)), Desktop::Other);
+        assert_eq!(classify_desktop(false, true, None), Desktop::Other);
+    }
+
+    /// #5711. No public API creates a Task View desktop, so make a second one
+    /// first (Win+Ctrl+D, then Win+Ctrl+Left to return):
+    /// `cargo test -p platform-windows --lib task_view_desktop -- --ignored`
+    #[test]
+    #[ignore = "needs an interactive session with a second Task View desktop; shows a window"]
+    fn guard_leaves_a_window_on_another_task_view_desktop_where_it_is() {
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+            let manager: IVirtualDesktopManager =
+                CoCreateInstance(&VirtualDesktopManager, None, CLSCTX_ALL)
+                    .expect("virtual desktop manager");
+            let desktop_of = |hwnd: HWND| manager.GetWindowDesktopId(hwnd).unwrap_or_default();
+            let instance = GetModuleHandleW(None).expect("module handle");
+            let class = WNDCLASSW {
+                lpfnWndProc: Some(window_proc),
+                hInstance: instance.into(),
+                lpszClassName: w!("CuaNoActivateTaskViewDesktop"),
+                ..Default::default()
+            };
+            assert_ne!(RegisterClassW(&class), 0, "register window class");
+            // A plain unowned top-level window has a taskbar button that
+            // WS_EX_NOACTIVATE takes away. WS_EX_APPWINDOW would pin it and hide
+            // the bug.
+            let hwnd = CreateWindowExW(
+                WINDOW_EX_STYLE(0),
+                class.lpszClassName,
+                w!("cua NoActivateGuard Task View desktop test"),
+                WS_OVERLAPPEDWINDOW,
+                0,
+                0,
+                320,
+                200,
+                None,
+                None,
+                Some(instance.into()),
+                None,
+            )
+            .expect("create window");
+            let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+            let registered = pump_until(Duration::from_secs(3), || {
+                desktop_of(hwnd) != GUID::zeroed()
+            });
+            assert!(
+                registered,
+                "the shell assigned the window a Task View desktop"
+            );
+            let current = desktop_of(hwnd);
+            let other = task_view_desktop_ids()
+                .into_iter()
+                .find(|id| *id != current)
+                .expect("a second Task View desktop (Win+Ctrl+D, then Win+Ctrl+Left)");
+
+            manager
+                .MoveWindowToDesktop(hwnd, &other)
+                .expect("move the test's own window to the other desktop");
+            assert!(
+                pump_until(Duration::from_secs(3), || desktop_of(hwnd) == other),
+                "the window reached the other desktop"
+            );
+            // Explorer reports the new desktop before it finishes the move; a
+            // style change in that window doesn't reproduce the bug.
+            pump_until(SETTLE, || false);
+            // Hold the guard across a pumped interval, as an actuation does, so
+            // Explorer observes the style while it is set.
+            let guard = NoActivateGuard::arm(hwnd);
+            pump_until(HOLD, || false);
+            drop(guard);
+            pump_until(SETTLE, || false);
+            let landed = desktop_of(hwnd);
+
+            // Back on the user's desktop, the guard still applies.
+            manager
+                .MoveWindowToDesktop(hwnd, &current)
+                .expect("move the window back to the user's desktop");
+            assert!(
+                pump_until(Duration::from_secs(3), || desktop_of(hwnd) == current),
+                "the window returned to the user's desktop"
+            );
+            let guard = NoActivateGuard::arm(hwnd);
+            let armed = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_NOACTIVATE.0 as isize;
+            drop(guard);
+
+            DestroyWindow(hwnd).expect("destroy window");
+            UnregisterClassW(class.lpszClassName, Some(instance.into())).expect("unregister class");
+            assert_eq!(landed, other, "the guard took the window off its desktop");
+            assert_ne!(armed, 0, "on the user's desktop the guard still applies");
+        }
     }
 }
 
@@ -529,6 +857,8 @@ mod iconic_sentinel_tests {
 /// A single synthetic pen device is created for the whole stroke. The barrel
 /// button is held when `barrel` is set (secondary-button drag).
 fn pen_drag(sx0: i32, sy0: i32, sx1: i32, sy1: i32, steps: usize, barrel: bool) -> Result<()> {
+    let (sx0, sy0) = injection_point(sx0, sy0);
+    let (sx1, sy1) = injection_point(sx1, sy1);
     unsafe {
         let dev = CreateSyntheticPointerDevice(PT_PEN, 1, POINTER_FEEDBACK_DEFAULT)
             .map_err(|e| anyhow::anyhow!("CreateSyntheticPointerDevice(PEN): {e}"))?;
@@ -555,36 +885,50 @@ fn pen_drag(sx0: i32, sy0: i32, sx1: i32, sy1: i32, steps: usize, barrel: bool) 
                 },
             },
         };
-        // Press at the start.
-        let down = mk(
-            POINTER_FLAG_DOWN | POINTER_FLAG_INRANGE | POINTER_FLAG_INCONTACT,
-            sx0,
-            sy0,
-        );
-        let mut res = InjectSyntheticPointerInput(dev, &[down]);
-        // Interpolated in-contact moves so frameworks that gate drag-tracking on
-        // motion (rather than a single down→up) see a continuous stroke.
-        let steps = steps.max(1);
-        for i in 1..=steps {
-            sleep(Duration::from_millis(8));
-            let t = i as f64 / steps as f64;
-            let x = sx0 + ((sx1 - sx0) as f64 * t).round() as i32;
-            let y = sy0 + ((sy1 - sy0) as f64 * t).round() as i32;
-            let mv = mk(
-                POINTER_FLAG_UPDATE | POINTER_FLAG_INRANGE | POINTER_FLAG_INCONTACT,
-                x,
-                y,
-            );
-            res = res.and(InjectSyntheticPointerInput(dev, &[mv]));
-        }
-        // Release at the end.
-        sleep(Duration::from_millis(8));
-        let up = mk(POINTER_FLAG_UP, sx1, sy1);
-        res = res.and(InjectSyntheticPointerInput(dev, &[up]));
-        let _ = DestroySyntheticPointerDevice(dev);
-        res.map_err(|e| anyhow::anyhow!("InjectSyntheticPointerInput(pen drag): {e}"))?;
+        let result = stroke(dev, mk, (sx0, sy0), (sx1, sy1), steps.max(1), 8);
+        DestroySyntheticPointerDevice(dev);
+        result?;
     }
     Ok(())
+}
+
+/// The pen and touch devices differ in lifetime and cadence, but both
+/// must stop moving on interruption and lift at the last accepted point.
+fn stroke(
+    device: HSYNTHETICPOINTERDEVICE,
+    packet: impl Fn(POINTER_FLAGS, i32, i32) -> POINTER_TYPE_INFO,
+    from: (i32, i32),
+    to: (i32, i32),
+    steps: usize,
+    interval_ms: u64,
+) -> Result<()> {
+    let send = |flags, (x, y)| {
+        // SAFETY: the caller owns a live device for the full stroke.
+        unsafe { InjectSyntheticPointerInput(device, &[packet(flags, x, y)]) }
+            .map_err(|e| StrokeInterrupted(format!("InjectSyntheticPointerInput(drag): {e}")))
+    };
+    let dispatch = Dispatch::current();
+    let held = POINTER_FLAG_INRANGE | POINTER_FLAG_INCONTACT;
+    let mut last = from;
+    dispatch.admit()?;
+    send(POINTER_FLAG_DOWN | held, from)?;
+    let moves = (|| -> Result<()> {
+        for i in 1..=steps {
+            sleep(Duration::from_millis(interval_ms));
+            let t = i as f64 / steps as f64;
+            let point = (
+                from.0 + ((to.0 - from.0) as f64 * t).round() as i32,
+                from.1 + ((to.1 - from.1) as f64 * t).round() as i32,
+            );
+            dispatch.admit()?;
+            send(POINTER_FLAG_UPDATE | held, point)?;
+            last = point;
+        }
+        sleep(Duration::from_millis(interval_ms));
+        Ok(())
+    })();
+    send(POINTER_FLAG_UP, last)?;
+    moves
 }
 
 /// A **persistent** synthetic touch digitizer, created once and never
@@ -603,6 +947,8 @@ static TOUCH_DEV: Mutex<isize> = Mutex::new(0);
 /// as touch/stylus and does NOT move the user's cursor. Serialized on the
 /// single shared device (one stroke at a time across all sessions).
 fn touch_drag(sx0: i32, sy0: i32, sx1: i32, sy1: i32, steps: usize) -> Result<()> {
+    let (sx0, sy0) = injection_point(sx0, sy0);
+    let (sx1, sy1) = injection_point(sx1, sy1);
     let mut dev_guard = TOUCH_DEV.lock().unwrap_or_else(|e| e.into_inner());
     unsafe {
         // A non-pointer-aware window (WPF) makes the OS promote the PRIMARY touch
@@ -661,28 +1007,7 @@ fn touch_drag(sx0: i32, sy0: i32, sx1: i32, sy1: i32, steps: usize) -> Result<()
         // straight line between them), so a few in-contact frames with a tiny
         // dwell is plenty — and the shorter the stroke, the briefer the cursor
         // excursion before we snap it back.
-        let down = mk(
-            POINTER_FLAG_DOWN | POINTER_FLAG_INRANGE | POINTER_FLAG_INCONTACT,
-            sx0,
-            sy0,
-        );
-        let mut res = InjectSyntheticPointerInput(dev, &[down]);
-        let steps = steps.clamp(1, 3);
-        for i in 1..=steps {
-            sleep(Duration::from_millis(2));
-            let t = i as f64 / steps as f64;
-            let x = sx0 + ((sx1 - sx0) as f64 * t).round() as i32;
-            let y = sy0 + ((sy1 - sy0) as f64 * t).round() as i32;
-            let mv = mk(
-                POINTER_FLAG_UPDATE | POINTER_FLAG_INRANGE | POINTER_FLAG_INCONTACT,
-                x,
-                y,
-            );
-            res = res.and(InjectSyntheticPointerInput(dev, &[mv]));
-        }
-        sleep(Duration::from_millis(2));
-        let up = mk(POINTER_FLAG_UP, sx1, sy1);
-        res = res.and(InjectSyntheticPointerInput(dev, &[up]));
+        let result = stroke(dev, mk, (sx0, sy0), (sx1, sy1), steps.clamp(1, 3), 2);
         // Snap the cursor back to where the user left it. The OS processes the
         // promoted mouse messages slightly after injection, so a single restore
         // right after the `up` can be overrun by that late move — settle briefly,
@@ -694,7 +1019,7 @@ fn touch_drag(sx0: i32, sy0: i32, sx1: i32, sy1: i32, steps: usize) -> Result<()
             let _ = SetCursorPos(cpos.x, cpos.y);
         }
         // device intentionally NOT destroyed — see TOUCH_DEV.
-        res.map_err(|e| anyhow::anyhow!("InjectSyntheticPointerInput(touch drag): {e}"))?;
+        result?;
     }
     Ok(())
 }
@@ -721,7 +1046,7 @@ pub fn inject_drag_screen(
     }
     let target_h = HWND(target as *mut _);
     unsafe {
-        if !IsWindow(target_h).as_bool() {
+        if !IsWindow(Some(target_h)).as_bool() {
             bail!("inject_drag_screen: invalid or stale target HWND");
         }
     }
@@ -753,28 +1078,64 @@ pub fn inject_drag_screen(
              — it is occluded by another window. Escalate to delivery_mode:\"foreground\"."
         );
     }
-    let prev_fg = unsafe { GetForegroundWindow() };
-    // Left drag → touch contact (coordinate-routed). Right/barrel drag has no
-    // touch equivalent, so fall back to a pen (rare).
-    let stroke = |()| {
-        if barrel {
-            pen_drag(sx0, sy0, sx1, sy1, steps, true)
-        } else {
-            touch_drag(sx0, sy0, sx1, sy1, steps)
-        }
-    };
-    // Chromium/GTK: pointer-aware, process injection in the background — hold
-    // non-activatable (no raise), inject, then re-assert the user's foreground.
-    let r = {
-        let _noact = NoActivateGuard::arm(target_h);
-        stroke(())
-    };
-    unsafe {
-        if !prev_fg.0.is_null() && prev_fg != target_h {
-            force_foreground_attached(prev_fg);
+    let _worker = crate::focus::pointer(target_h, unsafe { GetForegroundWindow() }, false)?;
+    let _noact = NoActivateGuard::arm(target_h);
+    if barrel {
+        pen_drag(sx0, sy0, sx1, sy1, steps, true)
+    } else {
+        touch_drag(sx0, sy0, sx1, sy1, steps)
+    }
+}
+
+#[cfg(test)]
+mod iconic_sentinel_tests {
+    use super::*;
+
+    /// The exact rect Win32 hands back for a minimized window, as documented on
+    /// the capture-path guard in `capture.rs`.
+    const ICONIC_RECT: (i32, i32, i32, i32) = (-32000, -32000, -31840, -31972);
+
+    #[test]
+    fn virtual_desktop_membership_has_no_magic_negative_ceiling() {
+        assert!(point_in_rect(-31920, 50, -40000, 0, 50000, 2000));
+    }
+
+    #[test]
+    fn iconic_center_is_outside_an_ordinary_virtual_desktop() {
+        let (left, top, right, bottom) = ICONIC_RECT;
+        let (cx, cy) = ((left + right) / 2, (top + bottom) / 2);
+        assert!(!point_in_rect(cx, cy, -2560, -1080, 6400, 3240));
+    }
+
+    #[test]
+    fn iconic_value_on_either_axis_is_outside_the_desktop() {
+        assert!(!point_in_rect(640, -32000, -2560, -1080, 6400, 3240));
+        assert!(!point_in_rect(-32000, 480, -2560, -1080, 6400, 3240));
+    }
+
+    #[test]
+    fn real_negative_origin_monitor_points_remain_valid() {
+        for (x, y) in [
+            (-1920, 0),
+            (-1795, 383),
+            (-2560, 0),
+            (0, -1080),
+            (-1920, -1080),
+            (0, 0),
+            (1920, 1080),
+        ] {
+            assert!(point_in_rect(x, y, -2560, -1080, 6400, 3240));
         }
     }
-    r
+
+    #[test]
+    fn virtual_desktop_edges_and_invalid_extents_fail_closed() {
+        assert!(point_in_rect(-1795, 383, -2560, -1080, 6400, 3240));
+        assert!(!point_in_rect(-2561, 383, -2560, -1080, 6400, 3240));
+        assert!(!point_in_rect(3840, 0, -2560, -1080, 6400, 3240));
+        assert!(!point_in_rect(0, 0, 0, 0, 0, 1080));
+        assert!(!point_in_rect(0, 0, 0, 0, 1920, -1));
+    }
 }
 
 // (Removed inject_key_cloaked / inject_text_cloaked.) The macOS-aligned
@@ -784,3 +1145,34 @@ pub fn inject_drag_screen(
 // WPF/terminal text) is now reported as `background_unavailable`; the agent
 // escalates to `delivery_mode:"foreground"`, which uses the explicit
 // SetForegroundWindow path (send_key_synthesized / send_text_synthesized).
+
+#[cfg(test)]
+mod injection_point_tests {
+    use super::screen_to_injection_point;
+
+    #[test]
+    fn primary_at_origin_is_unchanged() {
+        assert_eq!(screen_to_injection_point(1000, 700, 0, 0), (1000, 700));
+    }
+
+    #[test]
+    fn monitor_left_of_primary_shifts_by_its_width() {
+        // Primary 3360x1440 at x 0, second monitor 1760x1440 at x -1760.
+        assert_eq!(screen_to_injection_point(1000, 700, -1760, 0), (2760, 700));
+        assert_eq!(screen_to_injection_point(-1000, 700, -1760, 0), (760, 700));
+        assert_eq!(screen_to_injection_point(-1760, 0, -1760, 0), (0, 0));
+    }
+
+    #[test]
+    fn monitor_above_primary_shifts_y() {
+        assert_eq!(
+            screen_to_injection_point(-5, -10, -1920, -1080),
+            (1915, 1070)
+        );
+    }
+
+    #[test]
+    fn extreme_values_saturate() {
+        assert_eq!(screen_to_injection_point(i32::MAX, 0, -1, 0), (i32::MAX, 0));
+    }
+}

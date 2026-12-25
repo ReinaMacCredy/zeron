@@ -486,7 +486,7 @@
       "empty": "没有要合并的"
     },
     "lead": {
-      "checks": "Zeron 只在这台设备上运行这些命令。改动这份列表的分支会再次问你。",
+      "checks": "Zeron 只运行这些命令，在这台设备或检查指定的设备上。改动这份列表的分支会再次问你。",
       "setup": "你批准之前什么都不会运行。改动这份列表的分支会再次问你。",
       "setup_wait": "你批准检查之前什么都不会运行。管理队列的聊天会读这个项目，在这里提出检查。",
       "next": "{n} 个分支在等下一批。",
@@ -513,6 +513,8 @@
     "fix": "管理队列的聊天在这一批中加入了：{fix}",
     "you_asked": "你要求的是：“{asked}”",
     "pictures": "管理队列的聊天会给你看这处改动。",
+    "before": "改动前",
+    "after": "改动后",
     "see_changes": "查看改动",
     "approve": "批准并合并",
     "send_back_button": "退回…",
@@ -524,9 +526,11 @@
     "change": "修改",
     "approve_checks": "批准检查",
     "setup": {
-      "proposed": "由管理队列的聊天提出。每次合并前都会在这台设备上运行。",
+      "proposed": "由管理队列的聊天提出。每次合并前都会运行，在这台设备或它指定的设备上。",
       "when": "{paths} 改动时",
       "every": "每一批",
+      "on": "在 {devices} 上",
+      "on_this": "在这台设备上",
       "none": "没有检查：一批分支不运行任何命令就合并。"
     },
     "checks": "检查",
@@ -546,7 +550,20 @@
       "skipped": "已跳过：它关注的文件没有改动",
       "not_run": "还没运行",
       "no_log": "没有输出。",
-      "nothing_yet": "还没有。"
+      "nothing_yet": "还没有。",
+      "on": "在 {device} 上",
+      "waiting": "在等 {device}：{why}",
+      "waiting_any": "在等一台设备。{devices}",
+      "held_on": "{device}：{why}",
+      "not_run_on": "没能在 {device} 上运行，正在重试：{why}",
+      "held": {
+        "game": "正在玩游戏",
+        "app": "有全屏应用在运行",
+        "heavy": "那里正在运行另一个繁重的检查",
+        "off": "它不接受其他设备的工作",
+        "offline": "它不在线",
+        "failed": "{why}"
+      }
     },
     "branch": {
       "merged": "已合并",

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Cua AI, Inc.
+
 //! Cursor configuration and runtime state.
 
 use serde::{Deserialize, Serialize};
@@ -175,7 +178,7 @@ impl CursorRegistry {
         // cua-driver consumer (the daemon, the CLI, every SDK caller that is not
         // a remote-desktop host) never registers a hook, so that allocation
         // would be pure waste for them. This is what `cursor_hook_enabled` is
-        // for, and it is the same order the `pip_hook` idiom uses.
+        // for.
         if !cua_driver_core::cursor_hook::cursor_hook_enabled() {
             return;
         }
@@ -297,18 +300,5 @@ mod tests {
         let s = reg.get(cid).expect("explicit cursor_id must materialise");
         assert!(s.config.enabled);
         assert_eq!(s.position.as_ref().map(|p| (p.x, p.y)), Some((5.0, 6.0)));
-    }
-
-    #[test]
-    fn live_session_cursor_writes_still_take_effect() {
-        // A live (not-ended) session id writes normally.
-        let reg = CursorRegistry::new();
-        let sid = "wb-cursor-live-LMNOP";
-        assert!(!cua_driver_core::session::is_session_ended(sid));
-        reg.set_enabled(sid, true);
-        reg.update_position(sid, 7.0, 8.0);
-        let s = reg.get(sid).expect("live session cursor must exist");
-        assert!(s.config.enabled);
-        assert_eq!(s.position.as_ref().map(|p| (p.x, p.y)), Some((7.0, 8.0)));
     }
 }

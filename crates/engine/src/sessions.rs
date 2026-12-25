@@ -32,7 +32,7 @@ use zeron_doc::{
 use zeron_harness::{
     CancellationToken, Harness, HarnessError, RunControls, SteerMessage, TurnControl,
 };
-use zeron_proto::tools::ToolGroup;
+use zeron_proto::tools::{BROWSER_TOOL, ToolGroup};
 use zeron_proto::{
     AccessMode, AgentEvent, AnchorRole, ApprovalAction, Chat, Compaction, DoneStatus, HarnessId, RunRequest,
     GoalPause, GoalReading, Session, SessionBranch, SessionGoal, SessionStatus, ToolCall, ToolDiff,
@@ -146,6 +146,12 @@ pub(crate) struct SecretAnswer {
 }
 
 impl SecretAnswer {
+    pub(crate) fn signs_in(&self) -> bool {
+        self.input
+            .as_ref()
+            .is_some_and(|input| input.questions.iter().any(|q| q.sign_in().is_some()))
+    }
+
     pub(crate) fn finish(mut self, status: &str) -> bool {
         let input = self.input.take().expect("finished once");
         let delivered = input
@@ -292,11 +298,7 @@ fn ask_person(
 }
 
 pub(crate) fn asks_person(questions: &[UserInputQuestion]) -> bool {
-    questions.iter().all(|q| {
-        !q.is_computer()
-            || matches!(&q.kind, Some(zeron_proto::UserInputKind::Consent { tool: Some(tool), .. })
-                if tool == crate::computer::tools::native_browser::NAME)
-    })
+    questions.iter().all(|q| !q.is_computer() || q.is_consent())
 }
 
 fn release_deferred_inputs(
@@ -745,6 +747,7 @@ pub struct ComputerRun {
     pub run_id: String,
     pub turn_id: Option<String>,
     pub access: AccessMode,
+    pub sandbox: zeron_proto::SandboxLevel,
     pub run_computer_control: bool,
     pub turn_computer_control: bool,
     pub turn_desktop_revoked: bool,
@@ -1453,6 +1456,7 @@ impl Inner {
             || ["html_preview", "app_inspect"]
                 .iter()
                 .any(|tool| !disabled.contains(tool))
+            || (cfg!(target_os = "macos") && !disabled.contains(BROWSER_TOOL))
             || zeron_proto::tools::group_live(ToolGroup::Devices, &disabled)
     }
 
@@ -1484,6 +1488,8 @@ impl Inner {
             computer_guidance
                 .as_deref()
                 .filter(|_| live(ToolGroup::Computer)),
+            (cfg!(target_os = "macos") && !disabled.contains(BROWSER_TOOL))
+                .then_some(crate::computer::tools::native_browser::GUIDANCE),
             delegation_guidance
                 .as_deref()
                 .filter(|_| live(ToolGroup::Delegation)),
@@ -3189,11 +3195,15 @@ impl SessionsEngine {
         self.label_computer_chat(chat_id);
         let (harness, instance_id) = self.inner.resolve_for_chat(chat_id, harness_id)?;
         let launch = self.inner.instance_launch(instance_id.as_deref());
-        if request.computer_control && !harness.computer_tools_reachable() {
-            if !chat.as_ref().is_some_and(|chat| chat.delegation.is_some()) {
-                self.note_computer_unreachable(chat_id, harness_id);
-            }
-            request.computer_control = false;
+        if !request.effective_access().is_full_access()
+            && !chat.as_ref().is_some_and(|chat| chat.delegation.is_some())
+            && crate::computer::activation::parse_computer_invocation(&request.prompt).is_some()
+        {
+            self.write_system_note(
+                chat_id,
+                "Computer needs Full access",
+                Some("Set this chat to Full access, then send it again. The browser works in every access mode."),
+            );
         }
         let mut turn_computer = request.computer_control;
         let live_computer = lock(&self.inner.runs)
@@ -3714,18 +3724,6 @@ impl SessionsEngine {
             .resolve_for_chat(chat_id, harness_id)
             .map(|(harness, _)| harness.display_name().to_owned())
             .unwrap_or_else(|_| "This agent".into())
-    }
-
-    fn note_computer_unreachable(&self, chat_id: &str, harness_id: HarnessId) {
-        let name = self.harness_display_name(chat_id, harness_id);
-        let hint = format!(
-            "{name} does not receive Zeron's Computer tools. Switch this chat to Claude, Codex or another agent that does to use Computer."
-        );
-        self.write_system_note(
-            chat_id,
-            "Computer is unavailable for this turn",
-            Some(&hint),
-        );
     }
 
     fn note_computer_unavailable(&self, chat_id: &str, harness_id: HarnessId) {
@@ -5715,6 +5713,7 @@ impl SessionsEngine {
             run_id: run.run_id.clone(),
             turn_id: turn.as_ref().map(|turn| turn.id.clone()),
             access: run.runtime_config.request.access,
+            sandbox: run.runtime_config.request.sandbox,
             run_computer_control: run.runtime_config.request.computer_control,
             turn_computer_control: turn.as_ref().is_some_and(|turn| turn.computer_control),
             turn_desktop_revoked: turn.as_ref().is_some_and(|turn| turn.desktop_revoked),
@@ -6002,6 +6001,31 @@ impl SessionsEngine {
         }
     }
 
+    /// Whether a turn gets the `computer` tool: switched on, or asked for by this message, in a
+    /// chat with full access (as `agent_gate` rules its calls).
+    pub fn resolve_computer_control(
+        &self,
+        chat_id: &str,
+        doc_generation: u64,
+        text: &str,
+        user_authored: bool,
+        stamped_generation: Option<u64>,
+    ) -> bool {
+        self.computer().is_some_and(|computer| {
+            computer.resolve_computer_control(
+                chat_id,
+                doc_generation,
+                text,
+                user_authored,
+                stamped_generation,
+            )
+        }) && self
+            .inner
+            .workspace()
+            .and_then(|workspace| workspace.chat_config(chat_id))
+            .is_none_or(|config| config.access.is_full_access())
+    }
+
     pub fn live_computer_control(&self, chat_id: &str) -> Option<bool> {
         lock(&self.inner.runs)
             .get(chat_id)
@@ -6220,8 +6244,8 @@ impl SessionsEngine {
                         return;
                     }
                     request.computer_control = false;
-                    if let (Some(computer), Ok(handle)) = (sessions.computer(), host.open(&chat_id)) {
-                        request.computer_control = computer.resolve_computer_control(
+                    if let Ok(handle) = host.open(&chat_id) {
+                        request.computer_control = sessions.resolve_computer_control(
                             &chat_id,
                             handle.doc().computer_generation(),
                             &prompt_text,
@@ -6357,13 +6381,26 @@ impl SessionsEngine {
                 }
             }
         }
-        let chats: Vec<String> = lock(&self.inner.runs).keys().cloned().collect();
-        for chat_id in chats {
+        let (chats, harnesses): (Vec<String>, HashSet<HarnessId>) = lock(&self.inner.runs)
+            .iter()
+            .map(|(chat_id, run)| (chat_id.clone(), run.runtime_config.harness_id))
+            .unzip();
+        futures::future::join_all(chats.into_iter().map(|chat_id| async move {
             if let Err(err) = self.terminate(&chat_id).await {
                 tracing::warn!(chat = %chat_id, error = %err, "shutdown interrupt failed");
             }
-        }
+        }))
+        .await;
         self.inner.journal.flush_all();
+        // A run ends before its harness has taken the process down; the lease goes after it.
+        let gone = harnesses
+            .into_iter()
+            .map(|harness| self.inner.registry.update_lease(harness));
+        let _ = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            futures::future::join_all(gone),
+        )
+        .await;
     }
 
     pub fn forgo_revival(&self) {
@@ -9276,34 +9313,50 @@ impl Inner {
         request.forked_at = self.forked_at(chat_id);
     }
 
-    /// A fork's journal opens with the instant it was made, before its first run.
     fn forked_at(&self, chat_id: &str) -> Option<String> {
         if let Some(at) = lock(&self.forked_at).get(chat_id) {
             return at.clone();
         }
-        let at = self
-            .journal
-            .events(chat_id)
-            .ok()?
-            .find_map(|item| match item {
-                Ok((
-                    _,
-                    AgentEvent::BranchPending {
-                        forked_at: Some(at),
-                        ..
-                    },
-                )) => Some(Ok(Some(at))),
-                Ok((_, AgentEvent::SessionStarted { .. })) => Some(Ok(None)),
-                Ok(_) => None,
-                Err(err) => Some(Err(err)),
-            })
-            .transpose()
-            .ok()?
-            .flatten();
+        let at = self.journaled_fork_instant(chat_id).ok()?;
         lock(&self.forked_at)
             .entry(chat_id.to_string())
             .or_insert(at)
             .clone()
+    }
+
+    /// A fork's journal opens with the instant it was made, unless a message ran before the fork
+    /// was finished: then only the whole journal tells, and only a possible fork's is searched.
+    fn journaled_fork_instant(
+        &self,
+        chat_id: &str,
+    ) -> Result<Option<String>, crate::run_journal::JournalError> {
+        let opening = self
+            .journal
+            .events(chat_id)?
+            .find_map(|item| match item {
+                Ok((_, AgentEvent::BranchPending { forked_at, .. })) => {
+                    forked_at.map(|at| Ok(Some(at)))
+                }
+                Ok((_, AgentEvent::SessionStarted { .. })) => Some(Ok(None)),
+                Ok(_) => None,
+                Err(err) => Some(Err(err)),
+            })
+            .transpose()?
+            .flatten();
+        let row = self
+            .workspace()
+            .and_then(|workspace| workspace.chat(chat_id).ok()?);
+        if opening.is_some() || row.is_some_and(|chat| chat.forked_from_chat_id.is_none()) {
+            return Ok(opening);
+        }
+        self.journal
+            .events_rev_with(chat_id, &["forkedAt"])?
+            .find_map(|item| match item {
+                Ok((_, AgentEvent::BranchPending { forked_at, .. })) => forked_at.map(Ok),
+                Ok(_) => None,
+                Err(err) => Some(Err(err)),
+            })
+            .transpose()
     }
 
     /// The branch the chat's next run must apply: the live map, else the
@@ -13349,6 +13402,15 @@ async fn drive_run(
                 }
                 let was_clean = !sink.dirty;
                 zeron_doc::fold_event_into_parts(&mut sink.folded, sub_event);
+                if let AgentEvent::ToolResult { id, .. } = sub_event.as_ref()
+                    && let Some(work_trees) = inner.work_trees.get()
+                    && sink.folded.iter().any(|part| {
+                        matches!(part, MessagePart::Tool { id: part, call, .. }
+                            if part == id && !crate::work_trees::only_reads(call))
+                    })
+                {
+                    work_trees.note_work(&chat_id);
+                }
                 if let Some(ref key) = sub_exec_key {
                     let mut inner_ev = sub_event.as_ref();
                     while let AgentEvent::Subagent { event: child, .. } = inner_ev {
@@ -13977,6 +14039,7 @@ async fn drive_run(
                         work_trees.note_tool_call(&chat_id, call, true);
                     }
                 }
+                AgentEvent::Done { .. } => work_trees.note_work(&chat_id),
                 _ => {}
             }
         }
@@ -15533,8 +15596,8 @@ mod tests {
         assert!(!engine().agent_compact_waiting("chat"));
     }
 
-    #[test]
-    fn pending_branch_caches_misses_and_tracks_lifecycle_updates() {
+    #[tokio::test]
+    async fn pending_branch_caches_misses_and_tracks_lifecycle_updates() {
         use super::*;
         let dir = tempfile::tempdir().unwrap();
         let sessions = SessionsEngine::new(
@@ -15589,6 +15652,43 @@ mod tests {
         }
         journal.append("long", &started).unwrap();
         say(100);
+        let store = Arc::new(zeron_sync::DocsStore::open(dir.path().join("docs")).unwrap());
+        let workspace = crate::workspace_host::WorkspaceHost::open(
+            store.clone(),
+            crate::workspace_host::WorkspaceHostConfig {
+                settle_after_days: zeron_proto::SETTLE_AFTER_DAYS_DEFAULT,
+                device_id: "host".into(),
+                device_name: "Host".into(),
+                platform: "test".into(),
+                org_id: "org".into(),
+                user_id: "user".into(),
+                edge: None,
+                local_only: true,
+            },
+        )
+        .unwrap();
+        workspace
+            .create_chat("long", None, Some("host"), None, None)
+            .unwrap();
+        workspace.create_fork_chat("long", "fork").unwrap();
+        let doc_host = DocHost::new(
+            store,
+            crate::doc_host::DocHostConfig {
+                device_id: "host".into(),
+                default_harness: HarnessId::Mock,
+                edge: None,
+            },
+        );
+        doc_host.set_workspace(workspace);
+        // A message sent to the fork before it was finished ran ahead of its mark.
+        journal.append("fork", &started).unwrap();
+        let mark = AgentEvent::BranchPending {
+            keep: None,
+            drop: None,
+            forked_at: Some("2026-12-24T00:00:00.000Z".into()),
+        };
+        journal.append("fork", &mark).unwrap();
+        journal.append("fork", &started).unwrap();
         let rewound = SessionBranch {
             keep: Some("reply-9".into()),
             drop: Some("prompt-10".into()),
@@ -15610,6 +15710,11 @@ mod tests {
                 "host".into(),
                 journal.clone(),
                 Arc::new(HarnessRegistry::new()),
+            );
+            restarted.set_doc_host(doc_host.clone());
+            assert_eq!(
+                restarted.inner.forked_at("fork").as_deref(),
+                Some("2026-12-24T00:00:00.000Z")
             );
             let read = crate::run_journal::BLOCKS_READ.get();
             assert_eq!(restarted.inner.pending_branch("long"), branch);
@@ -15769,6 +15874,7 @@ mod tests {
                 .run_guidance("chat", computer, "")
         };
         let mut settings = zeron_proto::tools::ToolSettings::default();
+        settings.set_tool(BROWSER_TOOL, false);
         settings.set_tool("create_chat", false);
         registry.set_tool_settings(settings.clone());
         assert_eq!(
@@ -15811,6 +15917,7 @@ mod tests {
         let mut settings = zeron_proto::tools::ToolSettings::default();
         settings.set_group(ToolGroup::Delegation, false);
         settings.set_group(ToolGroup::Pages, false);
+        settings.set_tool(BROWSER_TOOL, false);
         registry.set_tool_settings(settings);
         let guidance = || {
             sessions
@@ -18680,7 +18787,7 @@ mod tests {
             );
         }
         let mut settings = zeron_proto::tools::ToolSettings::default();
-        for tool in ["html_preview", "app_inspect"] {
+        for tool in ["html_preview", "app_inspect", BROWSER_TOOL] {
             settings.set_tool(tool, false);
         }
         registry.set_tool_settings(settings);

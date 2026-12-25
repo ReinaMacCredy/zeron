@@ -49,6 +49,9 @@ function M.set_files(on: boolean)
 	end
 	local members = sharing(id, true)
 	local was_open = M.files:peek()
+	if was_open and not on then
+		require("@app/screens/panel/stage").panel_closes()
+	end
 	local now = table.clone(M.panels:peek())
 	for _, member in members do
 		now[member] = if on then true else nil

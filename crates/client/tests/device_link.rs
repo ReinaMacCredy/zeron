@@ -482,6 +482,36 @@ impl Rig {
     }
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_phone_not_confirmed_is_told_so_and_a_computer_from_before_reads_as_an_older_zeron() {
+    use zeron_client::plugins::{ManageError, SkillCopy, SkillInfo};
+    let rig = rig(CLEAN).await;
+    assert_eq!(
+        rig.client
+            .set_mcp_server_enabled(HOST, "linear", false)
+            .await,
+        Err(ManageError::ConfirmPhone),
+        "the computer's relay refuses an unproven phone with its code"
+    );
+    let skill = SkillInfo {
+        name: "review".into(),
+        title: "Review".into(),
+        description: String::new(),
+        folder: "~/.claude/skills/review".into(),
+        agents: vec!["claude-code".into()],
+        removable: true,
+        copies: vec![SkillCopy {
+            harness: "claude-code".into(),
+            path: "/Users/dev/.claude/skills/review/SKILL.md".into(),
+        }],
+    };
+    assert_eq!(
+        rig.client.read_skill(HOST, &skill).await,
+        Err(ManageError::OlderZeron)
+    );
+    assert_eq!(rig.client.plugins(HOST).await, Err(ManageError::OlderZeron));
+}
+
 const SIZES: [(&str, usize); 3] = [
     ("100 KB", 100_000),
     ("500 KB", 500_000),

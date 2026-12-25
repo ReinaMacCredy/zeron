@@ -7,7 +7,7 @@
 //! - `QueueCommand {chatId, command}` → `{commandId}` (durable doc command)
 //! - `WatchDocMessages {chatId}` → stream of joined `SessionMessageEntry[]`,
 //!   re-emitted on every doc change
-//! - `WatchChats` / `WatchDevices` → streams of the workspace doc's entity rows
+//! - `WatchChats {ids?}` / `WatchDevices` → streams of the workspace doc's entity rows
 //! - `WatchSessions` → stream of `Session[]`: this engine's live statuses merged with
 //!   remote devices' workspace session rows
 //! - `Mutate {op, …}` → `{ok}` — workspace entity mutations (createChat, renameChat,
@@ -73,6 +73,7 @@ mod device_stats;
 mod pages;
 mod remote_plugins;
 mod side_chat;
+mod skill_files;
 mod voice_chat;
 mod voice_remote;
 
@@ -88,6 +89,7 @@ use tokio::sync::watch;
 
 use zeron_doc::{MessagePart, SessionCommandPayload};
 use zeron_proto::compare::methods as compare;
+use zeron_proto::threads::{ThreadChange, ThreadRecord};
 use zeron_proto::{
     AgentEvent, AgentProfileDraft, ChatConfig, CreateWorktreeOutcome, EngineInfo, HarnessId,
     HarnessUpdatePolicy, ProjectActionDraft, Space, ToolCall, WorkspaceScope,
@@ -111,7 +113,7 @@ use crate::sessions::SessionsEngine;
 use crate::source_control::{ChangeRequestError, GitHubCli};
 use crate::terminals::Terminals;
 use crate::uploads::Uploads;
-use crate::workspace_host::WorkspaceHost;
+use crate::workspace_host::{Place, WorkspaceHost};
 
 const FILE_SEARCH_RPC_TIMEOUT: Duration = Duration::from_secs(6);
 const FILE_SEARCH_FEATURED_PATHS: usize = 32;
@@ -969,6 +971,9 @@ struct RunCommandParams {
     timeout_ms: Option<u64>,
     #[serde(default)]
     background: bool,
+    /// A background command of the project in `cwd`: it gets the folders an Action gets.
+    #[serde(default)]
+    project_env: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -1315,7 +1320,7 @@ enum MutateParams {
     #[serde(rename_all = "camelCase")]
     ChangeThread {
         chat_id: String,
-        change: zeron_proto::threads::ThreadChange,
+        change: ThreadChange,
     },
     #[serde(rename_all = "camelCase")]
     SetChatSettled { chat_id: String, settled: bool },
@@ -2058,13 +2063,51 @@ impl EngineRpc {
     }
 
     async fn list_skills(&self, params: serde_json::Value) -> Result<RpcReply, RpcError> {
+        let peer = matches!(zeron_rpc::caller(), zeron_rpc::Caller::Peer { .. });
         let (harness, root) = self.catalog_target(params).await?;
         let skills = self
             .registry
             .discover_skills(harness, &root)
             .await
             .map_err(|e| RpcError::Failed(e.to_string()))?;
-        RpcReply::value(&skills)
+        match skills {
+            Some(skills) if peer => {
+                let listed = tokio::task::spawn_blocking(move || skill_files::with_digests(skills))
+                    .await
+                    .map_err(|e| RpcError::Failed(e.to_string()))?;
+                RpcReply::value(&listed)
+            }
+            skills => RpcReply::value(&skills),
+        }
+    }
+
+    /// The skill `ListSkills` names for that agent now at the path given.
+    async fn listed_skill(&self, copy: skill_files::SkillCopy) -> Result<zeron_proto::invocation::Skill, RpcError> {
+        let (harness, root) = self.catalog_target(serde_json::json!({ "harness": copy.harness })).await?;
+        let skills = self
+            .registry
+            .discover_skills(harness, &root)
+            .await
+            .map_err(|e| RpcError::Failed(e.to_string()))?;
+        skill_files::listed(skills, &copy.path)
+    }
+
+    async fn uninstall_skill(&self, params: serde_json::Value) -> Result<RpcReply, RpcError> {
+        #[derive(Deserialize)]
+        struct Params {
+            copies: Vec<skill_files::SkillCopy>,
+        }
+        let p: Params = parse_params(params)?;
+        // All looked up before any goes: a copy that links to another isn't listed once that one is gone.
+        let mut copies = Vec::with_capacity(p.copies.len());
+        for copy in p.copies {
+            copies.push(self.listed_skill(copy).await?);
+        }
+        let trash = crate::repos::home_dir().join(".Trash");
+        tokio::task::spawn_blocking(move || skill_files::uninstall(&copies, &trash))
+            .await
+            .map_err(|e| RpcError::Failed(e.to_string()))??;
+        RpcReply::value(&serde_json::json!({}))
     }
 
     async fn list_commands(&self, params: serde_json::Value) -> Result<RpcReply, RpcError> {
@@ -3113,14 +3156,14 @@ impl EngineRpc {
         let mut spaces_rx = self.workspace.watch_spaces();
         let deadline = tokio::time::Instant::now() + Duration::from_millis(250);
         loop {
-            let chats = chats_rx.borrow_and_update().clone();
-            if chats.iter().any(|chat| {
+            let known = chats_rx.borrow_and_update().iter().any(|chat| {
                 chat.device_id == local_device
                     && (chat.cwd.as_deref().map(std::path::Path::new) == Some(requested.as_path())
                         || chat.source_context.as_ref().is_some_and(|source| {
                             std::path::Path::new(&source.repo_root) == requested.as_path()
                         }))
-            }) {
+            });
+            if known {
                 return if crate::repos::Repos::path_exists(&requested).await {
                     Ok(requested)
                 } else {
@@ -3128,13 +3171,15 @@ impl EngineRpc {
                 };
             }
 
-            let spaces = spaces_rx.borrow_and_update().clone();
-            for space in spaces
+            let spaces: Vec<(String, bool)> = spaces_rx
+                .borrow_and_update()
                 .iter()
                 .filter(|space| space.device_id == local_device)
-            {
-                let space_path = std::path::Path::new(&space.path);
-                if !space.git_detected {
+                .map(|space| (space.path.clone(), space.git_detected))
+                .collect();
+            for (path, git_detected) in &spaces {
+                let space_path = std::path::Path::new(path);
+                if !git_detected {
                     if let Some(folder) = self.repos.same_folder(space_path, &requested).await {
                         return Ok(folder);
                     }
@@ -3958,16 +4003,17 @@ impl EngineRpc {
             }
             let failed = |e: crate::EngineError| RpcError::Failed(e.to_string());
             let cwd = host.cwd.clone().or_else(|| cwd.clone());
+            let place = Place {
+                space: space_id.as_deref(),
+                device: device_id.as_deref(),
+                host: Some(&host.device_id),
+                cwd: cwd.clone(),
+            };
+            let from = created_by_chat_id
+                .as_deref()
+                .map(|from| ThreadRecord::made_by(from, *child_kind));
             self.workspace
-                .create_chat_hosted(
-                    chat_id,
-                    space_id.as_deref(),
-                    device_id.as_deref(),
-                    Some(&host.device_id),
-                    config.clone(),
-                    cwd.clone(),
-                    created_by_chat_id.as_deref(),
-                )
+                .open_at(chat_id, place, config.clone(), from, None)
                 .map_err(failed)?;
             if let Some(branch) = branch.as_deref().filter(|b| !b.is_empty()) {
                 self.workspace
@@ -4074,50 +4120,34 @@ impl EngineRpc {
                 delegation,
             } => {
                 tracing::debug!(target: "first_word", chat = %chat_id, "create chat");
-                // A voice orchestrator and an outside client's chat are hidden, so the chats
-                // they create are the user's top-level sessions rather than their side chats.
-                let created_by_chat_id =
-                    created_by_chat_id.filter(|parent| !zeron_proto::opens_for_person(parent));
-                match delegation {
-                    Some(delegation) => {
-                        if created_by_chat_id.as_deref() != Some(delegation.delegated_by_chat_id.as_str()) {
-                            return Err(RpcError::BadParams(
-                                "a delegated chat is created by the chat that delegated it".into(),
-                            ));
-                        }
-                        self.workspace.create_subagent_chat(
-                            &chat_id,
-                            space_id.as_deref(),
-                            device_id.as_deref(),
-                            config,
-                            cwd,
-                            delegation,
-                        )
-                    }
-                    None => self.workspace.create_child_chat(
-                        &chat_id,
-                        space_id.as_deref(),
-                        device_id.as_deref(),
-                        config,
-                        cwd,
-                        created_by_chat_id.as_deref(),
-                        child_kind,
-                    ),
+                if delegation.as_ref().is_some_and(|given| {
+                    created_by_chat_id.as_deref() != Some(given.delegated_by_chat_id.as_str())
+                        || zeron_proto::opens_for_person(&given.delegated_by_chat_id)
+                }) {
+                    return Err(RpcError::BadParams(
+                        "a delegated chat is created by the chat that delegated it".into(),
+                    ));
                 }
-                .map_err(failed)?;
+                let kind = match delegation {
+                    Some(_) => Some(zeron_proto::ChildKind::Subagent),
+                    None => child_kind,
+                };
+                let place = Place {
+                    space: space_id.as_deref(),
+                    device: device_id.as_deref(),
+                    host: None,
+                    cwd,
+                };
+                let from = created_by_chat_id
+                    .as_deref()
+                    .map(|from| ThreadRecord::made_by(from, kind));
+                self.workspace
+                    .open_at(&chat_id, place, config, from, delegation)
+                    .map_err(failed)?;
                 if let Some(branch) = branch.as_deref().filter(|b| !b.is_empty()) {
                     self.workspace
                         .set_chat_branch(&chat_id, branch)
                         .map_err(failed)?;
-                }
-                // (A thread or child an agent opened on another device: what
-                // create_thread and delegate_task do here, for that device.)
-                if child_kind != Some(zeron_proto::ChildKind::Side)
-                    && let Some(opener) = created_by_chat_id.as_deref()
-                    && let Ok(Some(opener)) = self.workspace.chat(opener)
-                    && let Err(err) = self.workspace.group_opened(&opener, &chat_id)
-                {
-                    tracing::warn!("createChat: grouping {chat_id} with {}: {err}", opener.id);
                 }
                 Ok(())
             }
@@ -4869,6 +4899,10 @@ fn forwardable(method: &str) -> bool {
             | methods::REQUEST_COMPACT
             | methods::WATCH_BACKGROUND_OUTPUT
             | methods::WATCH_TOKEN_RATE
+            | methods::WATCH_CONTROL
+            | methods::GET_CONTROL_SESSION
+            | methods::GET_CONTROL_PICTURE
+            | methods::STOP_CONTROL
             | methods::WATCH_COMPOSER_PREDICTION
             | methods::FORK_CHAT
             | methods::REWIND_CHAT
@@ -5070,6 +5104,7 @@ fn is_stream_method(method: &str) -> bool {
             | methods::WATCH_QUEUE
             | methods::WATCH_BACKGROUND_OUTPUT
             | methods::WATCH_TOKEN_RATE
+            | methods::WATCH_CONTROL
             | methods::WATCH_COMPOSER_PREDICTION
             | methods::SUBSCRIBE_TERMINAL
             | methods::WATCH_BACKGROUND_COMMANDS
@@ -5130,6 +5165,39 @@ where
             }
         }
     })
+    .boxed()
+}
+
+/// The chats of `ids`, sent again only when one of them changed.
+fn chats_of_stream(
+    rx: watch::Receiver<Vec<zeron_proto::Chat>>,
+    ids: std::collections::HashSet<String>,
+    changes: bool,
+) -> BoxStream<'static, serde_json::Value> {
+    futures::stream::unfold(
+        (rx, None::<SentRows>, ids),
+        move |(mut rx, mut last, ids)| async move {
+            loop {
+                if last.is_some() {
+                    rx.changed().await.ok()?;
+                }
+                let rows: Vec<serde_json::Value> = {
+                    let chats = rx.borrow_and_update();
+                    let asked = chats.iter().filter(|chat| ids.contains(&chat.id));
+                    asked
+                        .filter_map(|chat| serde_json::to_value(chat).ok())
+                        .collect()
+                };
+                let whole = serde_json::Value::Array(rows.clone());
+                let (frame, sent) = keyed_frame(rows, "id", last.take());
+                last = Some(sent);
+                if let Some(frame) = frame {
+                    let frame = if changes { frame } else { whole };
+                    return Some((frame, (rx, last, ids)));
+                }
+            }
+        },
+    )
     .boxed()
 }
 
@@ -6176,6 +6244,7 @@ impl EngineRpc {
                         ["terminal", "run_on_device"]
                             .into_iter()
                             .chain(zeron_proto::computer::ZERON_COMPUTER_TOOL_NAMES.iter().copied())
+                            .filter(|name| *name != zeron_proto::tools::BROWSER_TOOL)
                             .map(str::to_owned),
                     );
                 }
@@ -6241,6 +6310,14 @@ impl EngineRpc {
             }
             methods::LIST_MODELS => self.list_models(params).await,
             methods::LIST_SKILLS => self.list_skills(params).await,
+            methods::READ_SKILL => {
+                let skill = self.listed_skill(parse_params(params)?).await?;
+                let text = tokio::task::spawn_blocking(move || skill_files::read(&skill))
+                    .await
+                    .map_err(|e| RpcError::Failed(e.to_string()))??;
+                RpcReply::value(&serde_json::json!({ "text": text }))
+            }
+            methods::UNINSTALL_SKILL => self.uninstall_skill(params).await,
             methods::LIST_COMMANDS => self.list_commands(params).await,
             methods::READ_CLAUDE_CONFIG | methods::RUN_CLAUDE_LOCAL_COMMAND => {
                 #[derive(Deserialize)]
@@ -6889,6 +6966,15 @@ impl EngineRpc {
                 }
                 RpcReply::value(&self.doc_host.merge_queue_page(space).await.map_err(RpcError::Failed)?)
             }
+            methods::WATCH_MERGE_QUEUE_WAITS => {
+                if !zeron_rpc::caller().is_local() {
+                    return Err(RpcError::Failed(
+                        "Only this device's app follows its merge queues".into(),
+                    ));
+                }
+                let waits = self.doc_host.merge_queue_waits().map_err(RpcError::Failed)?;
+                Ok(RpcReply::Stream(watch_stream(waits)))
+            }
             methods::GET_TAKEOVER => RpcReply::value(&self.doc_host.takeover_view()),
             methods::WATCH_TAKEOVER => {
                 let takeover = self
@@ -6942,6 +7028,15 @@ impl EngineRpc {
                     .answer(&self.sessions, p)
                     .map_err(RpcError::Failed)?;
                 RpcReply::value(&serde_json::json!({ "ok": true }))
+            }
+            methods::ANSWER_SIGN_IN => {
+                let outcome = self
+                    .computer()?
+                    .sign_ins()
+                    .answer(parse_params(params)?)
+                    .await
+                    .map_err(RpcError::Failed)?;
+                RpcReply::value(&serde_json::json!({ "outcome": outcome }))
             }
             methods::QUEUE_COMMAND => {
                 let p: QueueCommandParams = parse_params(params)?;
@@ -7650,11 +7745,16 @@ impl EngineRpc {
                 );
                 Ok(RpcReply::Stream(Box::pin(stream)))
             }
-            methods::WATCH_CHATS if wants_changes(&params) => Ok(RpcReply::Stream(
-                keyed_changes_stream(self.workspace.watch_chats(), "id"),
-            )),
             methods::WATCH_CHATS => {
-                Ok(RpcReply::Stream(watch_stream(self.workspace.watch_chats())))
+                let (chats, changes) = (self.workspace.watch_chats(), wants_changes(&params));
+                let ids = params
+                    .get("ids")
+                    .and_then(|ids| serde_json::from_value(ids.clone()).ok());
+                Ok(RpcReply::Stream(match ids {
+                    Some(ids) => chats_of_stream(chats, ids, changes),
+                    None if changes => keyed_changes_stream(chats, "id"),
+                    None => watch_stream(chats),
+                }))
             }
             methods::WATCH_SIDEBAR_PREFERENCES => Ok(RpcReply::Stream(watch_stream(
                 self.workspace.watch_sidebar_preferences(),
@@ -9514,9 +9614,16 @@ impl EngineRpc {
                     resolve_open_terminal_cwd(p.cwd, chat_cwd, None, &self.repos.scratch_root())
                         .map_err(RpcError::Failed)?;
                 if p.background {
+                    let folder = std::path::Path::new(&cwd);
+                    let root = crate::workspace_host::linked_worktree_root(folder);
+                    let env = [
+                        ("ZERON_PROJECT_ROOT", root.as_deref().map_or(folder, std::path::Path::new)),
+                        ("ZERON_WORKTREE_PATH", folder),
+                    ];
+                    let env: &[_] = if p.project_env { &env } else { &[] };
                     let started = self
                         .commands
-                        .start(&cwd, &p.command, p.chat_id.as_deref())
+                        .start(&cwd, &p.command, p.chat_id.as_deref(), env)
                         .map_err(RpcError::Failed)?;
                     if let Ok(value) = serde_json::to_value(&started) {
                         self.show_command(None, &value);
@@ -9963,8 +10070,7 @@ impl EngineRpc {
             }
             methods::WATCH_ZERON_BROWSER_HOST => Ok(RpcReply::Stream(
                 self.computer()?
-                    .pane()
-                    .register()
+                    .host_browser()
                     .map_err(RpcError::Failed)?
                     .filter_map(|item| async move { serde_json::to_value(item).ok() })
                     .boxed(),
@@ -10337,11 +10443,52 @@ impl EngineRpc {
                     Some(app) => computer.stop_app(&p.chat_id, app).await,
                     None => {
                         computer
-                            .revoke_desktop(&p.chat_id, crate::computer::runtime::RevokeSource::Stop)
+                            .stop_control(&p.chat_id, crate::computer::runtime::RevokeSource::Stop)
                             .await
                     }
                 };
                 RpcReply::value(&serde_json::json!({ "revoked": revoked }))
+            }
+            methods::WATCH_CONTROL => {
+                let p: ChatParams = parse_params(params)?;
+                let shown = self.computer()?.control().watch(&p.chat_id);
+                Ok(RpcReply::Stream(
+                    futures::stream::unfold((shown, true), |(mut shown, first)| async move {
+                        if !first {
+                            shown.changed().await.ok()?;
+                        }
+                        let session = shown.borrow_and_update().clone();
+                        Some((serde_json::json!({ "session": session.as_deref() }), (shown, false)))
+                    })
+                    .boxed(),
+                ))
+            }
+            methods::GET_CONTROL_SESSION => {
+                let p: zeron_proto::control::GetControlSessionParams = parse_params(params)?;
+                let session = self.computer()?.control().recorded(&p.chat_id, &p.turn);
+                RpcReply::value(&serde_json::json!({ "session": session.as_deref() }))
+            }
+            methods::GET_CONTROL_PICTURE => {
+                let p: zeron_proto::control::GetControlPictureParams = parse_params(params)?;
+                let picture = self.computer()?.control().picture(&p.chat_id, &p.turn, p.seq);
+                RpcReply::value(&serde_json::json!({ "picture": picture }))
+            }
+            methods::STOP_CONTROL => {
+                let p: ChatParams = parse_params(params)?;
+                self.computer()?
+                    .stop_control(&p.chat_id, crate::computer::runtime::RevokeSource::Stop)
+                    .await;
+                RpcReply::value(&serde_json::json!({}))
+            }
+            methods::HOLD_CONTROL => {
+                let p: zeron_proto::control::HoldControlParams = parse_params(params)?;
+                self.computer()?.hold_control(&p.chat_id, p.held);
+                RpcReply::value(&serde_json::json!({}))
+            }
+            methods::REPORT_CONTROL => {
+                let p: zeron_proto::control::ReportControlParams = parse_params(params)?;
+                self.computer()?.report_control(&p.chat_id, &p.report);
+                RpcReply::value(&serde_json::json!({}))
             }
             methods::WATCH_COMPUTER_EVENTS => {
                 let events = self.computer()?.subscribe_events();
@@ -10475,6 +10622,30 @@ mod tests {
             Some(json!({ "changed": [{ "id": "d", "seen": 0 }], "removed": ["b"], "order": ["c", "a", "d"] }))
         );
         assert_eq!(frames[4], Some(json!({ "changed": [], "removed": ["c", "a", "d"] })));
+    }
+
+    #[tokio::test]
+    async fn a_watch_of_named_chats_is_quiet_about_the_others() {
+        let chat = |id: &str, title: &str| -> zeron_proto::Chat {
+            serde_json::from_value(serde_json::json!({
+                "id": id, "deviceId": "dev", "title": title, "archived": false,
+                "createdAt": "2026-09-18T10:00:00Z",
+            }))
+            .unwrap()
+        };
+        let (tx, rx) = watch::channel(vec![chat("a", "one"), chat("b", "one")]);
+        let mut rows = chats_of_stream(rx, ["a".to_owned()].into(), false);
+        assert_eq!(
+            rows.next().await,
+            Some(serde_json::json!([chat("a", "one")]))
+        );
+        tx.send_replace(vec![chat("a", "one"), chat("b", "two")]);
+        assert!(futures::poll!(rows.next()).is_pending());
+        tx.send_replace(vec![chat("a", "two"), chat("b", "two")]);
+        assert_eq!(
+            rows.next().await,
+            Some(serde_json::json!([chat("a", "two")]))
+        );
     }
 
     #[test]

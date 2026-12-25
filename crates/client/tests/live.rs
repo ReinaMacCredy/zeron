@@ -641,6 +641,9 @@ struct HostService {
     spaces: Mutex<Vec<String>>,
     folder_gone: Mutex<bool>,
     refused_watches: Mutex<usize>,
+    today: Mutex<Vec<String>>,
+    /// Set, pull requests are not answered.
+    prs_held: std::sync::atomic::AtomicBool,
 }
 
 impl HostService {
@@ -695,7 +698,38 @@ impl zeron_rpc::RpcService for HostService {
     ) -> Result<zeron_rpc::RpcReply, zeron_rpc::RpcError> {
         use serde_json::json;
         use zeron_rpc::{RpcReply, methods as m};
+        if matches!(
+            method,
+            m::GET_TODAY_RUNS | m::LIST_AGENT_ACCOUNTS | m::GET_CHANGE_REQUEST_REPOSITORY | m::LIST_CHANGE_REQUEST_PAGE
+        ) {
+            self.today.lock().unwrap().push(format!("{method} {params}"));
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
         let value = match method {
+            // One prompt more each time.
+            m::GET_TODAY_RUNS => {
+                let asked = self.today.lock().unwrap().iter().filter(|a| a.starts_with(method)).count();
+                let now = Utc::now().timestamp_millis();
+                let runs: Vec<_> = (0..asked).map(|n| json!({ "chatId": format!("c{n}"), "startedAtMs": now })).collect();
+                json!({ "runs": runs, "waits": [] })
+            }
+            m::LIST_AGENT_ACCOUNTS => json!({ "accounts": [], "warnings": [] }),
+            m::GET_CHANGE_REQUEST_REPOSITORY => json!(params["cwd"].as_str().map(|cwd| cwd.trim_start_matches('/'))),
+            m::LIST_CHANGE_REQUEST_PAGE => {
+                while self.prs_held.load(std::sync::atomic::Ordering::Relaxed) {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+                let repository = params["repository"].as_str().unwrap();
+                if repository == "dev/gone" {
+                    return Err(zeron_rpc::RpcError::Failed("Could not resolve to a Repository".into()));
+                }
+                json!({ "items": [{
+                    "provider": "github", "repository": repository, "number": 1, "title": "One",
+                    "url": format!("https://github.com/{repository}/pull/1"), "state": "open", "isDraft": false,
+                    "viewerReviewRequested": true, "additions": 1, "deletions": 1, "mergeability": "mergeable",
+                    "createdAt": Utc::now(), "updatedAt": Utc::now(),
+                }] })
+            }
             m::LIST_HARNESSES => json!([
                 {"id": "claude-code", "name": "Claude Code", "supportsSteering": true,
                  "steeringMode": "step-boundary", "reasoningLevels": ["high"], "installed": true,
@@ -866,6 +900,87 @@ impl zeron_rpc::RpcService for HostService {
         };
         Ok(RpcReply::Value(value))
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_host_is_asked_for_today_once_however_often_the_list_wants_it() {
+    let edge = MockEdge::start().await;
+    let host = HostRegistry::start(&edge).await;
+    {
+        let (mut device, mut space, _) = host_rows(Utc::now());
+        device.capabilities.push(zeron_proto::capabilities::PULL_REQUESTS_PAGE_V1.into());
+        let mut doc = host.doc.lock().unwrap();
+        doc.upsert_device(&device).unwrap();
+        for path in ["/dev/gone", "/dev/known"] {
+            (space.id, space.path) = (path.into(), path.into());
+            doc.upsert_space(&space).unwrap();
+        }
+    }
+    host.client.nudge();
+    let service = Arc::new(HostService::default());
+    let _relay = zeron_rpc::HostRelay::spawn(
+        zeron_rpc::HostRelayConfig::new(
+            edge.edge_url(),
+            HOST,
+            Arc::new(zeron_rpc::StaticToken("t".into())),
+        ),
+        service.clone(),
+        Arc::new(|_| true),
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let client = phone(&edge, dir.path());
+    until("the host and its projects", 10, || {
+        let workspace = client.workspace();
+        edge.relay_host_connected(HOST)
+            && workspace.projects.len() == 3
+            && workspace.device(HOST).is_some_and(|d| {
+                d.online && d.capabilities.iter().any(|c| c == zeron_proto::capabilities::PULL_REQUESTS_PAGE_V1)
+            })
+    })
+    .await;
+
+    let refresh = || {
+        let client = client.clone();
+        zeron_client::runtime::run(async move {
+            client.refresh_today().await;
+            Ok(())
+        })
+    };
+    let _ = tokio::join!(refresh(), refresh(), refresh(), refresh());
+    refresh().await.unwrap();
+
+    use zeron_rpc::methods as m;
+    let asked = service.today.lock().unwrap().clone();
+    let once: std::collections::BTreeSet<_> = asked.iter().collect();
+    println!("{} questions, {} of them different", asked.len(), once.len());
+    assert_eq!(asked.len(), once.len(), "{asked:#?}");
+    let needs = client.workspace().today.pull_requests.clone();
+    assert_eq!(needs.map(|prs| prs.count), Some(2), "one repository that refuses hides no other");
+
+    let pull = || {
+        let client = client.clone();
+        zeron_client::runtime::run(async move {
+            client.refresh_today_now().await;
+            Ok(())
+        })
+    };
+    pull().await.unwrap();
+    let pulled = service.today.lock().unwrap()[asked.len()..].to_vec();
+    let of = |all: &[String], what: &str| all.iter().filter(|a| a.contains(what)).count();
+    for what in [m::GET_TODAY_RUNS, m::LIST_AGENT_ACCOUNTS, m::GET_CHANGE_REQUEST_REPOSITORY] {
+        assert_eq!(of(&pulled, what), of(&asked, what), "a pull asks for everything again: {what}");
+    }
+    assert_eq!(of(&pulled, "\"refresh\":true"), of(&asked, m::LIST_CHANGE_REQUEST_PAGE), "and GitHub, not what is kept");
+
+    service.prs_held.store(true, std::sync::atomic::Ordering::Relaxed);
+    let first = tokio::spawn(pull());
+    until("the figures, before any pull request", 5, || client.workspace().today.prompts == 3).await;
+    let second = tokio::spawn(pull());
+    until("the second pull's, while the first still waits", 5, || client.workspace().today.prompts == 4).await;
+    assert!(!first.is_finished() && !second.is_finished());
+    service.prs_held.store(false, std::sync::atomic::Ordering::Relaxed);
+    first.await.unwrap().unwrap();
+    second.await.unwrap().unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1286,7 +1401,11 @@ async fn a_picture_shows_as_a_lighter_copy_until_somebody_looks_closer() {
         assert_eq!(next(&load).await.unwrap(), "large in 440");
         assert_eq!(next(&load).await.unwrap(), "large in 1320");
         assert_eq!(next(&load).await, None);
-        drop((load, client));
+        let turned = open(&client, Some([2868, 1320]));
+        assert_eq!(next(&turned).await.unwrap(), "large in 1320", "the copy at hand");
+        assert_eq!(next(&turned).await.unwrap(), "large in 2868");
+        assert_eq!(next(&turned).await, None);
+        drop((load, turned, client));
 
         *service.chart.lock().unwrap() = b"large, new".to_vec();
         let client = phone(&edge, dir.path());

@@ -1511,3 +1511,45 @@ fn delegation_lists_its_children_as_subagents_and_answers_them_in_their_own_chat
     assert!(session.composer().live.can_interrupt);
 }
 
+#[test]
+fn the_plugins_page_has_every_state_to_film_offline() {
+    use zeron_client::plugins::{McpStatus, PluginStatus};
+    let (client, _dir) = demo(fast());
+    let rt = zeron_client::runtime::shared();
+    let mac = "dev-mac";
+    assert_eq!(client.device_key_state(), zeron_client::device_key::DeviceKeyState::Confirmed);
+
+    let plugins = rt.block_on(client.plugins(mac)).unwrap();
+    let status = |id: &str, list: &[zeron_client::plugins::PluginInfo]| list.iter().find(|p| p.id == id).map(|p| p.status);
+    assert_eq!(status("companion", &plugins), Some(PluginStatus::Broken));
+    let price = plugins.iter().find(|p| p.id == "price").unwrap();
+    assert_eq!((price.status, price.author.as_str()), (PluginStatus::Waiting, "by @mira"));
+    assert_eq!(price.asks[0].title, "Connect to these places: api.prices.example");
+    let git = plugins.iter().find(|p| p.id == "git").unwrap();
+    assert!(git.builtin && git.asks.iter().any(|a| a.title == "Run git on MacBook Pro as you"), "{git:?}");
+    let allowed = rt.block_on(client.allow_plugin(mac, "price", &price.hash)).unwrap();
+    assert_eq!(status("price", &allowed), Some(PluginStatus::On));
+    assert!(rt.block_on(client.remove_plugin(mac, "git")).is_err(), "a built-in plugin isn't removed");
+
+    let servers = rt.block_on(client.mcp_servers(mac)).unwrap();
+    let sentry = servers.servers.iter().find(|s| s.id == "sentry").unwrap();
+    assert_eq!(sentry.status, McpStatus::SignInAgain);
+    assert!(servers.servers.iter().any(|s| s.runs_command));
+    assert!(!servers.presets.iter().any(|p| p.id == "linear"), "an added service isn't offered again");
+    let added = rt.block_on(client.add_mcp_preset(mac, "context7")).unwrap();
+    assert_eq!(added.servers.iter().find(|s| s.id == "context7").map(|s| s.status), Some(McpStatus::Connected));
+    let sign_in = rt.block_on(client.sign_in_mcp_server(mac, "sentry", "zeron://done")).unwrap();
+    assert_eq!(
+        rt.block_on(client.poll_mcp_sign_in(mac, &sign_in.flow_id)).unwrap(),
+        zeron_client::plugins::McpSignInStatus::Done
+    );
+
+    let skills = rt.block_on(client.skills(mac)).unwrap();
+    assert_eq!(skills.skills.len(), 15);
+    let review = skills.skills.iter().find(|s| s.name == "code-review").unwrap();
+    assert_eq!(review.agents, ["claude-code", "codex", "antigravity"], "equal copies are one skill");
+    assert_eq!(review.folder, "~/.claude/skills/code-review");
+    assert!(rt.block_on(client.read_skill(mac, review)).unwrap().contains("## Steps"));
+    let after = rt.block_on(client.uninstall_skill(mac, review)).unwrap();
+    assert!(after.skills.iter().all(|s| s.name != "code-review"));
+}

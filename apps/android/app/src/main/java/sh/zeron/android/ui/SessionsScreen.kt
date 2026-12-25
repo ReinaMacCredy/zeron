@@ -277,7 +277,8 @@ fun SessionsScreen(
     val asking = remember(ws, onDevice) { ws?.let { NeedsYou.waiting(it, null) }.orEmpty().filter(::keep) }
 
     LaunchedEffect(client) { home.apply(client) }
-    LaunchedEffect(client) { home.refreshToday() }
+    val hosts = remember(ws) { ws?.devices.orEmpty().filter { it.isExecutionHost && it.online }.map { it.id }.toSet() }
+    LaunchedEffect(client, hosts) { if (hosts.isNotEmpty()) home.refreshToday() }
 
     val subtitle = when {
         connectivity?.state == ConnectivityState.OFFLINE -> "Offline"
@@ -330,7 +331,7 @@ fun SessionsScreen(
                 refreshing = true
                 scope.launch {
                     model.refresh()
-                    home.refreshToday()
+                    home.refreshToday(now = true)
                     refreshing = false
                 }
             },

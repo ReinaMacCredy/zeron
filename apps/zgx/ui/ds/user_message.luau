@@ -1,4 +1,5 @@
 local Icon = require("@self/icon")
+local LongText = require("@self/long_text")
 local HoverCard = require("@self/hover_card")
 local Mark = require("@self/mark")
 local Lightbox = require("@self/lightbox")
@@ -221,7 +222,6 @@ local function badge_row(d: any, notes: boolean): Node
 		p = "$space.2",
 		rounded = "$zeron.corner.6",
 		bg = "$hover",
-		ui.div { w = 2, shrink = 0, rounded = 1, bg = "$text.tertiary", self = "stretch" },
 		ui.column {
 			grow = 1,
 			min_w = 0,
@@ -266,9 +266,7 @@ local function badge(a: any): Node
 	}
 end
 
--- Five lines of the prose's line, and the fade over the last one and a half.
 local LINES = 5
-local FADE_LINES = 1.5
 
 local RISE_MS = 180
 local RISE_BY = 8
@@ -289,18 +287,6 @@ local One = ui.component(function(props: Props): Node
 		else
 			own:set(on)
 		end
-	end
-	local body = ui.ref()
-	local line = ui.theme.get("zeron.prose.line") :: number
-	local folded_h = LINES * line
-	local long = ui.computed(function(): boolean
-		return (body.height or 0) > folded_h + 0.5
-	end)
-	local function folded(): boolean
-		if is_open() then
-			return false
-		end
-		return (body.height or 0) <= 0 or long:get()
 	end
 	local attachments: { Node } = {}
 	local pictures = props.pictures
@@ -452,6 +438,23 @@ local One = ui.component(function(props: Props): Node
 		end
 		else props.text
 	local function words(): Node
+		local shown_words, more = LongText {
+			lines = LINES,
+			open = is_open,
+			set_open = set_open,
+			ui.presence(function(): string
+				local n = 0
+				for _ in thumbs:get() do
+					n += 1
+				end
+				return tostring(n)
+			end, function(): Node
+				if props.plain then
+					return ui.text { props.text, literal = true, wrap = true, min_w = 0, text_size = "$font.size.md", line_height = "$font.line.md", color = "$text.primary" }
+				end
+				return Markdown { text = words_now, breaks = true, open = open, link_menu = props.link_menu, chat_mark = props.chat_mark, attachment_icon = attachment_icon, invocations = true, find = props.find, wash = props.wash, attached = attached_by_name(props.attachments) }
+			end, { w_full = true }),
+		}
 		return ui.column {
 			on_resize = function(size: { w: number, h: number })
 				bubble_size = { w = size.w, h = size.h }
@@ -462,72 +465,8 @@ local One = ui.component(function(props: Props): Node
 			py = "$zeron.space.snug",
 			rounded = "$zeron.prose.bubble.radius",
 			bg = "$zeron.prose.bubble.bg",
-			ui.column {
-				w_full = true,
-				overflow = "hidden",
-				max_h = function(): number
-					return if folded() then folded_h else 1e6
-				end,
-				layout = "height",
-				layout_clip = true,
-				layout_duration = 260,
-				layout_ease = "outQuart",
-				fade = function()
-					return { 0, if folded() and long:get() then line * FADE_LINES else 0 }
-				end,
-				ui.column {
-					ref = body,
-					w_full = true,
-					shrink = 0,
-					ui.presence(function(): string
-						local n = 0
-						for _ in thumbs:get() do
-							n += 1
-						end
-						return tostring(n)
-					end, function(): Node
-						if props.plain then
-							return ui.text { props.text, literal = true, wrap = true, min_w = 0, text_size = "$font.size.md", line_height = "$font.line.md", color = "$text.primary" }
-						end
-						return Markdown { text = words_now, breaks = true, open = open, link_menu = props.link_menu, chat_mark = props.chat_mark, attachment_icon = attachment_icon, invocations = true, find = props.find, wash = props.wash, attached = attached_by_name(props.attachments) }
-					end, { w_full = true }),
-				},
-			},
-			ui.show(
-				long,
-				ui.button {
-					label = function()
-						return if is_open() then locale.s("ds.user_message.collapse") else locale.s("ds.user_message.expand")
-					end,
-					expanded = is_open,
-					self = "start",
-					p = 0,
-					bg = "#00000000",
-					active = { bg = "#00000000" },
-					mt = "$space.2",
-					gap = "$space.1",
-					items = "center",
-					cursor = "pointer",
-					selectable = false,
-					text_size = "$font.size.md",
-					line_height = "$font.line.md",
-					color = "$text.secondary",
-					hover = { color = "$text.primary", bg = "#00000000" },
-					focus = { border = 0 },
-					on_click = function()
-						set_open(not is_open())
-					end,
-					ui.text(function()
-						return if is_open() then locale.s("ds.user_message.show_less") else locale.s("ds.user_message.show_more")
-					end),
-					Icon {
-						name = function()
-							return if is_open() then "alt-arrow-up" else "alt-arrow-down"
-						end,
-						size = 12,
-					},
-				}
-			),
+			shown_words,
+			more,
 		}
 	end
 	local function from_visual(node: Node?): Node?

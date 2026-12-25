@@ -15,6 +15,8 @@ mod claude_config;
 mod cloud;
 pub(crate) mod companions;
 mod files;
+mod plugins;
+pub use plugins::*;
 mod providers;
 pub use providers::UsageWindowInfo;
 mod git;
@@ -126,6 +128,11 @@ impl CoreClient {
 
     pub fn workspace(&self) -> WorkspaceSnapshot {
         (&*self.client.workspace()).into()
+    }
+
+    /// What moved since `revision`, for an app that keeps a copy of [`Self::workspace`].
+    pub fn workspace_since(&self, revision: u64) -> WorkspaceChange {
+        (&self.client.workspace_since(revision)).into()
     }
 
     pub fn front_page(&self) -> FrontPage {

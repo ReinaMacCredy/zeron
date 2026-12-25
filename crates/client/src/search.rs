@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use serde::Deserialize;
 use zeron_doc::MessageRole;
-use zeron_proto::fold::fold;
+use zeron_proto::fold::{fold, fold_char};
 use zeron_rpc::methods;
 
 use crate::client::Client;
@@ -22,6 +22,8 @@ const PATIENCE: Duration = Duration::from_secs(10);
 const FILE_PROJECTS: usize = 6;
 const FILES_PER_PROJECT: usize = 5;
 const FILES: usize = 12;
+/// How far into a found message's words the first match may stand: a row shows two lines.
+const LEAD: usize = 36;
 
 pub(crate) fn terms(query: &str) -> Vec<String> {
     query.split_whitespace().map(fold).collect()
@@ -30,6 +32,56 @@ pub(crate) fn terms(query: &str) -> Vec<String> {
 pub(crate) fn all_in(text: &str, terms: &[String]) -> bool {
     let text = fold(text);
     terms.iter().all(|term| text.contains(term.as_str()))
+}
+
+/// A found message's words as a row shows them: links by their names, the first match near the start.
+fn shown(snippet: &str, terms: &[String]) -> String {
+    let text = without_targets(snippet);
+    let mut folded = String::new();
+    // Which character each folded byte came from.
+    let mut from = Vec::new();
+    for (index, c) in text.chars().enumerate() {
+        fold_char(c, &mut folded);
+        from.resize(folded.len(), index);
+    }
+    let found = terms
+        .iter()
+        .filter_map(|term| folded.find(term.as_str()))
+        .min()
+        .and_then(|byte| from.get(byte).copied());
+    let Some(found) = found.filter(|found| *found > LEAD) else {
+        return text;
+    };
+    let chars: Vec<char> = text.chars().collect();
+    let start = (found - LEAD..found)
+        .find(|index| chars[*index].is_whitespace())
+        .map_or(found, |index| index + 1);
+    format!("…{}", chars[start..].iter().collect::<String>())
+}
+
+/// `[name](target)` as its name, one the snippet cuts short too.
+fn without_targets(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find("](") {
+        let (name, target) = (&rest[..at], &rest[at + 2..]);
+        let end = target.find(')');
+        if end.is_some_and(|end| !target[..end].contains(['/', ':', '#'])) {
+            out.push_str(&rest[..at + 2]);
+            rest = target;
+            continue;
+        }
+        match name.rfind('[') {
+            Some(open) => {
+                out.push_str(name[..open].strip_suffix('!').unwrap_or(&name[..open]));
+                out.push_str(&name[open + 1..]);
+            }
+            None => out.push_str(name),
+        }
+        rest = end.map_or("", |end| &target[end + 1..]);
+    }
+    out.push_str(rest);
+    out
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -143,7 +195,7 @@ impl MessageSearch {
                         Some(MessageHit {
                             chat_id: thread.chat_id,
                             entry_id: hit.entry_id,
-                            snippet: hit.snippet,
+                            snippet: shown(&hit.snippet, &self.terms),
                             from_person: hit.role == MessageRole::User,
                             created_at_ms: hit.created_at,
                             count: thread.hit_count,

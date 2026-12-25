@@ -542,6 +542,11 @@ impl Relay {
                 }
             }
         }));
+        let prover = Arc::downgrade(inner);
+        config.caller_proof = Some(Arc::new(move |target: &str, conn_id: &str, ts: i64| {
+            let inner = prover.upgrade()?;
+            inner.device_keys.proof(&inner.config.device_id, target, conn_id, ts)
+        }));
         let links = {
             let _runtime = crate::runtime::handle().enter();
             LinkCache::new(config)
@@ -952,7 +957,7 @@ fn forget_host_sessions(weak: &Weak<ClientInner>, device_id: &str) {
     if let Some(inner) = weak.upgrade()
         && inner.workspace.drop_host_sessions(device_id)
     {
-        inner.recompute_workspace();
+        inner.presence_changed();
     }
 }
 
@@ -1018,7 +1023,7 @@ async fn watch_host(weak: Weak<ClientInner>, device_id: &str, cancel: Cancellati
                 let Some(inner) = weak.upgrade() else { return };
                 backoff = Duration::from_millis(500);
                 if inner.workspace.put_host_sessions(device_id, heard.hear(item)) {
-                    inner.recompute_workspace();
+                    inner.presence_changed();
                     for core in inner.cores() {
                         if core.view_attached() {
                             core.hear_host_session(&inner);
@@ -1076,7 +1081,7 @@ fn spawn_watch(weak: Weak<ClientInner>, key: WatchKey, cancel: CancellationToken
                 return false;
             };
             inner.workspace.put_change_request(status);
-            inner.recompute_workspace();
+            inner.presence_changed();
             true
         },
         move |err| {

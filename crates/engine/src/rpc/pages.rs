@@ -101,12 +101,19 @@ impl EngineRpc {
                 message = rendered_message(&html);
                 let uploads = self.uploads.clone();
                 let (chat_id, title, height) = (p.chat_id.clone(), p.title.clone(), p.height);
-                tokio::task::spawn_blocking(move || {
-                    crate::html_render::publish(&uploads, &chat_id, &html, &title, height)
+                let (page, holders) = tokio::task::spawn_blocking(move || {
+                    let page =
+                        crate::html_render::publish(&uploads, &chat_id, &html, &title, height)?;
+                    let holders = crate::html_render::holders(&uploads, &page);
+                    Ok::<_, crate::html_render::PrepareError>((page, holders))
                 })
                 .await
                 .map_err(failed)?
-                .map_err(failed)?
+                .map_err(failed)?;
+                self.doc_host
+                    .check_copy(&p.chat_id, &page, holders)
+                    .map_err(failed)?;
+                page
             }
         };
         let key = match input {

@@ -4628,10 +4628,18 @@ async fn a_page_shown_in_the_chat_that_asked_stays_one_page_in_both() {
         })
     };
     assert!(!answered());
+    secret.lock().unwrap().take();
     queue_human_run(core, "lead", "cmd-2", "msg-2");
     wait_for(|| prompts.lock().unwrap().len() == 3, "the chat's next turn").await;
     let told = prompts.lock().unwrap()[2].clone();
     assert!(told.contains("The person answered the page \"Round 1\"") && told.contains("A = A1 (Top)"), "{told}");
+    wait_for(|| secret.lock().unwrap().is_some(), "the chat's run secret").await;
+    let run = secret.lock().unwrap().clone().unwrap();
+    let copy = serde_json::json!({ "chatId": "lead", "runSecret": run, "html": format!("{html}\n"), "title": "Prices", "height": 420 });
+    let Err(copied) = rpc.handle(methods::PUBLISH_HTML_RENDER, copy).await else {
+        panic!("a copy of the thread's open page is refused");
+    };
+    assert!(copied.to_string().contains(r#"{"thread":"quota","title":"Round 1"}"#), "{copied}");
     release.notify_one();
     wait_for(|| prompts.lock().unwrap().len() == 4, "the thread's turn on the answer").await;
     wait_for(answered, "the line that says she answered").await;

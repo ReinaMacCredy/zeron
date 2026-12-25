@@ -383,13 +383,24 @@ pub(crate) fn parse_frame(line: &str) -> Result<Frame, serde_json::Error> {
             return Ok(frame);
         }
     }
-    if top_level_type(line) == Some("result") {
-        return Ok(Frame::Result(ResultFrame::unreadable(line)));
+    match top_level_string(line, "type") {
+        Some("result") => Ok(Frame::Result(ResultFrame::unreadable(line))),
+        // The CLI waits for an answer to it.
+        Some("control_request") => match top_level_string(line, "request_id") {
+            Some(id) => Ok(Frame::ControlRequest(ControlRequestFrame {
+                request_id: id.to_owned(),
+                request: ControlRequestBody {
+                    subtype: "unreadable".to_owned(),
+                    ..Default::default()
+                },
+            })),
+            None => Err(error),
+        },
+        _ => Err(error),
     }
-    Err(error)
 }
 
-fn top_level_type(line: &str) -> Option<&str> {
+fn top_level_string<'a>(line: &'a str, key: &str) -> Option<&'a str> {
     let bytes = line.as_bytes();
     let mut depth = 0usize;
     let mut i = 0;
@@ -402,7 +413,7 @@ fn top_level_type(line: &str) -> Option<&str> {
                 let end = string_end(bytes, start)?;
                 i = end + 1;
                 if depth == 1
-                    && &line[start..end] == "type"
+                    && &line[start..end] == key
                     && let Some(value) = line[i..].trim_start().strip_prefix(':')
                 {
                     let value = value.trim_start().strip_prefix('"')?;
@@ -802,6 +813,26 @@ mod tests {
             parse_frame(r#"{"subtype":"success","note":"{\"type\":1}","type":"result","res"#),
             Ok(Frame::Result(f)) if f.unreadable
         ));
+    }
+
+    #[test]
+    fn an_unreadable_request_can_still_be_answered() {
+        let deep = format!("{}{}", "[".repeat(200), "]".repeat(200));
+        for line in [
+            format!(
+                r#"{{"type":"control_request","request_id":"cr-1","request":{{"input":{deep}}}}}"#
+            ),
+            format!(
+                r#"{{"request":{{"request_id":"no","input":{deep}}},"request_id":"cr-1","type":"control_request"}}"#
+            ),
+            r#"{"type":"control_request","request_id":"cr-1","request":{"subtype":7}}"#.to_owned(),
+        ] {
+            assert!(matches!(
+                parse_frame(&line),
+                Ok(Frame::ControlRequest(f)) if f.request_id == "cr-1" && f.request.subtype == "unreadable"
+            ));
+        }
+        assert!(parse_frame(&format!(r#"{{"type":"control_request","request":{deep}}}"#)).is_err());
     }
 
     #[test]

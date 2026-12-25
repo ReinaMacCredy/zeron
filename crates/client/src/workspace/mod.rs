@@ -2,25 +2,28 @@
 //!
 //! The replica is a [`RegistryDoc`] shared (`Arc<Mutex<_>>`) with the
 //! `zeron_sync::RegistryClient` in live mode; Demo mode's replica is
-//! local-only (writes fold straight into its rows). Reads materialize
-//! the rows once per registry *generation* (cached), so the 1 Hz time-driven
-//! re-derivation (staleness, presence expiry, send grace) never re-decodes.
+//! local-only (writes fold straight into its rows). A read decodes the rows
+//! written since the one before, and a rebuild redoes the list's rows that
+//! read one of those, or whose time has come ([`view::Kept`]).
 
+mod since;
 mod tasks;
 mod threads;
 mod today;
 mod view;
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, Mutex, MutexGuard, RwLock};
 
-use zeron_doc::{RegistryDoc, WorkspaceState};
+use chrono::{DateTime, SubsecRound, Utc};
+use zeron_doc::{RegistryDoc, Touched, WorkspaceState};
 use zeron_proto::{
     AgentAccountsSnapshot, ChangeRequestListItem, CheckoutChangeRequestStatus, LimitResume,
     LimitResumes, Session, SidebarPreferences, TodayRuns,
 };
 
+pub use since::{MovedLists, WorkspaceChange};
 pub use threads::{ThreadGroup, ThreadLine, ThreadList, ThreadMark};
 pub use tasks::{ContextChat, HostRef, OutlineRow, TaskDetail, TaskDraft, TaskRow, TasksPage};
 pub(crate) use tasks::{
@@ -29,7 +32,7 @@ pub(crate) use tasks::{
 };
 pub(crate) use today::Ask;
 pub use today::{TodayPage, TodayPart, TodayPullRequests, TodaySlot, TodayTask, TodayUsage};
-pub(crate) use view::{DeriveContext, TodayRefresh, device_online};
+pub(crate) use view::{DeriveContext, Kept, Moved, TodayRefresh, device_online};
 pub use view::{
     DeviceView, FrontGroup, FrontPage, PROJECT_COLOR_COUNT, ProjectRef, ProjectView, PullRequestGroups,
     SearchField, SearchHit, SectionView, SessionRow, SidebarView, WorkspaceSnapshot,
@@ -38,28 +41,89 @@ pub use view::{
 
 use crate::{lock, read, write};
 
-struct StateCache {
-    generation: u64,
+/// An app asks from two threads, and drops the answer that comes second.
+const HANDED: usize = 4;
+
+/// The registry as last read.
+struct Replica {
     state: Arc<WorkspaceState>,
-    prefs: Option<SidebarPreferences>,
+    /// The copy before `state` and what it lacks. An open chat holds the one it last drew, so writes go to
+    /// the other in turn: copying the whole state for each costs more than the rest of a rebuild.
+    spare: Option<(Arc<WorkspaceState>, Touched)>,
+    prefs: Option<Arc<SidebarPreferences>>,
+    /// Read since the last rebuild.
+    touched: Touched,
+}
+
+impl Default for Replica {
+    fn default() -> Self {
+        Self {
+            state: Arc::new(WorkspaceState {
+                devices: vec![],
+                spaces: vec![],
+                chats: vec![],
+                sessions: vec![],
+                tasks: vec![],
+            }),
+            spare: None,
+            prefs: None,
+            touched: Touched::default(),
+        }
+    }
+}
+
+impl Replica {
+    fn catch_up(&mut self, doc: &mut RegistryDoc) {
+        let touched = doc.take_touched();
+        if touched.is_empty() {
+            return;
+        }
+        if touched.sidebar() {
+            self.prefs = doc.sidebar_preferences().map(Arc::new);
+        }
+        self.touched.add(&touched);
+        let read = if touched.is_everything() {
+            self.spare = None;
+            doc.read_all().map(|state| self.state = Arc::new(state))
+        } else if let Some(state) = Arc::get_mut(&mut self.state) {
+            if let Some((_, lacks)) = &mut self.spare {
+                lacks.add(&touched);
+            }
+            doc.reread(state, &touched)
+        } else {
+            let (mut next, mut lacks) =
+                self.spare.take().unwrap_or_else(|| (self.state.clone(), Touched::default()));
+            lacks.add(&touched);
+            let read = doc.reread(Arc::make_mut(&mut next), &lacks);
+            self.spare = Some((std::mem::replace(&mut self.state, next), touched));
+            read
+        };
+        if let Err(err) = read {
+            tracing::warn!(error = %err, "registry read failed");
+        }
+    }
 }
 
 pub(crate) struct WorkspaceStore {
     doc: Arc<Mutex<RegistryDoc>>,
     presence: Mutex<HashMap<String, i64>>,
-    change_requests: Mutex<Vec<CheckoutChangeRequestStatus>>,
+    change_requests: Mutex<Arc<view::ChangeRequests>>,
     limits: Mutex<HashMap<String, LimitResumes>>,
     limits_rev: AtomicU64,
-    host_sessions: Mutex<BTreeMap<String, Vec<Session>>>,
+    host_sessions: Mutex<Arc<view::HostSessions>>,
     settle_days: Mutex<HashMap<String, u32>>,
     sidebar: Mutex<SidebarView>,
     today_refresh: Mutex<TodayRefresh>,
-    today_runs: Mutex<HashMap<String, TodayRuns>>,
-    accounts: Mutex<HashMap<String, AgentAccountsSnapshot>>,
-    today_prs: Mutex<HashMap<String, Vec<ChangeRequestListItem>>>,
-    cache: Mutex<Option<StateCache>>,
+    today_runs: Mutex<Arc<HashMap<String, TodayRuns>>>,
+    accounts: Mutex<Arc<HashMap<String, AgentAccountsSnapshot>>>,
+    today_prs: Mutex<Arc<HashMap<String, Vec<ChangeRequestListItem>>>>,
+    /// What moved in the tables above since the last rebuild: noted after the write, taken before the read.
+    moved: Mutex<Moved>,
+    replica: Mutex<Replica>,
     snapshot: RwLock<Arc<WorkspaceSnapshot>>,
-    recompute: Mutex<()>,
+    /// The last few an app took through [`Self::since`]: its own copy is one of them.
+    handed: Mutex<VecDeque<Arc<WorkspaceSnapshot>>>,
+    kept: Mutex<Kept>,
     revision: AtomicU64,
 }
 
@@ -68,19 +132,21 @@ impl WorkspaceStore {
         Self {
             doc: Arc::new(Mutex::new(doc)),
             presence: Mutex::new(HashMap::new()),
-            change_requests: Mutex::new(Vec::new()),
+            change_requests: Mutex::default(),
             limits: Mutex::new(HashMap::new()),
             limits_rev: AtomicU64::new(0),
-            host_sessions: Mutex::new(BTreeMap::new()),
+            host_sessions: Mutex::default(),
             settle_days: Mutex::new(HashMap::new()),
             sidebar: Mutex::new(SidebarView::default()),
             today_refresh: Mutex::new(TodayRefresh::default()),
-            today_runs: Mutex::new(HashMap::new()),
-            accounts: Mutex::new(HashMap::new()),
-            today_prs: Mutex::new(HashMap::new()),
-            cache: Mutex::new(None),
+            today_runs: Mutex::default(),
+            accounts: Mutex::default(),
+            today_prs: Mutex::default(),
+            moved: Mutex::default(),
+            replica: Mutex::default(),
             snapshot: RwLock::new(Arc::new(WorkspaceSnapshot::default())),
-            recompute: Mutex::new(()),
+            handed: Mutex::default(),
+            kept: Mutex::default(),
             revision: AtomicU64::new(0),
         }
     }
@@ -94,32 +160,16 @@ impl WorkspaceStore {
         f(&mut lock(&self.doc))
     }
 
-    pub(crate) fn state(&self) -> (Arc<WorkspaceState>, Option<SidebarPreferences>) {
-        let doc = lock(&self.doc);
-        let generation = doc.generation();
-        let mut cache = lock(&self.cache);
-        if let Some(cached) = cache.as_ref()
-            && cached.generation == generation
-        {
-            return (cached.state.clone(), cached.prefs.clone());
-        }
-        let state = Arc::new(doc.read_all().unwrap_or_else(|err| {
-            tracing::warn!(error = %err, "registry read failed");
-            WorkspaceState {
-                devices: vec![],
-                spaces: vec![],
-                chats: vec![],
-                sessions: vec![],
-                tasks: vec![],
-            }
-        }));
-        let prefs = doc.sidebar_preferences();
-        *cache = Some(StateCache {
-            generation,
-            state: state.clone(),
-            prefs: prefs.clone(),
-        });
-        (state, prefs)
+    fn replica(&self) -> MutexGuard<'_, Replica> {
+        let mut doc = lock(&self.doc);
+        let mut replica = lock(&self.replica);
+        replica.catch_up(&mut doc);
+        replica
+    }
+
+    pub(crate) fn state(&self) -> (Arc<WorkspaceState>, Option<Arc<SidebarPreferences>>) {
+        let replica = self.replica();
+        (replica.state.clone(), replica.prefs.clone())
     }
 
     pub(crate) fn bots(&self) -> Vec<(zeron_proto::Bot, Vec<String>)> {
@@ -142,12 +192,7 @@ impl WorkspaceStore {
     }
 
     pub(crate) fn chat(&self, chat_id: &str) -> Option<zeron_proto::Chat> {
-        self.state()
-            .0
-            .chats
-            .iter()
-            .find(|c| c.id == chat_id)
-            .cloned()
+        view::chat_of(&self.replica().state, chat_id).cloned()
     }
 
     pub(crate) fn set_presence(&self, device_id: &str, at_ms: i64) {
@@ -164,14 +209,18 @@ impl WorkspaceStore {
     }
 
     pub(crate) fn put_change_request(&self, status: CheckoutChangeRequestStatus) {
-        let mut all = lock(&self.change_requests);
-        all.retain(|s| {
-            !(s.device_id == status.device_id
-                && s.cwd == status.cwd
-                && s.branch == status.branch
-                && s.checkout_id == status.checkout_id)
-        });
-        all.push(status);
+        let checkout = status.checkout_id.clone();
+        {
+            let mut all = lock(&self.change_requests);
+            let of = Arc::make_mut(&mut all).entry(checkout.clone()).or_default();
+            of.retain(|s| {
+                !(s.device_id == status.device_id
+                    && s.cwd == status.cwd
+                    && s.branch == status.branch)
+            });
+            of.push(status);
+        }
+        lock(&self.moved).checkouts.insert(checkout);
     }
 
     pub(crate) fn put_limits(&self, device_id: &str, limits: LimitResumes) -> bool {
@@ -201,7 +250,9 @@ impl WorkspaceStore {
     }
 
     pub(crate) fn put_settle_days(&self, device_id: &str, days: u32) {
-        lock(&self.settle_days).insert(device_id.to_owned(), days);
+        if lock(&self.settle_days).insert(device_id.to_owned(), days) != Some(days) {
+            lock(&self.moved).settle_days = true;
+        }
     }
 
     pub(crate) fn put_today(
@@ -212,13 +263,13 @@ impl WorkspaceStore {
         prs: Option<Vec<ChangeRequestListItem>>,
     ) {
         if let Some(runs) = runs {
-            lock(&self.today_runs).insert(device_id.to_owned(), runs);
+            Arc::make_mut(&mut lock(&self.today_runs)).insert(device_id.to_owned(), runs);
         }
         if let Some(accounts) = accounts {
-            lock(&self.accounts).insert(device_id.to_owned(), accounts);
+            Arc::make_mut(&mut lock(&self.accounts)).insert(device_id.to_owned(), accounts);
         }
         if let Some(prs) = prs {
-            lock(&self.today_prs).insert(device_id.to_owned(), prs);
+            Arc::make_mut(&mut lock(&self.today_prs)).insert(device_id.to_owned(), prs);
         }
     }
 
@@ -237,15 +288,24 @@ impl WorkspaceStore {
     /// A host's stream also carries other devices' registry copies, whose
     /// background work is always empty: only its own chats are kept.
     pub(crate) fn put_host_sessions(&self, device_id: &str, sessions: Vec<Session>) -> bool {
-        let own: Vec<Session> = sessions
+        let own: HashMap<String, Session> = sessions
             .into_iter()
             .filter(|s| s.device_id == device_id)
+            .map(|s| (s.chat_id.clone(), s))
             .collect();
-        let mut all = lock(&self.host_sessions);
-        if all.get(device_id) == Some(&own) {
-            return false;
-        }
-        all.insert(device_id.to_owned(), own);
+        let said = {
+            let mut all = lock(&self.host_sessions);
+            if all.get(device_id) == Some(&own) {
+                return false;
+            }
+            let before = Arc::make_mut(&mut all)
+                .insert(device_id.to_owned(), own.clone())
+                .unwrap_or_default();
+            let gone = before.keys().filter(|id| !own.contains_key(*id));
+            let other = own.iter().filter(|(id, s)| before.get(*id) != Some(s));
+            gone.chain(other.map(|(id, _)| id)).cloned().collect::<Vec<_>>()
+        };
+        lock(&self.moved).chats.extend(said);
         true
     }
 
@@ -254,11 +314,15 @@ impl WorkspaceStore {
         let device_id = self.chat(chat_id)?.device_id;
         let all = lock(&self.host_sessions);
         let own = all.get(&device_id)?;
-        Some(own.iter().find(|s| s.chat_id == chat_id).cloned())
+        Some(own.get(chat_id).cloned())
     }
 
     pub(crate) fn drop_host_sessions(&self, device_id: &str) -> bool {
-        lock(&self.host_sessions).remove(device_id).is_some()
+        let Some(own) = Arc::make_mut(&mut lock(&self.host_sessions)).remove(device_id) else {
+            return false;
+        };
+        lock(&self.moved).chats.extend(own.into_keys());
+        true
     }
 
     pub(crate) fn threads_of(&self, lead: &str) -> ThreadList {
@@ -271,6 +335,23 @@ impl WorkspaceStore {
         read(&self.snapshot).clone()
     }
 
+    /// What moved since `revision`, or everything where that is not one handed over lately.
+    pub(crate) fn since(&self, revision: u64) -> WorkspaceChange {
+        let (old, now) = {
+            let mut handed = lock(&self.handed);
+            let now = self.snapshot();
+            let old = handed.iter().find(|taken| taken.revision == revision).cloned();
+            if handed.back().is_none_or(|last| last.revision != now.revision) {
+                handed.push_back(now.clone());
+                if handed.len() > HANDED {
+                    handed.pop_front();
+                }
+            }
+            (old.unwrap_or_default(), now)
+        };
+        WorkspaceChange::between(&old, now)
+    }
+
     pub(crate) fn recompute(
         &self,
         self_device_id: &str,
@@ -278,8 +359,25 @@ impl WorkspaceStore {
         asks: &HashMap<String, Ask>,
         synced: bool,
     ) -> Option<u64> {
-        let _serial = lock(&self.recompute);
-        let (state, prefs) = self.state();
+        self.recompute_at(Utc::now, self_device_id, send_states, asks, synced)
+    }
+
+    /// The time is read once the turn has come: one read before would be a clock set back, and redo every row.
+    fn recompute_at(
+        &self,
+        clock: impl FnOnce() -> DateTime<Utc>,
+        self_device_id: &str,
+        send_states: &HashMap<String, crate::SendState>,
+        asks: &HashMap<String, Ask>,
+        synced: bool,
+    ) -> Option<u64> {
+        let mut kept = lock(&self.kept);
+        let mut moved = std::mem::take(&mut *lock(&self.moved));
+        let (state, prefs) = {
+            let mut replica = self.replica();
+            moved.registry = std::mem::take(&mut replica.touched);
+            (replica.state.clone(), replica.prefs.clone())
+        };
         let presence = self.presence();
         let change_requests = lock(&self.change_requests).clone();
         let host_sessions = lock(&self.host_sessions).clone();
@@ -290,12 +388,12 @@ impl WorkspaceStore {
         let sidebar = *lock(&self.sidebar);
         let today_refresh = *lock(&self.today_refresh);
         let previous = self.snapshot();
-        let mut next = view::derive(
+        let mut next = kept.rebuild(
             &state,
-            prefs.as_ref(),
+            prefs.as_deref(),
             &DeriveContext {
                 self_device_id,
-                now: chrono::Utc::now(),
+                now: clock().trunc_subsecs(3),
                 presence: &presence,
                 change_requests: &change_requests,
                 host_sessions: &host_sessions,
@@ -308,12 +406,10 @@ impl WorkspaceStore {
                 today_runs: &today_runs,
                 accounts: &accounts,
                 today_prs: &today_prs,
-                previous: Some(&previous),
+                previous: (previous.revision > 0).then_some(&*previous),
             },
-        );
-        if previous.revision > 0 && next.content_hash() == previous.content_hash() {
-            return None;
-        }
+            &moved,
+        )?;
         let revision = self.revision.fetch_add(1, Ordering::AcqRel) + 1;
         next.revision = revision;
         *write(&self.snapshot) = Arc::new(next);

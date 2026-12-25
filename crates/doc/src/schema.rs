@@ -1471,7 +1471,7 @@ impl SessionDoc {
                     };
                     let copy = held.parsed.clone();
                     if keep {
-                        bytes += held.bytes;
+                        bytes += held.bytes * (1 + usize::from(held.before.is_some()));
                         kept.insert(id.clone(), held);
                     }
                     copy

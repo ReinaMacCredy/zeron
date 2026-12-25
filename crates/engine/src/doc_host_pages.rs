@@ -306,6 +306,54 @@ impl DocHost {
         Ok(audience)
     }
 
+    /// Refuses a page that copies the one a thread this chat opened or read has open: picks on the copy
+    /// would not reach that thread. `holders` are the chats that keep the same document.
+    pub(crate) fn check_copy(&self, chat: &str, page: &HtmlRenderRef, holders: Vec<String>) -> Result<(), EngineError> {
+        if holders.is_empty() {
+            return Ok(());
+        }
+        // (Chats in a comparison may well draw the same page, and each is picked on for itself.)
+        let row = |id: &str| self.workspace().and_then(|w| w.chat(id).ok().flatten());
+        let apart = |id: &str| {
+            row(id).is_none_or(|row| row.archived || row.delegation.is_some_and(|d| d.compare.is_some()))
+        };
+        let file = |page: &HtmlRenderRef| std::path::Path::new(&page.path).file_name().map(std::ffi::OsStr::to_owned);
+        let same = |shown: &Shown| file(&shown.page) == file(page);
+        if apart(chat) || self.pages_of(chat)?.0.iter().any(|p| same(p) && p.page.from.is_none()) {
+            return Ok(());
+        }
+        let handle = self.open(chat)?;
+        let entries = handle.doc.read_entries_shared()?;
+        // (Two chats that show one file on their own are each picked on for themselves.)
+        let knows = |id: &str| {
+            row(id).is_some_and(|row| row.created_by_chat_id.as_deref() == Some(chat) || row.delegated_by() == Some(chat))
+                || entries.iter().flat_map(|e| &e.parts).any(|part| {
+                    matches!(part, MessagePart::Tool {
+                        call: zeron_proto::ToolCall::Mcp { input: Some(input), .. } | zeron_proto::ToolCall::Unknown { input: Some(input), .. },
+                        ..
+                    } if input["threadId"] == *id)
+                })
+        };
+        for id in holders {
+            if apart(&id) || !self.is_host(&id) {
+                continue;
+            }
+            let Some(open) = self.pages_of(&id).ok().and_then(|(pages, _)| pages.into_iter().find(|p| !p.closed() && same(p))) else {
+                continue;
+            };
+            let known = knows(&id);
+            let thread = open.page.from.map_or(id, |from| from.chat);
+            if thread != chat && (known || knows(&thread)) {
+                return Err(EngineError::Other(format!(
+                    "This is the page thread {thread} (\"{}\") has open, and picks on a copy would not reach that thread. To show that page here, call html_render {}. If the person asked for a separate copy, change its html.",
+                    self.chat_names(std::slice::from_ref(&thread)).join(""),
+                    json!({ "thread": thread, "title": open.page.title })
+                )));
+            }
+        }
+        Ok(())
+    }
+
     /// The names of the chats in `audience`, for the agent that shows a page there.
     pub(crate) fn chat_names(&self, chats: &[String]) -> Vec<String> {
         chats

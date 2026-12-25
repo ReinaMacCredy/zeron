@@ -239,12 +239,12 @@ final class SessionFlowTests: XCTestCase {
         snapshot(app, "notification-opened")
     }
 
-    func testUnknownChatRouteReturnsToSessions() {
+    func testUnknownChatRouteSaysItIsMissing() {
         let chatId = "missing-notification-chat-\(UUID().uuidString)"
         let app = launch(["-route", "chat:\(chatId)"])
-        XCTAssertTrue(app.staticTexts["Couldn't open session. Try again."].waitForExistence(timeout: 10))
-        XCTAssertTrue(app.staticTexts["What are we building?"].waitForExistence(timeout: 5))
-        XCTAssertTrue(app.buttons["new-session"].waitForExistence(timeout: 5))
+        let notice = app.staticTexts["session-empty-notice"]
+        XCTAssertTrue(notice.waitForExistence(timeout: 10))
+        XCTAssertEqual(notice.label, "Can't open this session: it was deleted or isn't in your workspace")
         XCTAssertFalse(app.scrollViews["transcript"].exists, "failed open must not present a conversation")
         XCTAssertFalse(app.staticTexts["Unavailable"].exists)
 
@@ -258,7 +258,10 @@ final class SessionFlowTests: XCTestCase {
         XCTAssertFalse(prompt.exists, "fixture prompt must never appear for a missing chat")
         XCTAssertFalse(reply.exists, "fixture reply must never appear for a missing chat")
         XCTAssertFalse(app.cells["session-\(chatId)"].exists)
-        snapshot(app, "unknown-chat-returned-to-sessions")
+        snapshot(app, "unknown-chat-is-missing")
+        app.buttons["drawer-button"].firstMatch.tap()
+        app.buttons["drawer-nav-sessions"].tap()
+        XCTAssertTrue(app.buttons["new-session"].waitForExistence(timeout: 5), "the way back to the sessions")
     }
 
     func testTabs() {

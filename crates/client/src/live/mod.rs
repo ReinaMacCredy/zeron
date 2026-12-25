@@ -121,6 +121,14 @@ fn http_err(err: reqwest::Error) -> SyncError {
 
 impl RegistryTransport for RegistryHttp {
     fn fetch(&self, since: u64) -> BoxFuture<'static, std::result::Result<String, SyncError>> {
+        self.fetch_moving(since, Box::new(|| {}))
+    }
+
+    fn fetch_moving(
+        &self,
+        since: u64,
+        moved: zeron_sync::Moved,
+    ) -> BoxFuture<'static, std::result::Result<String, SyncError>> {
         let bearer = self.bearer.clone();
         let url = urls::registry_rows(&self.edge, &self.org_id, &self.device_id, since, self.relay);
         Box::pin(async move {
@@ -136,7 +144,7 @@ impl RegistryTransport for RegistryHttp {
                     response.status()
                 )));
             }
-            response.text().await.map_err(http_err)
+            zeron_sync::read_moving(response, moved).await.map_err(http_err)
         })
     }
 

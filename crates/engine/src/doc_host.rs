@@ -16,6 +16,7 @@ use zeron_doc::{
     SessionCommandPayload, SessionCommandStatus, SessionDoc, SessionMessageEntry, SubagentStatus,
     evaluate_command,
 };
+use zeron_proto::threads::ThreadRecord;
 use zeron_proto::{ConversationSourceContext, HarnessId, UserInputAnswer, UserInputQuestion};
 use zeron_sync::DocsStore;
 
@@ -25,7 +26,7 @@ use crate::project_actions::{
     ProjectActionSetupHandoff, ProjectActionsStore, launch_project_setup_action,
 };
 use crate::sessions::{SessionsEngine, SteerOutcome};
-use crate::workspace_host::WorkspaceHost;
+use crate::workspace_host::{Place, WorkspaceHost};
 use crate::{EngineError, Terminals, new_id, now_ms};
 
 #[path = "doc_host_compare.rs"]
@@ -2839,8 +2840,8 @@ impl DocHost {
             return Ok(handle.clone());
         }
         self.inner.document_loads.fetch_add(1, Ordering::Relaxed);
-        let stored = self.inner.store.load_snapshot_with_cursor(chat_id)?;
-        let stored_epoch = stored.as_ref().map(|(_, _, e)| *e).unwrap_or(0);
+        let stored = self.inner.store.load_doc(chat_id)?;
+        let stored_epoch = stored.as_ref().map(|stored| stored.epoch).unwrap_or(0);
         let room_gen = if stored_epoch >= crate::chat2_host::CHAT2_DOC_EPOCH {
             if registry_gen < 2
                 && let Some(ws) = self.workspace()
@@ -2860,36 +2861,30 @@ impl DocHost {
         let mut snapshot_len = 0usize;
         let mut chat2_cursor = 0u64;
         let mut requeue_commands: Vec<SessionCommandEntry> = Vec::new();
+        let import_failed = |e| EngineError::Other(format!("snapshot import failed: {e}"));
         let doc = if room_gen >= 2 {
             match stored {
-                Some((bytes, cursor, epoch)) if epoch >= crate::chat2_host::CHAT2_DOC_EPOCH => {
-                    snapshot_len = bytes.len();
-                    chat2_cursor = cursor;
-                    let raw = loro::LoroDoc::new();
-                    raw.import(&bytes)
-                        .map_err(|e| EngineError::Other(format!("snapshot import failed: {e}")))?;
-                    SessionDoc::from_doc(raw)
+                Some(stored) if stored.epoch >= crate::chat2_host::CHAT2_DOC_EPOCH => {
+                    snapshot_len = stored.bytes;
+                    chat2_cursor = stored.cursor;
+                    SessionDoc::from_doc(stored.doc.map_err(import_failed)?)
                 }
-                Some((bytes, _cursor, epoch)) if self.inner.config.edge.is_none() => {
-                    tracing::info!(chat = %chat_id, old_epoch = epoch,
+                Some(stored) if self.inner.config.edge.is_none() => {
+                    tracing::info!(chat = %chat_id, old_epoch = stored.epoch,
                         "chat2 adopt deferred (no edge configured)");
-                    snapshot_len = bytes.len();
-                    let raw = loro::LoroDoc::new();
-                    raw.import(&bytes)
-                        .map_err(|e| EngineError::Other(format!("snapshot import failed: {e}")))?;
-                    SessionDoc::from_doc(raw)
+                    snapshot_len = stored.bytes;
+                    SessionDoc::from_doc(stored.doc.map_err(import_failed)?)
                 }
-                Some((bytes, _cursor, epoch)) => {
-                    tracing::info!(chat = %chat_id, old_epoch = epoch,
+                Some(stored) => {
+                    tracing::info!(chat = %chat_id, old_epoch = stored.epoch,
                         "chat2 adopt: discarding pre-chat2 local doc (rollback copy kept)");
                     let rollback_id = format!("{chat_id}.pre-chat2");
-                    if matches!(self.inner.store.load_snapshot(&rollback_id), Ok(None)) {
+                    if matches!(self.inner.store.load_snapshot(&rollback_id), Ok(None))
+                        && let Ok(Some(bytes)) = self.inner.store.load_snapshot(chat_id)
+                    {
                         let _ = self.inner.store.save_snapshot(&rollback_id, &bytes);
                     }
-                    if let Ok(raw) = {
-                        let old = loro::LoroDoc::new();
-                        old.import(&bytes).map(|_| old)
-                    } {
+                    if let Ok(raw) = stored.doc {
                         let old_doc = SessionDoc::from_doc(raw);
                         if let Ok(commands) = old_doc.read_commands() {
                             requeue_commands = commands
@@ -2918,12 +2913,9 @@ impl DocHost {
             }
         } else {
             match stored {
-                Some((bytes, _, _)) => {
-                    snapshot_len = bytes.len();
-                    let raw = loro::LoroDoc::new();
-                    raw.import(&bytes)
-                        .map_err(|e| EngineError::Other(format!("snapshot import failed: {e}")))?;
-                    SessionDoc::from_doc(raw)
+                Some(stored) => {
+                    snapshot_len = stored.bytes;
+                    SessionDoc::from_doc(stored.doc.map_err(import_failed)?)
                 }
                 None => SessionDoc::init(chat_id)?,
             }
@@ -3366,6 +3358,9 @@ impl DocHost {
             let mut disk_cursor = String::new();
             let mut rotation = slots::Rotation::default();
             let mut lined_up = false;
+            // Read from disk only once they have a slot: read ahead of it, the limit
+            // on idle documents puts them straight back.
+            let mut next_up: Vec<String> = Vec::new();
             let mut stopping = FuturesUnordered::<tokio::task::JoinHandle<String>>::new();
             let mut stopping_ids = HashSet::new();
             loop {
@@ -3492,8 +3487,10 @@ impl DocHost {
                         && !stopping_ids.contains(&h.chat_id))
                     .map(|h| (h.chat_id.clone(), Some(h.clone()))).collect();
                 if disk_healthy {
-                    for id in durable {
-                        disk_cursor = id.clone();
+                    if let Some(last) = durable.last() {
+                        disk_cursor = last.clone();
+                    }
+                    for id in std::mem::take(&mut next_up).into_iter().chain(durable) {
                         if candidates.iter().any(|(chat, _)| chat == &id)
                             || stopping_ids.contains(&id)
                             || handles.iter().any(|h| h.chat_id == id && h.sync_started.load(Ordering::Acquire))
@@ -3669,10 +3666,9 @@ impl DocHost {
                     stopping_ids.insert(victim.id);
                     stopping.push(host.inner.tasks.spawn(host.stop_sync_owned(handle.clone())));
                 }
-                for id in plan.next {
-                    let cold = waiting.iter().any(|(chat, cached, _)| *chat == id && cached.is_none());
-                    busy |= cold && host.line_up_stored(&id).is_none();
-                }
+                next_up = plan.next;
+                next_up.retain(|id| waiting.iter().any(|(chat, cached, _)| chat == id && cached.is_none()));
+                busy |= !next_up.is_empty();
                 let mut admitted = 0;
                 for (id, whole_turn) in plan.line {
                     if admitted == plan.admit {
@@ -4226,9 +4222,10 @@ impl DocHost {
         self.spawn_worker(async move {
             tokio::time::sleep(std::time::Duration::from_secs(5)).await;
             let Some(ws) = host.workspace() else { return };
+            let old_form = host.docs_in_the_old_form();
             let chats: Vec<zeron_proto::Chat> = ws.watch_chats().borrow().clone();
             for chat in chats {
-                if chat.device_id != host.inner.config.device_id {
+                if chat.device_id != host.inner.config.device_id || !old_form.contains(&chat.id) {
                     continue;
                 }
                 if chat.room_gen.unwrap_or(1) < 2 {
@@ -4290,6 +4287,25 @@ impl DocHost {
                 }
             }
         });
+    }
+
+    /// The only chats a salvage can change: those stored before chat2 or with a rollback copy from then.
+    fn docs_in_the_old_form(&self) -> HashSet<String> {
+        let store = &self.inner.store;
+        let found = store
+            .doc_ids_below_epoch(crate::chat2_host::CHAT2_DOC_EPOCH)
+            .and_then(|below| Ok((below, store.doc_ids_containing(".pre-chat2")?)));
+        match found {
+            Ok((below, copies)) => copies
+                .iter()
+                .filter_map(|id| id.strip_suffix(".pre-chat2").map(str::to_owned))
+                .chain(below)
+                .collect(),
+            Err(error) => {
+                tracing::warn!(%error, "transcript salvage left for the next start");
+                HashSet::new()
+            }
+        }
     }
 
     async fn salvage_chat_transcript(&self, chat_id: &str) -> Result<(), String> {
@@ -5051,6 +5067,14 @@ impl DocHost {
         rows
     }
 
+    /// Takes back a chat just opened whose first message could not go in.
+    pub(crate) fn unopen_chat(&self, chat_id: &str) {
+        if let Some(workspace) = self.workspace() {
+            workspace.delete_chat(chat_id).ok();
+        }
+        self.purge_chat(chat_id);
+    }
+
     pub fn purge_chat(&self, chat_id: &str) {
         let removed = lock(&self.inner.handles).remove(chat_id);
         drop(removed);
@@ -5722,21 +5746,13 @@ impl DocHost {
             (Some(space_id), None) => (Some(space_id), None),
             (None, None) => (from.space_id.as_deref(), from.cwd.clone()),
         };
-        workspace.create_chat_from(
-            &chat_id,
-            space_id,
-            Some(&from.device_id),
-            config,
-            cwd,
-            Some(from_chat_id).filter(|id| !zeron_proto::opens_for_person(id)),
-        )?;
+        let place = Place { space: space_id, device: Some(&from.device_id), host: None, cwd };
+        let opened = ThreadRecord::made_by(from_chat_id, None);
+        workspace.open_at(&chat_id, place, config, Some(opened), None)?;
         let _starting = self.reserve_peer_start(&chat_id);
         drop(admitting);
         if let Some(title) = title.map(str::trim).filter(|title| !title.is_empty()) {
             workspace.rename_chat(&chat_id, title)?;
-        }
-        if let Err(err) = workspace.group_opened(&from, &chat_id) {
-            tracing::warn!("create_thread: grouping {chat_id} with {from_chat_id}: {err}");
         }
         if let Some(sessions) = self.sessions() {
             sessions.bind_delegate(from_chat_id, prompt, &chat_id);
@@ -5745,8 +5761,7 @@ impl DocHost {
             .queue_thread_message(&chat_id, Some(from_chat_id), prompt)
             .await
         {
-            workspace.delete_chat(&chat_id).ok();
-            self.purge_chat(&chat_id);
+            self.unopen_chat(&chat_id);
             return Err(err);
         }
         Ok(chat_id)
@@ -5808,13 +5823,19 @@ impl DocHost {
             source_title: Some(title.clone()),
             kind,
         };
-        self.open(chat_id)?.write_system_note_with(
-            &new_id(),
-            &format!("Continued from {title}."),
-            None,
-            Some((harness, &packet, route)),
-            now_ms(),
-        )?;
+        let noted = self.open(chat_id).and_then(|handle| {
+            Ok(handle.write_system_note_with(
+                &new_id(),
+                &format!("Continued from {title}."),
+                None,
+                Some((harness, &packet, route)),
+                now_ms(),
+            )?)
+        });
+        if let Err(err) = noted {
+            self.unopen_chat(chat_id);
+            return Err(err);
+        }
         if let Some(space) = &space {
             let note = format!(
                 "Handed off to {} › {}",
@@ -5866,8 +5887,7 @@ impl DocHost {
             )?)
         });
         if let Err(err) = noted {
-            workspace.delete_chat(chat_id).ok();
-            self.purge_chat(chat_id);
+            self.unopen_chat(chat_id);
             return Err(err);
         }
         if let Some(text) = continuation.map(str::trim).filter(|text| !text.is_empty())
@@ -9109,8 +9129,18 @@ impl DocHost {
                 if let Some(computer) = sessions.computer() {
                     computer.stop_chat(chat_id, handle.doc.computer_generation());
                 }
+                // (Only a lead on another device stops a chat for good this way.)
+                if *teardown {
+                    self.note_cancelled(chat_id)?;
+                }
                 self.interrupt_and_pause_queue(sessions, handle, *teardown)
                     .await?;
+                if *teardown {
+                    let host = self.clone();
+                    self.spawn_worker(async move {
+                        host.settle_delegations(None).await;
+                    });
+                }
                 Ok((SessionCommandStatus::Applied, None))
             }
             SessionCommandPayload::RespondInput {
@@ -9642,15 +9672,13 @@ impl DocHost {
         from_chat_id: Option<&str>,
         stamped_generation: Option<u64>,
     ) -> bool {
-        sessions.computer().is_some_and(|computer| {
-            computer.resolve_computer_control(
-                &handle.chat_id,
-                handle.doc.computer_generation(),
-                text,
-                from_chat_id.is_none(),
-                stamped_generation,
-            )
-        })
+        sessions.resolve_computer_control(
+            &handle.chat_id,
+            handle.doc.computer_generation(),
+            text,
+            from_chat_id.is_none(),
+            stamped_generation,
+        )
     }
 
     /// d38: a Computer flag flip waits for the turn boundary, never interrupts.

@@ -374,7 +374,9 @@ extension CompanionsViewController {
     private static func oneLine(_ text: String?) -> String? {
         guard let text else { return nil }
         let line = text.prefix(200).split(whereSeparator: \.isWhitespace).joined(separator: " ")
-        return line.isEmpty ? nil : line
+        guard line.contains(where: { "*`[~".contains($0) }) else { return line.isEmpty ? nil : line }
+        let read = try? AttributedString(markdown: line, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))
+        return read.map { String($0.characters) } ?? line
     }
 
     private static func dotted(_ parts: [String?]) -> String {
@@ -500,8 +502,8 @@ extension CompanionsViewController {
                 .compactMap { dataSource.indexPath(for: $0).flatMap(collectionView.cellForItem) as? ActivityAskCell }
             if !leaving.isEmpty {
                 pane.leaving = true
-                leaving.forEach { $0.vanish() }
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.21) { [weak self] in
+                let gone = leaving.map { $0.vanish() }.max() ?? 0
+                DispatchQueue.main.asyncAfter(deadline: .now() + gone) { [weak self] in
                     self?.pane.leaving = false
                     self?.refreshPane(animated: true, vanished: true)
                 }

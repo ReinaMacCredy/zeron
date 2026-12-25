@@ -282,6 +282,11 @@ impl<'de> Deserialize<'de> for ChatConfig {
 }
 
 impl ChatConfig {
+    /// Orchestrate and Tandem belong to the chat they were turned on in.
+    pub fn without_mission(self) -> Self {
+        Self { mission: None, tandem: None, ..self }
+    }
+
     pub fn sandbox_wire(&self) -> String {
         match &self.unrecognized_sandbox {
             Some(raw) => raw.clone(),
@@ -819,6 +824,35 @@ pub struct DelegationProgress {
 }
 
 impl Delegation {
+    /// Work just given, under way.
+    pub fn given(by: &str, depth: u32, anchor: String, wake: DelegationWake, now: DateTime<Utc>) -> Self {
+        Self {
+            delegated_by_chat_id: by.to_owned(),
+            depth,
+            anchor,
+            client_request_id: None,
+            owner_turn_started_at: None,
+            wake,
+            status: DelegationStatus::Running,
+            cancel_requested: false,
+            delivery: None,
+            summary: None,
+            started_at: now,
+            completed_at: None,
+            finding_outcomes: Default::default(),
+            findings_handed: Default::default(),
+            findings_announced: Default::default(),
+            route: None,
+            progress: None,
+            pane_facts: None,
+            compare: None,
+            tandem: false,
+            auto_archive: false,
+            kept: None,
+            handed: false,
+        }
+    }
+
     pub fn is_running(&self) -> bool {
         self.status == DelegationStatus::Running
     }
@@ -898,6 +932,59 @@ pub fn opens_for_person(chat_id: &str) -> bool {
 }
 
 impl Chat {
+    /// A chat nothing was said in, that came from no other: every new row starts here.
+    pub fn blank(id: String, device_id: String, now: DateTime<Utc>) -> Self {
+        Self {
+            id,
+            device_id,
+            title: None,
+            archived: false,
+            cwd: None,
+            branch: None,
+            checkout_id: None,
+            source_context: None,
+            config: None,
+            last_message_preview: None,
+            last_reply_preview: None,
+            last_message_at: None,
+            created_at: now,
+            harness_session_id: None,
+            harness_session_cwd: None,
+            harness_session_harness: None,
+            space_id: None,
+            last_seen_at: None,
+            room_gen: Some(2),
+            thread: None,
+            watching: Vec::new(),
+            order: None,
+            sidechat_source_chat_id: None,
+            created_by_chat_id: None,
+            child_kind: None,
+            forked_from_chat_id: None,
+            previous_harnesses: Vec::new(),
+            delegation: None,
+            settle: None,
+            unsettled_at: None,
+            work_tree: None,
+            sleep: None,
+            plan: None,
+            plan_pending: false,
+            moved: None,
+        }
+    }
+
+    /// A new chat in this one's project and folder, on its agent, with nothing of what it said or stands at.
+    pub fn alike(&self, id: String, now: DateTime<Utc>) -> Self {
+        Self {
+            cwd: self.cwd.clone(),
+            branch: self.branch.clone(),
+            checkout_id: self.checkout_id.clone(),
+            config: self.config.clone().map(ChatConfig::without_mission),
+            space_id: self.space_id.clone(),
+            ..Self::blank(id, self.device_id.clone(), now)
+        }
+    }
+
     pub fn live_work_tree(&self) -> Option<&ChatWorkTree> {
         self.work_tree
             .as_ref()

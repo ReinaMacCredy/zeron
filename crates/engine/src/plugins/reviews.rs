@@ -22,7 +22,11 @@ impl Origin {
     pub fn of(caller: &zeron_rpc::Caller) -> Option<Origin> {
         match caller {
             zeron_rpc::Caller::Local => Some(Origin::Local),
-            zeron_rpc::Caller::Peer { device: Some(device) } if !device.is_empty() => Some(Origin::Peer(device.clone())),
+            zeron_rpc::Caller::Peer { device: Some(device) }
+                if !device.is_empty() && !device.starts_with(zeron_proto::CLOUD_DEVICE_PREFIX) =>
+            {
+                Some(Origin::Peer(device.clone()))
+            }
             zeron_rpc::Caller::Peer { device: _ } | zeron_rpc::Caller::Agent { .. } => None,
         }
     }
@@ -156,6 +160,7 @@ mod tests {
         assert_eq!(Origin::of(&Caller::Peer { device: Some("laptop".into()) }), Some(Origin::Peer("laptop".into())));
         assert_eq!(Origin::of(&Caller::Peer { device: None }), None);
         assert_eq!(Origin::of(&Caller::Peer { device: Some(String::new()) }), None);
+        assert_eq!(Origin::of(&Caller::Peer { device: Some("cloud-runner-1".into()) }), None, "a Cloud runner allows nothing");
         assert_eq!(Origin::of(&Caller::Agent { chat: Some("c".into()) }), None);
     }
 

@@ -106,9 +106,9 @@ class HomeModel private constructor(context: Context, private val model: AppMode
         prefs.edit().putBoolean("settledOpen", open).apply()
     }
 
-    fun refreshToday() {
+    fun refreshToday(now: Boolean = false) {
         val client = model.client.value ?: return
-        scope.launch { client.refreshToday() }
+        scope.launch { if (now) client.refreshTodayNow() else client.refreshToday() }
     }
 
     suspend fun addTodayTask(title: String) {

@@ -11,9 +11,13 @@ local annotation_layer = require("@ds/annotation_layer")
 
 local M = {}
 
-local function take(): boolean
+local function takes_keys(): boolean
 	local name = route.current:peek().name
-	if name ~= "session" and name ~= "home" then
+	return (name == "session" or name == "home") and composer_surface.secrets == 0
+end
+
+local function take(): boolean
+	if not takes_keys() then
 		return false
 	end
 	local session = route.current:peek().session
@@ -65,8 +69,7 @@ function M.prediction_key(e: any): boolean
 	if (e.key ~= "Tab" and e.key ~= "ArrowRight") or e.shift or e.cmd or e.ctrl or e.alt or e.meta then
 		return false
 	end
-	local name = route.current:peek().name
-	if name ~= "session" and name ~= "home" then
+	if not takes_keys() then
 		return false
 	end
 	local fill = (composer_surface :: any).fill_prediction
@@ -80,8 +83,7 @@ function M.context_key(e: any): boolean
 	if (e.key ~= "ArrowUp" and e.key ~= "ArrowDown") or not e.shift or e.cmd or e.ctrl or e.alt or e.meta then
 		return false
 	end
-	local name = route.current:peek().name
-	if name ~= "session" and name ~= "home" then
+	if not takes_keys() then
 		return false
 	end
 	local step = (composer_surface :: any).step_context

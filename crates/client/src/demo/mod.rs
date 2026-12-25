@@ -11,6 +11,7 @@
 
 mod claude;
 mod composer;
+mod control;
 pub(crate) mod files;
 mod fixtures;
 mod git;
@@ -23,6 +24,7 @@ mod terminal;
 mod tools;
 mod transcripts;
 mod pages;
+pub(crate) mod plugins;
 mod visuals;
 
 use std::collections::{HashMap, HashSet};
@@ -36,7 +38,8 @@ use zeron_doc::{
     MessagePart, MessageRole, MessageStatus, QueueDeliveryGate, SegmentWriter,
     SessionCommandPayload, SessionCommandStatus, SessionDoc, SessionMessageEntry,
 };
-use zeron_proto::computer::cards::{COMPUTER_DESKTOP_REVOKED_NOTE, RevokeSource};
+use zeron_proto::computer::cards::{COMPUTER_DESKTOP_REVOKED_NOTE, ConsentOutcome, RevokeSource};
+use zeron_proto::control::ControlState;
 use zeron_proto::fold::fold;
 use zeron_proto::{Chat, FolderEntry, FolderListing, RepoRef, Session, SessionStatus};
 
@@ -98,6 +101,7 @@ pub(crate) struct DemoHost {
     settings: Mutex<settings::HostSettings>,
     host_terminals: Mutex<terminals::HostTerminals>,
     computer_stopped: Mutex<HashSet<String>>,
+    control: Mutex<HashMap<String, Vec<zeron_proto::control::ControlSession>>>,
     page_reads: Mutex<HashMap<String, u32>>,
     claude_settings: Mutex<serde_json::Map<String, serde_json::Value>>,
     claude_failed: Mutex<HashSet<String>>,
@@ -128,6 +132,7 @@ impl DemoHost {
             settings: Mutex::new(settings::HostSettings::new()),
             host_terminals: Mutex::new(terminals::HostTerminals::new(now_ms())),
             computer_stopped: Mutex::new(HashSet::new()),
+            control: Mutex::new(HashMap::new()),
             page_reads: Mutex::new(HashMap::new()),
             claude_settings: Mutex::new(claude::default_settings()),
             claude_failed: Mutex::new(HashSet::new()),
@@ -476,14 +481,21 @@ impl DemoHost {
                     });
                     let _ =
                         core.write(|doc| doc.resolve_input(&request_id, Some(&answers), now_ms()));
+                    self.control_answered(&core, &request_id);
                     if answers.is_empty() {
                         self.set_status(&client, chat_id, SessionStatus::Idle, None);
                     } else {
                         let steps = if consent {
-                            transcripts::consent_answered(zeron_proto::computer::cards::consent_outcome(
-                                true,
-                                Some(&answers),
-                            ))
+                            let outcome =
+                                zeron_proto::computer::cards::consent_outcome(true, Some(&answers));
+                            match outcome {
+                                Some(ConsentOutcome::Allowed | ConsentOutcome::AlwaysAllowed)
+                                    if chat_id == control::CHAT =>
+                                {
+                                    control::run()
+                                }
+                                _ => transcripts::consent_answered(outcome),
+                            }
                         } else if asks_again(&core) {
                             transcripts::asking("")
                         } else {
@@ -510,6 +522,8 @@ impl DemoHost {
     fn reply_for(&self, prompt: &str) -> Vec<Step> {
         if prompt.contains("?ask") {
             transcripts::asking(prompt)
+        } else if prompt.contains("?signin") {
+            control::sign_in()
         } else if prompt.contains("?visual") {
             transcripts::drawing()
         } else {
@@ -813,7 +827,7 @@ impl DemoHost {
                 } => {
                     let mut part = transcripts::tool(
                         &format!("k{}", parts.len()),
-                        call,
+                        call.clone(),
                         is_error,
                         output.as_deref(),
                     );
@@ -822,6 +836,7 @@ impl DemoHost {
                     }
                     parts.push(part);
                     sync(&parts, &mut written, &mut index);
+                    self.control_begins(&core, &call);
                     let wait = match self.options.stream_speed {
                         StreamSpeed::Fast => run_ms / 20,
                         StreamSpeed::Realistic => run_ms,
@@ -834,6 +849,7 @@ impl DemoHost {
                         *resolved = true;
                     }
                     sync(&parts, &mut written, &mut index);
+                    self.control_finishes(&core, &call);
                 }
                 Step::Part(part) => {
                     parts.push(part);
@@ -841,6 +857,7 @@ impl DemoHost {
                 }
                 Step::Question(questions) => {
                     let request_id = crate::new_id();
+                    self.control_asks(&core, &request_id);
                     parts.push(MessagePart::Input {
                         id: request_id.clone(),
                         request_id,
@@ -856,6 +873,9 @@ impl DemoHost {
             }
         }
 
+        if !awaiting {
+            self.control_ends(&core, ControlState::Done);
+        }
         let status = if aborted {
             MessageStatus::Aborted
         } else {
@@ -916,6 +936,7 @@ impl DemoHost {
         let chat_id = params["chatId"].as_str().unwrap_or_default();
         let revoked = chat_id == COMPUTER_CHAT && lock(&self.computer_stopped).insert(chat_id.to_owned());
         if revoked && let Some(core) = client.session_core(chat_id) {
+            self.control_ends(&core, ControlState::Stopped);
             let now = now_ms();
             let host = client
                 .workspace
@@ -1015,10 +1036,21 @@ impl DemoHost {
                 }
             }
             m::COMPUTER_REVOKE_DESKTOP => return self.revoke_computer(&client, &params),
+            m::STOP_CONTROL => {
+                if let Some(core) = client.session_core(params["chatId"].as_str().unwrap_or_default()) {
+                    self.control_ends(&core, ControlState::Stopped);
+                }
+                return Ok(serde_json::json!({}));
+            }
+            m::GET_CONTROL_SESSION => return Ok(self.control_session(&params)),
+            m::GET_CONTROL_PICTURE => return Ok(self.control_picture(&params)),
             m::RESOLVE_LIMIT_OFFER | m::SET_LIMIT_RESUME => {
                 return Ok(limit_rpc(&client, method == m::SET_LIMIT_RESUME, &params));
             }
             _ => {}
+        }
+        if let Some(reply) = plugins::answer(device_id, method, &params) {
+            return reply;
         }
         if let Some(reply) = self.review_call(&client, device_id, method, &params) {
             return reply;
@@ -1326,18 +1358,6 @@ impl DemoHost {
             m::REMOVE_QUEUED_MESSAGE => {
                 let removed = core.write(|doc| doc.remove_queued(&id))?;
                 serde_json::json!({ "removed": removed })
-            }
-            m::GET_COMPUTER_STILL_FRAME => {
-                let stopped = lock(&self.computer_stopped).contains(&chat_id);
-                let frame = (self.options.computer_still && !stopped).then(|| {
-                    serde_json::json!({
-                        "sequence": 1,
-                        "timestampMs": now as f64,
-                        "keyframe": true,
-                        "data": crate::live::b64::encode(&png::gradient(320, 200, 4)),
-                    })
-                });
-                serde_json::json!({ "frame": frame })
             }
             other => return Err(ClientError::Unsupported(other.to_owned())),
         };

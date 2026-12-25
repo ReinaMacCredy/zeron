@@ -286,7 +286,13 @@ impl RpcService for RelayGuard {
         method: &str,
         params: serde_json::Value,
     ) -> Result<crate::RpcReply, RpcError> {
-        crate::refuse_peer(method, &params)?;
+        if crate::proven_device_allowed(method) {
+            if let Some(refused) = crate::proven_device_refusal(method, self.device.as_deref()) {
+                return Err(refused);
+            }
+        } else {
+            crate::refuse_peer(method, &params)?;
+        }
         // Every dial waits on this answer and none reads it.
         if method == crate::methods::LIST_HARNESSES && is_liveness_probe(method, &params) {
             let says = |what: &str| params.get(what) == Some(&serde_json::Value::Bool(true));
@@ -1573,6 +1579,25 @@ mod tests {
             }
         }
         assert_eq!(reached.load(Ordering::SeqCst), 3);
+
+        let as_device = |device: &str| super::RelayGuard {
+            device: Some(device.to_owned()),
+            ..super::tests::guard(Arc::new(Echo(reached.clone())))
+        };
+        for method in [methods::UPSERT_MCP_SERVER, methods::RELAY_MCP_AUTH_CALLBACK, methods::UNINSTALL_SKILL] {
+            match guard.handle(method, serde_json::json!({})).await {
+                Err(crate::RpcError::Capability(code)) => assert_eq!(code, crate::DEVICE_UNPROVEN, "{method}"),
+                Err(other) => panic!("{method}: {other}"),
+                Ok(_) => panic!("an unproven peer reached {method}"),
+            }
+            match as_device("cloud-runner-1").handle(method, serde_json::json!({})).await {
+                Err(crate::RpcError::Failed(message)) => assert!(message.contains("Cloud"), "{message}"),
+                Err(other) => panic!("{method}: {other}"),
+                Ok(_) => panic!("a Cloud runner reached {method}"),
+            }
+            as_device("ios-phone-1").handle(method, serde_json::json!({})).await.expect(method);
+        }
+        assert_eq!(reached.load(Ordering::SeqCst), 6, "only the proven phone reached them");
     }
 
     #[tokio::test]

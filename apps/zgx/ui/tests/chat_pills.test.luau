@@ -350,6 +350,26 @@ test("a secret asked elsewhere isn't typed in the card", function()
 	expect(app:error()).to_be(nil)
 end)
 
+test("a sign-in asked elsewhere is answered in the card, for the chat that asked", function()
+	local app = opened()
+	local item = asking("other", "Other chat")
+	item.secret = true
+	item.request = "r9"
+	item.ask = { request = "r9", kind = "sign_in", question = { text = "Sign in to shop.example" }, sign_in = { origin = "https://shop.example", fields = { "password" } } }
+	app:set_state("test_waiting", { item })
+	pop(app, 40)
+	expect(app:tree("#pills-waiting-fresh")).to_contain("Sign in to shop.example")
+	app:click("#pills-waiting")
+	pop(app)
+	app:fill('#sign-in-card >> role:textbox "Password"', "hunter2")
+	app:key("Enter")
+	pop(app)
+	expect(app:state("calls")).to_contain("sign_in:other:r9:-|hunter2|-")
+	app:click("#sign-in-not-now")
+	pop(app)
+	expect(app:error()).to_be(nil)
+end)
+
 test("a roster lists those at work, then Previous; the row watches their docs, open or not, so the pill counts the agents they start", function()
 	local app = opened()
 	app:set_state("test_subs", { sub("a", "running"), sub("b", "done"), sub("old", "done", { recent = false }) })
