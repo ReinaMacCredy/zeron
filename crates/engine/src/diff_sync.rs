@@ -5,7 +5,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
-use serde::Serialize;
 use sha2::{Digest, Sha256};
 use tokio::io::AsyncReadExt;
 use tokio::sync::{Notify, mpsc, watch};
@@ -15,7 +14,6 @@ use zeron_proto::{Chat, CheckoutDiff, DiffFileSummary};
 
 use crate::EngineError;
 use crate::change_requests::{common_dir, git_config_files, user_git_dir};
-use crate::doc_host::EdgeConfig;
 use crate::fs_watch::{FsWatch, FsWatchHub};
 use crate::repos::{CheckoutIdentity, Repos};
 use crate::workspace_host::WorkspaceHost;
@@ -33,24 +31,6 @@ const INTEREST_LINGER: Duration = Duration::from_secs(30);
 const CAPTURE_GATE_HOLD: Duration = Duration::from_secs(10);
 const MAX_WATCH_DIRS: usize = 8_000;
 const EMPTY_TREE_SHA: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
-
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct DiffSidecar {
-    pub chat_id: String,
-    pub device_id: String,
-    pub checkout_path: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub branch: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub head_sha: Option<String>,
-    pub patch: String,
-    pub files: Vec<DiffFileSummary>,
-    pub additions: u32,
-    pub deletions: u32,
-    pub truncated: bool,
-    pub published_at: i64,
-}
 
 #[derive(Debug, Clone)]
 pub struct DiffSnapshot {
@@ -172,8 +152,6 @@ struct DiffSyncInner {
     repos: Repos,
     workspace: WorkspaceHost,
     device_id: String,
-    edge: Option<EdgeConfig>,
-    http: reqwest::Client,
     entries: Mutex<HashMap<String, Arc<CheckoutEntry>>>,
     reconcile_gate: tokio::sync::Mutex<()>,
     capture_gate: tokio::sync::Mutex<()>,
@@ -252,13 +230,8 @@ pub struct CheckoutDiffSync {
 }
 
 impl CheckoutDiffSync {
-    pub fn start(
-        repos: Repos,
-        workspace: WorkspaceHost,
-        device_id: &str,
-        edge: Option<EdgeConfig>,
-    ) -> Self {
-        Self::start_with_orphan_grace(repos, workspace, device_id, edge, REPAIR_INTERVAL)
+    pub fn start(repos: Repos, workspace: WorkspaceHost, device_id: &str) -> Self {
+        Self::start_with_orphan_grace(repos, workspace, device_id, REPAIR_INTERVAL)
     }
 
     #[doc(hidden)]
@@ -266,17 +239,9 @@ impl CheckoutDiffSync {
         repos: Repos,
         workspace: WorkspaceHost,
         device_id: &str,
-        edge: Option<EdgeConfig>,
         orphan_grace: Duration,
     ) -> Self {
-        Self::start_with_timings(
-            repos,
-            workspace,
-            device_id,
-            edge,
-            orphan_grace,
-            INTEREST_LINGER,
-        )
+        Self::start_with_timings(repos, workspace, device_id, orphan_grace, INTEREST_LINGER)
     }
 
     #[doc(hidden)]
@@ -284,7 +249,6 @@ impl CheckoutDiffSync {
         repos: Repos,
         workspace: WorkspaceHost,
         device_id: &str,
-        edge: Option<EdgeConfig>,
         orphan_grace: Duration,
         interest_linger: Duration,
     ) -> Self {
@@ -295,8 +259,6 @@ impl CheckoutDiffSync {
                 repos,
                 workspace: workspace.clone(),
                 device_id: device_id.to_string(),
-                edge,
-                http: reqwest::Client::new(),
                 entries: Mutex::new(HashMap::new()),
                 reconcile_gate: tokio::sync::Mutex::new(()),
                 capture_gate: tokio::sync::Mutex::new(()),
@@ -329,9 +291,8 @@ impl CheckoutDiffSync {
     }
 
     /// Stop the sync graph and wait for the supervisor to exit. Per-entry
-    /// tasks observe the same token, so an in-flight `sync_entry` drops its
-    /// sidecar POST instead of finishing it under a replaced runtime.
-    /// Idempotent.
+    /// tasks observe the same token, so an in-flight `sync_entry` is dropped
+    /// instead of finishing under a replaced runtime. Idempotent.
     pub async fn shutdown(&self) {
         self.inner.cancel.cancel();
         let task = lock(&self.inner.supervisor).take();
@@ -901,12 +862,12 @@ async fn sync_entry(inner: &Arc<DiffSyncInner>, entry: &Arc<CheckoutEntry>) {
         checkout_id: entry.identity.id.clone(),
         device_id: inner.device_id.clone(),
         cwd: entry.identity.root.to_string_lossy().to_string(),
-        patch: snapshot.patch.clone(),
-        files: snapshot.files.clone(),
+        patch: snapshot.patch,
+        files: snapshot.files,
         additions: snapshot.additions,
         deletions: snapshot.deletions,
         truncated: snapshot.truncated,
-        checksum: snapshot.checksum.clone(),
+        checksum: snapshot.checksum,
         updated_at: chrono::Utc::now(),
     };
     {
@@ -916,51 +877,6 @@ async fn sync_entry(inner: &Arc<DiffSyncInner>, entry: &Arc<CheckoutEntry>) {
         }
     }
     publish_watch_with(inner, Some(diff));
-
-    let chats = lock(&entry.chats).clone();
-    if let Some(edge) = inner
-        .edge
-        .as_ref()
-        .filter(|_| !crate::runner::is_cloud_platform())
-    {
-        for chat in &chats {
-            let sidecar = DiffSidecar {
-                chat_id: chat.id.clone(),
-                device_id: inner.device_id.clone(),
-                checkout_path: entry.identity.root.to_string_lossy().to_string(),
-                branch: Some(snapshot.branch.clone()),
-                head_sha: snapshot.head_sha.clone(),
-                patch: snapshot.patch.clone(),
-                files: snapshot.files.clone(),
-                additions: snapshot.additions,
-                deletions: snapshot.deletions,
-                truncated: snapshot.truncated,
-                published_at: chrono::Utc::now().timestamp_millis(),
-            };
-            let url = format!("{}/diff/{}", edge.url.trim_end_matches('/'), chat.id);
-            let Ok(bearer) = edge.bearer().await else {
-                tracing::debug!(chat = %chat.id, "diff-sync: sidecar skipped (token unavailable)");
-                continue;
-            };
-            let result = inner
-                .http
-                .post(&url)
-                .bearer_auth(&bearer)
-                .json(&sidecar)
-                .send()
-                .await;
-            match result {
-                Ok(response) if !response.status().is_success() => {
-                    tracing::debug!(chat = %chat.id, status = %response.status(),
-                        "diff-sync: sidecar publish rejected");
-                }
-                Err(err) => {
-                    tracing::debug!(chat = %chat.id, error = %err, "diff-sync: sidecar publish failed");
-                }
-                Ok(_) => {}
-            }
-        }
-    }
 }
 
 fn publish_watch_with(inner: &Arc<DiffSyncInner>, updated: Option<CheckoutDiff>) {
