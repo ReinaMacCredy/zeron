@@ -167,6 +167,7 @@ async fn prepare_checkout_with(
             return Err(err.into());
         }
     }
+    let holds_files = std::fs::read_dir(path).is_ok_and(|mut entries| entries.next().is_some());
     let mut delay = retry_base;
     let mut last = String::new();
     for attempt in 1..=4 {
@@ -183,6 +184,9 @@ async fn prepare_checkout_with(
                 break;
             }
             Err(error) => last = error,
+        }
+        if holds_files {
+            break;
         }
         let _ = std::fs::remove_dir_all(path);
         tracing::warn!(attempt, error = %last, "runner: cloning the session's repository failed");
@@ -1617,6 +1621,16 @@ mod tests {
                     true
                 ),
             ]
+        );
+
+        std::fs::create_dir(dir.path().join("other")).unwrap();
+        std::fs::write(dir.path().join("other/notes.txt"), "mine").unwrap();
+        prepare_checkout_with(&broken, None, Duration::from_millis(1))
+            .await
+            .unwrap_err();
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("other/notes.txt")).unwrap(),
+            "mine"
         );
     }
 
