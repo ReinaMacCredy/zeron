@@ -1070,10 +1070,10 @@ impl McpServer {
     /// The wording Sonnet and Opus were live-probed acting on, for runs that see Zeron's tools over MCP.
     pub const WAIT_ON_BACKGROUND_NOTE: &'static str = "\
 When you start background work you will come back to once it finishes (a test run, a build, a \
-long check) and you end your turn before it finishes, call the Zeron tool wait_on_background \
-with its task id first, so the person sees this chat waiting rather than finished. Never for work \
-you leave running on purpose (a dev server, a watcher). Zeron tools may be deferred: load it \
-with tool search first.";
+long check) and you end your turn before it finishes, call the Zeron tool `wait_on_background` \
+first, with `task_ids`, the list of their ids, so the person sees this chat waiting rather than \
+finished. Never for work you leave running on purpose (a dev server, a watcher). Zeron tools may \
+be deferred: load it with tool search first.";
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
