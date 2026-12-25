@@ -337,6 +337,11 @@ take() { # id, whether the caller holds the Mac's turn
   case "$on" in *"$id"*) ;; *) date +%s >"$STATE/sims/$id" ;; esac
 }
 
+# Alone under sims.lock: the mark of a simulator that is down goes once its claim is over.
+sim_drop() {
+  case "$(booted)" in *"$1"*) ;; *) sim_pending "$1" || rm -f "$STATE/sims/$1" ;; esac
+}
+
 reap() {
   local file id on
   while sleep "${ZERON_REAP_EVERY:-60}"; do
@@ -344,7 +349,8 @@ reap() {
     for file in "$STATE"/sims/*; do
       [ -e "$file" ] || exit 0
       id="${file##*/}"
-      case "$on" in *"$id"*) ;; *) sim_pending "$id" || rm -f "$file"; continue ;; esac
+      # (Its mark goes under sims.lock, on a look of its own: this look is seconds old, and a claim may be on its way in.)
+      case "$on" in *"$id"*) ;; *) sim_pending "$id" || /usr/bin/lockf -k "$STATE/sims.lock" "$SELF" --drop "$id"; continue ;; esac
       sim_in_use "$id" || { sim_close "$id"; record sim - - 0 "shut down idle simulator $id"; }
     done
   done
@@ -409,6 +415,7 @@ case "$NAME" in
       --run) shift; run "$@" ;;
       --reap) reap ;;
       --take) shift; take "$@" ;;
+      --drop) shift; sim_drop "$@" ;;
       status) status ;;
       install | uninstall) link "$1" ;;
       '') sed -n '2,8s/^# *//p' "$SELF" ;;
