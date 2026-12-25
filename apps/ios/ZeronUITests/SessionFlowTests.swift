@@ -1023,13 +1023,14 @@ final class SessionFlowTests: XCTestCase {
         let app = launch(["-route", "chat:chat-deploy"], fast: false)
         let input = app.textViews["composer-input"]
         XCTAssertTrue(input.waitForExistence(timeout: 10))
-        app.buttons["composer-attach"].tap()
-        let paste = app.buttons["attach-paste"]
+        // By the edit menu: iOS asks before the attach card's row may read another app's picture, and the iOS 27 simulator can't show that question, so it refuses.
+        input.tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
+        input.press(forDuration: 1.2)
+        let paste = app.descendants(matching: .any).matching(NSPredicate(format: "label == 'Paste'")).firstMatch
         XCTAssertTrue(paste.waitForExistence(timeout: 5))
         paste.tap()
-        let allow = XCUIApplication(bundleIdentifier: "com.apple.springboard").buttons["Allow Paste"]
-        if allow.waitForExistence(timeout: 2) { allow.tap() }
-        input.tap()
+        XCTAssertTrue(app.descendants(matching: .any).matching(NSPredicate(format: "label == 'Image 1 of 1'")).firstMatch.waitForExistence(timeout: 5), "the picture is in the composer")
         input.typeText("What's in this image?")
         app.buttons["composer-send"].tap()
         let ring = app.descendants(matching: .any)["upload-progress"].firstMatch
