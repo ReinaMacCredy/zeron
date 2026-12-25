@@ -266,6 +266,12 @@ return function(zeron: any)
 					m.heard()
 				end
 			end)
+			zeron.service(device):on("turn", function(data: any)
+				if type(data) == "table" and data.chat == id and m.scope:peek() == "turn" then
+					m.seen = ""
+					m.heard()
+				end
+			end)
 		end
 
 		function m.watch(shows: any)

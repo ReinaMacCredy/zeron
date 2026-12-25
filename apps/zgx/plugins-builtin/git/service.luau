@@ -1119,6 +1119,7 @@ local function turn_start(args: any): any
 		return snapshot(cwd, if head.status == 0 then trim(head.stdout) else nil)
 	end)
 	kept = table.clone(turns:get() or {})
+	local last = kept[chat]
 	kept[chat] = { cwd = cwd, tree = tree, at = now }
 	local ids = {}
 	for id in kept do
@@ -1133,6 +1134,9 @@ local function turn_start(args: any): any
 		end
 	end
 	turns:set(kept)
+	if not last or last.tree ~= tree or last.cwd ~= cwd then
+		zeron.emit("turn", { chat = chat })
+	end
 	return kept[chat]
 end
 
