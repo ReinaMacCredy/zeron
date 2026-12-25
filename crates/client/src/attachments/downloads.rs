@@ -363,6 +363,15 @@ impl FileLoad {
         }
     }
 
+    /// The same file for a screen of another size.
+    pub fn fitting(&self, fit: [u32; 2]) -> Self {
+        let file = Remote {
+            fit: Some(fit),
+            ..self.file.clone()
+        };
+        Self::new(&self.client, file, self.closed.is_some())
+    }
+
     fn who(&self) -> For {
         self.closed.as_ref().map_or(For::Row, |_| For::Viewer)
     }
