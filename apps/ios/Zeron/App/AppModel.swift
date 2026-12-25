@@ -1135,6 +1135,7 @@ extension NewSessionDraft {
         switch mode {
         case .supervised: "supervised"
         case .autoAcceptEdits: "auto-accept-edits"
+        case .autoReview: "auto-review"
         case .fullAccess: "full-access"
         }
     }
@@ -1144,6 +1145,7 @@ extension NewSessionDraft {
         switch wire {
         case "supervised", "ask": .supervised
         case "auto-accept-edits", "auto": .autoAcceptEdits
+        case "auto-review": .autoReview
         case "full-access", "full": .fullAccess
         default: nil
         }

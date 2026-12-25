@@ -576,14 +576,15 @@ fun warningTint(): androidx.compose.ui.graphics.Color =
 fun accessIcon(mode: AccessMode): Int = when (mode) {
     AccessMode.SUPERVISED -> R.drawable.zi_checklist
     AccessMode.AUTO_ACCEPT_EDITS -> R.drawable.zi_magic_stick_3
+    AccessMode.AUTO_REVIEW -> R.drawable.zi_shield_check
     AccessMode.FULL_ACCESS -> R.drawable.zi_danger_triangle
 }
 
 @Composable
 fun AccessMenu(expanded: Boolean, onDismiss: () -> Unit, current: AccessMode, offered: List<AccessMode>?, plan: Boolean?, onPlan: (Boolean) -> Unit, onPick: (AccessMode) -> Unit) {
     ChoiceMenu(expanded, onDismiss, listOfNotNull(
-        MenuSection("Access", accessModes(offered).map { m ->
-            MenuChoice(m.label, m.mode == current, m.description, leading = { ZIcon(accessIcon(m.mode), null, Modifier.size(20.dp)) }) { onPick(m.mode) }
+        MenuSection("Access", accessModes(offered, current).map { m ->
+            MenuChoice(m.label, m.mode == current, m.description, leading = { ZIcon(accessIcon(m.mode), null, Modifier.size(20.dp)) }, enabled = m.available) { onPick(m.mode) }
         }),
         plan?.let { on ->
             MenuSection(null, listOf(MenuChoice("Plan mode", on, "Explore and propose a plan before changing anything.") { onPlan(!on) }))
