@@ -5,11 +5,11 @@ final class InboxFlowTests: XCTestCase {
         continueAfterFailure = false
     }
 
-    private func launch(pinnedView: Bool = true) -> (XCUIApplication, XCUIElement) {
+    private func launch(pinnedView: Bool = true, organization: String = "inbox") -> (XCUIApplication, XCUIElement) {
         let app = XCUIApplication()
         app.launchArguments = ["-demo", "-fast", "-route", "drawer"]
         // The argument domain pins the persisted list menu so one test's choice can't leak into the next.
-        if pinnedView { app.launchArguments += ["-sidebarOrganization", "inbox", "-sidebarSort", "lastUpdated", "-activeFirst", "NO"] }
+        if pinnedView { app.launchArguments += ["-sidebarOrganization", organization, "-sidebarSort", "lastUpdated", "-activeFirst", "NO"] }
         app.launchFresh()
         let list = app.collectionViews.firstMatch
         XCTAssertTrue(app.cells["section-needs-you"].waitForExistence(timeout: 20))
@@ -73,7 +73,7 @@ final class InboxFlowTests: XCTestCase {
         setFold(shelf, collapsed: false)
         XCTAssertTrue(deploy.waitForExistence(timeout: 10))
         XCTAssertTrue((deploy.label).hasSuffix("Settled"))
-        XCTAssertTrue(app.cells["session-chat-old-mac"].exists)
+        scrollTo(app.cells["session-chat-old-mac"], in: list)
         scrollTo(deploy, in: list)
         if deploy.frame.maxY > list.frame.maxY - 130 { drag(list, from: 0.6, to: 0.3) }
         snapshot(app, "settled-shelf")
@@ -118,7 +118,8 @@ final class InboxFlowTests: XCTestCase {
     }
 
     func testSectionsMoveAndFoldInTheSharedOrder() {
-        let (app, list) = launch()
+        // (The Inbox keeps a group with a chat at work on a shelf of its own.)
+        let (app, list) = launch(organization: "inOneList")
         let p0 = app.cells["section-section-p0"]
         let mobile = app.cells["section-section-mobile"]
         scrollTo(mobile, in: list)
