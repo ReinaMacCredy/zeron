@@ -207,9 +207,11 @@ store.host.image = function(args: any): any
 	return done({ src = args.path })
 end
 local slow_upload = false
+local slow_once = false
 store.host.upload = function(args: any): any
 	note(`upload:{args.path}`)
-	if slow_upload then
+	if slow_upload or slow_once then
+		slow_once = false
 		return {
 			after = function(_self: any, ok: ((any) -> ())?)
 				ui.after(300, function()
@@ -244,6 +246,10 @@ ui.command { id = "fixture.capture_image_slow", title = "Fixture: a picture past
 	slow_upload = true
 	capture.add_files({ { name = "wide.png", path = "assets/pictures/wide.png" } })
 	slow_upload = false
+end }
+
+ui.command { id = "fixture.tasks_slow_upload", title = "Fixture: the next upload is slow", menu = "Fixture", run = function()
+	slow_once = true
 end }
 
 ui.command { id = "fixture.tasks_many", title = "Fixture: a thousand tasks", menu = "Fixture", run = function()
