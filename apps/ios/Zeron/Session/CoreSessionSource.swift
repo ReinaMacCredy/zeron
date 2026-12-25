@@ -36,7 +36,7 @@ final class CoreSessionSource: SessionSource {
         self.handle = handle
         self.chatId = chatId
         token = app.observeSession(chatId) { [weak self] in self?.refresh() }
-        appToken = app.observe { [weak self] in self?.listChanged() }
+        appToken = app.observeList { [weak self] in $0 == nil ? self?.refresh() : self?.listChanged() }
         refresh()
     }
 
