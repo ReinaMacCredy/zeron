@@ -2567,14 +2567,8 @@ impl DocHost {
     pub fn transcript_prose(&self, chat_id: &str) -> Option<Vec<zeron_doc::EntryProse>> {
         let live = lock(&self.inner.handles).get(chat_id).cloned();
         match live {
-            Some(handle) => Some(zeron_doc::transcript_prose(handle.doc().doc())),
-            None => self
-                .inner
-                .store
-                .peek_doc(chat_id)
-                .ok()
-                .flatten()
-                .map(|doc| zeron_doc::transcript_prose(&doc)),
+            Some(handle) => Some(self.inner.store.open_chat_prose(chat_id, handle.doc().doc())),
+            None => self.inner.store.chat_prose(chat_id),
         }
     }
 
