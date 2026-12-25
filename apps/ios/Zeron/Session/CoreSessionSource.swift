@@ -447,6 +447,21 @@ final class CoreSessionSource: SessionSource {
         try? handle.retryDelivery()
     }
 
+    var lostSends: [PendingSend] { handle.composer().pendingSends.filter(\.lost) }
+
+    func files(of send: PendingSend) async throws -> [StagedImage] {
+        var files: [StagedImage] = []
+        for path in send.images {
+            let data = try await client.readAttachment(deviceId: hostDevice, path: path)
+            files.append(.returned(data, name: (path as NSString).lastPathComponent))
+        }
+        return files
+    }
+
+    func takeBack(_ send: PendingSend) -> Bool {
+        (try? handle.removeSend(messageId: send.messageId)) ?? false
+    }
+
     func discardPending() {
         for send in handle.composer().pendingSends { _ = try? handle.removeSend(messageId: send.messageId) }
     }

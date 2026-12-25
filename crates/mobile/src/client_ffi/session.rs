@@ -175,6 +175,8 @@ pub struct PendingSend {
     pub sent_at_ms: i64,
     pub state: SendState,
     pub removable: bool,
+    /// The host took it and it never came to the chat: a retry puts it back in the composer.
+    pub lost: bool,
 }
 
 impl From<&zc::PendingSend> for PendingSend {
@@ -191,6 +193,7 @@ impl From<&zc::PendingSend> for PendingSend {
             sent_at_ms: p.sent_at_ms,
             state: p.state.into(),
             removable: p.removable,
+            lost: p.lost,
         }
     }
 }

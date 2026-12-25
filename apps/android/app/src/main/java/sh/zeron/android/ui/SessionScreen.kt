@@ -286,13 +286,45 @@ fun SessionScreen(
             branch = { branchOffer = it },
         )
     }
+    fun append(text: String) {
+        val current = draft.text
+        draft.setText(if (current.isEmpty()) text else current + (if (current.endsWith("\n")) "" else "\n") + text)
+        model.drafts.save(chatId, draft.text)
+    }
+    // A message the host took and lost may have run there, so it comes back to the composer
+    // and only the person sends it again. The rest go out again by themselves.
+    var takingBack by remember(chatId) { mutableStateOf(false) }
+    fun retry() {
+        val lost = handle.composer().pendingSends.filter { it.lost }
+        if (lost.isEmpty()) {
+            runCatching { handle.retryDelivery() }
+            return
+        }
+        if (takingBack) return
+        takingBack = true
+        scope.launch {
+            try {
+                for (send in lost) {
+                    val files = try {
+                        send.images.map { it to core.readAttachment(handle.composer().host.deviceId, it) }
+                    } catch (e: uniffi.zeron_core.CoreException) {
+                        return@launch model.toast("Couldn't get this message's files back. Try again when the host is online.")
+                    }
+                    if (handle.composer().queue.any { (it.gate as? uniffi.zeron_core.QueueGate.Editing)?.mine == true }) return@launch
+                    if (draft.staged + files.size > Staging.MAX_IMAGES) return@launch model.toast("This message's files don't fit next to the ones in your draft.")
+                    if (!handle.removeSend(send.messageId)) continue
+                    if (send.visibleText.isNotEmpty()) append(send.visibleText)
+                    files.forEach { (path, bytes) -> draft.addReturned(path.substringAfterLast('/'), bytes) }
+                }
+                runCatching { handle.retryDelivery() }
+            } finally {
+                takingBack = false
+            }
+        }
+    }
     // Text handed to this chat (a terminal's output) lands after what's typed.
     DisposableEffect(chatId) {
-        model.composerSinks[chatId] = { text ->
-            val current = draft.text
-            draft.setText(if (current.isEmpty()) text else current + (if (current.endsWith("\n")) "" else "\n") + text)
-            model.drafts.save(chatId, draft.text)
-        }
+        model.composerSinks[chatId] = ::append
         onDispose { model.composerSinks.remove(chatId) }
     }
 
@@ -514,7 +546,7 @@ fun SessionScreen(
                     Banner(
                         composer,
                         connectivity?.state,
-                        onRetry = { runCatching { handle.retryDelivery() } },
+                        onRetry = ::retry,
                         onDiscard = { handle.composer().pendingSends.forEach { runCatching { handle.removeSend(it.messageId) } } },
                         cloud = if (isCloud) model.cloud else null,
                         chatId = chatId,

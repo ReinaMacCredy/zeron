@@ -156,6 +156,11 @@ protocol SessionSource: AnyObject {
     /// The queue error was shown; a repeat of it shows again.
     func clearQueueError()
     func retryDelivery()
+    /// Sends the host took that never came to the chat.
+    var lostSends: [PendingSend] { get }
+    func files(of send: PendingSend) async throws -> [StagedImage]
+    /// Whether it was still lost: one that came to the chat meanwhile stays there.
+    func takeBack(_ send: PendingSend) -> Bool
     func discardPending()
     func beginEdit(_ id: String) async -> String?
     func finishEdit(text: String?) async
@@ -376,6 +381,9 @@ final class FixtureSessionSource: SessionSource {
     }
 
     func retryDelivery() {}
+    var lostSends: [PendingSend] { [] }
+    func files(of send: PendingSend) async throws -> [StagedImage] { [] }
+    func takeBack(_ send: PendingSend) -> Bool { false }
     func discardPending() {}
     func beginEdit(_ id: String) async -> String? { chrome.queue.first { $0.id == id }?.text }
     func finishEdit(text: String?) async {}

@@ -2415,6 +2415,12 @@ impl Client {
     }
 
     pub async fn read_attachment(&self, device_id: &str, path: &str) -> Result<Arc<Vec<u8>>> {
+        // One this phone sent may still be here, and its host may not have it.
+        if let Some((upload_id, _)) = attachments::parse_pending_ref(path)
+            && let Some((_, bytes)) = self.inner.live().and_then(|live| live.escorts.load(upload_id))
+        {
+            return Ok(Arc::new(bytes));
+        }
         let place = Place::Whole(path.to_owned());
         let device = device_id.to_owned();
         let fit = None;
