@@ -66,6 +66,7 @@ local function inner(icon: () -> Icon.Name, label: Label, size: control.Size, co
 		hover = { bg = "$hover", color = "$text.secondary" },
 		active = { bg = "$pressed", color = "$text.primary" },
 		focus = control.ring,
+		focus_on_press = false,
 		on_click = on_click,
 		dim = false,
 		justify = "center",
@@ -209,11 +210,7 @@ return ui.component(function(props: Props): Node
 			inner(function()
 				return if revealed:get() then "eye-closed" else "eye"
 			end, locale.t("ds.text_field.show_password"), size, props.rounded or control.RADIUS[size], function()
-				local was = focused:peek()
 				revealed:toggle()
-				if was then
-					focus_input()
-				end
 			end)
 		)
 	end
