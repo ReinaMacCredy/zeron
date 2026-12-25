@@ -2781,7 +2781,7 @@ async fn a_compare_runs_never_waking_children_and_the_next_turn_learns_the_kept_
 #[tokio::test]
 async fn a_failed_compare_child_runs_its_request_again_on_retry() {
     use zeron_proto::compare::methods::{RETRY_COMPARE, START_COMPARE};
-    let rig = rig(Duration::from_millis(150));
+    let rig = rig(Duration::from_secs(1));
     let client = zeron_rpc::memory_client(rig.core.rpc_service());
     queue_run(&rig.core, "lead", "run-0", "msg-0", "Fix calc.py and USE TOOLS");
     wait_for(

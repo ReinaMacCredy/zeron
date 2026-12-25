@@ -163,10 +163,10 @@ async fn entry_task(
         let probe = match (&last, &inputs) {
             (Some((seen, probe)), Some(now)) if seen == now => probe.clone(),
             _ => {
-                #[cfg(test)]
-                inner.git_probes.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 let in_repository = inputs.as_ref().map(|inputs| inputs.repository);
                 let probe = probe_git(&inner, &space_id, &entry.path, in_repository).await;
+                #[cfg(test)]
+                inner.git_probes.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 last = inputs.filter(|_| probe.complete).map(|inputs| (inputs, probe.clone()));
                 probe
             }
