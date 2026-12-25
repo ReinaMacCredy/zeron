@@ -622,7 +622,7 @@ pub(crate) fn display_tool(call: &ToolCall) -> Option<&str> {
 
 /// Flatten a parsed thought into styled logical lines — the desktop's
 /// `thought_lines`: inline markers become real styling, blocks flatten
-/// structurally (headings bold, list markers, quote bars, verbatim code
+/// structurally (headings bold, list markers, quote marks, verbatim code
 /// lines, tables as `·`-joined rows). Desktop wraps at a char budget to keep
 /// its detail height analytic; here the text engine wraps each line at the
 /// painted width beside its gutter, so heights stay exact anyway.
@@ -773,11 +773,12 @@ fn thought_block_lines(block: &Block, indent: usize, out: &mut Vec<Vec<InlineRun
                 }
                 thought_block_lines(child, indent + 2, out);
             }
-            for line in &mut out[mark..] {
+            for (ix, line) in out[mark..].iter_mut().enumerate() {
                 if let Some(first) = line.first_mut()
                     && first.text.len() >= indent + 2
                 {
-                    first.text.replace_range(indent..indent + 2, "│ ");
+                    // An en space: about as wide as the mark, so the lines after it hang under the words.
+                    first.text.replace_range(indent..indent + 2, if ix == 0 { "\u{201c} " } else { "\u{2002} " });
                 }
             }
         }
@@ -812,7 +813,6 @@ fn thought_block_lines(block: &Block, indent: usize, out: &mut Vec<Vec<InlineRun
 pub(crate) struct ThoughtLine {
     indent: f32,
     gutter: Option<PText>,
-    bars: Option<PText>,
     body: Option<PText>,
 }
 
@@ -843,18 +843,14 @@ fn prepare_thought(ctx: &mut Ctx, st: &Styles, lines: &[Vec<InlineRun>], more: b
     let mut prepared = Vec::with_capacity(lines.len());
     for line in lines {
         let Some((head, runs)) = line.split_first() else {
-            prepared.push(ThoughtLine { indent: 0.0, gutter: None, bars: None, body: None });
+            prepared.push(ThoughtLine { indent: 0.0, gutter: None, body: None });
             continue;
         };
         let gutter = (!head.text.is_empty()).then(|| prepare_plain(ctx, &head.text, st.label, st.out_lh, ColorRole::TextFaint, WhiteSpace::Pre));
         let indent = gutter.as_ref().map_or(0.0, |g| g.p.max_content_width());
         let gutter = gutter.filter(|_| !head.text.trim().is_empty());
-        let bars = head.text.contains('│').then(|| {
-            let bars: String = head.text.chars().map(|c| if c == '│' { c } else { ' ' }).collect();
-            prepare_plain(ctx, &bars, st.label, st.out_lh, ColorRole::TextFaint, WhiteSpace::Pre)
-        });
         if runs.iter().all(|r| r.text.trim().is_empty()) {
-            prepared.push(ThoughtLine { indent, gutter, bars, body: None });
+            prepared.push(ThoughtLine { indent, gutter, body: None });
             continue;
         }
         let mut text = String::new();
@@ -926,7 +922,7 @@ fn prepare_thought(ctx: &mut Ctx, st: &Styles, lines: &[Vec<InlineRun>], more: b
             marks: Vec::new(),
             math: Vec::new(),
         };
-        prepared.push(ThoughtLine { indent, gutter, bars, body: Some(body) });
+        prepared.push(ThoughtLine { indent, gutter, body: Some(body) });
     }
     ThoughtBody { lines: prepared, more, cap, lh: st.out_lh }
 }
@@ -951,7 +947,7 @@ impl ThoughtLine {
 }
 
 /// Paint a thought's lines from `by`: gutters, wrapped bodies beside them,
-/// quote bars down wrapped lines; a streaming one cut with a bottom fade.
+/// a streaming one cut with a bottom fade.
 fn place_thought(t: &ThoughtBody, bx: f32, by: f32, bw: f32, o: &mut DisplayBuilder) {
     let (shown, cut) = thought_extent(t, bw);
     let runs_before = o.runs.len();
@@ -964,11 +960,6 @@ fn place_thought(t: &ThoughtBody, bx: f32, by: f32, bw: f32, o: &mut DisplayBuil
         let n = line.visual_lines(bw);
         if let Some(g) = &line.gutter {
             place_text(g, bx, y, g.p.max_content_width() + 1.0, Some(o));
-        }
-        if let Some(bars) = &line.bars {
-            for k in 1..n.min(shown - row) {
-                place_text(bars, bx, y + k as f32 * t.lh, bars.p.max_content_width() + 1.0, Some(o));
-            }
         }
         if let Some(body) = &line.body {
             place_text(body, bx + line.indent, y, (bw - line.indent).max(1.0), Some(o));
@@ -1974,7 +1965,7 @@ fn lines_heap_bytes(lines: &[ToolLine]) -> usize {
                         DetailBlock::Thought(t) => t
                             .lines
                             .iter()
-                            .flat_map(|l| [&l.gutter, &l.bars, &l.body])
+                            .flat_map(|l| [&l.gutter, &l.body])
                             .flatten()
                             .map(|p| p.p.heap_bytes())
                             .sum::<usize>(),

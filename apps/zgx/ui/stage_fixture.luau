@@ -1,7 +1,7 @@
 -- A chat's agent page on the stage, with a page of its own: the card, the panel beside it, and out of sight.
 --
 --   zgx run --inspect ui/stage_fixture.luau
---   zgx inspect --app <pid> command stage.probe      then, after 40 s:  zgx inspect --app <pid> state stage_probe full
+--   zgx inspect --app <pid> command stage.probe      then, after 40 s:  zgx inspect --app <pid> state stage_measured full
 --
 -- The probe moves the page from the card to the panel to out of sight and back, and says at each place how many of
 -- the page's 50 ms timers and its frames ran in a second, and whether a picture shows a change made just before it.
@@ -123,10 +123,9 @@ ui.command {
 	end,
 }
 
-local probe = ui.state("stage_probe", "")
+local measured = ui.state("stage_measured", "")
 local function line(text: string)
-	print(`[stage.probe] {text}`)
-	probe:set(if probe:peek() == "" then text else `{probe:peek()}\n{text}`)
+	measured:set(if measured:peek() == "" then text else `{measured:peek()}\n{text}`)
 end
 local function count(): (number, number, string)
 	local got: any = nil
@@ -169,7 +168,7 @@ ui.command {
 	id = "stage.probe",
 	title = "Stage: measure the page in every place",
 	run = function()
-		probe:set("")
+		measured:set("")
 		ui.task(function()
 			for _, step in { { "card", 0 }, { "panel", 0 }, { "hidden", 0 }, { "hidden", 20 }, { "card", 0 } } :: { any } do
 				Stage.move(CHAT, step[1] :: any)

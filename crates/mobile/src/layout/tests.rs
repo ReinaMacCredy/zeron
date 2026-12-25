@@ -454,7 +454,7 @@ fn thinking_renders_styled_markdown_not_markers() {
     assert!(d.text.contains("Planning"), "{}", d.text);
     assert!(d.text.contains("• point one"), "{}", d.text);
     assert!(d.text.contains("let x = 1;"), "{}", d.text);
-    assert!(d.text.contains("│ quoted text"), "{}", d.text);
+    assert!(d.text.contains("\u{201c} quoted text"), "{}", d.text);
     assert!(d.runs.iter().any(|r| r.decoration == display::Decoration::Underline), "{:?}", d.runs);
     assert!(d.links.is_empty(), "thought links must not be clickable");
     assert!(d.runs.iter().any(|r| r.color == display::ColorRole::TextFaint));
@@ -621,8 +621,8 @@ fn thought_code_indents_and_wrapped_lines_hang() {
         for r in &omega_runs {
             assert!((r.x - bar_x).abs() < 0.5, "width {width}: wrapped quote hangs: {r:?}");
         }
-        let bars = d.runs.iter().filter(|r| run_text(&d, r).contains('│')).count();
-        assert_eq!(bars, omega_lines, "width {width}: one bar per quoted line");
+        let marks = d.runs.iter().filter(|r| run_text(&d, r).contains('\u{201c}')).count();
+        assert_eq!(marks, 1, "width {width}: one mark opens the quote");
         for run in &d.runs {
             assert!(run.x >= -0.5 && run.x + run.width <= width + 0.5, "width {width}: {run:?}");
         }

@@ -471,14 +471,12 @@ function M.setup()
 		zeron = {
 			prose = {
 				marker = "{text.tertiary}",
-				quote_rail = "{border.strong}",
 				code_wash = "{zeron.code.wash}",
 			},
 			accented = {
 				ink = "{accent}",
 				find = "alpha({accent}, 0.18)",
 				find_current = "alpha({accent}, 0.45)",
-				rail = "alpha({accent}, 0.6)",
 				code_wash = "alpha({accent}, 0.12)",
 			},
 		},

@@ -31,7 +31,7 @@ use crate::model_menu::ModelProvider;
 use crate::rpc::{FolderListing, ProgressFn, QUEUED_ATTACHMENTS_MIN, RepoRef, capability};
 use crate::session::{HostCapabilities, OutgoingAttachment, RoomState, SessionCore, SessionHandle};
 use crate::workspace::{
-    SearchHit, SidebarView, TaskDetail, TaskDraft, WorkspaceSnapshot, WorkspaceStore,
+    SearchHit, SidebarView, TaskDetail, TaskDraft, WorkspaceChange, WorkspaceSnapshot, WorkspaceStore,
 };
 use crate::{lock, now_ms, read, write};
 
@@ -107,16 +107,20 @@ pub(crate) struct ClientInner {
     backgrounded_at: Mutex<Option<zeron_sync::wake::Moment>>,
     foregrounded_ms: AtomicI64,
     pub(crate) device_keys: crate::device_key::DeviceKeys,
-    today_asked: Mutex<HashMap<String, Arc<tokio::sync::Mutex<TodayAsked>>>>,
+    today_asked: Mutex<HashMap<String, TodayAsked>>,
     checkouts: Mutex<HashMap<String, host_git::Checkouts>>,
 }
 
-/// When a host last gave its share of Today. The list asks each time it comes on screen.
+/// When a host was asked for its share of Today. The list asks each time it comes on screen.
 #[derive(Default)]
 struct TodayAsked {
+    /// Held while the list's own question is out.
+    turn: Arc<tokio::sync::Mutex<()>>,
     day_start: i64,
-    runs_at: i64,
-    prs_at: i64,
+    sent: i64,
+    /// When the figures shown, and the pull requests, were asked for.
+    runs_of: i64,
+    prs_of: i64,
 }
 
 fn fresh(at: i64, since: i64) -> bool {
@@ -997,6 +1001,11 @@ impl Client {
         self.inner.workspace.snapshot()
     }
 
+    /// [`Self::workspace`] for an app that keeps a copy of it: what moved since the copy's `revision`.
+    pub fn workspace_since(&self, revision: u64) -> WorkspaceChange {
+        self.inner.workspace.since(revision)
+    }
+
     /// The threads of a chat, as every app lists them.
     pub fn threads_of(&self, chat_id: &str) -> crate::ThreadList {
         self.inner.workspace.threads_of(chat_id)
@@ -1440,16 +1449,15 @@ impl Client {
     }
 
     pub async fn refresh_today(&self) {
-        self.ask_for_today(TODAY_FRESH_MS, TODAY_PRS_FRESH_MS).await;
+        self.ask_for_today(false).await;
     }
 
-    /// The person asked for new figures: only an answer that comes after this will do.
+    /// The person asked for new figures: only an answer to a question sent after this will do.
     pub async fn refresh_today_now(&self) {
-        self.ask_for_today(0, 0).await;
+        self.ask_for_today(true).await;
     }
 
-    async fn ask_for_today(&self, runs_for: i64, prs_for: i64) {
-        let (runs_since, prs_since) = (now_ms() - runs_for, now_ms() - prs_for);
+    async fn ask_for_today(&self, now: bool) {
         let since_ms = zeron_proto::today::work_day_start(chrono::Local::now()).timestamp_millis();
         let hosts: Vec<(String, bool)> = self
             .workspace()
@@ -1464,74 +1472,114 @@ impl Client {
                 (d.id.clone(), prs)
             })
             .collect();
-        let fetches = hosts.iter().map(|(device_id, prs)| async move {
-            let asked = lock(&self.inner.today_asked)
-                .entry(device_id.clone())
-                .or_default()
-                .clone();
-            // Whoever comes while the host is being asked waits here, and finds the answer fresh.
-            let mut asked = asked.lock().await;
+        let asks = hosts
+            .iter()
+            .map(|(device_id, prs)| self.ask_host_for_today(device_id, *prs, since_ms, now));
+        let loaded = futures::future::join_all(asks).await;
+        // A host that needed no asking has not failed.
+        if loaded.iter().all(|loaded| *loaded == Some(false)) {
+            self.inner.workspace.set_today_refresh(false);
+            self.inner.recompute_workspace();
+        }
+    }
+
+    /// Whether the host gave its share; `None` when that is there already.
+    async fn ask_host_for_today(
+        &self,
+        device_id: &str,
+        prs: bool,
+        since_ms: i64,
+        now: bool,
+    ) -> Option<bool> {
+        let came = now_ms();
+        let turn = lock(&self.inner.today_asked)
+            .entry(device_id.to_owned())
+            .or_default()
+            .turn
+            .clone();
+        // The list waits for a question that is out already. A person who pulls does not: it may never be answered.
+        let _turn = match now {
+            true => None,
+            false => Some(turn.lock().await),
+        };
+        // A project that came or went is not in the pull requests shown.
+        let same_projects = self.known_repositories(device_id).is_some();
+        let (sent, prs) = {
+            let mut hosts = lock(&self.inner.today_asked);
+            let asked = hosts.entry(device_id.to_owned()).or_default();
             if asked.day_start != since_ms {
-                *asked = TodayAsked {
-                    day_start: since_ms,
-                    ..Default::default()
-                };
+                (asked.day_start, asked.runs_of, asked.prs_of) = (since_ms, 0, 0);
             }
-            if fresh(asked.runs_at, runs_since) {
+            let sent = now_ms();
+            let known = fresh(asked.runs_of, sent - TODAY_FRESH_MS) || fresh(asked.sent, came - 1);
+            if known && !now {
                 return None;
             }
-            let request = zeron_proto::TodayRunsRequest {
-                since_ms,
-                chat_ids: None,
-            };
-            let runs = self
-                .inner
-                .host_rpc(
-                    device_id,
-                    zeron_rpc::methods::GET_TODAY_RUNS,
-                    serde_json::to_value(request).unwrap_or_default(),
-                )
-                .await
-                .ok()
-                .and_then(|reply| serde_json::from_value(reply).ok());
-            let accounts = self
-                .inner
-                .host_rpc(
-                    device_id,
-                    zeron_rpc::methods::LIST_AGENT_ACCOUNTS,
-                    serde_json::json!({}),
-                )
-                .await
-                .ok()
-                .and_then(|reply| serde_json::from_value(reply).ok());
-            let loaded = runs.is_some();
-            let prs = if *prs && !fresh(asked.prs_at, prs_since) {
-                let prs = self.attention_candidates(device_id).await;
-                if loaded {
-                    asked.prs_at = now_ms();
-                }
-                prs
-            } else {
-                None
-            };
+            asked.sent = sent;
+            (
+                sent,
+                prs && (now || !same_projects || !fresh(asked.prs_of, sent - TODAY_PRS_FRESH_MS)),
+            )
+        };
+        let request = zeron_proto::TodayRunsRequest {
+            since_ms,
+            chat_ids: None,
+        };
+        let (runs, accounts) = tokio::join!(
+            self.inner.host_rpc(
+                device_id,
+                zeron_rpc::methods::GET_TODAY_RUNS,
+                serde_json::to_value(request).unwrap_or_default(),
+            ),
+            self.inner.host_rpc(
+                device_id,
+                zeron_rpc::methods::LIST_AGENT_ACCOUNTS,
+                serde_json::json!({}),
+            ),
+        );
+        let silent = runs.is_err() && accounts.is_err();
+        let runs = runs
+            .ok()
+            .and_then(|reply| serde_json::from_value(reply).ok());
+        let accounts = accounts
+            .ok()
+            .and_then(|reply| serde_json::from_value(reply).ok());
+        let loaded = runs.is_some();
+        {
+            let mut hosts = lock(&self.inner.today_asked);
+            let asked = hosts.entry(device_id.to_owned()).or_default();
+            // Overtaken by a later question's answer.
+            if asked.day_start != since_ms || asked.runs_of >= sent {
+                return None;
+            }
             if loaded {
-                asked.runs_at = now_ms();
+                asked.runs_of = sent;
+                self.inner.workspace.set_today_refresh(true);
             }
             self.inner
                 .workspace
-                .put_today(device_id, runs, accounts, prs);
-            Some(loaded)
-        });
-        let loaded = futures::future::join_all(fetches).await;
-        if !hosts.is_empty() && loaded.iter().all(Option::is_none) {
-            return;
+                .put_today(device_id, runs, accounts, None);
         }
-        let ok = loaded.contains(&Some(true));
-        // A host that needed no asking has not failed.
-        if ok || !loaded.contains(&None) {
-            self.inner.workspace.set_today_refresh(ok);
+        if silent {
+            return Some(false);
         }
+        // The pull requests take seconds more.
         self.inner.recompute_workspace();
+        if prs && let Some(prs) = self.attention_candidates(device_id, now).await {
+            {
+                let mut hosts = lock(&self.inner.today_asked);
+                let asked = hosts.entry(device_id.to_owned()).or_default();
+                if asked.prs_of >= sent {
+                    return Some(loaded);
+                }
+                asked.prs_of = sent;
+                self.inner
+                    .workspace
+                    .put_today(device_id, None, None, Some(prs));
+            }
+            self.inner.recompute_workspace();
+        }
+        Some(loaded)
     }
 
     // ── workspace writes ───────────────────────────────────────────────────

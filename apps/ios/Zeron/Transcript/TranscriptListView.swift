@@ -1208,9 +1208,6 @@ final class BadgeCardViewController: UIViewController {
         let box = UIView()
         box.backgroundColor = Palette.chip
         box.layer.cornerRadius = 8
-        let rule = UIView()
-        rule.backgroundColor = Palette.accent.withAlphaComponent(0.35)
-        rule.layer.cornerRadius = 1
         let location = UILabel()
         location.font = Fonts.ui(.mono, 11)
         location.textColor = Palette.tertiary
@@ -1221,16 +1218,12 @@ final class BadgeCardViewController: UIViewController {
         body.textColor = Palette.text
         body.numberOfLines = 0
         body.text = row.body
-        for v in [rule, location, body] {
+        for v in [location, body] {
             v.translatesAutoresizingMaskIntoConstraints = false
             box.addSubview(v)
         }
         NSLayoutConstraint.activate([
-            rule.leadingAnchor.constraint(equalTo: box.leadingAnchor, constant: 8),
-            rule.topAnchor.constraint(equalTo: box.topAnchor, constant: 8),
-            rule.bottomAnchor.constraint(equalTo: box.bottomAnchor, constant: -8),
-            rule.widthAnchor.constraint(equalToConstant: 2),
-            location.leadingAnchor.constraint(equalTo: rule.trailingAnchor, constant: 8),
+            location.leadingAnchor.constraint(equalTo: box.leadingAnchor, constant: 10),
             location.trailingAnchor.constraint(equalTo: box.trailingAnchor, constant: -10),
             location.topAnchor.constraint(equalTo: box.topAnchor, constant: 8),
             body.leadingAnchor.constraint(equalTo: location.leadingAnchor),
