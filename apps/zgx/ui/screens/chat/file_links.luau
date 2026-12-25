@@ -269,11 +269,12 @@ function M.resolve(target: string, root: string?, home: Home?): Resolved?
 	end
 	local mention = string.match(target, "^zeron%-file:(.*)$")
 	if mention then
-		local path = decode(mention)
-		if not path or encode(path) ~= mention or string.sub(path, -1) == "/" or string.find(path, ":", 1, true) or not clean(path) or string.sub(path, 1, 1) == "/" then
+		local encoded, line, column, end_line = fragment(mention)
+		local path = if encoded then decode(encoded) else nil
+		if not path or encode(path) ~= encoded or string.sub(path, -1) == "/" or string.find(path, ":", 1, true) or not clean(path) or string.sub(path, 1, 1) == "/" then
 			return nil
 		end
-		return { path = path }
+		return { path = path, line = line, column = column, end_line = end_line }
 	end
 	local file_url = string.sub(target, 1, 7) == "file://"
 	local raw = target
