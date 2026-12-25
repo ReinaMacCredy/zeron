@@ -246,6 +246,17 @@ test("a whole output that can't come says why, keeps the ten lines, and retries 
 	expect(app:has(".tool-output-trouble")).to_be(false)
 end)
 
+test("a row opened again after its whole output failed asks once more", function()
+	local app = work()
+	app:set_state("test_tool_whole", "offline")
+	open_row(app, "Ran cargo test --workspace")
+	open_row(app, "Ran cargo test --workspace")
+	app:set_state("test_tool_whole", "ok")
+	open_row(app, "Ran cargo test --workspace")
+	expect(wholes(app)).to_be(2)
+	expect(app:has('.tool-output-text >> ~"case 1 ok"')).to_be(true)
+end)
+
 -- An edit's marks (ds/edit_marks) find their lines again after a later edit
 -- moved them, and go once their words are gone from the file.
 test("an edit's marks follow their lines after a later edit, and go with their words", function()

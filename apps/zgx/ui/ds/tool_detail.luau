@@ -1488,6 +1488,7 @@ M.ToolDetail = ui.component(function(props: { tool: () -> Tool, embedded: boolea
 		end
 		return { key = "none" }
 	end)
+	local opening = true
 	ui.effect(function()
 		local t = now()
 		local r = t.output_ref
@@ -1501,12 +1502,13 @@ M.ToolDetail = ui.component(function(props: { tool: () -> Tool, embedded: boolea
 		local wk = whole_key(t)
 		if wk then
 			local wb = WHOLE_OUTPUTS:get()[wk]
-			if wb == nil and type(t.chat) == "string" and t.chat ~= "" and type(t.id) == "string" and t.id ~= "" then
+			if (wb == nil or (opening and wb.state == "failed")) and type(t.chat) == "string" and t.chat ~= "" and type(t.id) == "string" and t.id ~= "" then
 				request_whole(t.chat, t.output_id or t.id, t.execution_key)
 			elseif r and wb and wb.state == "failed" and (wb.error == "unavailable" or wb.error == "update") and BLOBS:peek()[r] == nil then
 				request_blob(r)
 			end
 		end
+		opening = false
 	end)
 	local function ref_affordance(r: string?, what: string, bytes: number?): (string?, string?)
 		if not r then
