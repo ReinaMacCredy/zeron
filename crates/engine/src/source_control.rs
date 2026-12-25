@@ -939,8 +939,14 @@ impl GitHubCli {
         let key = format!("list:{repository}:{filter:?}:{}", after.unwrap_or_default());
         let github = self.clone();
         let after = after.map(str::to_owned);
+        // A page opened on this computer does not wait behind a phone's many.
+        let waits = matches!(zeron_rpc::caller(), zeron_rpc::Caller::Peer { .. });
         let result = self
             .cached_pr_request(key, refresh, async move {
+                let _turn = match waits {
+                    true => github.searches.acquire().await.ok(),
+                    false => None,
+                };
                 let page = github
                     .fetch_filtered_page(&repository, filter, after.as_deref())
                     .await?;
@@ -1007,9 +1013,7 @@ impl GitHubCli {
             stdin: None,
             ..github_request()
         };
-        let search = self.searches.acquire().await;
         let output = self.runner.run(request).await.map_err(classify_run_error)?;
-        drop(search);
         let response = (!output.stdout_truncated)
             .then(|| serde_json::from_slice::<GhSearchResponse>(&output.stdout).ok())
             .flatten();
