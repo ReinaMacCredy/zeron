@@ -21,7 +21,6 @@ engine: terminals::windows_tests::conpty_final_output_is_drained_before_exit
 engine: terminals::windows_tests::conpty_unicode_cwd_resize_replay_and_exit
 engine: terminals::windows_tests::ctrl_c_interrupts_a_program_though_the_engine_ignores_it
 zgx: chat::code_links::tests::a_code_span_naming_a_file_in_the_folder_becomes_its_link
-zgx: composer_atoms_tests::lightbox_luau_suite_passes
 zgx: images::tests::only_absolute_paths_are_files_here
 zgx: menu_tests::every_menu_is_concentric_and_evenly_inset
 zgx: migration::tests::a_carried_draft_comes_back_each_launch_till_it_s_sent_or_cleared
@@ -51,14 +50,7 @@ luau: on a host from before the theme library, Import theme still brings a theme
 luau: DatePicker: a time changes the time of day, keeping the day
 luau: DatePicker: a time between the steps is offered where it falls
 luau: a picture that can't be read is the gallery glyph and says it couldn't be loaded; opened, one not a picture and one gone each say which
-luau: a run judged away before it hears its own size keeps the height it was laid out at, not a guess
-luau: instructions: unsaved lines survive closing the dialog, the Sidecar row says so, and Save writes the file
-luau: instructions: Reload after a save conflict shows the file on disk and drops the edits; a deleted file says so, and Keep mine makes it again
-luau: instructions: a new file the agent made meanwhile is saved through the conflict question, and a first save that failed is completed by the next
-luau: instructions: a line removed just before Save is not written; an edit made while a save runs stays unsaved after it; a save that lands after its dialog closed leaves another chat's dialog open
 luau: Choose folder keeps the dialog's folder, and Shuffle shows with one
 engine: the_tool_server_reaches_its_tools_with_the_token_it_is_given
 engine: a_client_outside_zeron_binds_a_hidden_chat_and_acts_as_it
-harness: acp::tests::a_sign_in_into_its_own_home_reads_that_homes_method
-harness: omp::sessions::tests::resolves_title_prefixed_files_by_index_and_by_search
 mcp: ui_driver::tests::a_loopback_app_is_alive_while_it_listens_and_gets_its_token_before_each_request

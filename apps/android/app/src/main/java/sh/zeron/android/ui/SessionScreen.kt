@@ -61,6 +61,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -184,7 +185,7 @@ fun SessionScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var sheet by remember { mutableStateOf<TextSheet?>(null) }
-    var opening by remember { mutableStateOf<OpenFile?>(null) }
+    var opening by rememberSaveable { mutableStateOf<OpenFile?>(null) }
     var claudeConfig by remember(chatId) { mutableStateOf<ConfigRequest?>(null) }
     var reviewOptions by remember(chatId) { mutableStateOf(false) }
     var findings by remember(chatId) { mutableStateOf<FindingsRequest?>(null) }
@@ -244,9 +245,7 @@ fun SessionScreen(
             val load = core.openAttachment(handle.composer().host.deviceId, ref, false, fit)
             while (true) decodePicture(load.next() ?: break)?.let(show)
         }
-        val open: (String) -> Unit = { ref ->
-            opening = OpenFile(ref.substringAfterLast('/'), ref, core.openAttachment(handle.composer().host.deviceId, ref, true, fit))
-        }
+        val open: (String) -> Unit = { ref -> opening = OpenFile(ref.substringAfterLast('/'), ref, handle.composer().host.deviceId) }
         TranscriptActions(
             openUrl = { url ->
                 val uri = Uri.parse(url)
@@ -259,8 +258,7 @@ fun SessionScreen(
                     "zeron-skill" -> uri.getQueryParameter("name")?.let { name -> openSkill(name, uri.getQueryParameter("path")) }
                     "zeron-blob" -> uri.getQueryParameter("ref")?.let { runCatching { transcript.engine.fetchBlob(it) } }
                     "zeron-file-card" -> {
-                        val path = uri.getQueryParameter("path").orEmpty()
-                        opening = OpenFile(uri.getQueryParameter("name").orEmpty(), path, core.openChatFile(chatId, path, fit))
+                        opening = OpenFile(uri.getQueryParameter("name").orEmpty(), uri.getQueryParameter("path").orEmpty())
                     }
                     else -> {
                         val pr = uniffi.zeron_core.pullRequestLink(url)
@@ -288,13 +286,45 @@ fun SessionScreen(
             branch = { branchOffer = it },
         )
     }
+    fun append(text: String) {
+        val current = draft.text
+        draft.setText(if (current.isEmpty()) text else current + (if (current.endsWith("\n")) "" else "\n") + text)
+        model.drafts.save(chatId, draft.text)
+    }
+    // A message the host took and lost may have run there, so it comes back to the composer
+    // and only the person sends it again. The rest go out again by themselves.
+    var takingBack by remember(chatId) { mutableStateOf(false) }
+    fun retry() {
+        val lost = handle.composer().pendingSends.filter { it.lost }
+        if (lost.isEmpty()) {
+            runCatching { handle.retryDelivery() }
+            return
+        }
+        if (takingBack) return
+        takingBack = true
+        scope.launch {
+            try {
+                for (send in lost) {
+                    val files = try {
+                        send.images.map { it to core.readAttachment(handle.composer().host.deviceId, it) }
+                    } catch (e: uniffi.zeron_core.CoreException) {
+                        return@launch model.toast("Couldn't get this message's files back. Try again when the host is online.")
+                    }
+                    if (handle.composer().queue.any { (it.gate as? uniffi.zeron_core.QueueGate.Editing)?.mine == true }) return@launch
+                    if (draft.staged + files.size > Staging.MAX_IMAGES) return@launch model.toast("This message's files don't fit next to the ones in your draft.")
+                    if (!handle.removeSend(send.messageId)) continue
+                    if (send.visibleText.isNotEmpty()) append(send.visibleText)
+                    files.forEach { (path, bytes) -> draft.addReturned(path.substringAfterLast('/'), bytes) }
+                }
+                runCatching { handle.retryDelivery() }
+            } finally {
+                takingBack = false
+            }
+        }
+    }
     // Text handed to this chat (a terminal's output) lands after what's typed.
     DisposableEffect(chatId) {
-        model.composerSinks[chatId] = { text ->
-            val current = draft.text
-            draft.setText(if (current.isEmpty()) text else current + (if (current.endsWith("\n")) "" else "\n") + text)
-            model.drafts.save(chatId, draft.text)
-        }
+        model.composerSinks[chatId] = ::append
         onDispose { model.composerSinks.remove(chatId) }
     }
 
@@ -516,7 +546,7 @@ fun SessionScreen(
                     Banner(
                         composer,
                         connectivity?.state,
-                        onRetry = { runCatching { handle.retryDelivery() } },
+                        onRetry = ::retry,
                         onDiscard = { handle.composer().pendingSends.forEach { runCatching { handle.removeSend(it.messageId) } } },
                         cloud = if (isCloud) model.cloud else null,
                         chatId = chatId,
@@ -572,7 +602,13 @@ fun SessionScreen(
         }
     }
 
-    opening?.let { file -> OpenFileViewer(file, actions.openUrl) { opening = null } }
+    opening?.let { file ->
+        val load = remember(file) {
+            val fit = screenFit(context)
+            file.device?.let { core.openAttachment(it, file.path, true, fit) } ?: core.openChatFile(chatId, file.path, fit)
+        }
+        OpenFileViewer(file, load, actions.openUrl) { opening = null }
+    }
 
     claudeConfig?.let { c -> sh.zeron.android.ui.session.ClaudeConfigSheet(model, chatId, extras, c.tab, c.query, onOpenUsage = { onOpenRoute(usageRoute(handle)) }) { claudeConfig = null } }
     sh.zeron.android.ui.session.SwitchPromptDialog(extras)

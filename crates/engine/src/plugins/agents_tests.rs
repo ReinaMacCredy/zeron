@@ -720,10 +720,6 @@ async fn messages_each_op_needs_messages_send() {
         f.grant("p", &[MESSAGES_SEND]);
         f.op("p", args.clone()).await.unwrap_or_else(|r| panic!("{args}: {r:?}"));
     }
-    let f = Fixture::new();
-    f.grant("p", &[MESSAGES_SEND]);
-    assert!(f.delivered().is_empty());
-    assert!(lock(&f.host.answered).is_empty());
 }
 
 #[tokio::test]

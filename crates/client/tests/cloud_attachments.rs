@@ -428,6 +428,8 @@ async fn a_removed_send_never_goes_out_and_stays_gone() {
     .await;
     let pending = session.snapshot().pending[0].clone();
     assert!(pending.removable);
+    let kept = client.read_attachment(HOST, &pending.images[0]).await.unwrap();
+    assert_eq!(*kept, IMAGE, "no host has it yet");
 
     assert!(session.remove_send(&pending.message_id).unwrap());
     wait_for("the row to go", || session.snapshot().pending.is_empty()).await;

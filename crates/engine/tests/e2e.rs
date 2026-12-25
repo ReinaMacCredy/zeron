@@ -1550,6 +1550,7 @@ async fn rpc_surface_over_in_memory_transport() {
             "reset": [],
             "contextUsage": null,
             "contextBaseline": 0,
+            "contextAsks": [],
             "replayBaseline": {"entries": {}}
         })
     );

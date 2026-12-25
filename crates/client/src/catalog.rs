@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 
 use serde::{Deserialize, Serialize};
@@ -384,13 +385,23 @@ static LEARNED_LABELS: std::sync::LazyLock<
     std::sync::RwLock<std::collections::HashMap<(String, String), String>>,
 > = std::sync::LazyLock::new(Default::default);
 
+static LABELS_REV: AtomicU64 = AtomicU64::new(0);
+
+/// Moves on when a model gets another name than [`model_label`] gave it before.
+pub fn labels_rev() -> u64 {
+    LABELS_REV.load(Ordering::Acquire)
+}
+
 pub(crate) fn learn_labels(harness: &str, models: &[ModelInfo]) {
     let Ok(mut map) = LEARNED_LABELS.write() else {
         return;
     };
     for m in models {
         if !m.label.trim().is_empty() && m.label != m.id {
-            map.insert((harness.to_owned(), m.id.clone()), m.label.clone());
+            let before = map.insert((harness.to_owned(), m.id.clone()), m.label.clone());
+            if before.as_ref() != Some(&m.label) {
+                LABELS_REV.fetch_add(1, Ordering::AcqRel);
+            }
         }
     }
 }

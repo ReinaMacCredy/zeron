@@ -442,7 +442,7 @@ impl World {
             _ => {
                 self.synced = !dice.one_in(3);
                 let run = json!({ "chatId": dice.chat(), "startedAtMs": (now - dice.age()).timestamp_millis(), "status": "running" });
-                phone.put_today(host, Some(serde_json::from_value(json!({ "runs": [run] })).unwrap()), None, None);
+                phone.put_today(host, Some(serde_json::from_value(json!({ "runs": [run] })).unwrap()), None);
             }
         }
     }

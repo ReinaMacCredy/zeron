@@ -1,8 +1,10 @@
+use std::collections::HashMap;
+
 use serde::de::DeserializeOwned;
 use serde_json::json;
 use zeron_proto::{
     ChangeRequestComment, ChangeRequestControls, ChangeRequestDetail, ChangeRequestFilter,
-    ChangeRequestLabelCandidates, ChangeRequestListItem, ChangeRequestMergeMethod,
+    ChangeRequestLabelCandidates, ChangeRequestMergeMethod,
     ChangeRequestPage, ChangeRequestReviewEvent, ChangeRequestReviewerCandidates, CheckoutDiff,
     GenerateCommitMessageRequest, GeneratedCommitMessage, GetWorkingTreeFileDiffRequest,
     GetWorkingTreeRequest, GitAgentBusyPolicy, GitHistoryPage, RunWorkingTreeActionRequest,
@@ -15,14 +17,47 @@ use super::Client;
 use crate::error::{ClientError, Result};
 
 const CHECKOUTS_FRESH_MS: i64 = 10 * 60_000;
-/// How old a page a computer kept may be for Today: it gives that one for a month.
-const KEPT_PAGE_MS: i64 = 10 * 60_000;
+/// A folder refused that never said anything may be one the computer hasn't heard of yet.
+const REFUSED_FOLDER_FRESH_MS: i64 = 30_000;
 
-/// The repositories found in a device's projects: which folders were asked, when, and what they said.
+/// What the folders of a device's projects said of their repositories.
+#[derive(Default)]
 pub(super) struct Checkouts {
-    projects: Vec<(String, String)>,
-    at: i64,
-    found: Vec<(String, String)>,
+    /// Questions so far.
+    asked: u64,
+    folders: HashMap<Project, Folder>,
+}
+
+/// Id and path.
+type Project = (String, String);
+
+#[derive(Default)]
+struct Folder {
+    repository: Option<String>,
+    /// The last question it answered well.
+    answered: u64,
+    /// When it was last heard of, and how long that will do.
+    read: (i64, i64),
+}
+
+impl Checkouts {
+    /// Each repository, with a project that has it checked out.
+    fn found(&self, projects: &[Project]) -> Vec<(String, String)> {
+        let mut found: Vec<(String, String)> = Vec::new();
+        for project in projects {
+            if let Some(repository) = self
+                .folders
+                .get(project)
+                .and_then(|f| f.repository.as_ref())
+                && !found
+                    .iter()
+                    .any(|(known, _)| known.eq_ignore_ascii_case(repository))
+            {
+                found.push((repository.clone(), project.0.clone()));
+            }
+        }
+        found
+    }
 }
 
 impl Client {
@@ -105,122 +140,73 @@ impl Client {
         &self,
         device_id: &str,
     ) -> Result<Vec<(String, String)>> {
-        let projects = self.git_projects(device_id);
-        let asked = futures::future::join_all(
-            projects
-                .iter()
+        self.checked_out_repositories(device_id, true).await
+    }
+
+    /// Asks the folders that have not said lately, or every one `anew`.
+    pub(super) async fn checked_out_repositories(
+        &self,
+        device_id: &str,
+        anew: bool,
+    ) -> Result<Vec<(String, String)>> {
+        let mut asks = self.git_projects(device_id);
+        let question = {
+            let mut checkouts = crate::lock(&self.inner.checkouts);
+            let known = checkouts.entry(device_id.to_owned()).or_default();
+            let now = crate::now_ms();
+            asks.retain(|project| {
+                let read = known.folders.get(project).map(|folder| folder.read);
+                anew || !read.is_some_and(|(at, lasts)| super::fresh(at, now - lasts))
+            });
+            known.asked += 1;
+            known.asked
+        };
+        let replies = futures::future::join_all(
+            asks.iter()
                 .map(|(_, path)| self.checkout_repository(device_id, path, None)),
         )
         .await;
-        let mut found: Vec<(String, String)> = Vec::new();
+        let projects = self.git_projects(device_id);
+        let mut checkouts = crate::lock(&self.inner.checkouts);
+        let known = checkouts.entry(device_id.to_owned()).or_default();
+        let now = crate::now_ms();
         let mut unasked = None;
-        for ((project_id, _), reply) in projects.iter().cloned().zip(asked) {
-            match reply {
-                Ok(Some(repository))
-                    if !found
-                        .iter()
-                        .any(|(known, _)| known.eq_ignore_ascii_case(&repository)) =>
-                {
-                    found.push((repository, project_id));
-                }
-                Ok(_) | Err(ClientError::HostError(_)) => {}
-                Err(error) => unasked = Some(error),
+        for (project, reply) in asks.into_iter().zip(replies) {
+            let folder = known.folders.entry(project).or_default();
+            if question < folder.answered {
+                continue;
             }
+            // One that fails once still has what it had, or what an earlier question is yet to bring.
+            folder.read = match reply {
+                Ok(repository) => {
+                    (folder.answered, folder.repository) = (question, repository);
+                    (now, CHECKOUTS_FRESH_MS)
+                }
+                Err(ClientError::HostError(_)) if folder.repository.is_some() => {
+                    (now, CHECKOUTS_FRESH_MS)
+                }
+                Err(ClientError::HostError(_)) => (now, REFUSED_FOLDER_FRESH_MS),
+                Err(error) => {
+                    unasked = Some(error);
+                    (0, 0)
+                }
+            };
         }
+        known.folders.retain(|folder, _| projects.contains(folder));
+        let found = known.found(&projects);
         match unasked {
             Some(error) if found.is_empty() => Err(error),
-            Some(_) => Ok(found),
-            None => {
-                let checkouts = Checkouts {
-                    projects,
-                    at: crate::now_ms(),
-                    found: found.clone(),
-                };
-                crate::lock(&self.inner.checkouts).insert(device_id.to_owned(), checkouts);
-                Ok(found)
-            }
+            _ => Ok(found),
         }
     }
 
-    fn git_projects(&self, device_id: &str) -> Vec<(String, String)> {
+    fn git_projects(&self, device_id: &str) -> Vec<Project> {
         self.workspace()
             .projects
             .iter()
             .filter(|p| p.device_id == device_id && p.git_detected)
             .map(|p| (p.id.clone(), p.path.clone()))
             .collect()
-    }
-
-    pub(super) fn known_repositories(&self, device_id: &str) -> Option<Vec<(String, String)>> {
-        let projects = self.git_projects(device_id);
-        let checkouts = crate::lock(&self.inner.checkouts);
-        let known = checkouts.get(device_id)?;
-        let since = crate::now_ms() - CHECKOUTS_FRESH_MS;
-        (known.projects == projects && super::fresh(known.at, since)).then(|| known.found.clone())
-    }
-
-    /// `anew` asks every folder for its repository and GitHub for its pull requests, whatever is kept.
-    pub(crate) async fn attention_candidates(
-        &self,
-        device_id: &str,
-        anew: bool,
-    ) -> Option<Vec<ChangeRequestListItem>> {
-        let repositories = match self.known_repositories(device_id) {
-            Some(known) if !anew => known,
-            _ => self.pull_request_repositories(device_id).await.ok()?,
-        };
-        let asks = repositories
-            .iter()
-            .map(|(repository, _)| self.attention_of(device_id, repository, anew));
-        let mut items = Vec::new();
-        let (mut answered, mut refused) = (false, false);
-        for reply in futures::future::join_all(asks).await {
-            match reply {
-                Ok(of) => {
-                    answered = true;
-                    items.extend(of);
-                }
-                // One repository the account can't read does not hide the others.
-                Err(ClientError::HostError(_)) => refused = true,
-                Err(_) => return None,
-            }
-        }
-        (answered || !refused).then_some(items)
-    }
-
-    async fn attention_of(
-        &self,
-        device_id: &str,
-        repository: &str,
-        anew: bool,
-    ) -> Result<Vec<ChangeRequestListItem>> {
-        let mut items = Vec::new();
-        for filter in [
-            ChangeRequestFilter::Authored,
-            ChangeRequestFilter::Reviewing,
-        ] {
-            let ask =
-                |refresh| self.pull_request_page(device_id, repository, filter, None, refresh);
-            let kept = match anew {
-                true => None,
-                false => Some(ask(false).await?),
-            };
-            let young = |page: &ChangeRequestPage| {
-                page.fetched_at
-                    .is_none_or(|at| crate::now_ms() - at.timestamp_millis() < KEPT_PAGE_MS)
-            };
-            let page = match kept {
-                Some(kept) if young(&kept) => kept,
-                kept => match (ask(true).await, kept) {
-                    (Ok(page), _) | (Err(ClientError::HostError(_)), Some(page)) => page,
-                    // GitHub is out of reach, or the account can't read this one.
-                    (Err(ClientError::HostError(_)), None) => ask(false).await?,
-                    (Err(error), _) => return Err(error),
-                },
-            };
-            items.extend(page.items);
-        }
-        Ok(items)
     }
 
     pub async fn pull_request(

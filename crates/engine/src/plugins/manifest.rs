@@ -594,7 +594,6 @@ mod tests {
         assert!(replace("@app/screens/plugins/review").is_some());
         assert!(replace("@app/screens/shell/settings").is_some());
         assert_eq!(replace("@app/screens/sidebar"), None);
-        assert!(replace("@app/screens/sidebar").is_none());
         let mut ui = with(
             "ui",
             serde_json::json!({ "replace": ["@app/screens/sidebar"] }),

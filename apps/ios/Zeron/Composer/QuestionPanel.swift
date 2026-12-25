@@ -237,7 +237,11 @@ final class QuestionPanel: UIView, UITextFieldDelegate, UITextViewDelegate {
     }
 
     /// The question on screen, for the bar the panel folds into.
-    var headline: String { current?.text ?? "" }
+    var headline: String {
+        guard let q = current else { return "" }
+        guard ask?.approval != nil, let command = q.command else { return q.text }
+        return "\(lead(q)) \(command)"
+    }
 
     private var content: UIView { bare ? self : card.contentView }
 
@@ -257,11 +261,11 @@ final class QuestionPanel: UIView, UITextFieldDelegate, UITextViewDelegate {
         renderDots()
         // A typed answer would cross the relay in the chat document, so a secret is entered on the Mac.
         question.text = q.secretNote.map { "\(q.text)\n\n\($0)" } ?? q.text
-        let line = bare && ask?.approval != nil ? q.command : nil
+        let line = ask?.approval != nil ? q.command : nil
         if let line {
             command.font = Fonts.ui(.mono, TypeScale.size(14))
             command.text = line
-            question.text = q.text.prefix { $0 != "`" }.trimmingCharacters(in: .whitespacesAndNewlines)
+            question.text = lead(q)
         }
         well.isHidden = line == nil
         var more = AttributedString("More below")
@@ -308,6 +312,11 @@ final class QuestionPanel: UIView, UITextFieldDelegate, UITextViewDelegate {
         rule.isHidden = approval != nil
         footer.directionalLayoutMargins.top = approval == nil ? 9 : 0
         verdict.directionalLayoutMargins.bottom = footer.isHidden ? 12 : 2
+    }
+
+    /// An approval's words up to its command, which stands in a box of its own.
+    private func lead(_ q: SessionChrome.Question) -> String {
+        q.text.prefix { $0 != "`" }.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     private func renderDots() {

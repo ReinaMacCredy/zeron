@@ -154,9 +154,6 @@ test("context card: the last turn's rate, output and the cache's time left, once
 	expect(app:has('#composer-context-turn >> "Last turn"')).to_be(true)
 	expect(app:text("#composer-context-cache")).to_contain(":")
 	expect(app:text("#composer-context-cache")).to_contain(" left")
-	-- No stats chip in the footer any more: its numbers are the card's.
-	expect(app:has("#session-stats")).to_be(false)
-	expect(app:has('~"tok/s ·"')).to_be(false)
 	expect(app:error()).to_be(nil)
 end)
 

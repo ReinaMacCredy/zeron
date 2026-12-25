@@ -133,22 +133,3 @@ fn field(arg: &Value, key: &str) -> Option<String> {
 fn value(json: &Json) -> Value {
     Value::from_json(&json.to_string()).unwrap_or(Value::Nil)
 }
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn another_devices_calls_name_it() {
-        let arg = |remote: bool| zgx_script::Value::from_json(&format!(r#"{{"device":"box","remote":{remote}}}"#)).unwrap();
-        let target = |arg: &zgx_script::Value| {
-            let mut params = serde_json::json!({});
-            if arg.field("remote").is_some_and(zgx_script::Value::truthy)
-                && let Some(device) = super::field(arg, "device")
-            {
-                params["targetDeviceId"] = serde_json::Value::from(device);
-            }
-            params
-        };
-        assert_eq!(target(&arg(true))["targetDeviceId"], "box");
-        assert!(target(&arg(false)).get("targetDeviceId").is_none());
-    }
-}

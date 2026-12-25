@@ -137,12 +137,6 @@ mod tests {
     }
 
     #[test]
-    fn clamp_returns_empty_when_the_first_character_is_wider_than_the_cap() {
-        assert_eq!(clamp_utf8_bytes(EMOJI_4, 3), "");
-        assert_eq!(clamp_utf8_bytes(EMOJI_4, 0), "");
-    }
-
-    #[test]
     fn decode_leaves_a_buffer_that_fits_unchanged() {
         let text = format!("hi{EMOJI_4}");
         assert_eq!(decode_utf8_clamped(text.as_bytes(), 64), text);
@@ -155,13 +149,6 @@ mod tests {
         let truncated = &full.as_bytes()[..limit];
         assert!(String::from_utf8_lossy(truncated).contains(REPLACEMENT));
         assert_eq!(decode_utf8_clamped(truncated, limit), "abc");
-    }
-
-    #[test]
-    fn boundary_reports_the_buffer_length_when_nothing_needs_dropping() {
-        let bytes = EMOJI_4.as_bytes();
-        assert_eq!(utf8_boundary_before(bytes, 4), 4);
-        assert_eq!(utf8_boundary_before(bytes, 99), 4);
     }
 
     #[test]

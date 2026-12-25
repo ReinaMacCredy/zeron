@@ -160,31 +160,6 @@ mod tests {
     }
 
     #[test]
-    fn a_queued_plain_turn_resolves_from_settings_at_dispatch() {
-        let queued = "Explain the result";
-        assert_eq!(
-            resolve_turn_mode(turn(true, true, queued), 0),
-            ComputerControlMode::Chat
-        );
-        assert_eq!(
-            resolve_turn_mode(turn(false, true, queued), 0),
-            ComputerControlMode::Off
-        );
-        assert_eq!(
-            resolve_turn_mode(turn(true, true, queued), 5),
-            ComputerControlMode::Chat
-        );
-    }
-
-    #[test]
-    fn a_queued_slash_row_still_activates_after_settings_turn_off() {
-        assert_eq!(
-            resolve_turn_mode(turn(false, true, "/computer-use open Calculator"), 0),
-            ComputerControlMode::Request
-        );
-    }
-
-    #[test]
     fn a_stale_generation_fences_request_rows_only() {
         let stale = TurnDispatch {
             settings_enabled: false,

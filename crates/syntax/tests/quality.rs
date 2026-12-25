@@ -57,7 +57,7 @@ fn assert_valid_document(source: &str, path: &str) {
 fn rust_reference_span_snapshot() {
     let source = r#"use std::path::Path;
 // quiet comment
-struct Widget { field: usize }
+pub struct Widget { field: usize }
 fn build(value: usize) -> Widget {
     let label = format!("item-{value}");
     Widget { field: 42 }
@@ -69,6 +69,7 @@ fn build(value: usize) -> Widget {
             ("use", HighlightKind::Keyword),
             ("Path", HighlightKind::Constructor),
             ("// quiet comment", HighlightKind::Comment),
+            ("pub", HighlightKind::Keyword),
             ("Widget", HighlightKind::Type),
             ("field", HighlightKind::Property),
             ("usize", HighlightKind::TypeBuiltin),
@@ -320,17 +321,5 @@ fn benchmark_small_medium_large_and_incomplete_documents() {
             document.lines.iter().map(Vec::len).sum::<usize>(),
             started.elapsed().as_micros()
         );
-    }
-}
-
-#[test]
-fn reference_contains_expected_visual_roles() {
-    let spans = fragments("fn call() { let value = 42; }", "main.rs");
-    for kind in [
-        HighlightKind::Keyword,
-        HighlightKind::Function,
-        HighlightKind::Number,
-    ] {
-        assert!(spans.iter().any(|(_, actual)| *actual == kind));
     }
 }

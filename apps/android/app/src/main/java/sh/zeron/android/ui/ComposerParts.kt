@@ -414,6 +414,7 @@ fun ChoiceMenu(expanded: Boolean, onDismiss: () -> Unit, sections: List<MenuSect
                         supportingText = choice.supporting?.let { { Text(it) } },
                         shapes = MenuDefaults.itemShape(index++, all),
                         leadingIcon = choice.leading,
+                        enabled = choice.enabled,
                         selectedLeadingIcon = choice.leading,
                         trailingIcon = if (choice.selected) {
                             { ZIcon(ZIcons.Check, null, Modifier.size(20.dp)) }

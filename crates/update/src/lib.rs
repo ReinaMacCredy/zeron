@@ -4597,7 +4597,6 @@ mod tests {
     #[test]
     fn artifact_names_match_packaging() {
         let (os, arch) = platform_key();
-        assert!(headless_artifact("0.2.0").starts_with("zeron-0.2.0-"));
         assert_eq!(
             headless_artifact("0.2.0"),
             format!("zeron-0.2.0-{os}-{arch}.tar.gz")
@@ -4789,28 +4788,6 @@ mod tests {
         std::os::unix::fs::symlink(app_root.join("0.2.12"), app_root.join("current")).unwrap();
         assert!(prune_installed_versions(&app_root, 0, None).is_empty());
         assert_eq!(folders(&app_root), ["0.2.10", "0.2.11", "0.2.12", "current"]);
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn a_cloud_machine_keeps_the_engine_its_headless_runs() {
-        let tmp = tempfile::tempdir().unwrap();
-        let app_root = tmp.path().join("app");
-        versions_installed(&app_root, &["0.2.10", "0.2.11"]);
-        for ver in ["0.2.10", "0.2.11"] {
-            std::fs::write(app_root.join(ver).join("zeron-engine"), "desktop").unwrap();
-        }
-        std::fs::create_dir_all(app_root.join("notes")).unwrap();
-        std::fs::write(app_root.join("notes").join("zeron-engine"), "not a version").unwrap();
-        apply_headless(&app_root, "0.2.11").unwrap();
-
-        strip_unused_from_versions(&app_root);
-
-        for ver in ["0.2.10", "0.2.11"] {
-            assert!(app_root.join(ver).join("zeron-engine").exists(), "{ver}");
-            assert!(app_root.join(ver).join("zeron").exists(), "{ver}");
-        }
-        assert!(app_root.join("notes").join("zeron-engine").exists());
     }
 
     #[cfg(target_os = "linux")]

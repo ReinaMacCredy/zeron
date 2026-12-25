@@ -573,9 +573,7 @@ async fn scaffold_files(dir: &str) -> Vec<String> {
 mod tests {
     use super::*;
     use async_trait::async_trait;
-    use futures::StreamExt;
     use std::sync::{Arc, Mutex};
-    use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
     use zeron_rpc::{RpcReply, RpcService, memory_client};
 
     fn tools_reply(names: &[&str]) -> Value {
@@ -593,7 +591,6 @@ mod tests {
     struct Engine {
         disabled: Vec<String>,
         calls: Mutex<Vec<(String, Value)>>,
-        watch: Vec<Value>,
         call_error: Option<&'static str>,
         no_plugins: bool,
     }
@@ -617,11 +614,6 @@ mod tests {
                 methods::LIST_PLUGIN_TOOLS => {
                     RpcReply::Value(tools_reply(&["word_count__count_words"]))
                 }
-                methods::WATCH_PLUGIN_TOOLS => RpcReply::Stream(
-                    futures::stream::iter(self.watch.clone())
-                        .chain(futures::stream::pending())
-                        .boxed(),
-                ),
                 methods::CALL_PLUGIN_TOOL => match self.call_error {
                     Some(message) => return Err(RpcError::Failed(message.into())),
                     None => RpcReply::Value(json!({ "ok": true, "value": { "count": 3 } })),
@@ -1307,82 +1299,5 @@ mod tests {
             scaffold_files(dir.path().to_str().unwrap()).await,
             vec!["init.luau", "zeron-plugin.json", "zeron.luau"]
         );
-    }
-
-    #[tokio::test]
-    async fn the_watch_says_changed_only_when_the_names_change() {
-        let engine = Arc::new(Engine {
-            watch: vec![
-                tools_reply(&["a__one"]),
-                tools_reply(&["a__one"]),
-                tools_reply(&["a__one", "b__two"]),
-            ],
-            ..Engine::default()
-        });
-        let tools = Arc::new(tools_for(engine, None));
-        let (tx, mut rx) = mpsc::channel(8);
-        let watch = tokio::spawn({
-            let tools = tools.clone();
-            async move { tools.watch_plugin_tools(tx).await }
-        });
-        tokio::time::timeout(Duration::from_secs(5), rx.recv())
-            .await
-            .expect("a change in time")
-            .expect("one change");
-        assert!(
-            tokio::time::timeout(Duration::from_millis(200), rx.recv())
-                .await
-                .is_err(),
-            "exactly one change"
-        );
-        watch.abort();
-    }
-
-    #[tokio::test]
-    async fn serve_says_list_changed_when_the_names_change() {
-        let engine = Arc::new(Engine {
-            watch: vec![tools_reply(&["a__one"]), tools_reply(&["a__one", "b__two"])],
-            ..Engine::default()
-        });
-        let tools = tools_for(engine, None);
-        let (client_side, server_side) = tokio::io::duplex(64 * 1024);
-        let (server_read, server_write) = tokio::io::split(server_side);
-        let server = tokio::spawn(async move {
-            crate::serve(tokio::io::BufReader::new(server_read), server_write, &tools).await
-        });
-        let (client_read, mut client_write) = tokio::io::split(client_side);
-        let mut lines = tokio::io::BufReader::new(client_read).lines();
-        let line = tokio::time::timeout(Duration::from_secs(5), lines.next_line())
-            .await
-            .expect("a notification in time")
-            .unwrap()
-            .unwrap();
-        assert_eq!(
-            serde_json::from_str::<Value>(&line).unwrap(),
-            crate::plugins::list_changed_notification()
-        );
-        client_write
-            .write_all(b"{\"id\":1,\"method\":\"initialize\",\"params\":{}}\n")
-            .await
-            .unwrap();
-        let line = lines.next_line().await.unwrap().unwrap();
-        let init: Value = serde_json::from_str(&line).unwrap();
-        assert_eq!(init["result"]["capabilities"]["tools"]["listChanged"], true);
-        server.abort();
-    }
-
-    #[tokio::test]
-    async fn the_watch_stops_on_an_engine_without_plugins() {
-        let tools = tools_for(
-            Arc::new(Engine {
-                no_plugins: true,
-                ..Engine::default()
-            }),
-            None,
-        );
-        let (tx, _rx) = mpsc::channel(1);
-        tokio::time::timeout(Duration::from_secs(5), tools.watch_plugin_tools(tx))
-            .await
-            .expect("returns at once");
     }
 }

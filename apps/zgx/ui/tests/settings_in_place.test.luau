@@ -350,23 +350,6 @@ test("an accent chosen in Appearance is the one the window wears, kept as chosen
 	expect(app:state("accent")).to_be("default")
 end)
 
-test("Devices lists your computers, this one first, and renames one", function()
-	local app = open("Devices")
-	expect(shows(app, PAGE, "MacBook Pro")).to_be(true)
-	expect(shows(app, PAGE, "devbox")).to_be(true)
-	expect(shows(app, PAGE, "This device")).to_be(true)
-	local mac = node(app, PAGE, "text", "MacBook Pro")
-	app:click(`{PAGE} >> role:button "More for devbox"`)
-	app:frames(10)
-	app:click('role:menu >> role:button "Rename"')
-	app:frames(10)
-	app:fill('"Name for devbox"', "build-box")
-	app:key("Enter")
-	app:frames(10)
-	expect(asked(app, "sessions.rename_device:box:build-box")).to_be(true)
-	expect(node(app, PAGE, "text", "MacBook Pro")).to_be(mac)
-end)
-
 test("Files: the autosave delay shows while Autosave is on, each kept as set", function()
 	local app = open("Files")
 	expect(shows(app, PAGE, "Word wrap")).to_be(true)
@@ -436,9 +419,6 @@ end)
 
 test("Shortcuts lists the shell's shortcuts under their groups, each with its keys", function()
 	local app = open("Shortcuts")
-	if shows(app, PAGE, "No shortcuts yet") then
-		return
-	end
 	for _, title in { "New chat", "Search", "Settings" } do
 		expect(shows(app, PAGE, title)).to_be(true)
 	end

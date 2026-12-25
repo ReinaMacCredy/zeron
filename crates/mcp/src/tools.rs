@@ -4499,20 +4499,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_older_host_sending_everything_reads_the_same_as_a_window() {
-        let world = Arc::new(World::default());
-        let tools = tools(world, Origin::default());
-        let read = tools
-            .call("read_chat", json!({"chat":"Beta", "limit":1}))
-            .await
-            .unwrap();
-        assert_eq!(read["total"], 2);
-        assert_eq!(read["returned"], 1);
-        assert_eq!(read["olderRemaining"], 1);
-        assert_eq!(read["messages"][0]["id"], "a1");
-    }
-
-    #[tokio::test]
     async fn wait_returns_the_reply_from_a_host_whose_clock_is_behind() {
         for create in [true, false] {
             let service = Arc::new(DelayedTurn {

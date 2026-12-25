@@ -607,6 +607,39 @@ final class SessionFlowTests: XCTestCase {
         snapshot(app, "context-card")
     }
 
+    func testAutoChatShowsAutoAndTakesAnotherAccess() {
+        let app = launch(["-route", "chat:chat-ios-scroll"])
+        let input = app.textViews["composer-input"]
+        XCTAssertTrue(input.waitForExistence(timeout: 10))
+        input.tap()
+        let control = app.buttons["composer-model"]
+        XCTAssertTrue(control.waitForExistence(timeout: 5))
+        control.tap()
+        let access = app.buttons["model-access"]
+        XCTAssertTrue(access.waitForExistence(timeout: 5))
+        XCTAssertEqual(access.label, "Access: Auto")
+        let row = { (title: String, hint: String) in
+            app.buttons.matching(NSPredicate(format: "label == %@ OR (label BEGINSWITH %@ AND label CONTAINS %@)", title, title, hint)).firstMatch
+        }
+        let auto = row("Auto", "A model approves safe actions")
+        let edits = row("Auto-accept edits", "Apply edits")
+
+        access.tap()
+        XCTAssertTrue(auto.waitForExistence(timeout: 5), "the menu lists Auto")
+        snapshot(app, "access-auto")
+        XCTAssertTrue(auto.isSelected, "an Auto chat ticks Auto")
+        XCTAssertFalse(edits.isSelected)
+
+        edits.tap()
+        expectation(for: NSPredicate(format: "label == 'Access: Auto-accept edits'"), evaluatedWith: access)
+        waitForExpectations(timeout: 5)
+        access.tap()
+        XCTAssertTrue(edits.waitForExistence(timeout: 5))
+        snapshot(app, "access-accept-edits")
+        XCTAssertTrue(edits.isSelected, "the pick is applied")
+        XCTAssertFalse(auto.isSelected)
+    }
+
     func testModelControlNamesAModelAtOnce() {
         let app = launch(["-route", "new"])
         let control = app.buttons["composer-model"]

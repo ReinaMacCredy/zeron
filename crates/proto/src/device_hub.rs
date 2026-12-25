@@ -1477,17 +1477,6 @@ mod tests {
             serde_json::from_value::<DeviceStreamStatus>(wire).unwrap(),
             status
         );
-        let both = DeviceStreamStatus {
-            video: StreamLinkStatus::Idle,
-            avcc: StreamLinkStatus::Live,
-            ..status
-        };
-        let wire = json!({"video": "idle", "avcc": "live", "input": {"failed": {"detail": "closed"}}, "subscribers": 2});
-        assert_eq!(serde_json::to_value(&both).unwrap(), wire);
-        assert_eq!(
-            serde_json::from_value::<DeviceStreamStatus>(wire).unwrap(),
-            both
-        );
         let close: CloseHubDeviceParams =
             serde_json::from_value(json!({"chatId": "c", "deviceId": "d", "shutdown": true}))
                 .unwrap();

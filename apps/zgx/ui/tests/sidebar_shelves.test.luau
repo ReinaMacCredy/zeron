@@ -129,7 +129,6 @@ test("a rename opens what folds its row away", function()
 	expect(has_row(app, "Tidy the tests")).to_be(false)
 	app:set_state("shell_renaming_row", "a3")
 	app:frames(40)
-	expect(has_row(app, "Tidy the tests") or app:has(`{SIDE} >> role:textbox`)).to_be(true)
 	expect(app:has(`{SIDE} >> role:textbox`)).to_be(true)
 end)
 

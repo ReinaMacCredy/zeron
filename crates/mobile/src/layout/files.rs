@@ -274,6 +274,7 @@ pub(crate) struct Found {
 
 #[derive(Default)]
 pub(crate) struct Known {
+    pub cwd: String,
     found: HashMap<Place, Option<u64>>,
     asked: HashMap<(bool, String), Option<Instant>>,
     pub rev: u64,
@@ -284,6 +285,15 @@ fn dir_of(path: &str) -> &str {
 }
 
 impl Known {
+    /// Whether the chat was in another folder until now: nothing found there counts here.
+    pub fn enter(&mut self, cwd: &str) -> bool {
+        let moved = self.cwd != cwd;
+        if moved {
+            *self = Self { cwd: cwd.to_owned(), rev: self.rev + 1, ..Default::default() };
+        }
+        moved
+    }
+
     fn find(&mut self, place: &Place, scope: &FileScope) -> Option<Option<u64>> {
         if let Some(size) = self.found.get(place) {
             return Some(*size);
@@ -300,6 +310,14 @@ impl Known {
             (scope.ask)(ask);
         }
         None
+    }
+
+    /// The answers of a view before may be old, and those on their way went to that view.
+    pub fn ask_again(&mut self, scope: &FileScope) {
+        for ((outside, path), answered) in &mut self.asked {
+            *answered = None;
+            (scope.ask)(if *outside { Ask::Outside(path.clone()) } else { Ask::Folder(path.clone()) });
+        }
     }
 
     pub fn all(&mut self, items: &[Item], scope: &FileScope) -> Option<Vec<Found>> {
@@ -361,9 +379,9 @@ pub(crate) struct Card {
     pub sig: u64,
 }
 
-pub(crate) fn sig(lead: bool, files: &[Found]) -> u64 {
+pub(crate) fn sig(lead: bool, files: &[Found], cwd: &str) -> u64 {
     let mut h = std::collections::hash_map::DefaultHasher::new();
-    lead.hash(&mut h);
+    (lead, cwd).hash(&mut h);
     for f in files {
         f.place.hash(&mut h);
         f.size.hash(&mut h);
@@ -458,7 +476,7 @@ pub(crate) fn card(ctx: &mut Ctx, lead: Option<&Block>, files: &[Found], root: &
         lead: lead.map(|block| prepare_block(ctx, block, 0, false)),
         head,
         lines,
-        sig: sig(lead.is_some(), files),
+        sig: sig(lead.is_some(), files, root),
     }
 }
 

@@ -1,6 +1,7 @@
 import GameController
 import PhotosUI
 import UIKit
+import UniformTypeIdentifiers
 
 /// An image, or a long paste as `Pasted text N.txt`, staged in the composer before sending.
 struct StagedImage: Identifiable, Equatable {
@@ -16,6 +17,13 @@ struct StagedImage: Identifiable, Equatable {
 
     static func pastedText(_ text: String, name: String) -> StagedImage {
         StagedImage(id: UUID().uuidString, name: name, data: Data(text.utf8), thumbnail: UIImage(systemName: "doc.text") ?? UIImage(), mimeType: "text/plain")
+    }
+
+    /// A file of a message that comes back to the composer.
+    static func returned(_ data: Data, name: String) -> StagedImage {
+        let mime = UTType(filenameExtension: (name as NSString).pathExtension)?.preferredMIMEType ?? "text/plain"
+        let picture = mime.hasPrefix("image/") ? UIImage(data: data) : UIImage(systemName: mime.hasPrefix("video/") ? "film" : "doc.text")
+        return StagedImage(id: UUID().uuidString, name: name, data: data, thumbnail: picture ?? UIImage(), mimeType: mime)
     }
 }
 
@@ -826,8 +834,11 @@ final class ComposerBar: UIView, UITextViewDelegate, UIGestureRecognizerDelegate
         keyboardFrame = local.minY < window.bounds.height ? local : nil
     }
 
+    /// How many more files the message can take.
+    var room: Int { max(0, 8 - images.count) }
+
     func addImages(_ new: [StagedImage]) {
-        images.append(contentsOf: new.prefix(max(0, 8 - images.count)))
+        images.append(contentsOf: new.prefix(room))
     }
 
     func clearImages() { images.removeAll() }

@@ -26,6 +26,7 @@ use crate::project_actions::{
     ProjectActionSetupHandoff, ProjectActionsStore, launch_project_setup_action,
 };
 use crate::sessions::{SessionsEngine, SteerOutcome};
+use crate::today_runs::{Turn, Wait};
 use crate::workspace_host::{Place, WorkspaceHost};
 use crate::{EngineError, Terminals, new_id, now_ms};
 
@@ -350,6 +351,7 @@ struct DocHostInner {
     tasks: TaskTracker,
     handles: Mutex<HashMap<String, Arc<ChatDocHandle>>>,
     document_loads: AtomicU64,
+    kept_runs: Arc<crate::today_runs::KeptRuns>,
     focus_clock: AtomicU64,
     opening: Mutex<()>,
     seeding: Mutex<HashSet<String>>,
@@ -2147,6 +2149,7 @@ impl DocHost {
                 tasks: TaskTracker::new(),
                 handles: Mutex::new(HashMap::new()),
                 document_loads: AtomicU64::new(0),
+                kept_runs: Arc::default(),
                 focus_clock: AtomicU64::new(0),
                 opening: Mutex::new(()),
                 seeding: Mutex::new(HashSet::new()),
@@ -2447,7 +2450,7 @@ impl DocHost {
         self.publish_watching();
     }
 
-    pub(crate) fn thread_watches(&self) -> Option<&crate::thread_watches::ThreadWatches> {
+    pub fn thread_watches(&self) -> Option<&crate::thread_watches::ThreadWatches> {
         self.inner.thread_watches.get()
     }
 
@@ -2675,6 +2678,39 @@ impl DocHost {
                     )
                 })
             })
+    }
+
+    pub fn today_runs(
+        &self,
+        chats: &[zeron_proto::Chat],
+        since_ms: i64,
+        chat_ids: Option<&[String]>,
+    ) -> zeron_proto::TodayRuns {
+        let runs = crate::today_runs::today_runs(chats, since_ms, chat_ids, |chat| {
+            self.chat_runs_since(chat, since_ms).unwrap_or_default()
+        });
+        self.inner.kept_runs.keep_active_since(chats, since_ms);
+        runs
+    }
+
+    fn chat_runs_since(
+        &self,
+        chat: &zeron_proto::Chat,
+        since_ms: i64,
+    ) -> Option<(Vec<Turn>, Vec<Wait>)> {
+        let kept_runs = &self.inner.kept_runs;
+        if let Some(runs) = kept_runs.unchanged_since(chat, since_ms) {
+            return Some(runs);
+        }
+        let handle = self.open_local(&chat.id).ok()?;
+        let kept = {
+            let handles = lock(&self.inner.handles);
+            match handles.get(&chat.id) {
+                Some(live) if Arc::ptr_eq(live, &handle) => kept_runs.chat(&chat.id, handle.room_gen),
+                _ => Arc::default(),
+            }
+        };
+        Some(kept.read_since(handle.doc().doc(), since_ms))
     }
 
     pub fn peek_thread_summary(&self, chat_id: &str) -> Result<serde_json::Value, EngineError> {
@@ -2977,6 +3013,8 @@ impl DocHost {
             }
         }
         let changed_persistence = persistence.clone();
+        let kept_runs = self.inner.kept_runs.clone();
+        let changed_chat = chat_id.to_string();
 
         let (changed_tx, changed_rx) = watch::channel(0u64);
         let (messages_tx, _) = watch::channel(TranscriptSnapshot::default());
@@ -2997,6 +3035,7 @@ impl DocHost {
             if let Some(persistence) = &changed_persistence {
                 persistence.dirty(false);
             }
+            kept_runs.observe(&changed_chat, &diff);
             changed_tx.send_modify(|v| *v = v.wrapping_add(1));
         }));
         let initial_queue = doc.read_queue().unwrap_or_default();
@@ -3129,6 +3168,7 @@ impl DocHost {
                 }
             }
         }
+        self.inner.kept_runs.forget(chat_id);
         lock(&self.inner.handles).insert(chat_id.to_string(), handle.clone());
         drop(opening);
         self.kick_sync();
@@ -5088,6 +5128,7 @@ impl DocHost {
         if let Err(err) = self.inner.store.delete_snapshot(chat_id) {
             tracing::warn!(chat = %chat_id, error = %err, "snapshot delete failed");
         }
+        self.inner.kept_runs.forget(chat_id);
     }
 
     pub fn queue_command(

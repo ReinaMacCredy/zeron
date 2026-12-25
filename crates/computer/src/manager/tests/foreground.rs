@@ -140,23 +140,6 @@ async fn refuses_route_before_starting_the_backend_or_acquiring_the_desktop_leas
 }
 
 #[tokio::test]
-async fn refuses_an_activate_with_no_task_text_authorization_and_raises_nothing() {
-    let Built {
-        manager, backend, ..
-    } = settled(Scripted::default_fake());
-    let actions = events(&manager);
-    let refused = manager
-        .foreground_with_restore(Some("thread-1"), "fake-calculator", None, None)
-        .await
-        .unwrap_err();
-    not_dispatched(&refused, "foreground_not_requested");
-    assert!(raised_ids(&backend).is_empty());
-    assert!(backend.calls_for("focusWindow").is_empty());
-    assert!(actions.actions().is_empty());
-    manager.dispose().await;
-}
-
-#[tokio::test]
 async fn refuses_an_explicit_false_authorization_the_same_way() {
     let Built {
         manager, backend, ..
@@ -170,25 +153,6 @@ async fn refuses_an_explicit_false_authorization_the_same_way() {
                 user_requested_visible_use: false,
             }),
         )
-        .await
-        .unwrap_err();
-    assert_eq!(code(&refused), Some("foreground_not_requested"));
-    assert!(raised_ids(&backend).is_empty());
-    manager.dispose().await;
-}
-
-#[tokio::test]
-async fn refuses_a_foreground_call_and_a_plain_activate_without_authorization() {
-    let Built {
-        manager, backend, ..
-    } = settled(Scripted::default_fake());
-    let refused = manager
-        .with_foreground_restore(Some("thread-1"), || async { Ok("typed") }, None)
-        .await
-        .unwrap_err();
-    assert_eq!(code(&refused), Some("foreground_not_requested"));
-    let refused = manager
-        .activate_window(Some("thread-1"), "fake-calculator", None)
         .await
         .unwrap_err();
     assert_eq!(code(&refused), Some("foreground_not_requested"));

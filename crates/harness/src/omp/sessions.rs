@@ -126,7 +126,8 @@ mod tests {
         )
         .unwrap();
         let store = Store::new(Some(dir.path().join("index")), Some(agent));
-        let expected = file.canonicalize().unwrap();
+        let real = file.canonicalize().unwrap().display().to_string();
+        let expected = PathBuf::from(real.strip_prefix(r"\\?\").unwrap_or(&real));
         assert_eq!(store.resolve("abc").unwrap(), expected);
         store.remember("abc", &file).unwrap();
         assert_eq!(

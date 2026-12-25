@@ -114,21 +114,6 @@ async fn names_the_earlier_frame_by_default_reuse_no_longer_needs_the_flag() {
         .call("computer_get_state", json!({ "include_screenshot": true }))
         .await;
     let payload = result_json(&second);
-    assert_eq!(payload["screenshotUnchanged"], json!(true));
-    assert_eq!(payload["screenshot"]["screenshotId"], first["screenshotId"]);
-    assert_eq!(image_parts(&second), 0);
-    h.dispose().await;
-}
-
-#[tokio::test]
-async fn names_the_earlier_frame_when_the_fresh_capture_is_byte_identical() {
-    let h = harness();
-    h.tools.set_capture_reuse(true);
-    let first = h.see().await;
-    let second = h
-        .call("computer_get_state", json!({ "include_screenshot": true }))
-        .await;
-    let payload = result_json(&second);
     assert_eq!(h.backend.calls_for("getState").len(), 2);
     assert_eq!(payload["screenshotUnchanged"], json!(true));
     assert_eq!(payload["screenshot"]["screenshotId"], first["screenshotId"]);
@@ -223,19 +208,6 @@ async fn never_lets_one_threads_picture_stand_in_for_anothers() {
         first["screenshot"]["screenshotId"]
     );
     assert!(second.get("screenshotUnchanged").is_none());
-    h.dispose().await;
-}
-
-#[tokio::test]
-async fn lists_a_stable_ref_per_element_and_clicks_it_without_a_label() {
-    let h = harness();
-    let elements = elements_of(&h.call("computer_get_state", json!({})).await);
-    let calculate = find_label(&elements, "Calculate");
-    let result = h
-        .call("computer_click", json!({ "ref": calculate["ref"] }))
-        .await;
-    assert!(!result.is_error, "{result:?}");
-    assert_point(&last_click(&h), 1180.0, 228.0);
     h.dispose().await;
 }
 

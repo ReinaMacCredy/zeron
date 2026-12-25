@@ -756,7 +756,6 @@ async fn get_app_by_name_refuses_when_several_instances_run() {
         text.contains(r#"Several Helium instances are running. Pick a window with cua.getApp({ windowId }): "cua:11:83" (pid 11, "Inbox"), "cua:14:5" (pid 14, "Build PC")."#),
         "{text}"
     );
-    assert!(text.contains("cua:14:5"), "{text}");
     assert!(
         !host
             .args("computer_get_state")

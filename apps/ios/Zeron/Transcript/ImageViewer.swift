@@ -3,7 +3,10 @@ import UIKit
 
 final class ImageViewer: UIViewController {
     private let picture: PictureView
-    private let load: FileLoad?
+    private var load: FileLoad? {
+        didSet { picture.load = load }
+    }
+    private var fit = PictureFit.screen
     private let name: String?
     private let status = LoadStatusView(what: "picture", retryId: "image-viewer-retry")
     private let share = Glass.circleButton(symbol: "square.and.arrow.up", size: 44, pointSize: 15)
@@ -56,6 +59,24 @@ final class ImageViewer: UIViewController {
         if load != nil { start() }
     }
 
+    override func viewWillTransition(to size: CGSize, with coordinator: UIViewControllerTransitionCoordinator) {
+        super.viewWillTransition(to: size, with: coordinator)
+        coordinator.animate(alongsideTransition: nil) { [weak self] _ in self?.fitAgain() }
+    }
+
+    /// Turned, the device may show a picture larger than its copy is. One that is not there yet comes as it was asked
+    /// for: it may be the whole file.
+    private func fitAgain() {
+        let screen = PictureFit.screen
+        guard let load, picture.image != nil, screen != fit else { return }
+        fit = screen
+        guard picture.isSmaller(than: screen) else { return }
+        // Who shares waits for the old one.
+        if share.configuration?.showsActivityIndicator != true { load.cancel() }
+        self.load = load.fitting(fit: screen)
+        start()
+    }
+
     private func start() {
         guard let load else { return }
         if picture.image == nil {
@@ -66,27 +87,19 @@ final class ImageViewer: UIViewController {
             do {
                 while let data = try await load.next() {
                     let image = await UIImage(data: data)?.byPreparingForDisplay()
-                    guard let self else { return }
+                    guard let self, self.load === load else { return }
                     guard let image else { throw CoreError.Unsupported(message: "not a picture") }
-                    if let name, data.isMovingPicture { try play(data, named: name) } else { picture.image = image }
+                    picture.image = image
+                    picture.play(data)
                     status.done()
                     share.isHidden = false
+                    fitAgain()
                 }
             } catch {
-                guard let self else { return }
+                guard let self, self.load === load else { return }
                 if picture.image == nil { status.fail(error) } else { Toast.show("Couldn't load the current picture. This copy may be old or blurred.", in: view.window) }
             }
         }
-    }
-
-    /// Quick Look plays what a still picture view would stop.
-    private func play(_ data: Data, named name: String) throws {
-        let player = try FilePreviewController(name: name, data: data)
-        addChild(player)
-        player.view.frame = view.bounds
-        player.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-        view.insertSubview(player.view, belowSubview: status)
-        player.didMove(toParent: self)
     }
 
     private func sharePicture() {
@@ -116,12 +129,6 @@ final class ImageViewer: UIViewController {
     }
 }
 
-extension Data {
-    var isMovingPicture: Bool {
-        CGImageSourceCreateWithData(self as CFData, nil).map { CGImageSourceGetCount($0) > 1 } ?? false
-    }
-}
-
 extension PictureFit {
     /// The largest a picture is shown before it is zoomed, with the device as it is held.
     @MainActor static var screen: PictureFit {
@@ -137,8 +144,10 @@ final class PictureView: UIScrollView, UIScrollViewDelegate {
         didSet { imageView.image = image }
     }
     private let imageView = UIImageView()
-    private let load: FileLoad?
+    var load: FileLoad?
+    /// The file itself is shown, or on its way.
     private var closer = false
+    private var played = 0
 
     init(image: UIImage?, load: FileLoad?) {
         self.image = image
@@ -164,6 +173,23 @@ final class PictureView: UIScrollView, UIScrollViewDelegate {
         guard zoomScale == 1, imageView.frame.size != bounds.size else { return }
         imageView.frame = CGRect(origin: .zero, size: bounds.size)
         contentSize = bounds.size
+    }
+
+    /// Whether a copy that fits the screen may show more.
+    func isSmaller(than screen: PictureFit) -> Bool {
+        guard !closer, let size = image?.size else { return false }
+        return size.width < CGFloat(screen.width) && size.height < CGFloat(screen.height)
+    }
+
+    /// A picture of several frames moves until this is gone or plays another. Only the file itself has them.
+    func play(_ data: Data) {
+        played += 1
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil), CGImageSourceGetCount(source) > 1 else { return }
+        closer = true
+        CGAnimateImageDataWithBlock(data as CFData, nil) { [weak self, played] _, frame, stop in
+            guard let self, self.played == played else { return stop.pointee = true }
+            image = UIImage(cgImage: frame)
+        }
     }
 
     func viewForZooming(in scrollView: UIScrollView) -> UIView? { imageView }

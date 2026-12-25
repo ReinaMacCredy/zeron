@@ -252,11 +252,6 @@ mod tests {
     }
 
     #[test]
-    fn a_plugin_s_reason_is_its_error_s_first_line() {
-        assert_eq!(reason("plug: runtime error: init.luau:3: boom"), "init.luau:3: boom");
-    }
-
-    #[test]
     fn windows_multiline_localized_missing_entry_errors_attribute_all_plugins_while_keeping_r26() {
         let plugins = vec![
             plugin("git", r"C:\Users\Alice\AppData\Local\Zeron\plugins\.loaded\git\c93beb96069425cf\init.luau"),

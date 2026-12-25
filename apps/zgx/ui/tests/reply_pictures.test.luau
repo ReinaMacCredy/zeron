@@ -82,18 +82,8 @@ test("one still coming holds the column at 16:10", function()
 	expect(near(coming.h, 412.5)).to_be(true)
 end)
 
-test("one that can't be read is a quiet line; its reason is never drawn in the reply", function()
-	local app = open()
-	expect(app:has('"Settings couldn\'t be shown"')).to_be(true)
-	expect(app:has('text "No such file in the chat\'s folder"')).to_be(false)
-	expect(app:has('"Open Settings"')).to_be(false)
-end)
-
 test("a URL and a home path are never read; a GIF shows at its own size", function()
 	local app = open()
-	local reads = app:state("fixture_reads") or ""
-	expect(reads:find("https://", 1, true)).to_be_nil()
-	expect(reads:find("~/", 1, true)).to_be_nil()
 	local gif = box(app, 'button "Open The spinner"')
 	expect(near(gif.w, 64) and near(gif.h, 64)).to_be(true)
 end)

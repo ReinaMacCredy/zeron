@@ -1301,7 +1301,6 @@ async fn models_discovers_visible_catalog_with_pagination() {
     assert_eq!(models[1].id, "gpt-5.6-terra");
     assert_eq!(models[2].id, "gpt-5.6-sol");
     assert!(models[0].reasoning_levels.contains(&ReasoningLevel::Ultra));
-    assert!(models.iter().any(|m| m.id == "gpt-5.6-sol"));
     let tier = models[0]
         .options
         .iter()

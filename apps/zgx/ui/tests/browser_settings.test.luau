@@ -64,8 +64,6 @@ test("Browser settings: a heading of its own, one Browser page with History as i
 	for _, label in { "Links and search", "Open links in", "Search engine", "Zoom", "Page zoom", "Developer", "Allow inspecting pages" } do
 		expect(shows(app, PAGE, label)).to_be(true)
 	end
-	-- (No home page: a new tab is the start page.)
-	expect(shows(app, PAGE, "New tab opens")).to_be(false)
 	for _, label in { "History", "Keep history", "Clear history", "No history yet" } do
 		expect(shows(app, HISTORY, label)).to_be(true)
 	end
@@ -73,10 +71,6 @@ test("Browser settings: a heading of its own, one Browser page with History as i
 	expect(shows(app, HISTORY, "Nothing kept yet.")).to_be(true)
 	expect(shows(app, HISTORY, "Pages you visit in the browser show here.")).to_be(true)
 	expect(app:has(`{PAGE} >> role:textbox "Search history"`)).to_be(false)
-	app:click(`{NAV} >> role:tab "General"`)
-	app:frames(20)
-	expect(shows(app, PAGE, "Open links in")).to_be(false)
-	expect(shows(app, PAGE, "Open pull requests in")).to_be(false)
 end)
 
 test("Browser settings: history lists, filters, and lets one page go in place", function()

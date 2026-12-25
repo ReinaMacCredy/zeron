@@ -75,8 +75,8 @@ final class MainTabController: UITabBarController, UIGestureRecognizerDelegate, 
         }
         accessoryContent.onWorking = { [weak self] in self?.showWorking() }
         accessoryContent.update(app.live)
-        liveToken = app.observe { [weak self] in
-            guard let self else { return }
+        liveToken = app.observeList { [weak self] change in
+            guard let self, change?.inPlace != true || change?.tasks == true else { return }
             self.accessoryContent.update(self.app.live)
             // Hosts come and go with the workspace (online, capabilities).
             self.accessoryContent.updateVoice(self.app.voice)
@@ -359,7 +359,7 @@ final class MainTabController: UITabBarController, UIGestureRecognizerDelegate, 
         drawerItems.removeAll { $0.item == nil }
         for entry in drawerItems {
             guard let item = entry.item else { continue }
-            let count = entry.excluding.map { NeedsYou.waiting(app, excluding: $0).count } ?? app.live.awaiting
+            let count = entry.excluding.map { NeedsYou.waiting(app, excluding: $0).count } ?? app.needsYou.count
             item.accessibilityValue = count > 0 ? "\(count) need\(count == 1 ? "s" : "") you" : nil
             guard count > 0 else {
                 item.badge = nil
@@ -690,9 +690,15 @@ final class MainTabController: UITabBarController, UIGestureRecognizerDelegate, 
         guard let tab = tabs.first(where: { $0.identifier == "sessions" }) else { return }
         selectedTab = tab
         guard let nav = tab.viewController as? UINavigationController else { return }
-        let session = SessionViewController(app: app, chatId: chatId)
         let covered = presentedViewController != nil
         restHome()
+        if let shown = nav.topViewController as? SessionViewController, shown.chatId == chatId, !shown.isCompanion {
+            shown.showLatest()
+            syncAccessory()
+            if covered { dismiss(animated: true) }
+            return
+        }
+        let session = SessionViewController(app: app, chatId: chatId)
         // (In one step: Home would show between the two.)
         nav.setViewControllers([nav.viewControllers[0], session], animated: !covered)
         guard covered else { return }

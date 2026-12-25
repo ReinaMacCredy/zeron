@@ -1020,6 +1020,8 @@ impl SessionDoc {
         let len = raw.len() - ix;
         messages.delete(ix, len)?;
         self.commit();
+        let gone: Vec<&str> = raw[ix..].iter().filter_map(|v| v.get("id")?.as_str()).collect();
+        self.cancel_sends(&gone)?;
         Ok(len)
     }
 
@@ -1693,6 +1695,19 @@ impl SessionDoc {
                 .ok_or_else(|| DocError::Schema("status not a string".into()))?,
         )?;
         self.commit();
+        Ok(())
+    }
+
+    /// These messages were taken back, out of the queue or the chat. Whoever sent one waits for it
+    /// to reach the chat, and calls it undelivered when it never does.
+    pub fn cancel_sends(&self, messages: &[&str]) -> Result<(), DocError> {
+        for command in self.read_commands()? {
+            if command.status == SessionCommandStatus::Applied
+                && command.payload.message_id().is_some_and(|id| messages.contains(&id))
+            {
+                self.set_command_status(&command.id, SessionCommandStatus::Cancelled, None)?;
+            }
+        }
         Ok(())
     }
 

@@ -420,7 +420,7 @@ final class TranscriptListView: UIScrollView, RowViewDelegate, UIScrollViewDeleg
         let catchesUp = following && !isTracking && !folds && runwayHeight == nil
             && (frame.catchingUp() || old?.catchingUp() == true || grown > bounds.height)
         if first || catchesUp {
-            for i in 0..<frame.rowCount() { if let p = frame.placement(index: i) { knownKeys.insert(p.key) } }
+            for p in frame.rowsIn(y0: -1, y1: .greatestFiniteMagnitude) { knownKeys.insert(p.key) }
             stopSpring()
             animation = nil
             contentOffset.y = startsAtTop ? -adjustedContentInset.top : maxOffsetY

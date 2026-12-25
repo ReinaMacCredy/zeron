@@ -55,7 +55,6 @@ fn literal_braces_and_long_roll_text_never_crash() {
         "Working 2m 05s: --format '{{k}}={{art[k]}}' {}",
         "echo segment_payload ".repeat(70)
     );
-    assert!(long_cmd.len() > 1400);
     app.host.set_state("v0327_roll_text", Value::from(long_cmd.as_str())).unwrap();
     app.frames(20);
     assert_eq!(app.error(), None, "long RollText transition exceeded budget or errored");

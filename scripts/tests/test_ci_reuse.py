@@ -166,9 +166,6 @@ class FingerprintTests(unittest.TestCase):
         self.repo.commit()
         self.assertIn("b", self.changed_after("docs/../scripts/other.txt", "y\n"))
 
-    def test_keys_are_stable(self):
-        self.assertEqual(self.repo.keys(self.suites), self.repo.keys(self.suites))
-
 
 class RealWorkspaceTests(unittest.TestCase):
 

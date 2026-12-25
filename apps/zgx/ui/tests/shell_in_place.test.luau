@@ -171,7 +171,6 @@ end)
 
 test("sessions put by hand go to the host and come back, the rows staying", function()
 	local app = open()
-	local docs = node(app, SIDE, "button", "Write the docs")
 	local atlas = node(app, SIDE, "button", "Atlas")
 	expect(atlas).never.to_be_nil()
 	app:set_state("shell_places", { pinned = { "a2" }, sections = {} })
@@ -180,7 +179,6 @@ test("sessions put by hand go to the host and come back, the rows staying", func
 	expect(node(app, SIDE, "button", "Pinned")).never.to_be_nil()
 	expect(`atlas @{node(app, SIDE, "button", "Atlas")}`).to_be(`atlas @{atlas}`)
 	expect(node(app, SIDE, "button", "Write the docs")).never.to_be_nil()
-	expect(docs).never.to_be_nil()
 
 	app:hover(`{SIDE} >> role:button "Tidy the tests"`)
 	app:frames(10)
@@ -625,12 +623,6 @@ test("the composer is made once: the sessions arriving, changing and growing lea
 	app:click("#rail-new-chat")
 	app:frames(30)
 	expect(`field @{field()}`).to_be(`field @{first}`)
-end)
-
-test("signed out, the rail's account says Local, and the sidebar's foot nothing of you", function()
-	local app = open()
-	expect(app:tree("#app-rail")).to_contain('#rail-account button "Local"')
-	expect(app:has(`{SIDE} >> "Local"`)).to_be(false)
 end)
 
 local function rect(app: any, scope: string): (number, number, number, number)

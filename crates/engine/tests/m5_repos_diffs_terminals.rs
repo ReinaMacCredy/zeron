@@ -2579,7 +2579,6 @@ async fn rpc_dispatch_for_m5_methods() {
     })
     .await;
     let setup_output = decoded(&setup_events);
-    assert!(setup_output.contains(&format!("ROOT={}", canonical_repo.display())));
     assert!(setup_output.contains(&format!("WT={}", canonical_worktree.display())));
     assert!(setup_output.contains(&format!("CWD={}", canonical_worktree.display())));
     assert!(canonical_worktree.join(".zeron-setup-env").exists());

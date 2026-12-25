@@ -977,6 +977,7 @@ pub struct ChatConfig {
 pub enum AccessMode {
     Supervised,
     AutoAcceptEdits,
+    AutoReview,
     FullAccess,
 }
 
@@ -984,10 +985,8 @@ impl From<zeron_proto::AccessMode> for AccessMode {
     fn from(mode: zeron_proto::AccessMode) -> Self {
         match mode {
             zeron_proto::AccessMode::Supervised => Self::Supervised,
-            // The phone's picker has no Auto yet: an Auto chat reads as the edits it applies unasked.
-            zeron_proto::AccessMode::AutoAcceptEdits | zeron_proto::AccessMode::AutoReview => {
-                Self::AutoAcceptEdits
-            }
+            zeron_proto::AccessMode::AutoAcceptEdits => Self::AutoAcceptEdits,
+            zeron_proto::AccessMode::AutoReview => Self::AutoReview,
             zeron_proto::AccessMode::FullAccess => Self::FullAccess,
         }
     }
@@ -998,6 +997,7 @@ impl From<AccessMode> for zeron_proto::AccessMode {
         match mode {
             AccessMode::Supervised => Self::Supervised,
             AccessMode::AutoAcceptEdits => Self::AutoAcceptEdits,
+            AccessMode::AutoReview => Self::AutoReview,
             AccessMode::FullAccess => Self::FullAccess,
         }
     }
@@ -1090,17 +1090,16 @@ impl TryFrom<ChatConfig> for zc::ChatConfig {
 }
 
 impl ChatConfig {
-    /// The phone's record has no raw sandbox value and no Auto, and None for access or plan
-    /// keeps the chat's own.
+    /// The phone's record has no raw sandbox value, and None for access or plan keeps the chat's own.
     pub(crate) fn over(self, existing: Option<zc::ChatConfig>) -> CoreResult<zc::ChatConfig> {
-        let access = self.access;
+        let keep_access = self.access.is_none();
         let keep_plan = self.plan.is_none();
         let mut config: zc::ChatConfig = self.try_into()?;
         if let Some(existing) = existing {
             if config.sandbox == existing.sandbox && config.unrecognized_sandbox.is_none() {
                 config.unrecognized_sandbox = existing.unrecognized_sandbox.clone();
             }
-            if access.is_none_or(|access| access == existing.access.into()) {
+            if keep_access {
                 config.access = existing.access;
             }
             if keep_plan {
@@ -1416,13 +1415,6 @@ mod tests {
         assert_eq!(written.disabled_tools, existing.disabled_tools);
         assert_eq!(written.tandem, existing.tandem);
 
-        let legacy = ChatConfig {
-            profile_id: None,
-            ..edit.clone()
-        };
-        let kept = legacy.over(Some(existing.clone())).unwrap();
-        assert_eq!(kept.access, zeron_proto::AccessMode::Supervised);
-
         let planned = ChatConfig {
             plan: Some(true),
             ..edit.clone()
@@ -1444,8 +1436,14 @@ mod tests {
         };
         let mut remodelled = ChatConfig::from(&auto);
         remodelled.model = Some("sonnet".into());
-        let remodelled = remodelled.over(Some(auto)).unwrap();
+        let remodelled = remodelled.over(Some(auto.clone())).unwrap();
         assert_eq!(remodelled.access, zeron_proto::AccessMode::AutoReview);
+        let edits = ChatConfig {
+            access: Some(AccessMode::AutoAcceptEdits),
+            ..ChatConfig::from(&auto)
+        };
+        let edits = edits.over(Some(auto)).unwrap();
+        assert_eq!(edits.access, zeron_proto::AccessMode::AutoAcceptEdits);
 
         let changed = ChatConfig {
             profile_id: Some("reviewer".into()),

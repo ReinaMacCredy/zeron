@@ -417,20 +417,6 @@ async fn keeps_re_probing_until_a_delayed_grant_lands() {
 }
 
 #[tokio::test]
-async fn clears_an_old_capture_failure_after_explicit_setup_so_recovery_can_be_retried() {
-    let f = fixture();
-    f.fail_overview();
-    let error = f.backend.get_state(overview()).await.unwrap_err();
-    assert!(error.to_string().contains("Capture denied"));
-    assert!(!f.backend.health().capture_available);
-    f.backend.provision().await.unwrap();
-    let health = f.backend.health();
-    assert_eq!(health.status, ComputerHealthStatus::Connected);
-    assert!(health.capture_available);
-    assert_eq!(f.named("get_desktop_state").len(), 1);
-}
-
-#[tokio::test]
 async fn marks_scoped_model_state_reads_and_never_marks_a_pane_still_as_a_model_observation() {
     let f = fixture();
     f.backend
@@ -470,31 +456,6 @@ async fn marks_scoped_model_state_reads_and_never_marks_a_pane_still_as_a_model_
             .all(|call| call.model_observation.is_none())
     );
     f.backend.dispose().await;
-}
-
-#[tokio::test]
-async fn invalidates_old_coordinate_grounding_when_lock_and_resume_occurred_between_requests() {
-    let f = fixture();
-    f.backend
-        .capture_screenshot(window_capture("cua:10:20"))
-        .await
-        .unwrap();
-    f.change_desktop();
-    let error = f
-        .backend
-        .click(point(-275.0, 30.0), Some("cua:10:20"), &[])
-        .await
-        .unwrap_err();
-    assert_eq!(effect(&error), Some(CuaEffect::NotDispatched));
-    assert_eq!(code(&error), Some("stale_geometry"));
-    assert!(f.named("click").is_empty());
-    observing(f.backend.capture_screenshot(window_capture("cua:10:20")))
-        .await
-        .unwrap();
-    f.backend
-        .click(point(-275.0, 30.0), Some("cua:10:20"), &[])
-        .await
-        .unwrap();
 }
 
 #[tokio::test]

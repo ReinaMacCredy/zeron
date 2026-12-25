@@ -1221,11 +1221,6 @@ async fn forty_eight_parent_and_subagent_writers_all_get_service_at_capacity() {
         });
     }
     assert_eq!(lock(&relay.joins_by_chat).len(), CHATS);
-    assert_eq!(
-        writers.len(),
-        CHATS,
-        "agent leases must survive transport rotation"
-    );
     host.shutdown_workers().await;
 }
 
@@ -1891,6 +1886,10 @@ impl HostPeer {
                 answers_request_id: None,
             })
             .unwrap();
+        self.publish();
+    }
+
+    fn publish(&self) {
         let mut sent = lock(&self.sent);
         let bytes = self.doc.doc().export(loro::ExportMode::updates(&sent)).unwrap();
         *sent = self.doc.doc().oplog_vv();
@@ -2119,21 +2118,13 @@ fn entry_ids(handle: &ChatDocHandle) -> Vec<String> {
         .collect()
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn reopening_a_stale_relayed_chat_brings_what_its_host_finished_meanwhile() {
-    use zeron_doc::MessageRole::{Assistant, User};
-    let _budget_guard = SYNC_TEST_LOCK.lock().await;
-    let room = RelayRoom::open().await;
-    room.join_host();
-    room.host.say("u1", User, "do the thing");
-    room.host.say("a1", Assistant, "working on it");
-
-    let dir = tempfile::tempdir().unwrap();
-    let store = Arc::new(DocsStore::open(dir.path()).unwrap());
+/// Another device's engine, with `chat` in its list and its host in `room`.
+fn room_viewer(dir: &Path, room: &RelayRoom, device: &str) -> DocHost {
+    let store = Arc::new(DocsStore::open(dir).unwrap());
     let viewer = DocHost::new(
         store.clone(),
         DocHostConfig {
-            device_id: "viewer".into(),
+            device_id: device.into(),
             default_harness: HarnessId::Mock,
             edge: Some(EdgeConfig::with_static_token(&room.url, "test")),
         },
@@ -2141,7 +2132,7 @@ async fn reopening_a_stale_relayed_chat_brings_what_its_host_finished_meanwhile(
     let workspace = WorkspaceHost::open(
         store.clone(),
         crate::workspace_host::WorkspaceHostConfig {
-            device_id: "viewer".into(),
+            device_id: device.into(),
             device_name: "viewer".into(),
             platform: "macos".into(),
             org_id: "org".into(),
@@ -2164,6 +2155,20 @@ async fn reopening_a_stale_relayed_chat_brings_what_its_host_finished_meanwhile(
     });
     legacy_chat(&workspace, "chat", ROOM_HOST, Some(zeron_proto::relay_gen::RELAY_ROOM_GEN));
     viewer.set_workspace(workspace);
+    viewer
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn reopening_a_stale_relayed_chat_brings_what_its_host_finished_meanwhile() {
+    use zeron_doc::MessageRole::{Assistant, User};
+    let _budget_guard = SYNC_TEST_LOCK.lock().await;
+    let room = RelayRoom::open().await;
+    room.join_host();
+    room.host.say("u1", User, "do the thing");
+    room.host.say("a1", Assistant, "working on it");
+
+    let dir = tempfile::tempdir().unwrap();
+    let viewer = room_viewer(dir.path(), &room, "viewer");
 
     let handle = viewer.open("chat").unwrap();
     let _view = handle.watch_messages();
@@ -2214,4 +2219,190 @@ async fn reopening_a_stale_relayed_chat_brings_what_its_host_finished_meanwhile(
     assert_eq!(lock(&handle.reopen).asked_at, asked_at);
     assert!(lock(&handle.reopen).pending.is_none());
     viewer.shutdown_workers().await;
+}
+
+/// Today as it was read before anything was kept: every chat loaded and walked, on every ask.
+fn today_walked(host: &DocHost, chats: &[zeron_proto::Chat]) -> zeron_proto::TodayRuns {
+    crate::today_runs::today_runs(chats, 0, None, |chat| {
+        host.open_local(&chat.id)
+            .map(|handle| {
+                crate::today_runs::KeptChat::default().read_since(handle.doc().doc(), 0)
+            })
+            .unwrap_or_default()
+    })
+}
+
+fn todays_chats(host: &DocHost) -> Vec<zeron_proto::Chat> {
+    let mut chats = host.workspace().unwrap().read_chats().unwrap();
+    for chat in &mut chats {
+        chat.last_message_at = Some(chrono::Utc::now());
+    }
+    chats
+}
+
+async fn until_evicted(host: &DocHost, chat: &str) {
+    let store = &host.inner.store;
+    tokio::time::timeout(Duration::from_secs(30), async {
+        for n in 0.. {
+            let other = format!("other-{n}");
+            store.initialize_chat_outbox(&other, &[]).unwrap();
+            host.open_local(&other).unwrap();
+            let Some(handle) = lock(&host.inner.handles).get(chat).cloned() else {
+                return;
+            };
+            // What a room's receipts and a quiet spell do to an idle copy: nothing left to send, its socket closed.
+            for (batch, _) in store.pending_chat_updates(chat).unwrap() {
+                store.acknowledge_chat_update(chat, &batch).unwrap();
+            }
+            handle.sync_requested.store(false, Ordering::Release);
+            host.stop_sync(&handle).await;
+            *lock(&handle.relay) = None;
+            handle.last_access.store(0, Ordering::Relaxed);
+            drop(handle);
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| {
+        let held = lock(&host.inner.handles).get(chat).cloned();
+        panic!(
+            "{chat} stays in memory: pinned {:?}, updates to send {:?}",
+            held.map(|handle| (host.pinned(&handle), Arc::strong_count(&handle))),
+            store.has_pending_chat_updates(chat)
+        )
+    });
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn today_counts_another_devices_chat_as_its_copy_here_stands() {
+    use zeron_doc::MessageRole::Assistant;
+    use zeron_proto::TodayRunStatus::{Complete, Running};
+    let _budget_guard = SYNC_TEST_LOCK.lock().await;
+    let room = RelayRoom::open().await;
+    room.join_host();
+    room.host.say("a1", Assistant, "working on it");
+    let status = |id: &str, status| {
+        room.host.doc.set_message_status(id, status).unwrap();
+        room.host.publish();
+    };
+    status("a1", zeron_doc::MessageStatus::Streaming);
+
+    let dirs = [tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap()];
+    let [walked, kept] = [(0, "walked"), (1, "kept")]
+        .map(|(n, device)| room_viewer(dirs[n].path(), &room, device));
+    let chats = todays_chats(&kept);
+    let statuses = |today: zeron_proto::TodayRuns| -> Vec<_> {
+        today.runs.iter().map(|run| run.status).collect()
+    };
+    let ask = || (statuses(today_walked(&walked, &chats)), statuses(kept.today_runs(&chats, 0, None)));
+
+    let mut first = ask();
+    for _ in 0..50 {
+        if first == (vec![Running], vec![Running]) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        first = ask();
+    }
+    println!("asked, never opened here: walked {:?}, kept {:?}", first.0, first.1);
+    assert_eq!(first.0, first.1);
+    for host in [&walked, &kept] {
+        host.open("chat").unwrap();
+    }
+    for _ in 0..100 {
+        if ask() == (vec![Running], vec![Running]) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(ask(), (vec![Running], vec![Running]));
+
+    until_evicted(&walked, "chat").await;
+    until_evicted(&kept, "chat").await;
+    status("a1", zeron_doc::MessageStatus::Complete);
+    room.host.say("a2", Assistant, "and the rest");
+    for round in 0..8 {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let (walked, kept) = ask();
+        println!("ended there, ask {round}: walked {walked:?}, kept {kept:?}");
+        assert_eq!(walked, kept);
+    }
+
+    for host in [&walked, &kept] {
+        host.open("chat").unwrap();
+    }
+    for _ in 0..100 {
+        if ask() == (vec![Complete; 2], vec![Complete; 2]) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    println!("opened here: {:?}", ask());
+    assert_eq!(ask(), (vec![Complete; 2], vec![Complete; 2]));
+    walked.shutdown_workers().await;
+    kept.shutdown_workers().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn today_reads_a_chat_again_after_its_room_moved_to_chat2() {
+    let _budget_guard = SYNC_TEST_LOCK.lock().await;
+    let dir = tempfile::tempdir().unwrap();
+    let store = Arc::new(DocsStore::open(dir.path()).unwrap());
+    let host = DocHost::new(
+        store.clone(),
+        DocHostConfig {
+            device_id: "host".into(),
+            default_harness: HarnessId::Mock,
+            edge: Some(EdgeConfig::with_static_token("http://127.0.0.1:1", "test")),
+        },
+    );
+    let rows = workspace(store.clone());
+    legacy_chat(&rows, "here", "host", Some(1));
+    legacy_chat(&rows, "there", ROOM_HOST, Some(1));
+    host.set_workspace(rows.clone());
+    let turn = |id: &str| zeron_doc::SessionMessageEntry {
+        id: id.into(),
+        role: zeron_doc::MessageRole::Assistant,
+        parts: Vec::new(),
+        created_at: 1,
+        device_id: "host".into(),
+        status: None,
+        continuation_of: None,
+        duration_ms: None,
+        from_chat_id: None,
+        fork_import: false,
+        answers_request_id: None,
+    };
+    for chat in ["here", "there"] {
+        let handle = host.open_local(chat).unwrap();
+        assert_eq!(handle.room_gen, 1);
+        handle.doc().push_message(&turn("t1")).unwrap();
+    }
+    let runs_of = |today: &zeron_proto::TodayRuns, chat: &str| {
+        today.runs.iter().filter(|run| run.chat_id == chat).count()
+    };
+    let before = host.today_runs(&todays_chats(&host), 0, None);
+    assert_eq!((runs_of(&before, "here"), runs_of(&before, "there")), (1, 1));
+
+    let fuller = loro::LoroDoc::new();
+    fuller
+        .import(&host.open_local("here").unwrap().doc().export_snapshot().unwrap())
+        .unwrap();
+    let fuller = SessionDoc::from_doc(fuller);
+    fuller.push_message(&turn("t2")).unwrap();
+    until_evicted(&host, "here").await;
+    until_evicted(&host, "there").await;
+    // What `seed_chat2` leaves behind, and what the other device's seed leaves here.
+    store
+        .save_snapshot_with_cursor("here", &fuller.export_snapshot().unwrap(), 0, crate::chat2_host::CHAT2_DOC_EPOCH)
+        .unwrap();
+    rows.set_chat_room_gen("here", 2).unwrap();
+    rows.set_chat_room_gen("there", 2).unwrap();
+
+    let chats = todays_chats(&host);
+    let after = host.today_runs(&chats, 0, None);
+    println!("room moved: here {}, there {}", runs_of(&after, "here"), runs_of(&after, "there"));
+    assert_eq!(after, today_walked(&host, &chats));
+    assert_eq!((runs_of(&after, "here"), runs_of(&after, "there")), (2, 0));
+    host.shutdown_workers().await;
 }

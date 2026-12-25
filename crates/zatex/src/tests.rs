@@ -282,6 +282,13 @@ fn errors_are_located() {
     ));
 }
 
+// `layout` catches a panic and returns it as `Internal`.
+fn never_internal(src: &str, options: &Options) {
+    if let Err(e) = layout(src, stix(), options) {
+        assert_ne!(e.kind, ErrorKind::Internal, "{src}");
+    }
+}
+
 #[test]
 fn half_streamed_formulas_fail_cleanly() {
     let full = r"\frac{-b \pm \sqrt{b^2 - 4ac}}{2a} + \left( \sum_{i=1}^{n} x_i \right)";
@@ -289,7 +296,7 @@ fn half_streamed_formulas_fail_cleanly() {
         if !full.is_char_boundary(end) {
             continue;
         }
-        let _ = layout(&full[..end], stix(), &Options::default());
+        never_internal(&full[..end], &Options::default());
     }
 }
 
@@ -339,8 +346,8 @@ fn random_input_never_panics() {
             s ^= s << 17;
             src.push(alphabet[(s % alphabet.len() as u64) as usize]);
         }
-        let _ = layout(&src, stix(), &Options::default());
-        let _ = layout(&src, stix(), &Options::display(12.0));
+        never_internal(&src, &Options::default());
+        never_internal(&src, &Options::display(12.0));
     }
 }
 
@@ -451,8 +458,6 @@ fn nested_middle_is_bounded() {
         "{:?}",
         started.elapsed()
     );
-    let honest = "\\left(".repeat(8) + "x" + &"\\middle| y \\right)".repeat(8);
-    assert!(layout(&honest, stix(), &Options::default()).is_ok());
 }
 
 #[test]

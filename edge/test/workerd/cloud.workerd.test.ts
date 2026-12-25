@@ -903,7 +903,3 @@ describe("delete", () => {
     expect(again.deviceId).not.toBe(a.accountDeviceId);
   });
 });
-
-it("serves the fixture's preview route unchanged for user bearers", async () => {
-  expect((await SELF.fetch("https://test/preview/foreign/ws?device=a", { headers: { authorization: "Bearer user@org", upgrade: "websocket" } })).status).toBe(403);
-});

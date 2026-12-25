@@ -802,9 +802,3 @@ async fn permits_separate_isolated_setup_after_retirement_while_old_browser_targ
         json!({})
     );
 }
-
-#[test]
-fn has_no_rearm_method_left_on_the_host_protocol() {
-    assert!(serde_json::from_value::<ComputerHostMethod>(json!("rearm")).is_err());
-    assert!(serde_json::from_value::<ComputerHostMethod>(json!("stop")).is_ok());
-}

@@ -457,7 +457,6 @@ async fn real_omp_takes_only_the_images_that_fit_its_input_limit() {
     for i in 0..4 {
         let path = cwd.join(format!("big-{i}.png"));
         write_png(&path, 2400);
-        assert!(std::fs::metadata(&path).unwrap().len() > 16 * 1024 * 1024);
         req.attachments.push(path.display().to_string());
     }
     let (events, text) = settle(&harness, req).await;

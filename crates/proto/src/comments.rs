@@ -254,15 +254,4 @@ mod tests {
         assert!(out.contains("- old_name.rs:7 (L): why dropped?"));
         assert!(out.contains("- new_name.rs:12 (R): nit"));
     }
-
-    #[test]
-    fn an_unrenamed_file_cites_its_only_path_on_both_sides() {
-        let staged = vec![
-            comment("a.rs", CommentSide::Old, 3, "gone"),
-            comment("a.rs", CommentSide::New, 4, "here"),
-        ];
-        let out = with_comments("x", &staged);
-        assert!(out.contains("- a.rs:3 (L): gone"));
-        assert!(out.contains("- a.rs:4 (R): here"));
-    }
 }

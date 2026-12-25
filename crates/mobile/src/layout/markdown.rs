@@ -304,6 +304,8 @@ pub(crate) enum PBlock {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum TextKind {
     Body,
+    /// The line a question waits on: the size of a chip's words, with room for code's box.
+    Asked,
     Heading(u8),
     TableHeader,
 }
@@ -311,14 +313,18 @@ pub(crate) enum TextKind {
 fn size_lh(kind: TextKind) -> (f32, f32) {
     match kind {
         TextKind::Body | TextKind::TableHeader => TYPE.body,
+        TextKind::Asked => (TYPE.small.0, 22.0),
         TextKind::Heading(l) => TYPE.h[(l.clamp(1, 4) - 1) as usize],
     }
 }
 
 pub(crate) fn prepare_runs(ctx: &mut Ctx, runs: &[InlineRun], kind: TextKind, muted: bool) -> PText {
     let (size, lh) = size_lh(kind);
-    let heading = matches!(kind, TextKind::Heading(_) | TextKind::TableHeader);
-    let base_weight = if heading { Weight::Semibold } else { Weight::Regular };
+    let base_weight = match kind {
+        TextKind::Body => Weight::Regular,
+        TextKind::Asked => Weight::Medium,
+        TextKind::Heading(_) | TextKind::TableHeader => Weight::Semibold,
+    };
     let body = ctx.typo.style(Family::Sans, base_weight, false, size);
     let code = ctx.typo.style(Family::Mono, Weight::Regular, false, size * TYPE.inline_code / TYPE.body.0);
     let pad = ctx.typo.px(4.0);

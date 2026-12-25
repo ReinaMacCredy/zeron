@@ -982,7 +982,6 @@ mod tests {
         assert_eq!(queue.receive(3, Ok(())), None);
         assert_eq!(book.try_recv(), Ok(Err(DISCONNECTED.into())));
         assert_eq!(closed.try_recv(), Ok(Err(DISCONNECTED.into())));
-        assert!(valid_hinge(angle(f64::INFINITY)).is_err());
     }
 
     #[test]

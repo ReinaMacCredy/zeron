@@ -7,7 +7,6 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use futures::{SinkExt, StreamExt};
-use tokio::net::TcpListener;
 use tokio::sync::mpsc;
 use tokio_tungstenite::tungstenite::Message as WsMessage;
 use tokio_tungstenite::tungstenite::handshake::server::{
@@ -61,7 +60,11 @@ impl Drop for FakeRelay {
 
 impl FakeRelay {
     async fn start() -> FakeRelay {
-        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let socket = tokio::net::TcpSocket::new_v4().expect("socket");
+        // Left to itself Linux grows this to megabytes, all of it ahead of what `host_uplink` paces.
+        socket.set_recv_buffer_size(64 << 10).expect("receive buffer");
+        socket.bind("127.0.0.1:0".parse().unwrap()).expect("bind");
+        let listener = socket.listen(1024).expect("listen");
         let port = listener.local_addr().expect("addr").port();
         let state = Arc::new(Mutex::new(RelayState::default()));
         let accept_state = state.clone();

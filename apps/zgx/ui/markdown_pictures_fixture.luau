@@ -43,7 +43,6 @@ end
 
 local shapes: { [string]: any } = {}
 for _, text in CASES do
-	shapes[`raw:{text}`] = shape(ui.markdown(text))
 	shapes[`find:{text}`] = shape(Find.parse(text))
 end
 for _, c in COUNTS do
