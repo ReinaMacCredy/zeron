@@ -645,14 +645,12 @@ private fun AskCard(ask: ChildAsk, index: Int, count: Int, modifier: Modifier, o
                                 fontFamily = sh.zeron.android.design.GeistMono,
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = scheme.onSurface,
-                                maxLines = 8,
-                                overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
                             )
                         }
                     }
                 } else {
-                    Text(q.question, style = MaterialTheme.typography.bodyMedium, maxLines = 6, overflow = TextOverflow.Ellipsis)
+                    Text(q.question, style = MaterialTheme.typography.bodyMedium)
                 }
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End), verticalAlignment = Alignment.CenterVertically) {
                     if (input.destructive) {

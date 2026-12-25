@@ -924,6 +924,7 @@ return {
 	["ds.composer_ask.close"] = "Close without answering",
 	["ds.composer_ask.close_esc"] = "Close without answering · Esc",
 	["ds.composer_ask.multi"] = "Select one or more options.",
+	["ds.composer_ask.more"] = "More below",
 	["ds.composer_cargo.remove"] = "Remove {name}",
 	["ds.composer_cargo.uploading"] = "Uploading {n}%",
 	["ds.composer_cargo.retry_named"] = "Retry {name}",
