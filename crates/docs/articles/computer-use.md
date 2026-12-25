@@ -16,6 +16,8 @@ In a chat that is not at Full access, the request goes on without Computer and t
 
 While the agent uses an app, its reply shows a row, **Mac app**, and under it a card with the app's window. The picture is the one from the agent's newest step, not live video. The bar under it names the step, such as "Clicking in Calculator", and a line of marks above the bar grows by one for each step.
 
+![The card of an agent using Calculator](computer-use-card.jpg)
+
 - **Hide**, the arrow at the end of the row, folds the card away and the agent goes on. The row then shows the current step, how many steps are done, and **Stop**. Later work in that chat stays hidden too, until you click **Show**.
 - When the agent is done, the bar reads **Done, 6 steps** and the card folds by itself after about two seconds, unless your pointer is on it. The row keeps the app, the steps and the time, such as **Used Calculator** and "6 steps · 21s".
 - Open a finished card and move along its marks to see each step again, with its picture.
@@ -36,6 +38,8 @@ The agent works in the background by default. It can bring a window forward when
 ## macOS permissions
 
 Zeron needs three macOS permissions. When one is off as an agent starts, a card over the message box asks for it, such as **Turn on Input Monitoring first**, and says what it is for. **Open System Settings** takes you to its page. The agent waits, and goes on by itself once the permission is on. **Not now** leaves it off.
+
+![Zeron asks for Input Monitoring before the agent starts](computer-use-consent.jpg)
 
 - **Accessibility** to click and type in your apps.
 - **Input Monitoring** to notice when you take over.
@@ -71,5 +75,7 @@ The page has a half for the browser, described in [Browser](zeron://docs/browser
 - **Always-allowed apps**: what you answered **Always** for, such as a browser profile. Remove one and Zeron asks again.
 - **Getting started**: a three-step guide (**Ask for a task**, **Answer what it asks**, **Follow and stop**). It stays open until you click **Got it** or **Hide guide**; after that, **Show guide** brings it back.
 - **Advanced**: click **Show** for **Desktop driver**, the driver's revision and whether it matches this build.
+
+![Settings > Browser and computer](computer-use-settings.jpg)
 
 > To show an agent a window without giving it control, use an [Appshot](zeron://docs/appshots).

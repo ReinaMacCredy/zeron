@@ -77,6 +77,8 @@ Some tools depend on another. When you turn one off, the tools that need it are 
 
 The **Browser** and **Computer** groups are the same two switches as in [Settings > Browser and computer](zeron://settings/computer), and the **Device hub** group is the same switch as agent access in [Settings > Devices & updates > Device hub](zeron://settings/device-hub). Browser starts on; Computer and Device hub start off. While the Device hub itself is off, the Device hub switch is greyed out. Turning one of these switches here changes that other page's switch, and the reverse.
 
+![The Browser and Computer groups in Settings > Tools](agent-tools-groups.jpg)
+
 A chat that is already running keeps its tool list until its next turn, but a call to a tool you turned off is refused right away.
 
 > To turn tools off for only some chats, set the **Tools** field of an [agent profile](zeron://docs/agent-profiles).
