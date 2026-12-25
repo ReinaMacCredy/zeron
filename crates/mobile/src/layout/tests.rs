@@ -2826,6 +2826,13 @@ fn files_a_reply_names_are_cards_once_their_folder_lists_them() {
     answer(&mut w);
     let (text, _) = shown(&w.pass());
     assert!(text.iter().any(|t| t.starts_with("atlas-22 files")), "a whole path into the old folder names none of the new one's: {text:?}");
+    w.input = TranscriptInput { files: None, ..input(false) };
+    let (_, links) = shown(&w.pass());
+    assert!(links.is_empty(), "a chat whose folder is not known has words: {links:?}");
+    w.input = input(false);
+    w.pass();
+    answer(&mut w);
+    assert_eq!(shown(&w.pass()).1.len(), 6, "and cards once it is");
 
     let r = |target: &str| files::resolve(target, "/work/atlas").map(|p| (p.path, p.outside));
     assert_eq!(r("src/a.rs:12:3"), Some(("src/a.rs".into(), false)));

@@ -391,8 +391,10 @@ impl RowBuilder {
             self.blobs.clear();
             self.blob_rows.clear();
         }
-        if let Some(scope) = &input.files
-            && !self.known.enter(&scope.cwd)
+        if self.known.enter(input.files.as_ref().map_or("", |scope| &scope.cwd)) {
+            // What was laid with no folder known is not in `file_entries`.
+            self.entries.values_mut().for_each(|s| s.stale = true);
+        } else if let Some(scope) = &input.files
             && self.file_scope.is_none()
         {
             self.known.ask_again(scope);
