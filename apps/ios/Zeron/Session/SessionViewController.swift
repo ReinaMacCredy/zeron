@@ -1413,6 +1413,9 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
 
     func showLatest() { list.scrollToBottom(animated: false) }
 
+    /// Opened under the drawer or a sheet, its soft edge never came: that scroll has to be seen.
+    func uncovered() { list.stirEdgeEffect() }
+
     /// Opens on a message a search found, once the transcript has it.
     func seek(_ place: MessagePlace) {
         sought = place
