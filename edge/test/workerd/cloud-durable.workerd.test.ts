@@ -139,8 +139,8 @@ describe("a send recovers a session in error", () => {
   it("doesn't leave a machine billing behind a first start that failed, though Boat refuses the stop once", async () => {
     const u = newUser();
     const { spaceId } = await enableCloud(u);
-    await boatControl("__fail", { op: "commands", status: 400, code: "install_broken" });
-    await boatControl("__fail", { op: "stop", status: 503, code: "boat_down" });
+    await boatControl("__fail", { chatId: "never-started", op: "commands", status: 400, code: "install_broken" });
+    await boatControl("__fail", { chatId: "never-started", op: "stop", status: 503, code: "boat_down" });
     const view = (await (await createSession(u, "never-started", spaceId)).json()) as SessionView;
     await waitForSession(u, "never-started", "error", 25_000);
     const box = await sandboxFor(view.deviceId);
