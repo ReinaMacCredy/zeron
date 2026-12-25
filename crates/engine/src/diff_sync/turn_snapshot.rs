@@ -670,6 +670,8 @@ mod tests {
         let root = tmp.join("repo");
         std::fs::create_dir_all(&root).expect("repo dir");
         git(&root, &["init", "-b", "main"]).await;
+        // A commit starts maintenance in the background, which leaves a lock among the objects for a moment.
+        git(&root, &["config", "maintenance.auto", "false"]).await;
         std::fs::write(root.join("a.txt"), "one\ntwo\n").expect("write a.txt");
         git(&root, &["add", "."]).await;
         git(&root, &["commit", "-m", "initial"]).await;
