@@ -156,7 +156,7 @@ final class MainTabController: UITabBarController, UIGestureRecognizerDelegate, 
     private static let capsuleGap: CGFloat = 6
     let bar = ShellBar()
     private let barFade = EdgeFadeOverlay()
-    private let capsule = Glass.surface()
+    private let capsule = Glass.field()
     private var accessoryShown = true
 
     private func syncBar() {

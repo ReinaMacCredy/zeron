@@ -39,7 +39,7 @@ final class SearchDeck: UIView, UITextFieldDelegate {
 
     private let rest: () -> Rest
     private let covers: () -> [UIView]
-    private let bar = Glass.surface()
+    private let bar = Glass.field()
     private let close = Glass.surface(interactive: true)
     private let mark = SearchDeck.glyph("magnifyingglass")
     private let tail = SearchDeck.glyph(nil)
