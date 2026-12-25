@@ -765,7 +765,14 @@ local function unstage(args: any): any
 				git(cwd, { "rm", "-r", "-q", "--cached", "--", ":/" })
 			end
 		elseif has_head then
-			git(cwd, with_paths({ "restore", "--staged" }, paths_of(args)))
+			local paths = table.clone(paths_of(args))
+			local _, files = status_now(cwd)
+			for _, f in files do
+				if f.x == "R" and f.old and table.find(args.paths, f.path) then
+					table.insert(paths, f.old)
+				end
+			end
+			git(cwd, with_paths({ "restore", "--staged" }, paths))
 		else
 			git(cwd, with_paths({ "rm", "-r", "-q", "--cached" }, paths_of(args)))
 		end
