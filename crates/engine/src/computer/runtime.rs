@@ -10,8 +10,9 @@ use futures::{FutureExt, StreamExt};
 use tokio::sync::{broadcast, watch};
 use zeron_proto::computer::{
     ComputerAllowedApp, ComputerConsentApp, ComputerEvent, ComputerHostStreamItem,
-    ComputerSettings, ComputerStillFrame, RespondComputerHostRequestParams,
+    ComputerSettings, ComputerStillFrame, RespondComputerHostRequestParams, ZeronBrowserHostItem,
 };
+use zeron_proto::control::{ControlPlace, ControlReport};
 use zeron_rpc::ComputerHost;
 
 use super::activation::{TurnDispatch, resolve_turn_mode};
@@ -24,6 +25,7 @@ use super::seams::EngineComputerSeams;
 use super::service::{ComputerService, ComputerServiceOptions};
 use super::tool_calls::ComputerCalls;
 use super::tools::native_browser::PaneGrants;
+use crate::control::ControlSessions;
 use crate::sessions::{ComputerStoppedApp, SessionsEngine};
 
 const SETTINGS_FILE: &str = "computer-settings.json";
@@ -51,6 +53,21 @@ pub struct ComputerRuntime {
     calls: Arc<ComputerCalls>,
     pane: Arc<PaneHost>,
     pane_grants: Arc<PaneGrants>,
+    control: Arc<ControlSessions>,
+    sign_ins: Arc<crate::sign_in::SignIns>,
+}
+
+struct HostedBrowser {
+    items: BoxStream<'static, ZeronBrowserHostItem>,
+    control: Arc<ControlSessions>,
+}
+
+impl Drop for HostedBrowser {
+    fn drop(&mut self) {
+        // First, so that a step this lets go on finds no browser instead of asking the one that went.
+        self.items = futures::stream::empty().boxed();
+        self.control.browser_gone();
+    }
 }
 
 impl ComputerRuntime {
@@ -61,7 +78,11 @@ impl ComputerRuntime {
             .unwrap_or_default();
         let approval_gate = ComputerApprovalGate::default();
         approval_gate.set_always_allowed(always_allowed_ids(&settings));
-        let engine_seams = Arc::new(EngineComputerSeams::new(approval_gate.clone()));
+        let control = ControlSessions::new(data_dir);
+        let engine_seams = Arc::new(EngineComputerSeams::new(
+            approval_gate.clone(),
+            control.clone(),
+        ));
         let runtime = Arc::new(Self {
             data_dir: data_dir.to_path_buf(),
             control_state: Arc::default(),
@@ -79,6 +100,8 @@ impl ComputerRuntime {
             calls: Arc::default(),
             pane: Arc::default(),
             pane_grants: Arc::default(),
+            control,
+            sign_ins: Arc::default(),
         });
         let weak = Arc::downgrade(&runtime);
         runtime
@@ -122,6 +145,7 @@ impl ComputerRuntime {
         let Some(workspace) = sessions.workspace() else {
             return;
         };
+        self.control.sweep(|chat| workspace.chat_deleted(chat));
         let mut chats = workspace.watch_chats();
         let weak = Arc::downgrade(self);
         let watcher = tokio::spawn(async move {
@@ -152,7 +176,20 @@ impl ComputerRuntime {
     }
 
     async fn apply_chat_change(&self, change: ChatChange) {
+        if let ChatChange::Deleted(chat_id) = &change {
+            // Off the list is not always deleted: a profile switch empties it.
+            let deleted = self
+                .engine_seams
+                .sessions()
+                .and_then(|sessions| sessions.workspace().map(|w| w.chat_deleted(chat_id)));
+            if deleted == Some(true) {
+                self.control.forget(chat_id);
+            }
+            return;
+        }
         if let ChatChange::Removed(chat_id) = &change {
+            // Its card is gone, and the app lets go of its tabs.
+            self.control.hold(chat_id, false);
             self.calls.forget_chat(chat_id);
             self.pane_grants.forget(chat_id, &self.pane_evidence_dir());
             self.pane.notify(
@@ -165,6 +202,7 @@ impl ComputerRuntime {
         };
         let manager = &service.manager;
         match change {
+            ChatChange::Deleted(_) => {}
             ChatChange::Removed(chat_id) => manager.handle_thread_removed(&chat_id).await,
             ChatChange::Restored(chat_id) => manager.handle_thread_restored(&chat_id).await,
             ChatChange::Titled(chat_id, title) => {
@@ -243,7 +281,85 @@ impl ComputerRuntime {
         self.service.send_replace(Some(Arc::new(service)));
     }
 
+    pub fn sign_ins(&self) -> &Arc<crate::sign_in::SignIns> {
+        &self.sign_ins
+    }
+
+    pub fn control(&self) -> &Arc<ControlSessions> {
+        &self.control
+    }
+
+    /// The person takes the browser and the apps from the card, or hands them back.
+    pub fn hold_control(&self, chat_id: &str, held: bool) {
+        if self.control.hold(chat_id, held) {
+            self.drive_hold(chat_id, held);
+        }
+    }
+
+    pub fn report_control(&self, chat_id: &str, report: &ControlReport) {
+        if !self.control.report(chat_id, report) {
+            return;
+        }
+        match (report, self.service()) {
+            (ControlReport::TouchedApp, Some(service)) => service.manager.pause_input(chat_id),
+            (ControlReport::Took, _) => self.drive_hold(chat_id, true),
+            (ControlReport::GaveBack, _) => self.drive_hold(chat_id, false),
+            _ => {}
+        }
+    }
+
+    fn drive_hold(&self, chat_id: &str, held: bool) {
+        self.pane.hold(chat_id, held);
+        // Handing the apps back leaves their pause until the agent has read a window again.
+        if held && let Some(service) = self.service() {
+            let in_app = matches!(self.place(chat_id), Some(ControlPlace::App { .. }));
+            service.manager.take_over(chat_id, in_app);
+        }
+    }
+
+    fn place(&self, chat_id: &str) -> Option<ControlPlace> {
+        self.control
+            .current(chat_id)
+            .and_then(|now| now.place.clone())
+    }
+
+    /// The browser's calls, for the app that shows it.
+    pub fn host_browser(&self) -> Result<BoxStream<'static, ZeronBrowserHostItem>, String> {
+        let hosted = HostedBrowser {
+            items: self.pane.register()?,
+            control: self.control.clone(),
+        };
+        Ok(futures::stream::unfold(hosted, |mut hosted| async move {
+            let item = hosted.items.next().await?;
+            Some((item, hosted))
+        })
+        .boxed())
+    }
+
+    /// The person ends the browser and the apps for the rest of the turn; the agent goes on. False
+    /// when no turn runs or they already did.
+    pub async fn stop_control(&self, chat_id: &str, source: RevokeSource) -> bool {
+        let Some(sessions) = self.engine_seams.sessions() else {
+            return false;
+        };
+        if sessions.revoke_computer_turn(chat_id).is_none() {
+            return false;
+        }
+        self.stop_browser(chat_id);
+        self.stop_desktop(&sessions, chat_id, source).await;
+        true
+    }
+
+    /// Ends the session and the browser, which wait for nobody.
+    fn stop_browser(&self, chat_id: &str) {
+        self.control.stop(chat_id);
+        self.calls.cancel_browser(chat_id);
+        self.pane
+            .notify(zeron_proto::computer::ZeronBrowserHostKind::Revoke, chat_id);
+    }
+
     pub fn stop_chat(&self, chat_id: &str, doc_generation: u64) {
+        self.control.stop(chat_id);
         self.calls.cancel_chat(chat_id, None);
         self.pane
             .notify(zeron_proto::computer::ZeronBrowserHostKind::Revoke, chat_id);
@@ -266,13 +382,15 @@ impl ComputerRuntime {
     }
 
     pub async fn emergency_stop(&self) -> Vec<String> {
-        let Some(service) = self.service() else {
-            return Vec::new();
-        };
         let sessions = self.engine_seams.sessions();
-        let latched: Vec<String> = service
-            .manager
-            .desktop_holders()
+        let service = self.service();
+        let mut driving = self.control.live();
+        if let Some(service) = &service {
+            driving.extend(service.manager.desktop_holders());
+            driving.sort();
+            driving.dedup();
+        }
+        let latched: Vec<String> = driving
             .into_iter()
             .filter(|chat_id| {
                 sessions
@@ -280,34 +398,30 @@ impl ComputerRuntime {
                     .is_some_and(|sessions| sessions.revoke_computer_turn(chat_id).is_some())
             })
             .collect();
-        let (mut stopped, result) = service.manager.emergency_stop().await;
-        if let Err(error) = result {
-            tracing::warn!(%error, "computer emergency stop relay failed");
+        for chat_id in &latched {
+            self.stop_browser(chat_id);
+        }
+        let mut stopped = Vec::new();
+        if let Some(service) = service {
+            let result;
+            (stopped, result) = service.manager.emergency_stop().await;
+            if let Err(error) = result {
+                tracing::warn!(%error, "computer emergency stop relay failed");
+            }
         }
         if let Some(sessions) = &sessions {
             for chat_id in &latched {
-                self.finish_revoke(sessions, chat_id, RevokeSource::Escape)
+                self.stop_desktop(sessions, chat_id, RevokeSource::Escape)
                     .await;
             }
         }
         for chat_id in stopped.iter().filter(|chat_id| !latched.contains(chat_id)) {
-            self.revoke_desktop(chat_id, RevokeSource::Escape).await;
+            self.stop_control(chat_id, RevokeSource::Escape).await;
         }
         stopped.extend(latched);
         stopped.sort();
         stopped.dedup();
         stopped
-    }
-
-    pub async fn revoke_desktop(&self, chat_id: &str, source: RevokeSource) -> bool {
-        let Some(sessions) = self.engine_seams.sessions() else {
-            return false;
-        };
-        if sessions.revoke_computer_turn(chat_id).is_none() {
-            return false;
-        }
-        self.finish_revoke(&sessions, chat_id, source).await;
-        true
     }
 
     pub async fn stop_app(&self, chat_id: &str, app: &ComputerConsentApp) -> bool {
@@ -329,7 +443,7 @@ impl ComputerRuntime {
             .is_some()
     }
 
-    async fn finish_revoke(&self, sessions: &SessionsEngine, chat_id: &str, source: RevokeSource) {
+    async fn stop_desktop(&self, sessions: &SessionsEngine, chat_id: &str, source: RevokeSource) {
         match self.service() {
             Some(service) => {
                 for pending in service.manager.drain_pending_requests(chat_id, None) {
@@ -344,11 +458,15 @@ impl ComputerRuntime {
                 "computer desktop revoke latched the turn with no computer service to drain"
             ),
         }
-        sessions.write_system_note(chat_id, COMPUTER_DESKTOP_REVOKED_NOTE, Some(source.hint()));
+        // The note is about the desktop; of the browser the session says it.
+        if !matches!(self.place(chat_id), Some(ControlPlace::Browser { .. })) {
+            sessions.write_system_note(chat_id, COMPUTER_DESKTOP_REVOKED_NOTE, Some(source.hint()));
+        }
     }
 
     pub fn turn_ended(&self, chat_id: &str, turn_id: &str) {
         self.calls.cancel_chat(chat_id, Some(turn_id));
+        self.control.turn_ended(chat_id, turn_id);
         self.pane.notify(
             zeron_proto::computer::ZeronBrowserHostKind::Release,
             chat_id,
@@ -602,7 +720,10 @@ fn always_allowed_ids(settings: &ComputerSettings) -> impl Iterator<Item = &str>
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum ChatChange {
+    /// Archived or deleted.
     Removed(String),
+    /// Off the list.
+    Deleted(String),
     Restored(String),
     Titled(String, Option<String>),
 }
@@ -615,6 +736,9 @@ fn chat_changes(
     for (chat_id, (archived, _)) in known {
         if !*archived && current.get(chat_id).is_none_or(|(now, _)| *now) {
             changes.push(ChatChange::Removed(chat_id.clone()));
+        }
+        if !current.contains_key(chat_id) {
+            changes.push(ChatChange::Deleted(chat_id.clone()));
         }
     }
     for (chat_id, (archived, title)) in current {
@@ -642,6 +766,7 @@ mod tests {
     use super::*;
     use crate::computer::approval_gate::{AppGrant, ApprovalDecision, ApprovalRequest};
     use crate::computer::fake_backend::{FakeComputerBackend, FakeComputerBackendOptions};
+    use crate::computer::tools::native_browser::PaneTransport;
 
     async fn next_service(
         watch: &mut watch::Receiver<Option<Arc<ComputerService>>>,
@@ -758,6 +883,40 @@ mod tests {
             again.next().await,
             Some(ComputerHostStreamItem::Registered { .. })
         ));
+        runtime.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn the_browser_going_away_ends_what_the_person_held_in_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let runtime = ComputerRuntime::start(dir.path());
+        let control = runtime.control().clone();
+        let shop = ControlPlace::Browser {
+            tab: "t".into(),
+            origin: None,
+        };
+        let _clicking = control.begin("chat", "m-1", shop, "Clicking");
+        let mut calls = runtime.host_browser().unwrap();
+        runtime.report_control("chat", &ControlReport::Took);
+        assert!(matches!(
+            calls.next().await,
+            Some(ZeronBrowserHostItem::Hold(hold)) if hold.held
+        ));
+        assert!(control.taken("chat"));
+        let (pane, free) = (runtime.pane().clone(), control.clone());
+        let next_step = tokio::spawn(async move {
+            assert!(free.wait_until_free("chat").await);
+            let (args, grant) = Default::default();
+            pane.call("chat", None, args, grant, CancellationToken::new())
+                .await
+                .unwrap_err()
+                .to_string()
+        });
+        tokio::task::yield_now().await;
+        drop(calls);
+        let told = next_step.await.unwrap();
+        assert!(told.contains("no browser pane is connected"), "{told}");
+        assert!(runtime.host_browser().is_ok());
         runtime.shutdown().await;
     }
 
@@ -1020,7 +1179,7 @@ mod tests {
     }
 
     #[test]
-    fn chat_changes_report_removal_restore_and_retitle_only() {
+    fn chat_changes_report_removal_deletion_restore_and_retitle_only() {
         let rows = |rows: &[(&str, bool, Option<&str>)]| {
             rows.iter()
                 .map(|(id, archived, title)| {
@@ -1048,6 +1207,8 @@ mod tests {
         assert_eq!(
             changes,
             vec![
+                ChatChange::Deleted("deleted".into()),
+                ChatChange::Deleted("gone-while-archived".into()),
                 ChatChange::Removed("archived-now".into()),
                 ChatChange::Removed("deleted".into()),
                 ChatChange::Restored("restored".into()),

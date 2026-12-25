@@ -51,6 +51,8 @@ impl SpawnPlan<'_> {
             self.socket.to_string_lossy().into_owned(),
             "--grant".into(),
             "existing-profile".into(),
+            // A scripted save or rename must never raise macOS's Automation prompt.
+            "--no-automation-prompts".into(),
         ];
         if self.patched {
             args.extend([
@@ -71,8 +73,8 @@ impl SpawnPlan<'_> {
             ("CUA_DRIVER_PERMISSION_MODE", "standard".into()),
             ("CUA_DRIVER_RS_TELEMETRY_ENABLED", "0".into()),
             ("CUA_DRIVER_RS_UPDATE_CHECK", "0".into()),
-            ("SYNARA_CUA_FOREGROUND_OBSERVATION_MS", "100".into()),
-            ("SYNARA_CUA_BACKGROUND_OBSERVATION_MS", "350".into()),
+            // Zeron's own keep-awake setting decides whether the Mac may sleep.
+            ("CUA_DRIVER_KEEP_DISPLAY_AWAKE", "0".into()),
             ("CUA_DRIVER_PARENT_LIVENESS_STDIN", "1".into()),
             (
                 "CUA_DRIVER_EMBEDDED_HOST_PID",
@@ -321,6 +323,7 @@ mod tests {
                 "/t/zeron-cua-abc123/driver-1.sock",
                 "--grant",
                 "existing-profile",
+                "--no-automation-prompts",
                 "--compact-cursor",
                 "--idle-hide-ms",
                 "60000",
@@ -332,7 +335,7 @@ mod tests {
             patched: false,
             ..plan
         };
-        assert_eq!(unpatched.args().len(), 6);
+        assert_eq!(unpatched.args().len(), 7);
         let env = plan.env();
         let get = |key: &str| env.iter().find(|(k, _)| *k == key).map(|(_, v)| v.as_str());
         assert_eq!(get("CUA_DRIVER_EMBEDDED"), Some("1"));
@@ -340,8 +343,7 @@ mod tests {
         assert_eq!(get("CUA_DRIVER_PERMISSION_MODE"), Some("standard"));
         assert_eq!(get("CUA_DRIVER_RS_TELEMETRY_ENABLED"), Some("0"));
         assert_eq!(get("CUA_DRIVER_RS_UPDATE_CHECK"), Some("0"));
-        assert_eq!(get("SYNARA_CUA_FOREGROUND_OBSERVATION_MS"), Some("100"));
-        assert_eq!(get("SYNARA_CUA_BACKGROUND_OBSERVATION_MS"), Some("350"));
+        assert_eq!(get("CUA_DRIVER_KEEP_DISPLAY_AWAKE"), Some("0"));
         assert_eq!(get("CUA_DRIVER_PARENT_LIVENESS_STDIN"), Some("1"));
         assert_eq!(
             get("CUA_DRIVER_EMBEDDED_HOST_PID"),

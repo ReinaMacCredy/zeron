@@ -39,6 +39,13 @@ pub fn gate() -> &'static InputGate {
     GATE.get_or_init(InputGate::default)
 }
 
+/// Admit one native send, immediately before handing it to the OS. A release of
+/// a key or button already down must bypass this.
+pub fn admit() -> anyhow::Result<()> {
+    cua_driver_core::desktop_state::Dispatch::current().admit()?;
+    gate().post(|| ())
+}
+
 fn concurrent_target_admission_open(
     state: &State,
     target: &super::target_guard::InputTarget,
@@ -188,13 +195,12 @@ impl InputGate {
             return Ok(());
         }
         if addressed_element {
-            let window_id = facts.and_then(super::modal_guard::ElementFacts::window_id);
             // A dialog control can report the dialog's own window id; it still
             // belongs to the target whose captured modal is its ancestor.
             let target = state
                 .concurrent_targets
                 .values()
-                .find(|target| Some(target.window_id) == window_id)
+                .find(|target| facts.is_some_and(|facts| facts.is_in_window(target.window_id)))
                 .or_else(|| {
                     state.concurrent_targets.values().find(|target| {
                         target.has_modal() && target.verify_modal(true, facts).is_ok()

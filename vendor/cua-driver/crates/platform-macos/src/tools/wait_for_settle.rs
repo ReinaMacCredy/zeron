@@ -216,15 +216,15 @@ fn watch_for_settle(
         AXUIElementSetMessagingTimeout(app.0 as AXUIElementRef, 2.0);
         let (element, _scope_guard) = watch_element(app.0 as AXUIElementRef, pid, window_id)?;
 
-        let mut raw_observer: AXObserverRef = std::ptr::null_mut();
+        let mut raw_observer: AXObserverRef = std::ptr::null();
         let error = AXObserverCreate(pid, settle_notification, &mut raw_observer);
         if error != kAXErrorSuccess || raw_observer.is_null() {
             return Err(format!(
                 "AXObserverCreate failed for pid {pid} (AXError {error})"
             ));
         }
-        let observer = ReleasedCf(raw_observer as CFTypeRef);
-        let source: CFRunLoopSourceRef = AXObserverGetRunLoopSource(observer.0 as AXObserverRef);
+        let observer = ReleasedCf(raw_observer);
+        let source: CFRunLoopSourceRef = AXObserverGetRunLoopSource(observer.0);
         if source.is_null() {
             return Err("AXObserver produced no run-loop source".to_owned());
         }
@@ -245,7 +245,7 @@ fn watch_for_settle(
         for name in SETTLE_NOTIFICATIONS {
             let notification = CFString::new(name);
             let error = AXObserverAddNotification(
-                observer.0 as AXObserverRef,
+                observer.0,
                 element,
                 notification.as_concrete_TypeRef(),
                 watch_ptr,
@@ -302,11 +302,7 @@ fn watch_for_settle(
         // source leaves the run loop, and the guards release the CF objects.
         for name in &subscribed {
             let notification = CFString::new(name);
-            AXObserverRemoveNotification(
-                observer.0 as AXObserverRef,
-                element,
-                notification.as_concrete_TypeRef(),
-            );
+            AXObserverRemoveNotification(observer.0, element, notification.as_concrete_TypeRef());
         }
         CFRunLoopRemoveSource(
             run_loop.as_concrete_TypeRef(),

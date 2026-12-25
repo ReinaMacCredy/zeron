@@ -75,7 +75,7 @@ Stopping the parent ends its own turn only: its children keep running, on every 
 
 When an agent delegates, the transcript shows a row for each child with its title, agent and device, and how it stands now: running, waiting, completed, failed or stopped. Click it to open the child. A child on another device shows that device as a chip, with **Working**, **Finished** or **Failed** beside it. Once its work came back, the row also shows the branch as a chip and **View diff**, which opens what the child changed in the Git panel. If the work could not be brought back, the row reads **Its work didn't come back:** and the reason. Chats from before this keep their chips, with the child's agent, title, model and status, and **Open subagent** on their finished rows.
 
-Messages a delegated thread sends back while it works are grouped: consecutive messages from one thread are one card in the parent's transcript, with the thread's title, its model, a live dot or its outcome, and the newest message's first two lines. Click the card's header to read every message in order, or its title to open the thread.
+Messages a delegated thread sends back while it works are grouped: consecutive messages from one thread stand under one line in the parent's transcript, with the thread's title, its model, **Working** or its outcome, and the time. Each message shows in full, or its first lines with **Show more** when it is long. Click the title to open the thread.
 
 ![A delegated task's finished row with Open subagent](delegation-finished.jpg)
 

@@ -486,7 +486,7 @@
       "empty": "Nothing to merge"
     },
     "lead": {
-      "checks": "Zeron runs only these, on this device. A branch that changes them asks you again.",
+      "checks": "Zeron runs only these, on this device or the ones a check names. A branch that changes them asks you again.",
       "setup": "Nothing runs until you approve. A branch that changes this list asks again.",
       "setup_wait": "Nothing runs until you approve the checks. The chat that runs the queue reads the project and proposes them here.",
       "next": "{n, plural, one {# branch waits} other {# branches wait}} for the next batch.",
@@ -526,9 +526,11 @@
     "change": "Change something",
     "approve_checks": "Approve checks",
     "setup": {
-      "proposed": "Proposed by the chat that runs the queue. Each one runs on this device before every merge.",
+      "proposed": "Proposed by the chat that runs the queue. Each one runs before every merge, on this device or one it names.",
       "when": "When {paths} change",
       "every": "Every batch",
+      "on": "On {devices}",
+      "on_this": "On this device",
       "none": "No checks: a batch merges without running anything."
     },
     "checks": "Checks",
@@ -548,7 +550,20 @@
       "skipped": "Skipped: nothing it watches changed",
       "not_run": "Not run yet",
       "no_log": "Nothing printed.",
-      "nothing_yet": "Nothing yet."
+      "nothing_yet": "Nothing yet.",
+      "on": "On {device}",
+      "waiting": "Waiting for {device}: {why}",
+      "waiting_any": "Waiting for a device. {devices}",
+      "held_on": "{device}: {why}",
+      "not_run_on": "Could not run on {device}, trying again: {why}",
+      "held": {
+        "game": "a game is running",
+        "app": "a full-screen app is running",
+        "heavy": "another heavy check is running there",
+        "off": "it takes no work from other devices",
+        "offline": "it is offline",
+        "failed": "{why}"
+      }
     },
     "branch": {
       "merged": "Merged",

@@ -9546,14 +9546,13 @@ mod tests {
     }
 
     #[cfg(target_os = "macos")]
-    static SECURITY_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    use keychain::SECURITY_TEST_LOCK;
 
     #[cfg(target_os = "macos")]
     #[tokio::test]
     async fn claude_login_falls_back_to_the_file_when_the_keychain_refuses() {
         let _lock = SECURITY_TEST_LOCK.lock().await;
         use std::os::unix::fs::PermissionsExt;
-        let _guard = keychain::SECURITY_TEST_LOCK.lock().await;
         let dir = tempfile::tempdir().unwrap();
         let security = dir.path().join("security");
         let item = dir.path().join("item-exists");

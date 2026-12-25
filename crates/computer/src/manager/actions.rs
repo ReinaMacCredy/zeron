@@ -244,6 +244,9 @@ impl ComputerManager {
                 }
             };
             if cleared {
+                if pause.user_takeover {
+                    self.seams.person_touched_app(&thread_id, false);
+                }
                 self.publish_cached(&thread_id);
             }
         }

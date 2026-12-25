@@ -9,7 +9,7 @@ enum TileZoom {
     private final class Ground: CALayer {}
 
     static func prepare(_ page: UIViewController, from tile: UIView) {
-        guard !UIAccessibility.isReduceMotionEnabled else { return page.preferredTransition = .crossDissolve }
+        guard !UIAccessibility.isReduceMotionEnabled else { return }
         let options = UIViewController.Transition.ZoomOptions()
         options.dimmingColor = Palette.dual(UIColor(white: 0, alpha: 0.175), UIColor(white: 0, alpha: 0.5))
         // Pulled down, the page scrolls or refreshes; only a swipe across carries it.

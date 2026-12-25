@@ -83,6 +83,11 @@ final class TranscriptListView: UIScrollView, RowViewDelegate, UIScrollViewDeleg
     private var visuals: [String: VisualView] = [:]
     private var pages: [(id: String, view: HtmlPageView)] = []
     private let maxPages = 6
+    private var runs: [String: ControlPictureView] = [:]
+    var runPicture: ((_ turn: String, _ seq: UInt32) async -> UIImage?)?
+    var onRunOpen: ((_ turn: String, _ source: UIView) -> Void)?
+    var onRunHidden: ((Bool) -> Void)?
+    var onRunStop: (() -> Void)?
     var htmlLoader: ((_ deviceId: String, _ path: String) -> FileLoad?)?
     var pagePicks: PagePicks?
     private var menuGestures: [UIGestureRecognizer] = []
@@ -444,6 +449,11 @@ final class TranscriptListView: UIScrollView, RowViewDelegate, UIScrollViewDeleg
             pendingFold = nil
             return UIViewPropertyAnimator(duration: Motion.fold, curve: .easeOut)
         }
+        let folded = visible.contains { key, view in
+            guard view.kind == .control, let a = height(old, key), let b = height(new, key) else { return false }
+            return a != b
+        }
+        if folded { return UIViewPropertyAnimator(duration: Motion.card, timingParameters: Motion.cardCurve) }
         let grew = visible.contains { key, view in
             view.kind == .tools && (height(new, key) ?? 0) > (height(old, key) ?? .greatestFiniteMagnitude)
         }
@@ -515,7 +525,7 @@ final class TranscriptListView: UIScrollView, RowViewDelegate, UIScrollViewDeleg
         }
         let badges = placeMarks(frame)
         if let animation, !moves.isEmpty {
-            for (view, _) in moves where view.kind == .tools { view.clipsToBounds = true }
+            for (view, _) in moves where view.kind == .tools || view.kind == .control { view.clipsToBounds = true }
             animation.addAnimations {
                 for (view, rect) in moves { view.frame = rect }
                 for (badge, origin) in badges { badge.frame.origin = origin }
@@ -948,6 +958,31 @@ final class TranscriptListView: UIScrollView, RowViewDelegate, UIScrollViewDeleg
         vc.present(nav, animated: true)
     }
 
+    func rowView(_ view: RowView, pictureFor stage: ControlStage) -> UIView {
+        let turn = stage.turn
+        let live = runs[turn] ?? {
+            let live = ControlPictureView()
+            live.load = { [weak self] seq in await self?.runPicture?(turn, seq) }
+            live.addAction(UIAction { [weak self, weak live] _ in
+                guard let live else { return }
+                self?.onRunOpen?(turn, live)
+            }, for: .touchUpInside)
+            runs[turn] = live
+            return live
+        }()
+        live.show(stage)
+        return live
+    }
+
+    func rowView(_ view: RowView, foldRun open: Bool, live: Bool) {
+        pendingFold = nil
+        guard live else { return engine.toggle(key: view.key) }
+        engine.setControlHidden(hidden: open)
+        onRunHidden?(open)
+    }
+
+    func rowViewStopRun(_ view: RowView) { onRunStop?() }
+
     private func pageQuote(row key: UInt64) -> ((String) -> Void)? {
         onQuote.map { quote in { quote(Quote(text: $0, whole: false, place: .init(key: key, words: nil))) } }
     }
@@ -1173,9 +1208,6 @@ final class BadgeCardViewController: UIViewController {
         let box = UIView()
         box.backgroundColor = Palette.chip
         box.layer.cornerRadius = 8
-        let rule = UIView()
-        rule.backgroundColor = Palette.accent.withAlphaComponent(0.35)
-        rule.layer.cornerRadius = 1
         let location = UILabel()
         location.font = Fonts.ui(.mono, 11)
         location.textColor = Palette.tertiary
@@ -1186,16 +1218,12 @@ final class BadgeCardViewController: UIViewController {
         body.textColor = Palette.text
         body.numberOfLines = 0
         body.text = row.body
-        for v in [rule, location, body] {
+        for v in [location, body] {
             v.translatesAutoresizingMaskIntoConstraints = false
             box.addSubview(v)
         }
         NSLayoutConstraint.activate([
-            rule.leadingAnchor.constraint(equalTo: box.leadingAnchor, constant: 8),
-            rule.topAnchor.constraint(equalTo: box.topAnchor, constant: 8),
-            rule.bottomAnchor.constraint(equalTo: box.bottomAnchor, constant: -8),
-            rule.widthAnchor.constraint(equalToConstant: 2),
-            location.leadingAnchor.constraint(equalTo: rule.trailingAnchor, constant: 8),
+            location.leadingAnchor.constraint(equalTo: box.leadingAnchor, constant: 10),
             location.trailingAnchor.constraint(equalTo: box.trailingAnchor, constant: -10),
             location.topAnchor.constraint(equalTo: box.topAnchor, constant: 8),
             body.leadingAnchor.constraint(equalTo: location.leadingAnchor),

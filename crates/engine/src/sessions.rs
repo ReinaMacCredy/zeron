@@ -32,7 +32,7 @@ use zeron_doc::{
 use zeron_harness::{
     CancellationToken, Harness, HarnessError, RunControls, SteerMessage, TurnControl,
 };
-use zeron_proto::tools::ToolGroup;
+use zeron_proto::tools::{BROWSER_TOOL, ToolGroup};
 use zeron_proto::{
     AccessMode, AgentEvent, AnchorRole, ApprovalAction, Chat, Compaction, DoneStatus, HarnessId, RunRequest,
     GoalPause, GoalReading, Session, SessionBranch, SessionGoal, SessionStatus, ToolCall, ToolDiff,
@@ -146,6 +146,12 @@ pub(crate) struct SecretAnswer {
 }
 
 impl SecretAnswer {
+    pub(crate) fn signs_in(&self) -> bool {
+        self.input
+            .as_ref()
+            .is_some_and(|input| input.questions.iter().any(|q| q.sign_in().is_some()))
+    }
+
     pub(crate) fn finish(mut self, status: &str) -> bool {
         let input = self.input.take().expect("finished once");
         let delivered = input
@@ -292,11 +298,7 @@ fn ask_person(
 }
 
 pub(crate) fn asks_person(questions: &[UserInputQuestion]) -> bool {
-    questions.iter().all(|q| {
-        !q.is_computer()
-            || matches!(&q.kind, Some(zeron_proto::UserInputKind::Consent { tool: Some(tool), .. })
-                if tool == crate::computer::tools::native_browser::NAME)
-    })
+    questions.iter().all(|q| !q.is_computer() || q.is_consent())
 }
 
 fn release_deferred_inputs(
@@ -745,6 +747,7 @@ pub struct ComputerRun {
     pub run_id: String,
     pub turn_id: Option<String>,
     pub access: AccessMode,
+    pub sandbox: zeron_proto::SandboxLevel,
     pub run_computer_control: bool,
     pub turn_computer_control: bool,
     pub turn_desktop_revoked: bool,
@@ -1453,6 +1456,7 @@ impl Inner {
             || ["html_preview", "app_inspect"]
                 .iter()
                 .any(|tool| !disabled.contains(tool))
+            || (cfg!(target_os = "macos") && !disabled.contains(BROWSER_TOOL))
             || zeron_proto::tools::group_live(ToolGroup::Devices, &disabled)
     }
 
@@ -1484,6 +1488,8 @@ impl Inner {
             computer_guidance
                 .as_deref()
                 .filter(|_| live(ToolGroup::Computer)),
+            (cfg!(target_os = "macos") && !disabled.contains(BROWSER_TOOL))
+                .then_some(crate::computer::tools::native_browser::GUIDANCE),
             delegation_guidance
                 .as_deref()
                 .filter(|_| live(ToolGroup::Delegation)),
@@ -3189,11 +3195,15 @@ impl SessionsEngine {
         self.label_computer_chat(chat_id);
         let (harness, instance_id) = self.inner.resolve_for_chat(chat_id, harness_id)?;
         let launch = self.inner.instance_launch(instance_id.as_deref());
-        if request.computer_control && !harness.computer_tools_reachable() {
-            if !chat.as_ref().is_some_and(|chat| chat.delegation.is_some()) {
-                self.note_computer_unreachable(chat_id, harness_id);
-            }
-            request.computer_control = false;
+        if !request.effective_access().is_full_access()
+            && !chat.as_ref().is_some_and(|chat| chat.delegation.is_some())
+            && crate::computer::activation::parse_computer_invocation(&request.prompt).is_some()
+        {
+            self.write_system_note(
+                chat_id,
+                "Computer needs Full access",
+                Some("Set this chat to Full access, then send it again. The browser works in every access mode."),
+            );
         }
         let mut turn_computer = request.computer_control;
         let live_computer = lock(&self.inner.runs)
@@ -3714,18 +3724,6 @@ impl SessionsEngine {
             .resolve_for_chat(chat_id, harness_id)
             .map(|(harness, _)| harness.display_name().to_owned())
             .unwrap_or_else(|_| "This agent".into())
-    }
-
-    fn note_computer_unreachable(&self, chat_id: &str, harness_id: HarnessId) {
-        let name = self.harness_display_name(chat_id, harness_id);
-        let hint = format!(
-            "{name} does not receive Zeron's Computer tools. Switch this chat to Claude, Codex or another agent that does to use Computer."
-        );
-        self.write_system_note(
-            chat_id,
-            "Computer is unavailable for this turn",
-            Some(&hint),
-        );
     }
 
     fn note_computer_unavailable(&self, chat_id: &str, harness_id: HarnessId) {
@@ -5715,6 +5713,7 @@ impl SessionsEngine {
             run_id: run.run_id.clone(),
             turn_id: turn.as_ref().map(|turn| turn.id.clone()),
             access: run.runtime_config.request.access,
+            sandbox: run.runtime_config.request.sandbox,
             run_computer_control: run.runtime_config.request.computer_control,
             turn_computer_control: turn.as_ref().is_some_and(|turn| turn.computer_control),
             turn_desktop_revoked: turn.as_ref().is_some_and(|turn| turn.desktop_revoked),
@@ -6002,6 +6001,31 @@ impl SessionsEngine {
         }
     }
 
+    /// Whether a turn gets the `computer` tool: switched on, or asked for by this message, in a
+    /// chat with full access (as `agent_gate` rules its calls).
+    pub fn resolve_computer_control(
+        &self,
+        chat_id: &str,
+        doc_generation: u64,
+        text: &str,
+        user_authored: bool,
+        stamped_generation: Option<u64>,
+    ) -> bool {
+        self.computer().is_some_and(|computer| {
+            computer.resolve_computer_control(
+                chat_id,
+                doc_generation,
+                text,
+                user_authored,
+                stamped_generation,
+            )
+        }) && self
+            .inner
+            .workspace()
+            .and_then(|workspace| workspace.chat_config(chat_id))
+            .is_none_or(|config| config.access.is_full_access())
+    }
+
     pub fn live_computer_control(&self, chat_id: &str) -> Option<bool> {
         lock(&self.inner.runs)
             .get(chat_id)
@@ -6220,8 +6244,8 @@ impl SessionsEngine {
                         return;
                     }
                     request.computer_control = false;
-                    if let (Some(computer), Ok(handle)) = (sessions.computer(), host.open(&chat_id)) {
-                        request.computer_control = computer.resolve_computer_control(
+                    if let Ok(handle) = host.open(&chat_id) {
+                        request.computer_control = sessions.resolve_computer_control(
                             &chat_id,
                             handle.doc().computer_generation(),
                             &prompt_text,
@@ -15850,6 +15874,7 @@ mod tests {
                 .run_guidance("chat", computer, "")
         };
         let mut settings = zeron_proto::tools::ToolSettings::default();
+        settings.set_tool(BROWSER_TOOL, false);
         settings.set_tool("create_chat", false);
         registry.set_tool_settings(settings.clone());
         assert_eq!(
@@ -15892,6 +15917,7 @@ mod tests {
         let mut settings = zeron_proto::tools::ToolSettings::default();
         settings.set_group(ToolGroup::Delegation, false);
         settings.set_group(ToolGroup::Pages, false);
+        settings.set_tool(BROWSER_TOOL, false);
         registry.set_tool_settings(settings);
         let guidance = || {
             sessions
@@ -18761,7 +18787,7 @@ mod tests {
             );
         }
         let mut settings = zeron_proto::tools::ToolSettings::default();
-        for tool in ["html_preview", "app_inspect"] {
+        for tool in ["html_preview", "app_inspect", BROWSER_TOOL] {
             settings.set_tool(tool, false);
         }
         registry.set_tool_settings(settings);

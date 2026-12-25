@@ -1,6 +1,7 @@
 local ds = require("@ds")
 local Icon = require("@ds/icon")
 local Ask = require("@ds/composer_ask")
+local ControlAsk = require("@ds/control_ask")
 local P = require("@ds/pills")
 local FadeText = require("@ds/fade_text")
 local Menu = require("@ds/menu")
@@ -9,6 +10,7 @@ local sessions = require("@account/sessions")
 local route = require("@app/screens/shell/route")
 local store = require("@app/screens/chat/store")
 local shared = require("@app/screens/chat/shared")
+local SignIn = require("@app/screens/chat/sign_in")
 local motion = require("@ds/motion")
 
 local M = {}
@@ -95,8 +97,14 @@ local function kind_glyph(kind: string): Node
 	return question_glyph()
 end
 
-local function ask_body(item: any): Node
+local function ask_body(item: any, on_close: () -> ()): Node
 	local a = item.ask
+	if a.kind == "sign_in" then
+		return SignIn.card(item.chat, a, function()
+			on_close()
+			route.open_session(item.chat)
+		end)
+	end
 	if item.secret then
 		local q = a.question or {}
 		return ui.column {
@@ -112,6 +120,19 @@ local function ask_body(item: any): Node
 				Icon { name = "shield-check", size = 13 },
 				ui.text { locale.t("ds.pills.secret"), text_size = ui.raw(12, "ask_pill.rs secret_body"), wrap = true },
 			},
+		}
+	end
+	if a.kind == "consent" then
+		local consent = table.clone(a.consent)
+		consent.request = item.request
+		return ControlAsk.Card {
+			bare = true,
+			ask = function(): any
+				return consent
+			end,
+			on_answer = function(answer: string): any
+				return store.waiting_answer { id = item.chat, request = item.request, decision = "answer", values = { answer }, text = "" }
+			end,
 		}
 	end
 	if a.kind == "approval" then
@@ -417,7 +438,7 @@ local Card = ui.component(function(props: { items: any, on_close: () -> () }): N
 					ui.text { kind_word(item.kind), weight = "$font.weight.medium", color = "$accent", wrap = false },
 					if from ~= "" then ui.text { `· {from}`, wrap = false } else nil,
 				},
-				if item.kind == "plan" or item.kind == "plan_approval" then plan_body(item) else ask_body(item),
+				if item.kind == "plan" or item.kind == "plan_approval" then plan_body(item) else ask_body(item, props.on_close),
 			}
 		end, { w_full = true, enter = { opacity = { 0, 1 }, x = { 8, 0 }, duration = 150 }, exit = { opacity = 0, duration = 80 } }),
 		ui.row {
@@ -456,7 +477,7 @@ local function kind_of(item: any): string
 	if item.kind == "plan" or item.kind == "plan_approval" then
 		return "plan"
 	end
-	return if item.ask and item.ask.kind == "approval" then "approval" else "question"
+	return if item.ask and (item.ask.kind == "approval" or item.ask.kind == "consent") then "approval" else "question"
 end
 
 local function waiting_words(items: { any }): string
@@ -477,7 +498,7 @@ local function fresh_words(item: any): string
 		return item.steps[1] or locale.s("ds.pills.approve_plan")
 	end
 	if kind == "approval" then
-		return item.ask.approval.title or ""
+		return (item.ask.approval or item.ask.consent).title or ""
 	end
 	return (item.ask.question or {}).text or ""
 end

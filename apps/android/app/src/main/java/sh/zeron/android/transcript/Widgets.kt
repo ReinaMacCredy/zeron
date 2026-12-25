@@ -149,6 +149,20 @@ private fun WidgetContent(state: TranscriptState, key: ULong, w: Widget, model: 
         is WidgetKind.CardButton -> Tap(kind.action::class.simpleName ?: "Card action") { actions.card(kind.action) }
         is WidgetKind.HtmlRender -> HtmlPageWidget(state, kind, actions)
         is WidgetKind.HtmlExpand -> HtmlExpandButton(kind, actions, palette)
+        is WidgetKind.ControlPicture -> androidx.compose.runtime.key(kind.stage.turn) { ControlPicture(state, kind.stage, palette, actions) }
+        is WidgetKind.ControlFold -> Tap(if (kind.open) "Hide" else "Show") {
+            haptics.performHapticFeedback(HapticFeedbackType.SegmentTick)
+            if (kind.live) {
+                state.hideRuns(kind.open)
+                actions.hideRuns(kind.open)
+            } else {
+                state.toggle(key)
+            }
+        }
+        WidgetKind.ControlStop -> Tap("Stop") {
+            haptics.performHapticFeedback(HapticFeedbackType.Confirm)
+            actions.stopRun()
+        }
     }
 }
 
@@ -298,6 +312,13 @@ private fun AssetIcon(name: String, tint: Color) {
         "photo" -> return ZIcon(ZIcons.Gallery, null, Modifier.fillMaxSize(), tint = tint)
         "wand.and.stars" -> return ZIcon(ZIcons.Magic, null, Modifier.fillMaxSize(), tint = tint)
         "command" -> return ZIcon(ZIcons.Command, null, Modifier.fillMaxSize(), tint = tint)
+        "cursorarrow" -> return ZIcon(ZIcons.Pointer, null, Modifier.fillMaxSize(), tint = tint)
+        "display" -> return ZIcon(ZIcons.Monitor, null, Modifier.fillMaxSize(), tint = tint)
+        "person" -> return ZIcon(ZIcons.Person, null, Modifier.fillMaxSize(), tint = tint)
+        "checkmark" -> return ZIcon(ZIcons.Check, null, Modifier.fillMaxSize(), tint = tint)
+        "stop.fill", "stop.circle" -> return ZIcon(ZIcons.Stop, null, Modifier.fillMaxSize(), tint = tint)
+        "chevron.up" -> return ZIcon(ZIcons.ChevronUp, null, Modifier.fillMaxSize(), tint = tint)
+        "chevron.down" -> return ZIcon(ZIcons.ChevronDown, null, Modifier.fillMaxSize(), tint = tint)
     }
     val image = remember(name) { IconAssets.load(context, name) } ?: return
     Image(

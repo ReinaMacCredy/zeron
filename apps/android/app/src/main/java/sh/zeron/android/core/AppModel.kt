@@ -160,6 +160,7 @@ class AppModel(private val app: Application) {
 
     /** Unsent composer text per chat (and the new-session page), kept across launches. */
     val drafts = Drafts(app)
+    val hiddenRuns = HiddenRuns(app)
 
     private val persistsNewSession get() = !launch.demo
     private var volatileNewSessionText = ""

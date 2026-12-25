@@ -384,6 +384,18 @@ impl FileLoad {
         })
     }
 
+    /// The copy from when the phone was held the other way.
+    async fn turned(&self) -> Option<HostFile> {
+        let [width, height] = self.file.fit?;
+        let turned = Remote {
+            fit: Some([height, width]),
+            ..self.file.clone()
+        };
+        let (device, name) = turned.key();
+        let cache = &self.client.inner.attachment_cache;
+        cache.find(&device, &name).await
+    }
+
     /// What there is to show next: the copy from before, then what the file holds now if that is something else;
     /// or a first look at a picture, then one that fits. `None` once there is nothing better. After an error it can
     /// be asked again and goes on from there; what is shown by then may be out of date.
@@ -395,9 +407,12 @@ impl FileLoad {
         let mut shown = self.shown.lock().await;
         let (client, who) = (&self.client, self.who());
         let (next, then) = match (shown.then, shown.file.clone()) {
-            (Then::First, _) => match (kept(client, &self.file).await, self.glance()) {
-                (Some(kept), _) => (Some(kept), Then::Newer),
-                (None, Some(glance)) => {
+            (Then::First, _) => {
+                if let Some(kept) = kept(client, &self.file).await {
+                    (Some(kept), Then::Newer)
+                } else if let Some(turned) = self.turned().await {
+                    (Some(turned), Then::Sharper)
+                } else if let Some(glance) = self.glance() {
                     let first = download(client, &glance, None, who).await?;
                     let then = if first.reduced {
                         Then::Sharper
@@ -405,12 +420,11 @@ impl FileLoad {
                         Then::Nothing
                     };
                     (Some(first), then)
+                } else {
+                    let file = download(client, &self.file, None, who).await?;
+                    (Some(file), Then::Nothing)
                 }
-                (None, None) => (
-                    Some(download(client, &self.file, None, who).await?),
-                    Then::Nothing,
-                ),
-            },
+            }
             (Then::Sharper, _) => (
                 Some(download(client, &self.file, None, who).await?),
                 Then::Nothing,

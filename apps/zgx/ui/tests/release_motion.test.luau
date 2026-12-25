@@ -167,6 +167,7 @@ local VISUALS = {
 		{ id = "markdown-fence-render", title = "Rendered Markdown", description = "" },
 		{ id = "mission-threads", title = "Threads tab", description = "" },
 		{ id = "mission-plan", title = "Plan card", description = "" },
+		{ id = "control-card", title = "The agent's page", description = "" },
 		{ id = "not-a-visual", title = "Nothing by its id", description = "" },
 	},
 	improvements = {
@@ -221,6 +222,7 @@ test("every visual the entry names draws in the dialog and the card's hero; a cl
 		"markdown-fence-render",
 		"mission-threads",
 		"mission-plan",
+		"control-card",
 	} do
 		expect(app:has(`#whats-new-highlights >> #whats-new-visual-{id}`)).to_be(true)
 	end
@@ -254,4 +256,5 @@ test("with motion reduced no clock runs and each visual holds its still frame", 
 	expect(app:has(`#whats-new-visual-task-depends >> "Blocked by"`)).to_be(true)
 	expect(app:has(`#whats-new-visual-mission-threads >> "Waiting on you"`)).to_be(true)
 	expect(app:has(`#whats-new-visual-mission-plan >> "Approved"`)).to_be(true)
+	expect(app:has(`#whats-new-visual-control-card >> "Take over"`)).to_be(true)
 end)

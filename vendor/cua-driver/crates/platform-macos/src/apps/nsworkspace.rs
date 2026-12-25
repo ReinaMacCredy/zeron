@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Cua AI, Inc.
+
 //! Thin NSWorkspace launch helpers.
 //!
 //! Wraps the two AppKit launch entry points used by Swift's `AppLauncher.swift`:
@@ -13,21 +16,30 @@
 //!   * `activates = false`         (background launch — no focus steal)
 //!   * `addsToRecentItems = false` (don't pollute the Apple menu)
 //!   * `createsNewApplicationInstance = …`
-//!   * `arguments = …` / `environment = …`
-//!   * `appleEvent = oapp(<bundleId>)` — synthetic `aevt/oapp` AppleEvent so
-//!     LaunchServices reliably triggers window creation on cold launch /
-//!     state-restored apps (see comments in Swift `AppLauncher.swift`).
+//!   * `arguments = …`
+//!   * `environment = …` — always set, from the user's account record
+//!     plus caller overrides (see `launch_env`)
+//!
+//! LaunchServices merges the configured environment over the environment
+//! of the process that makes the call; it cannot remove a variable. So the
+//! public entry points never make the call from the driver: they hand the
+//! request to a short-lived helper process whose own environment is exactly
+//! the launch environment (see `launch_helper`), and only the helper calls
+//! [`open_in_this_process`].
+//!   * `appleEvent = oapp|rapp(<bundleId>)` — synthetic `aevt/oapp` or
+//!     `aevt/rapp` AppleEvent so LaunchServices reliably triggers window
+//!     creation on cold launch and reopens a running app's hidden window.
 //!
 //! The Cocoa completion handler is bridged to a synchronous return value via
-//! a bounded completion channel + a 5s timeout. A wedged launch surfaces as an
+//! `tokio::sync::oneshot` + a 30s timeout. A wedged launch surfaces as an
 //! error instead of hanging the caller's worker thread.
 //!
-//! The `oapp` AppleEvent descriptor uses the
+//! The AppleEvent descriptor uses the
 //! `init(eventClass:eventID:targetDescriptor:returnID:transactionID:)`
 //! selector which `objc2-foundation 0.2.2` does not bind natively — we
 //! hand-roll the binding in [`apple_event`] via `extern_methods!`.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::ptr::NonNull;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -37,6 +49,8 @@ use objc2::rc::Retained;
 use objc2_app_kit::{NSRunningApplication, NSWorkspace, NSWorkspaceOpenConfiguration};
 use objc2_foundation::{NSAppleEventDescriptor, NSArray, NSDictionary, NSError, NSString, NSURL};
 
+use super::launch_helper::LaunchRequest;
+
 /// FourCharCode helper — packs a 4-byte ASCII tag into a `u32` the same way
 /// Apple's CoreServices headers do (`kCoreEventClass = 'aevt'` etc).
 const fn fourcc(s: &[u8; 4]) -> u32 {
@@ -45,6 +59,7 @@ const fn fourcc(s: &[u8; 4]) -> u32 {
 
 const K_CORE_EVENT_CLASS: u32 = fourcc(b"aevt"); // kCoreEventClass
 const K_AE_OPEN_APPLICATION: u32 = fourcc(b"oapp"); // kAEOpenApplication
+const K_AE_REOPEN_APPLICATION: u32 = fourcc(b"rapp"); // kAEReopenApplication
 const K_AUTO_GENERATE_RETURN_ID: i16 = -1; // kAutoGenerateReturnID
 const K_ANY_TRANSACTION_ID: i32 = 0; // kAnyTransactionID
 
@@ -52,33 +67,65 @@ const K_ANY_TRANSACTION_ID: i32 = 0; // kAnyTransactionID
 /// `NSWorkspaceOpenConfiguration` properties Swift `AppLauncher` sets.
 ///
 /// Always sends `activates = false` + `addsToRecentItems = false`. The
-/// optional fields are applied only when present so the builder doesn't
-/// override an inherited default.
+/// launched app's environment is exactly the one built from the user's
+/// account record with `environment` applied on top; nothing of the
+/// driver's own environment is added. `arguments` and the AppleEvent are
+/// applied only when present.
 #[derive(Default, Debug, Clone)]
 pub struct OpenConfig {
     /// `--args` for the launched process. Passed as argv entries (no shell
     /// expansion).
     pub arguments: Vec<String>,
-    /// Additional env vars merged into the current process environment.
+    /// Env vars set in the launched app, on top of the default launch
+    /// environment built from the user's account record (`HOME`, `USER`,
+    /// `LOGNAME`, `SHELL`, `PATH`, `TMPDIR`). These win over the defaults.
     pub environment: std::collections::HashMap<String, String>,
     /// Force a fresh application instance even if one is already running.
     pub creates_new_instance: bool,
-    /// Explicit application hiding (`open -j` / `hides = true`). This can
-    /// prevent window creation and is independent from nonactivating launch.
+    /// Attach a synthetic `aevt/oapp` or `aevt/rapp` AppleEvent addressed to
+    /// this bundle id. The event is selected from the target's running state
+    /// by `open_application`.
+    pub apple_event_bundle_id: Option<String>,
+    /// Launch the app hidden (`open -j`). This can keep it from creating a
+    /// window; it is not what makes a launch stay in the background.
     pub hidden: bool,
-    /// Application identity used to reconcile an accepted launch even when
-    /// LaunchServices does not deliver its completion callback.
-    pub bundle_id: Option<String>,
-    /// Attach a synthetic `aevt/oapp` only for a plain application launch.
-    /// URL opens deliver their own event and must not override it.
-    pub send_open_application_event: bool,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum ApplicationEvent {
+    Open,
+    Reopen,
+}
+
+impl ApplicationEvent {
+    const fn code(self) -> u32 {
+        match self {
+            Self::Open => K_AE_OPEN_APPLICATION,
+            Self::Reopen => K_AE_REOPEN_APPLICATION,
+        }
+    }
+}
+
+fn application_event(target_already_running: bool, creates_new_instance: bool) -> ApplicationEvent {
+    if target_already_running && !creates_new_instance {
+        ApplicationEvent::Reopen
+    } else {
+        ApplicationEvent::Open
+    }
 }
 
 /// One-shot timeout for the LaunchServices completion handler. A wedged
 /// `open(...)` call returns `Err(LaunchError::Timeout)` instead of hanging
 /// the calling thread forever.
-const COMPLETION_TIMEOUT: Duration = Duration::from_secs(5);
+pub(crate) const COMPLETION_TIMEOUT: Duration = Duration::from_secs(8);
 const COMPLETION_POLL_INTERVAL: Duration = Duration::from_millis(50);
+/// Bounded grace window given to LaunchServices' completion handler before
+/// reconciliation may settle on a process that was already running.
+///
+/// The clean launch helper exits as soon as `wait_for_completion` returns;
+/// returning a pre-existing PID on the first poll lets the helper exit before
+/// LaunchServices finishes delivering the open or reopen event to the app.
+const EXISTING_TARGET_GRACE: Duration = Duration::from_secs(5);
 
 /// Errors returned by the NSWorkspace launch helpers.
 #[derive(Debug, thiserror::Error)]
@@ -94,8 +141,37 @@ pub enum LaunchError {
     Timeout,
     #[error("invalid url: {0}")]
     BadUrl(String),
+    #[error("launch helper failed: {0}")]
+    Helper(String),
     #[error("native launch was cancelled before dispatch")]
     Cancelled,
+}
+
+impl LaunchRequest {
+    /// The request for launching `app` with `cfg`, handing it `urls`.
+    ///
+    /// The environment is complete: the user's launch environment with the
+    /// caller's variables from `cfg.environment` applied last.
+    fn new(app: &str, urls: &[String], cfg: &OpenConfig) -> Self {
+        let environment: BTreeMap<String, String> =
+            super::launch_env::current_user_launch_environment(&cfg.environment)
+                .into_iter()
+                .collect();
+        LaunchRequest {
+            app: app.to_owned(),
+            urls: urls.to_vec(),
+            arguments: cfg.arguments.clone(),
+            environment,
+            creates_new_instance: cfg.creates_new_instance,
+            apple_event_bundle_id: cfg.apple_event_bundle_id.clone(),
+            hidden: cfg.hidden,
+        }
+    }
+}
+
+/// A stopped input gate launches nothing, however far the lookup had got.
+fn admit_launch(gate: &crate::input::cancellation::InputGate) -> Result<(), LaunchError> {
+    gate.ensure_active().map_err(|_| LaunchError::Cancelled)
 }
 
 /// Launch the application bundle at `app_url`, no URL handoff.
@@ -106,8 +182,8 @@ pub enum LaunchError {
 /// ```
 /// — the URL points to a `.app` bundle, NSWorkspace launches it,
 /// `activates = false` keeps the prior frontmost app on top, and the
-/// `oapp` AppleEvent attached to the configuration triggers window creation
-/// on cold launch.
+/// `oapp` or `rapp` AppleEvent attached to `cfg.appleEvent` triggers window
+/// creation on cold launch or reopens the window of an already-running app.
 /// `app_url` may be either:
 ///   * a bundle id (`com.apple.Safari`) — resolved via
 ///     `NSWorkspace.URLForApplicationWithBundleIdentifier`, preserving
@@ -117,20 +193,61 @@ pub enum LaunchError {
 ///     can't be re-opened from its `path()` string),
 ///   * a filesystem path to an `.app` bundle (`/Applications/Foo.app`),
 ///   * a URL string with a scheme (`file:///...`, `http://...`).
-pub fn open_application(
+///
+/// Returns the pid of the launched (or reopened) app. The LaunchServices
+/// call is made by the launch helper, so the app gets exactly the launch
+/// environment and none of the driver's own variables.
+///
+/// A plain launch of an app that already shows a window reuses it: a reopen
+/// event can add a browser window or bring the app forward.
+pub fn open_application(app_url: &str, cfg: &OpenConfig) -> Result<i32, LaunchError> {
+    admit_launch(crate::input::cancellation::gate())?;
+    if let Some(pid) = reuse_running_application(cfg) {
+        return Ok(pid);
+    }
+    super::launch_helper::launch(&LaunchRequest::new(app_url, &[], cfg))
+}
+
+/// Make the LaunchServices call for `request` from this process.
+///
+/// LaunchServices gives the app this process's environment merged with the
+/// request's, so only the launch helper, whose environment is the request's
+/// environment, may call this.
+pub(crate) fn open_in_this_process(request: &LaunchRequest) -> Result<i32, LaunchError> {
+    let cfg = OpenConfig {
+        arguments: request.arguments.clone(),
+        environment: Default::default(),
+        creates_new_instance: request.creates_new_instance,
+        apple_event_bundle_id: request.apple_event_bundle_id.clone(),
+        hidden: request.hidden,
+    };
+    let running = if request.urls.is_empty() {
+        open_application_in_this_process(&request.app, &cfg, &request.environment)?
+    } else {
+        open_urls_with_application_in_this_process(
+            &request.urls,
+            &request.app,
+            &cfg,
+            &request.environment,
+        )?
+    };
+    Ok(unsafe { running.processIdentifier() })
+}
+
+fn open_application_in_this_process(
     app_url: &str,
     cfg: &OpenConfig,
+    environment: &BTreeMap<String, String>,
 ) -> Result<Retained<NSRunningApplication>, LaunchError> {
-    // Reopening an existing browser can create another window or activate it
-    // even when LaunchServices itself was told not to activate. A plain launch
-    // already has its intended effect when the process is running.
-    if let Some(running) = reuse_running_application(cfg) {
-        return Ok(running);
-    }
     let ws = unsafe { NSWorkspace::sharedWorkspace() };
     let url = resolve_application_url(&ws, app_url)?;
-    let config = build_configuration(cfg);
-    let reconciliation = Reconciliation::new(cfg, false);
+    let reconciliation = Reconciliation::new(cfg);
+    let event = application_event(
+        reconciliation.target_already_running(),
+        cfg.creates_new_instance,
+    );
+    let reopening = event == ApplicationEvent::Reopen;
+    let config = build_configuration(cfg, event, environment);
 
     let (tx, rx) = std::sync::mpsc::sync_channel::<CompletionResult>(1);
     // NSWorkspace may invoke its completion on another thread; retain atomic
@@ -143,11 +260,28 @@ pub fn open_application(
     tracing::debug!(target: "platform_macos::apps::nsworkspace",
         ?app_url, "calling openApplicationAtURL");
 
-    dispatch_launch(crate::input::cancellation::gate(), || unsafe {
+    unsafe {
         ws.openApplicationAtURL_configuration_completionHandler(&url, &config, Some(&block));
-    })?;
+    }
 
-    wait_for_completion(rx, reconciliation)
+    let running = wait_for_completion(rx, reconciliation)?;
+    if reopening && !cfg.hidden {
+        unhide_without_activating(&running);
+    }
+    Ok(running)
+}
+
+/// A reopen event only asks the app to show a window. Whether a hidden app
+/// does so is its own choice (a bare AppKit app that was not started through
+/// LaunchServices ignores it), so unhide it here. `unhide` never activates,
+/// which keeps the previous frontmost app on top.
+fn unhide_without_activating(running: &NSRunningApplication) {
+    unsafe {
+        if running.isHidden() && !running.unhide() {
+            tracing::debug!(target: "platform_macos::apps::nsworkspace",
+                "NSRunningApplication.unhide was refused for a reopened app");
+        }
+    }
 }
 
 /// Launch the application bundle at `app_url` and hand it `urls` via
@@ -158,15 +292,28 @@ pub fn open_application(
 /// NSWorkspace.shared.open(urls, withApplicationAt: appURL,
 ///                         configuration: cfg) { app, err in … }
 /// ```
+///
+/// Returns the pid of the app. Like [`open_application`], the call is made
+/// by the launch helper.
 pub fn open_urls_with_application(
     urls: &[String],
     app_url: &str,
     cfg: &OpenConfig,
+) -> Result<i32, LaunchError> {
+    admit_launch(crate::input::cancellation::gate())?;
+    super::launch_helper::launch(&LaunchRequest::new(app_url, urls, cfg))
+}
+
+fn open_urls_with_application_in_this_process(
+    urls: &[String],
+    app_url: &str,
+    cfg: &OpenConfig,
+    environment: &BTreeMap<String, String>,
 ) -> Result<Retained<NSRunningApplication>, LaunchError> {
     let ws = unsafe { NSWorkspace::sharedWorkspace() };
     let url = resolve_application_url(&ws, app_url)?;
-    let config = build_configuration(cfg);
-    let reconciliation = Reconciliation::new(cfg, true);
+    let config = build_configuration(cfg, ApplicationEvent::Open, environment);
+    let reconciliation = Reconciliation::new(cfg);
 
     let ns_urls: Vec<Retained<NSURL>> = urls
         .iter()
@@ -185,25 +332,16 @@ pub fn open_urls_with_application(
     tracing::debug!(target: "platform_macos::apps::nsworkspace",
         ?app_url, urls_len = urls.len(), "calling openURLs:withApplicationAtURL");
 
-    dispatch_launch(crate::input::cancellation::gate(), || unsafe {
+    unsafe {
         ws.openURLs_withApplicationAtURL_configuration_completionHandler(
             &ns_array,
             &url,
             &config,
             Some(&block),
         );
-    })?;
+    }
 
     wait_for_completion(rx, reconciliation)
-}
-
-/// Resolution and configuration may block. Serialize only the actual OS
-/// dispatch with Stop, so a cancelled preflight cannot launch afterwards.
-fn dispatch_launch(
-    gate: &crate::input::cancellation::InputGate,
-    dispatch: impl FnOnce(),
-) -> Result<(), LaunchError> {
-    gate.post(dispatch).map_err(|_| LaunchError::Cancelled)
 }
 
 // ── Internal helpers ─────────────────────────────────────────────────────────
@@ -211,16 +349,21 @@ fn dispatch_launch(
 /// Build an `NSWorkspaceOpenConfiguration` from `cfg`.
 ///
 /// Always sets `activates = false` and `addsToRecentItems = false` to match
-/// Swift's background-launch invariant.
-fn build_configuration(cfg: &OpenConfig) -> Retained<NSWorkspaceOpenConfiguration> {
+/// Swift's background-launch invariant, and always sets `environment` as
+/// the launched app's environment.
+fn build_configuration(
+    cfg: &OpenConfig,
+    application_event: ApplicationEvent,
+    environment: &BTreeMap<String, String>,
+) -> Retained<NSWorkspaceOpenConfiguration> {
     let config = unsafe { NSWorkspaceOpenConfiguration::configuration() };
     unsafe {
         config.setActivates(false);
+        config.setHides(cfg.hidden);
         config.setHidesOthers(false);
         config.setPromptsUserIfNeeded(false);
         config.setAddsToRecentItems(false);
         config.setCreatesNewApplicationInstance(cfg.creates_new_instance);
-        config.setHides(cfg.hidden);
 
         if !cfg.arguments.is_empty() {
             let strs: Vec<Retained<NSString>> = cfg
@@ -232,30 +375,22 @@ fn build_configuration(cfg: &OpenConfig) -> Retained<NSWorkspaceOpenConfiguratio
             config.setArguments(&arr);
         }
 
-        if !cfg.environment.is_empty() {
-            // Pass ONLY the caller's explicit overrides — never merge in
-            // `std::env::vars()`. The launching process inherits its
-            // environment from the user's shell (or systemd/launchd
-            // service), which carries secrets, tokens, API keys, SSH
-            // agent sockets, etc. Forwarding any of that to every
-            // launched app is a real security leak.
-            //
-            // If `cfg.environment` is empty we don't set the field at
-            // all (above guard) — LaunchServices then applies the
-            // default app environment, same as a Finder double-click.
-            let entries: Vec<(&String, &String)> = cfg.environment.iter().collect();
-            let keys: Vec<Retained<NSString>> =
-                entries.iter().map(|(k, _)| NSString::from_str(k)).collect();
-            let vals: Vec<Retained<NSString>> =
-                entries.iter().map(|(_, v)| NSString::from_str(v)).collect();
-            let key_refs: Vec<&NSString> = keys.iter().map(|s| s.as_ref()).collect();
-            let dict = NSDictionary::from_vec(&key_refs, vals);
-            config.setEnvironment(&dict);
-        }
+        // Always set the environment. LaunchServices merges it over this
+        // process's own environment; it cannot remove a variable. This runs
+        // in the launch helper, whose own environment is this same launch
+        // environment, so the merge adds nothing of the driver's.
+        let entries: Vec<(&String, &String)> = environment.iter().collect();
+        let keys: Vec<Retained<NSString>> =
+            entries.iter().map(|(k, _)| NSString::from_str(k)).collect();
+        let vals: Vec<Retained<NSString>> =
+            entries.iter().map(|(_, v)| NSString::from_str(v)).collect();
+        let key_refs: Vec<&NSString> = keys.iter().map(|s| s.as_ref()).collect();
+        let dict = NSDictionary::from_vec(&key_refs, vals);
+        config.setEnvironment(&dict);
 
-        if let Some(bid) = &cfg.bundle_id {
-            if cfg.send_open_application_event && !bid.is_empty() {
-                let event = apple_event::open_application_event(bid);
+        if let Some(bid) = &cfg.apple_event_bundle_id {
+            if !bid.is_empty() {
+                let event = apple_event::application_event(bid, application_event.code());
                 config.setAppleEvent(Some(&event));
             }
         }
@@ -330,8 +465,8 @@ struct Reconciliation {
 }
 
 impl Reconciliation {
-    fn new(cfg: &OpenConfig, require_new_registration: bool) -> Self {
-        let bundle_id = cfg.bundle_id.clone();
+    fn new(cfg: &OpenConfig) -> Self {
+        let bundle_id = cfg.apple_event_bundle_id.clone();
         let pids_before_request = bundle_id
             .as_deref()
             .map(running_pids_for_bundle)
@@ -339,9 +474,7 @@ impl Reconciliation {
         Self {
             bundle_id,
             pids_before_request,
-            // A process that predated a URL handoff does not prove the URLs
-            // were accepted. Reconcile only a newly registered process there.
-            require_new_pid: cfg.creates_new_instance || require_new_registration,
+            require_new_pid: cfg.creates_new_instance,
         }
     }
 
@@ -349,45 +482,64 @@ impl Reconciliation {
         let bundle_id = self.bundle_id.as_deref()?;
         running_application_for_bundle(bundle_id, &self.pids_before_request, self.require_new_pid)
     }
+
+    fn target_already_running(&self) -> bool {
+        !self.pids_before_request.is_empty()
+    }
+
+    fn grace(&self) -> Duration {
+        reconciliation_grace(self.target_already_running(), self.require_new_pid)
+    }
+}
+
+fn reconciliation_grace(target_already_running: bool, require_new_pid: bool) -> Duration {
+    if target_already_running && !require_new_pid {
+        EXISTING_TARGET_GRACE
+    } else {
+        Duration::ZERO
+    }
 }
 
 fn can_reuse_running_application(cfg: &OpenConfig) -> bool {
     !cfg.creates_new_instance && cfg.arguments.is_empty() && cfg.environment.is_empty()
 }
 
-/// Reuse the process without an open/reopen AppleEvent. Changing its hidden
-/// state is an explicit launch option; AXHidden never requests activation.
-fn reuse_running_application(cfg: &OpenConfig) -> Option<Retained<NSRunningApplication>> {
+/// The running app a plain launch is already satisfied by. An app with no
+/// window is not: only a reopen event makes it show one.
+fn reuse_running_application(cfg: &OpenConfig) -> Option<i32> {
     if !can_reuse_running_application(cfg) {
         return None;
     }
-    let bundle_id = cfg.bundle_id.as_deref()?;
-    let app = running_application_for_bundle(bundle_id, &HashSet::new(), false)?;
-    unsafe {
-        if app.isHidden() != cfg.hidden {
-            let observed = super::set_app_hidden(app.processIdentifier(), cfg.hidden);
-            if !matches!(observed, Ok(Some(hidden)) if hidden == cfg.hidden) {
-                // The process still exists even if the visibility request failed.
-                // Return its identity so the launch result reports actual hidden
-                // state and no_usable_window instead of claiming launch failure.
-                // Never retry the mutation or reopen the app as recovery.
-                tracing::warn!(
-                    target: "platform_macos::apps::nsworkspace",
-                    pid = app.processIdentifier(),
-                    requested_hidden = cfg.hidden,
-                    "running application's visibility change was not confirmed"
-                );
-            }
+    let app = running_application_for_bundle(
+        cfg.apple_event_bundle_id.as_deref()?,
+        &HashSet::new(),
+        false,
+    )?;
+    let (pid, is_hidden) = unsafe { (app.processIdentifier(), app.isHidden()) };
+    let has_window = crate::windows::pid_windows_with_space_snapshot(pid, false)
+        .windows
+        .iter()
+        .any(|window| window.layer == 0 && window.bounds.width > 1.0 && window.bounds.height > 1.0);
+    if !has_window && !cfg.hidden {
+        return None;
+    }
+    if is_hidden != cfg.hidden {
+        let observed = super::set_app_hidden(pid, cfg.hidden);
+        if !matches!(observed, Ok(Some(hidden)) if hidden == cfg.hidden) {
+            // The process exists whether or not its visibility changed, and
+            // the launch result reports the state it is really in.
+            tracing::warn!(
+                target: "platform_macos::apps::nsworkspace",
+                pid,
+                requested_hidden = cfg.hidden,
+                "running application's visibility change was not confirmed"
+            );
         }
     }
-    Some(app)
+    Some(pid)
 }
 
 /// Whether any live process is running under `bundle_id`.
-///
-/// Callers use this to decide whether `arguments` can be delivered at all:
-/// LaunchServices drops configuration arguments when it hands a launch to an
-/// already-running instance (see `apps::effective_creates_new_instance`).
 pub(crate) fn bundle_is_running(bundle_id: &str) -> bool {
     !running_pids_for_bundle(bundle_id).is_empty()
 }
@@ -471,24 +623,34 @@ fn make_completion_block(
 /// LaunchServices can accept an `openApplication...` request and register an
 /// `NSRunningApplication` without delivering the callback to a background
 /// daemon. Treating the callback as the sole success signal turns that state
-/// into a false timeout. Poll the authoritative running-app state
-/// while retaining the callback as the preferred source of Cocoa errors.
+/// into a false 30-second timeout. Poll the authoritative running-app state
+/// while retaining the callback as the preferred source of Cocoa errors. When
+/// targeting an already-running instance without creating a new one, defer
+/// reconciliation for [`EXISTING_TARGET_GRACE`] so the completion handler can
+/// settle first and deliver the open or reopen event before the helper exits.
 fn wait_for_completion(
     rx: std::sync::mpsc::Receiver<CompletionResult>,
     reconciliation: Reconciliation,
 ) -> Result<Retained<NSRunningApplication>, LaunchError> {
-    wait_for_launch_signal(rx, COMPLETION_TIMEOUT, COMPLETION_POLL_INTERVAL, || {
-        reconciliation.running_application()
-    })
+    wait_for_launch_signal(
+        rx,
+        COMPLETION_TIMEOUT,
+        COMPLETION_POLL_INTERVAL,
+        reconciliation.grace(),
+        || reconciliation.running_application(),
+    )
 }
 
 fn wait_for_launch_signal<T>(
     rx: std::sync::mpsc::Receiver<Result<T, LaunchError>>,
     timeout: Duration,
     poll_interval: Duration,
+    reconcile_grace: Duration,
     mut reconcile: impl FnMut() -> Option<T>,
 ) -> Result<T, LaunchError> {
-    let deadline = Instant::now() + timeout;
+    let started = Instant::now();
+    let deadline = started + timeout;
+    let reconcile_at = started + reconcile_grace.min(timeout);
     let mut callback_disconnected = false;
 
     loop {
@@ -502,15 +664,22 @@ fn wait_for_launch_signal<T>(
             }
         }
 
-        if let Some(running) = reconcile() {
-            return Ok(running);
+        let mut now = Instant::now();
+        if now >= reconcile_at {
+            if let Some(running) = reconcile() {
+                return Ok(running);
+            }
+            now = Instant::now();
         }
 
-        let now = Instant::now();
         if now >= deadline {
             return Err(LaunchError::Timeout);
         }
-        let wait = poll_interval.min(deadline.saturating_duration_since(now));
+        let wait = if now < reconcile_at {
+            reconcile_at.saturating_duration_since(now)
+        } else {
+            poll_interval.min(deadline.saturating_duration_since(now))
+        };
 
         if callback_disconnected {
             std::thread::sleep(wait);
@@ -530,21 +699,20 @@ fn wait_for_launch_signal<T>(
 #[cfg(test)]
 mod tests {
     use super::{
-        can_reuse_running_application, dispatch_launch, reconciliation_pid, wait_for_launch_signal, LaunchError,
-        OpenConfig,
+        admit_launch, application_event, can_reuse_running_application, reconciliation_grace,
+        reconciliation_pid, wait_for_launch_signal, ApplicationEvent, LaunchError, OpenConfig,
+        Reconciliation, EXISTING_TARGET_GRACE, K_AE_OPEN_APPLICATION, K_AE_REOPEN_APPLICATION,
     };
     use std::collections::HashSet;
     use std::sync::mpsc;
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
     #[test]
-    fn stop_during_resolution_prevents_launch_dispatch() {
+    fn a_stopped_gate_launches_nothing() {
         let gate = crate::input::cancellation::InputGate::default();
-        let mut dispatched = false;
+        assert!(admit_launch(&gate).is_ok());
         gate.cancel_and_wait(Duration::ZERO);
-        let result = dispatch_launch(&gate, || dispatched = true);
-        assert!(matches!(result, Err(LaunchError::Cancelled)));
-        assert!(!dispatched);
+        assert!(matches!(admit_launch(&gate), Err(LaunchError::Cancelled)));
     }
 
     #[test]
@@ -580,6 +748,7 @@ mod tests {
             rx,
             Duration::from_millis(100),
             Duration::from_millis(1),
+            Duration::ZERO,
             || {
                 polls += 1;
                 (polls == 3).then_some(4242)
@@ -599,6 +768,7 @@ mod tests {
             rx,
             Duration::from_millis(100),
             Duration::from_millis(1),
+            Duration::ZERO,
             || Some(4242),
         );
 
@@ -612,6 +782,7 @@ mod tests {
             rx,
             Duration::from_millis(5),
             Duration::from_millis(1),
+            Duration::ZERO,
             || None,
         );
 
@@ -634,23 +805,271 @@ mod tests {
             Some(100)
         );
     }
+
+    #[test]
+    fn existing_target_reconciliation_uses_grace_only_when_reusing_running_app() {
+        let existing = Reconciliation {
+            bundle_id: Some("com.example.App".to_owned()),
+            pids_before_request: HashSet::from([100]),
+            require_new_pid: false,
+        };
+        let cold = Reconciliation {
+            bundle_id: Some("com.example.App".to_owned()),
+            pids_before_request: HashSet::new(),
+            require_new_pid: false,
+        };
+        let new_instance = Reconciliation {
+            bundle_id: Some("com.example.App".to_owned()),
+            pids_before_request: HashSet::from([100]),
+            require_new_pid: true,
+        };
+
+        assert!(!EXISTING_TARGET_GRACE.is_zero());
+        assert_eq!(existing.grace(), EXISTING_TARGET_GRACE);
+        assert_eq!(cold.grace(), Duration::ZERO);
+        assert_eq!(new_instance.grace(), Duration::ZERO);
+    }
+
+    #[test]
+    fn reconciliation_waits_for_grace_window_before_settling() {
+        let (_tx, rx) = mpsc::sync_channel(1);
+        let grace = Duration::from_millis(40);
+        let started = Instant::now();
+        let mut polls = 0;
+
+        let result = wait_for_launch_signal(
+            rx,
+            Duration::from_secs(5),
+            Duration::from_millis(5),
+            grace,
+            || {
+                polls += 1;
+                Some(100)
+            },
+        );
+
+        let elapsed = started.elapsed();
+        assert_eq!(result.unwrap(), 100);
+        assert_eq!(polls, 1);
+        assert!(elapsed >= grace);
+        assert!(elapsed < Duration::from_secs(2));
+    }
+
+    #[test]
+    fn cold_launch_and_new_instance_reconcile_without_grace_delay() {
+        let (_tx, rx) = mpsc::sync_channel(1);
+        let mut polls = 0;
+        let cold = wait_for_launch_signal(
+            rx,
+            Duration::from_secs(5),
+            Duration::from_millis(50),
+            reconciliation_grace(false, false),
+            || {
+                polls += 1;
+                Some(100)
+            },
+        );
+        assert_eq!(cold.unwrap(), 100);
+        assert_eq!(polls, 1);
+
+        let (_tx, rx) = mpsc::sync_channel(1);
+        let before = HashSet::from([100]);
+        let mut polls = 0;
+        let new_instance = wait_for_launch_signal(
+            rx,
+            Duration::from_secs(5),
+            Duration::from_millis(1),
+            reconciliation_grace(true, true),
+            || {
+                polls += 1;
+                let current = if polls == 1 {
+                    HashSet::from([100])
+                } else {
+                    HashSet::from([100, 200])
+                };
+                reconciliation_pid(&current, &before, true)
+            },
+        );
+        assert_eq!(new_instance.unwrap(), 200);
+        assert_eq!(polls, 2);
+    }
+
+    #[test]
+    fn callback_arriving_during_grace_window_wins_immediately() {
+        let (tx, rx) = mpsc::sync_channel(1);
+        let started = Instant::now();
+        let sender = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(15));
+            tx.send(Ok(200)).unwrap();
+        });
+        let mut polls = 0;
+
+        let result = wait_for_launch_signal(
+            rx,
+            Duration::from_secs(10),
+            Duration::from_millis(50),
+            EXISTING_TARGET_GRACE,
+            || {
+                polls += 1;
+                Some(100)
+            },
+        );
+        sender.join().unwrap();
+
+        assert_eq!(result.unwrap(), 200);
+        assert_eq!(polls, 0);
+        assert!(started.elapsed() < Duration::from_secs(2));
+    }
+
+    #[test]
+    fn callback_error_arriving_during_grace_window_wins_over_existing_pid() {
+        let (tx, rx) = mpsc::sync_channel(1);
+        let started = Instant::now();
+        let sender = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(15));
+            tx.send(Err(LaunchError::Cocoa("denied".to_owned())))
+                .unwrap();
+        });
+        let mut polls = 0;
+
+        let result = wait_for_launch_signal(
+            rx,
+            Duration::from_secs(10),
+            Duration::from_millis(50),
+            EXISTING_TARGET_GRACE,
+            || {
+                polls += 1;
+                Some(100)
+            },
+        );
+        sender.join().unwrap();
+
+        assert!(matches!(result, Err(LaunchError::Cocoa(message)) if message == "denied"));
+        assert_eq!(polls, 0);
+        assert!(started.elapsed() < Duration::from_secs(2));
+    }
+
+    #[test]
+    fn grace_window_clamps_to_shorter_timeout() {
+        let timeout = Duration::from_millis(40);
+
+        let (_tx, rx) = mpsc::sync_channel(1);
+        let started = Instant::now();
+        let mut polls = 0;
+        let running = wait_for_launch_signal(
+            rx,
+            timeout,
+            Duration::from_millis(5),
+            EXISTING_TARGET_GRACE,
+            || {
+                polls += 1;
+                Some(100)
+            },
+        );
+        let elapsed = started.elapsed();
+        assert_eq!(running.unwrap(), 100);
+        assert_eq!(polls, 1);
+        assert!(elapsed >= timeout);
+        assert!(elapsed < Duration::from_secs(2));
+
+        let (_tx, rx) = mpsc::sync_channel::<Result<i32, LaunchError>>(1);
+        let started = Instant::now();
+        let mut polls = 0;
+        let timed_out = wait_for_launch_signal(
+            rx,
+            timeout,
+            Duration::from_millis(5),
+            EXISTING_TARGET_GRACE,
+            || {
+                polls += 1;
+                None
+            },
+        );
+        let elapsed = started.elapsed();
+        assert!(matches!(timed_out, Err(LaunchError::Timeout)));
+        assert_eq!(polls, 1);
+        assert!(elapsed >= timeout);
+        assert!(elapsed < Duration::from_secs(2));
+
+        let (_tx, rx) = mpsc::sync_channel(1);
+        let mut polls = 0;
+        let immediate = wait_for_launch_signal(
+            rx,
+            Duration::ZERO,
+            Duration::from_millis(5),
+            EXISTING_TARGET_GRACE,
+            || {
+                polls += 1;
+                Some(100)
+            },
+        );
+        assert_eq!(immediate.unwrap(), 100);
+        assert_eq!(polls, 1);
+    }
+
+    #[test]
+    fn disconnected_callback_still_waits_for_grace_window() {
+        let (tx, rx) = mpsc::sync_channel(1);
+        drop(tx);
+        let grace = Duration::from_millis(40);
+        let started = Instant::now();
+        let mut polls = 0;
+
+        let result = wait_for_launch_signal(
+            rx,
+            Duration::from_secs(5),
+            Duration::from_millis(5),
+            grace,
+            || {
+                polls += 1;
+                Some(100)
+            },
+        );
+
+        let elapsed = started.elapsed();
+        assert_eq!(result.unwrap(), 100);
+        assert_eq!(polls, 1);
+        assert!(elapsed >= grace);
+        assert!(elapsed < Duration::from_secs(2));
+    }
+
+    #[test]
+    fn running_existing_app_uses_reopen_event() {
+        let event = application_event(true, false);
+        assert_eq!(event, ApplicationEvent::Reopen);
+        assert_eq!(event.code(), K_AE_REOPEN_APPLICATION);
+    }
+
+    #[test]
+    fn not_running_app_uses_open_event() {
+        let event = application_event(false, false);
+        assert_eq!(event, ApplicationEvent::Open);
+        assert_eq!(event.code(), K_AE_OPEN_APPLICATION);
+    }
+
+    #[test]
+    fn new_instance_uses_open_event_even_when_app_is_running() {
+        let event = application_event(true, true);
+        assert_eq!(event, ApplicationEvent::Open);
+        assert_eq!(event.code(), K_AE_OPEN_APPLICATION);
+    }
 }
 
 /// Hand-rolled binding for
 /// `-[NSAppleEventDescriptor initWithEventClass:eventID:targetDescriptor:returnID:transactionID:]`
-/// (and the associated `OpenApplication` event constructor) — the selector
+/// (and the associated application event constructor) — the selector
 /// is not exposed by `objc2-foundation 0.2.2`.
 mod apple_event {
     use super::{
-        NSAppleEventDescriptor, NSString, Retained, K_AE_OPEN_APPLICATION, K_ANY_TRANSACTION_ID,
+        NSAppleEventDescriptor, NSString, Retained, K_ANY_TRANSACTION_ID,
         K_AUTO_GENERATE_RETURN_ID, K_CORE_EVENT_CLASS,
     };
     use objc2::msg_send_id;
     use objc2::rc::Allocated;
     use objc2::ClassType;
 
-    /// Build an `aevt/oapp` AppleEvent addressed to the bundle id `bid`.
-    pub fn open_application_event(bid: &str) -> Retained<NSAppleEventDescriptor> {
+    /// Build an `aevt/oapp` or `aevt/rapp` AppleEvent addressed to `bid`.
+    pub fn application_event(bid: &str, event_id: u32) -> Retained<NSAppleEventDescriptor> {
         let target_string = NSString::from_str(bid);
         let target: Retained<NSAppleEventDescriptor> =
             unsafe { NSAppleEventDescriptor::descriptorWithBundleIdentifier(&target_string) };
@@ -661,7 +1080,7 @@ mod apple_event {
             let event: Retained<NSAppleEventDescriptor> = msg_send_id![
                 alloc,
                 initWithEventClass: K_CORE_EVENT_CLASS,
-                eventID: K_AE_OPEN_APPLICATION,
+                eventID: event_id,
                 targetDescriptor: &*target,
                 returnID: K_AUTO_GENERATE_RETURN_ID,
                 transactionID: K_ANY_TRANSACTION_ID,

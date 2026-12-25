@@ -971,6 +971,9 @@ struct RunCommandParams {
     timeout_ms: Option<u64>,
     #[serde(default)]
     background: bool,
+    /// A background command of the project in `cwd`: it gets the folders an Action gets.
+    #[serde(default)]
+    project_env: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -4896,6 +4899,10 @@ fn forwardable(method: &str) -> bool {
             | methods::REQUEST_COMPACT
             | methods::WATCH_BACKGROUND_OUTPUT
             | methods::WATCH_TOKEN_RATE
+            | methods::WATCH_CONTROL
+            | methods::GET_CONTROL_SESSION
+            | methods::GET_CONTROL_PICTURE
+            | methods::STOP_CONTROL
             | methods::WATCH_COMPOSER_PREDICTION
             | methods::FORK_CHAT
             | methods::REWIND_CHAT
@@ -5097,6 +5104,7 @@ fn is_stream_method(method: &str) -> bool {
             | methods::WATCH_QUEUE
             | methods::WATCH_BACKGROUND_OUTPUT
             | methods::WATCH_TOKEN_RATE
+            | methods::WATCH_CONTROL
             | methods::WATCH_COMPOSER_PREDICTION
             | methods::SUBSCRIBE_TERMINAL
             | methods::WATCH_BACKGROUND_COMMANDS
@@ -5786,8 +5794,8 @@ impl EngineRpc {
             }
             methods::LIST_DELEGATED_TASKS => {
                 let p: StopWaitingParams = parse_params(params)?;
-                let sessions = self.workspace.merged_sessions(&self.sessions.watch_sessions());
-                RpcReply::value(&self.sessions.delegations().views(&p.chat_id, &sessions))
+                let sessions = || self.workspace.merged_sessions(&self.sessions.watch_sessions());
+                RpcReply::value(&self.sessions.delegations().views(&p.chat_id, sessions))
             }
             methods::GET_ASYNC_DELEGATION => RpcReply::value(&serde_json::json!({
                 "enabled": true,
@@ -6236,6 +6244,7 @@ impl EngineRpc {
                         ["terminal", "run_on_device"]
                             .into_iter()
                             .chain(zeron_proto::computer::ZERON_COMPUTER_TOOL_NAMES.iter().copied())
+                            .filter(|name| *name != zeron_proto::tools::BROWSER_TOOL)
                             .map(str::to_owned),
                     );
                 }
@@ -7019,6 +7028,15 @@ impl EngineRpc {
                     .answer(&self.sessions, p)
                     .map_err(RpcError::Failed)?;
                 RpcReply::value(&serde_json::json!({ "ok": true }))
+            }
+            methods::ANSWER_SIGN_IN => {
+                let outcome = self
+                    .computer()?
+                    .sign_ins()
+                    .answer(parse_params(params)?)
+                    .await
+                    .map_err(RpcError::Failed)?;
+                RpcReply::value(&serde_json::json!({ "outcome": outcome }))
             }
             methods::QUEUE_COMMAND => {
                 let p: QueueCommandParams = parse_params(params)?;
@@ -9596,9 +9614,16 @@ impl EngineRpc {
                     resolve_open_terminal_cwd(p.cwd, chat_cwd, None, &self.repos.scratch_root())
                         .map_err(RpcError::Failed)?;
                 if p.background {
+                    let folder = std::path::Path::new(&cwd);
+                    let root = crate::workspace_host::linked_worktree_root(folder);
+                    let env = [
+                        ("ZERON_PROJECT_ROOT", root.as_deref().map_or(folder, std::path::Path::new)),
+                        ("ZERON_WORKTREE_PATH", folder),
+                    ];
+                    let env: &[_] = if p.project_env { &env } else { &[] };
                     let started = self
                         .commands
-                        .start(&cwd, &p.command, p.chat_id.as_deref())
+                        .start(&cwd, &p.command, p.chat_id.as_deref(), env)
                         .map_err(RpcError::Failed)?;
                     if let Ok(value) = serde_json::to_value(&started) {
                         self.show_command(None, &value);
@@ -10045,8 +10070,7 @@ impl EngineRpc {
             }
             methods::WATCH_ZERON_BROWSER_HOST => Ok(RpcReply::Stream(
                 self.computer()?
-                    .pane()
-                    .register()
+                    .host_browser()
                     .map_err(RpcError::Failed)?
                     .filter_map(|item| async move { serde_json::to_value(item).ok() })
                     .boxed(),
@@ -10419,11 +10443,52 @@ impl EngineRpc {
                     Some(app) => computer.stop_app(&p.chat_id, app).await,
                     None => {
                         computer
-                            .revoke_desktop(&p.chat_id, crate::computer::runtime::RevokeSource::Stop)
+                            .stop_control(&p.chat_id, crate::computer::runtime::RevokeSource::Stop)
                             .await
                     }
                 };
                 RpcReply::value(&serde_json::json!({ "revoked": revoked }))
+            }
+            methods::WATCH_CONTROL => {
+                let p: ChatParams = parse_params(params)?;
+                let shown = self.computer()?.control().watch(&p.chat_id);
+                Ok(RpcReply::Stream(
+                    futures::stream::unfold((shown, true), |(mut shown, first)| async move {
+                        if !first {
+                            shown.changed().await.ok()?;
+                        }
+                        let session = shown.borrow_and_update().clone();
+                        Some((serde_json::json!({ "session": session.as_deref() }), (shown, false)))
+                    })
+                    .boxed(),
+                ))
+            }
+            methods::GET_CONTROL_SESSION => {
+                let p: zeron_proto::control::GetControlSessionParams = parse_params(params)?;
+                let session = self.computer()?.control().recorded(&p.chat_id, &p.turn);
+                RpcReply::value(&serde_json::json!({ "session": session.as_deref() }))
+            }
+            methods::GET_CONTROL_PICTURE => {
+                let p: zeron_proto::control::GetControlPictureParams = parse_params(params)?;
+                let picture = self.computer()?.control().picture(&p.chat_id, &p.turn, p.seq);
+                RpcReply::value(&serde_json::json!({ "picture": picture }))
+            }
+            methods::STOP_CONTROL => {
+                let p: ChatParams = parse_params(params)?;
+                self.computer()?
+                    .stop_control(&p.chat_id, crate::computer::runtime::RevokeSource::Stop)
+                    .await;
+                RpcReply::value(&serde_json::json!({}))
+            }
+            methods::HOLD_CONTROL => {
+                let p: zeron_proto::control::HoldControlParams = parse_params(params)?;
+                self.computer()?.hold_control(&p.chat_id, p.held);
+                RpcReply::value(&serde_json::json!({}))
+            }
+            methods::REPORT_CONTROL => {
+                let p: zeron_proto::control::ReportControlParams = parse_params(params)?;
+                self.computer()?.report_control(&p.chat_id, &p.report);
+                RpcReply::value(&serde_json::json!({}))
             }
             methods::WATCH_COMPUTER_EVENTS => {
                 let events = self.computer()?.subscribe_events();

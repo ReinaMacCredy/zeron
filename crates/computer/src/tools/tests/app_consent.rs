@@ -8,9 +8,11 @@ use crate::approval_gate::ApprovalDecision;
 use crate::consent_cards::{consent_decision, consent_question};
 use crate::fake_backend::FakeComputerBackendOptions;
 use crate::manager::ComputerConsentCard;
+use crate::manager::tests::app;
 use crate::tools::consent::{COMPUTER_APP_CONSENT_DENIED_CODE, COMPUTER_APP_WINDOW_REQUIRED_CODE};
 use crate::tools::tests::Harness;
 use zeron_proto::UserInputAnswer;
+use zeron_proto::computer::cards::consent_card;
 
 fn cards(h: &Harness) -> Vec<ComputerConsentCard> {
     h.approvals.cards.lock().unwrap().clone()
@@ -74,7 +76,7 @@ async fn approving_one_app_raises_a_new_card_naming_the_next_app_in_the_same_tur
     assert!(
         question
             .question
-            .starts_with("Allow Computer to use Calculator?"),
+            .starts_with("Let the agent use Calculator?"),
         "{}",
         question.question
     );
@@ -171,6 +173,40 @@ async fn an_unverified_app_says_so_and_cannot_be_always_allowed() {
         cards(&h).len(),
         2,
         "nothing was saved for the unverified app"
+    );
+    h.dispose().await;
+}
+
+#[tokio::test]
+async fn two_apps_with_one_name_are_told_apart_on_the_card() {
+    let h = harness_with(HarnessOptions {
+        backend: fake_with(FakeComputerBackendOptions {
+            apps: Some(vec![
+                app(1_001, "Terminal", "org.kde.konsole", true),
+                app(1_002, "Term\u{200B}inal", "org.other.terminal", false),
+            ]),
+            ..FakeComputerBackendOptions::default()
+        }),
+        ..HarnessOptions::default()
+    });
+    h.decide(ApprovalDecision::Accept);
+    for window in ["fake-terminal", "fake-calculator"] {
+        assert!(
+            !h.call("computer_type_text", type_into(window))
+                .await
+                .is_error
+        );
+    }
+    let titles: Vec<String> = cards(&h)
+        .iter()
+        .map(|card| consent_card(&consent_question(card)).title)
+        .collect();
+    assert_eq!(
+        titles,
+        [
+            "Let the agent use Terminal (org.kde.konsole)?",
+            "Let the agent use Terminal (org.other.terminal)?",
+        ]
     );
     h.dispose().await;
 }

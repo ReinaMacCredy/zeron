@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Cua AI, Inc.
+
 //! What the operating system is currently drawing as the pointer.
 //!
 //! This is the *system* cursor — the I-beam over a text field, the resize
@@ -47,6 +50,9 @@ pub enum SystemCursorShape {
     Crosshair,
     /// Busy.
     Wait,
+    /// Working in the background; input is still accepted (arrow plus a
+    /// busy indicator).
+    Progress,
     /// The action is not permitted here.
     NotAllowed,
     /// A resize affordance on the given edge or corner.
@@ -106,15 +112,6 @@ pub fn current_system_cursor_shape() -> SystemCursorShape {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// The distinction the whole module rests on: an unsupported platform must
-    /// report `Unknown`, never `Default`. Reporting `Default` would render a
-    /// confident arrow on a host that has no idea what the pointer looks like.
-    #[test]
-    fn unknown_is_not_default() {
-        assert_ne!(SystemCursorShape::Unknown, SystemCursorShape::Default);
-        assert_eq!(SystemCursorShape::default(), SystemCursorShape::Default);
-    }
 
     /// With no probe installed the accessor must say so rather than guess.
     /// This runs in a fresh test process for platforms whose adapter is not

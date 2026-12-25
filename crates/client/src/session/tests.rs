@@ -5,6 +5,7 @@ use zeron_doc::{
     MessagePart, MessageRole, SessionCommandEntry, SessionCommandPayload, SessionCommandStatus,
     SessionMessageEntry,
 };
+use zeron_proto::control::ControlState;
 use zeron_proto::{UserInputKind, UserInputQuestion};
 
 use super::{Entry, SessionHandle, open_input};
@@ -311,33 +312,47 @@ fn a_consent_answer_settles_the_card_once() {
     });
 }
 
+fn control_state(session: &SessionHandle, turn: &str) -> Option<ControlState> {
+    session.snapshot().controls.get(turn).map(|control| control.state)
+}
+
 #[test]
-fn still_frames_come_from_an_online_host_only() {
+fn a_chat_on_screen_has_its_live_run_and_asks_once_for_an_older_one() {
     let runtime = crate::runtime::shared();
     let (client, _dir) = demo(true);
-    let offline = client.open_session("chat-blog").unwrap();
-    assert!(!offline.composer().host.online);
-    assert_eq!(
-        runtime.block_on(offline.computer_still_frame()).unwrap(),
-        None,
-        "an offline host is never asked (the demo would refuse the call)"
-    );
-    let session = client.open_session("chat-computer").unwrap();
+    let session = client.open_session("chat-browser").unwrap();
     wait_for("the host", || session.composer().host.online);
-    let still = runtime
-        .block_on(session.computer_still_frame())
-        .unwrap()
-        .expect("a frame");
-    assert_eq!(still.sequence, 1);
-    assert_eq!(&still.image[1..4], b"PNG");
+    session.want_control("m1");
+    assert!(session.snapshot().controls.is_empty(), "nothing is asked of a host that has not answered the watch");
+    session.set_view_attached(true);
+    wait_for("the live run", || control_state(&session, "m3") == Some(ControlState::Asking));
+    wait_for("the older run", || control_state(&session, "m1") == Some(ControlState::Done));
+    let first = runtime.block_on(session.control_picture("m1", 0)).unwrap().unwrap();
+    assert_eq!(&first[1..4], b"PNG");
+    let again = runtime.block_on(session.control_picture("m1", 0)).unwrap().unwrap();
+    assert!(Arc::ptr_eq(&first, &again), "a step's picture is fetched once");
 
-    let (client, _dir) = demo(false);
+    session.answer_consent("browser-consent-demo", "consent", "Allow").unwrap();
+    wait_for("the run", || control_state(&session, "m3") == Some(ControlState::Done));
+    let done = session.snapshot().controls["m3"].clone();
+    assert_eq!(done.steps.len(), 6);
+    assert_eq!(done.steps[2].label, "Clicked “Ceramic mug”");
+}
+
+#[test]
+fn a_turn_the_host_moved_on_from_is_never_left_running() {
+    let (client, _dir) = demo(true);
     let session = client.open_session("chat-computer").unwrap();
     wait_for("the host", || session.composer().host.online);
-    assert_eq!(
-        runtime.block_on(session.computer_still_frame()).unwrap(),
-        None
-    );
+    session.set_view_attached(true);
+    wait_for("the live run", || control_state(&session, "m1") == Some(ControlState::Running));
+    let mut next = (*session.snapshot().controls["m1"]).clone();
+    next.turn = "m9".into();
+    session.core.set_control(Some(next));
+    wait_for("both turns", || control_state(&session, "m9") == Some(ControlState::Running));
+    assert_eq!(control_state(&session, "m1"), Some(ControlState::Done));
+    session.core.set_control(None);
+    wait_for("a restarted host", || control_state(&session, "m9") == Some(ControlState::Done));
 }
 
 fn park_on_background_agent(session: &SessionHandle, held_by_subagents: bool) {
@@ -429,23 +444,16 @@ fn revoked_notes(session: &SessionHandle) -> usize {
 }
 
 #[test]
-fn stop_revokes_this_chat_once_and_ends_its_preview() {
+fn stop_ends_this_chats_run_and_not_its_turn() {
     let runtime = crate::runtime::shared();
     let (client, _dir) = demo(true);
     let session = client.open_session("chat-computer").unwrap();
     wait_for("the host", || session.composer().host.online);
-    wait_for("the fixture", || session.snapshot().transcript_len > 0);
-    let before = revoked_notes(&session);
-    assert!(runtime.block_on(session.computer_stop()).unwrap());
-    assert!(
-        !runtime.block_on(session.computer_stop()).unwrap(),
-        "nothing left to revoke"
-    );
-    wait_for("the revoked note", || revoked_notes(&session) == before + 1);
-    assert_eq!(
-        runtime.block_on(session.computer_still_frame()).unwrap(),
-        None
-    );
+    session.set_view_attached(true);
+    wait_for("the live run", || control_state(&session, "m1") == Some(ControlState::Running));
+    runtime.block_on(session.stop_control()).unwrap();
+    wait_for("the stop", || control_state(&session, "m1") == Some(ControlState::Stopped));
+    assert!(session.composer().live.turn_running);
 }
 
 #[test]
@@ -471,23 +479,14 @@ fn the_mac_page_stop_revokes_every_live_chat_on_that_mac() {
         confirm.confirm,
         Some(format!("Stop computer use on {}?", page.title))
     );
-    assert!(
-        runtime
-            .block_on(session.computer_still_frame())
-            .unwrap()
-            .is_some()
-    );
+    session.set_view_attached(true);
+    wait_for("the live run", || control_state(&session, "m1") == Some(ControlState::Running));
+    let before = revoked_notes(&session);
     runtime
         .block_on(client.host_action(&host, "mac", "stop-computer", None))
         .unwrap();
-    assert_eq!(
-        runtime.block_on(session.computer_still_frame()).unwrap(),
-        None
-    );
-    assert!(
-        !runtime.block_on(session.computer_stop()).unwrap(),
-        "the Mac page already revoked this chat"
-    );
+    wait_for("the stop", || control_state(&session, "m1") == Some(ControlState::Stopped));
+    wait_for("the revoked note", || revoked_notes(&session) == before + 1);
     let linux = client
         .workspace()
         .devices

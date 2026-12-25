@@ -74,6 +74,7 @@ local Mentions = require("@self/chat_mentions")
 local Pills = require("@self/pills")
 local HtmlCard = require("@self/html_card")
 local Rows = require("@self/transcript_rows")
+local ControlCard = require("@self/control_card")
 local MessageEdit = require("@self/message_edit")
 local toast = require("@self/toast")
 
@@ -200,11 +201,7 @@ export type Props = {
 	pages: HtmlCard.Pages?,
 	-- A secret card's answer: the secret, or nil to decline (a promise).
 	on_secret: ((request: string, secret: string?) -> any)?,
-	ask_card: { asked: (request: string) -> boolean, answer: (request: string, answer: any) -> any }?,
-	-- A computer card's answer (a promise); whether its first-use words show, and that one was allowed.
-	on_computer: ((request: string, question: string, answer: string) -> any)?,
-	computer_disclosure: (() -> boolean)?,
-	on_computer_approved: (() -> ())?,
+	ask_card: { asked: (request: string) -> boolean, answer: (request: string, answer: any) -> any, signs_in: ((request: string) -> boolean)? }?,
 	-- A "Computer is off" card's Use for this request.
 	on_computer_enable: (() -> ())?,
 	-- A Claude Code command card's Retry.
@@ -255,7 +252,7 @@ export type TranscriptFind = {
 export type Draft = { id: string, text: string, part: string?, part_text: string?, thought: string?, thought_text: string? }
 export type Block = {
 	id: string,
-	kind: "text" | "tools" | "work" | "visual" | "display_failed" | "images" | "line" | "html" | "delegated",
+	kind: "text" | "tools" | "work" | "visual" | "display_failed" | "images" | "line" | "html" | "delegated" | "control",
 	text: string?,
 	line: string?,
 	-- Pictures an agent showed (`show_image`, a generated image), one after
@@ -927,10 +924,7 @@ type View = {
 	page_selection: ((s: any?) -> ())?,
 	page_mention: ((text: string, who: string) -> ())?,
 	on_secret: ((request: string, secret: string?) -> any)?,
-	ask_card: { asked: (request: string) -> boolean, answer: (request: string, answer: any) -> any }?,
-	on_computer: ((request: string, question: string, answer: string) -> any)?,
-	computer_disclosure: (() -> boolean)?,
-	on_computer_approved: (() -> ())?,
+	ask_card: { asked: (request: string) -> boolean, answer: (request: string, answer: any) -> any, signs_in: ((request: string) -> boolean)? }?,
 	on_computer_enable: (() -> ())?,
 	file_link: ((target: string) -> boolean)?,
 	file_cards: Markdown.FileCards?,
@@ -1026,6 +1020,8 @@ local function guess_block(b: Block): number
 		return if b.live then 26 * math.max(1, #(b.tools or {})) else 26
 	elseif b.kind == "delegated" then
 		return tree_line.TREE.header + tree_line.TREE.row * #(b.tasks or {})
+	elseif b.kind == "control" then
+		return 34
 	end
 	return 240
 end
@@ -1104,7 +1100,7 @@ local function blocks_of(list: () -> { Block }, m: Message, now: () -> Message, 
 				return ui.column { w_full = true, min_w = 0, gap = "$space.3", group, card(of :: string) }
 			end, { w_full = true, min_w = 0 })
 		end
-		if b.kind == "tools" or b.kind == "work" then
+		local function activity(): Node
 			return Activity {
 				key = `{m.id}:{b.id}`,
 				open_subagent = if view then view.open_subagent else nil,
@@ -1141,6 +1137,22 @@ local function blocks_of(list: () -> { Block }, m: Message, now: () -> Message, 
 						}
 					end
 					else nil,
+			}
+		end
+		if b.kind == "tools" or b.kind == "work" then
+			return activity()
+		end
+		if b.kind == "control" then
+			return ControlCard.Block {
+				message = m.id,
+				now = function(): any
+					return brow:get()
+				end,
+				streaming = function(): boolean
+					return now().streaming == true
+				end,
+				plain = activity,
+				signs_in = if view and view.ask_card then view.ask_card.signs_in else nil,
 			}
 		end
 		if b.kind == "html" then
@@ -1257,15 +1269,10 @@ local function blocks_of(list: () -> { Block }, m: Message, now: () -> Message, 
 					end, { w_full = true, min_w = 0 })
 				elseif line == "secret" then
 					return Rows.Secret { key = key, now = now_b, find = find, on_answer = if view then view.on_secret else nil }
-				elseif line == "computer_consent" or line == "computer_foreground" then
-					return Rows.ComputerApproval {
-						key = key,
-						now = now_b,
-						find = find,
-						on_answer = if view then view.on_computer else nil,
-						disclosure = if view then view.computer_disclosure else nil,
-						on_approved = if view then view.on_computer_approved else nil,
-					}
+				elseif line == "sign_in" then
+					return Rows.SignIn { key = key, now = now_b, find = find }
+				elseif line == "computer_consent" then
+					return Rows.ComputerConsent { key = key, now = now_b, find = find }
 				elseif line == "computer_notice" then
 					return Rows.ComputerNotice { key = key, now = now_b, find = find, on_enable = if view then view.on_computer_enable else nil }
 				elseif line == "error" then
@@ -3529,7 +3536,7 @@ local function Transcript(props: Props): Node
 		end
 		return if voice_of(x, props) == "peer" then x.from_chat else nil
 	end
-	local cards_open: { [string]: boolean } = {}
+	local peers_unfolded: { [string]: boolean } = {}
 	local function peer_card(m: Message, index: State<number>, shape: () -> string, hovered: () -> boolean): Node
 		local ids = ui.computed(function(): { string }
 			local s = shape()
@@ -3550,80 +3557,55 @@ local function Transcript(props: Props): Node
 				strip({ id = id, role = "user", text = "" } :: Message, now :: any, hov),
 			}
 		end
-		local open = ui.use_state(cards_open[m.id] == true)
-		ui.effect(function()
-			cards_open[m.id] = if open:get() then true else nil
-		end)
-		local function newest(): string
-			local l = ids:get()
-			return l[#l] or m.id
-		end
-		return ui.column {
-			w_full = true,
-			min_w = 0,
-			Threads.Card {
-				id = `card-{m.id}`,
-				from = m.from_chat :: string,
-				threads = props.threads,
-				ids = function(): { string }
-					return ids:get()
-				end,
-				text = function(id: string): string
-					local x = at(id)
-					return if x then said_of(x) else ""
-				end,
-				clock = function(id: string): string?
-					local x = at(id)
-					return if x then x.clock else nil
-				end,
-				open = open,
-				fresh = function(): boolean
-					local came = arrived[m.id]
-					return came ~= nil and ui.now() - came < 1500
-				end,
-				woken = function(): boolean
-					return string.sub(shape(), 6, 6) == "w"
-				end,
-				found = if find
-					then function(): boolean
-						local c = (find :: TranscriptFind).current()
-						if not c then
-							return false
-						end
-						local i = index:get()
-						return c.row >= i and c.row < i + #ids:get()
+		return Threads.Card {
+			id = `card-{m.id}`,
+			from = m.from_chat :: string,
+			threads = props.threads,
+			ids = function(): { string }
+				return ids:get()
+			end,
+			clock = function(id: string): string?
+				local x = at(id)
+				return if x then x.clock else nil
+			end,
+			unfolded = peers_unfolded,
+			fresh = function(): boolean
+				local came = arrived[m.id]
+				return came ~= nil and ui.now() - came < 1500
+			end,
+			woken = function(): boolean
+				return string.sub(shape(), 6, 6) == "w"
+			end,
+			found = if find
+				then function(id: string): boolean
+					local c = (find :: TranscriptFind).current()
+					if not c then
+						return false
 					end
-					else nil,
-				body = function(id: string): Node
-					return ui.column {
-						class = "message message-peer",
-						provide = { message = id },
-						w_full = true,
-						min_w = 0,
-						Markdown {
-							text = function(): string
-								local x = at(id)
-								return if x then said_of(x) else ""
-							end,
-							breaks = true,
-							open = props.open_link,
-							chat_mark = chat_mark,
-							link_menu = props.link_menu,
-							find = if find_for then find_for(`{id}:u`) else nil,
-						},
-					}
-				end,
-				lane = lane,
-				hovered = hovered,
-			},
-			ui.show(
-				function(): boolean
-					return not open:get()
-				end,
-				ui.presence(newest, function(id: string): Node
-					return lane(id, hovered)
-				end, { w_full = true })
-			),
+					return c.row == index:get() + (table.find(ids:get(), id) or 0) - 1
+				end
+				else nil,
+			body = function(id: string): Node
+				return ui.column {
+					class = "message message-peer",
+					provide = { message = id },
+					w_full = true,
+					min_w = 0,
+					Markdown {
+						text = function(): string
+							local x = at(id)
+							return if x then said_of(x) else ""
+						end,
+						breaks = true,
+						open = props.open_link,
+						chat_mark = chat_mark,
+						link_menu = props.link_menu,
+						find = if find_for then find_for(`{id}:u`) else nil,
+					},
+				}
+			end,
+			lane = lane,
+			hovered = hovered,
 		}
 	end
 
@@ -4132,7 +4114,7 @@ local function Transcript(props: Props): Node
 								end
 							end, handback = function(step: string): Threads.Handback?
 							return handbacks:get()[step]
-						end, plan_body = plan_body, plan_found = plan_found, find = find_for, working = props.working, wash = washed, pages = props.pages, page_selection = if props.annotate then page_selection else nil, page_mention = if props.annotate then page_mention else nil, on_secret = props.on_secret, ask_card = props.ask_card, on_computer = props.on_computer, computer_disclosure = props.computer_disclosure, on_computer_approved = props.on_computer_approved, on_computer_enable = props.on_computer_enable, file_link = props.file_link, open_file = tool_open, file_opens = tool_opens, on_sign_in = props.on_sign_in, actions = branch_actions(m, state), run_code = props.run_code, on_visual_send = props.on_visual_send, hold = hold_still })),
+						end, plan_body = plan_body, plan_found = plan_found, find = find_for, working = props.working, wash = washed, pages = props.pages, page_selection = if props.annotate then page_selection else nil, page_mention = if props.annotate then page_mention else nil, on_secret = props.on_secret, ask_card = props.ask_card, on_computer_enable = props.on_computer_enable, file_link = props.file_link, open_file = tool_open, file_opens = tool_opens, on_sign_in = props.on_sign_in, actions = branch_actions(m, state), run_code = props.run_code, on_visual_send = props.on_visual_send, hold = hold_still })),
 				-- The wait for a compaction after the last row (the agent's,
 				-- once its turn ended): in the trailer's place.
 				ui.presence(function(): string?
