@@ -99,7 +99,10 @@ impl Harness for RecordingHarness {
                 }
             }
         });
-        let delay = self.step_delay;
+        // Both agents of a compare hold; a retry, asked third, runs.
+        let holds = request.prompt.contains("HOLD UNTIL STOPPED")
+            && self.prompts.lock().unwrap().iter().filter(|p| p.contains("HOLD UNTIL STOPPED")).count() <= 2;
+        let delay = if holds { Duration::from_secs(600) } else { self.step_delay };
         let limited = self.id == HarnessId::Codex
             && (request.prompt.contains("LIMIT ME") || request.prompt.contains("LIMIT SOON"));
         let resets_in = if request.prompt.contains("LIMIT SOON") {
@@ -2781,7 +2784,7 @@ async fn a_compare_runs_never_waking_children_and_the_next_turn_learns_the_kept_
 #[tokio::test]
 async fn a_failed_compare_child_runs_its_request_again_on_retry() {
     use zeron_proto::compare::methods::{RETRY_COMPARE, START_COMPARE};
-    let rig = rig(Duration::from_secs(1));
+    let rig = rig(Duration::from_millis(5));
     let client = zeron_rpc::memory_client(rig.core.rpc_service());
     queue_run(&rig.core, "lead", "run-0", "msg-0", "Fix calc.py and USE TOOLS");
     wait_for(
@@ -2792,7 +2795,7 @@ async fn a_failed_compare_child_runs_its_request_again_on_retry() {
     let started = client
         .call(
             START_COMPARE,
-            serde_json::json!({ "ownerChatId": "lead", "text": "Draft the hero", "agents": compare_agents() }),
+            serde_json::json!({ "ownerChatId": "lead", "text": "Draft the hero. HOLD UNTIL STOPPED", "agents": compare_agents() }),
         )
         .await
         .expect("start");
