@@ -619,6 +619,16 @@ impl ClientInner {
         }
     }
 
+    /// A chat that works or waits stays loaded, what its view left need not: that is megabytes each.
+    pub(crate) fn trim_layouts(&self) {
+        let mut cores = self.cores();
+        cores.retain(|core| core.has_layout());
+        cores.sort_by_key(|core| std::cmp::Reverse(core.touched_ms()));
+        for core in cores.iter().skip(WARM_SESSION_CAP) {
+            core.take_layout();
+        }
+    }
+
     pub(crate) fn evict_sessions(&self) {
         let workspace = self.workspace.snapshot();
         let waits = |chat_id: &str| {

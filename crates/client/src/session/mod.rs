@@ -971,6 +971,10 @@ impl SessionCore {
         self.touched_ms.load(Ordering::Acquire)
     }
 
+    pub(crate) fn has_layout(&self) -> bool {
+        lock(&self.layout).is_some()
+    }
+
     pub(crate) fn take_layout(&self) -> Option<Box<dyn Any + Send>> {
         lock(&self.layout).take()
     }
@@ -1763,6 +1767,9 @@ impl SessionHandle {
     /// What a view leaves for the next one of this chat. It must not hold the chat or the client, which hold it.
     pub fn keep_layout(&self, layout: Box<dyn Any + Send>) {
         let _before = lock(&self.core.layout).replace(layout);
+        if let Ok(client) = self.core.client() {
+            client.trim_layouts();
+        }
     }
 
     pub fn take_layout(&self) -> Option<Box<dyn Any + Send>> {
