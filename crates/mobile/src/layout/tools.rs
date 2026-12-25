@@ -1764,10 +1764,9 @@ fn place_block(block: &DetailBlock, px: Px, bx: f32, by: f32, bw: f32, out: Opti
                 if let Some(n) = notice {
                     place_text(n, bx, by + (notice_h - n.lh) / 2.0, n.p.max_content_width() + 1.0, Some(o));
                 }
-                let bar = 3.0;
                 let gw = (*digits as f32 * 6.6 + 14.0).max(36.0) * T * px.v(1.0);
                 let marker_w = d(px, 28.0);
-                let code_x = bar + gw * 2.0 + marker_w + d(px, 12.0);
+                let code_x = gw * 2.0 + marker_w + d(px, 12.0);
                 let code_w = rows.iter().map(|r| r.text.p.max_content_width()).fold(0.0f32, f32::max);
                 let content = (code_x + code_w + d(px, 12.0)).max(bw);
                 o.begin_scroller(bx, by + notice_h, bw, body, content);
@@ -1781,25 +1780,19 @@ fn place_block(block: &DetailBlock, px: Px, bx: f32, by: f32, bw: f32, out: Opti
                         }
                         kind => {
                             match kind {
-                                DiffKind::Add => {
-                                    o.fill(0.0, ry, content, rh, 0.0, ColorRole::DiffAddWash);
-                                    o.fill(0.0, ry, bar, rh, 0.0, ColorRole::DiffAddBar);
-                                }
-                                DiffKind::Del => {
-                                    o.fill(0.0, ry, content, rh, 0.0, ColorRole::DiffDelWash);
-                                    o.fill(0.0, ry, bar, rh, 0.0, ColorRole::DiffDelBar);
-                                }
+                                DiffKind::Add => o.fill(0.0, ry, content, rh, 0.0, ColorRole::DiffAddWash),
+                                DiffKind::Del => o.fill(0.0, ry, content, rh, 0.0, ColorRole::DiffDelWash),
                                 _ => {}
                             }
                             for (i, n) in [&r.old, &r.new].into_iter().enumerate() {
                                 if let Some(n) = n {
                                     let w = n.p.max_content_width();
-                                    place_text(n, bar + gw * (i as f32 + 1.0) - d(px, 8.0) - w, ry + (rh - n.lh) / 2.0, w + 1.0, Some(o));
+                                    place_text(n, gw * (i as f32 + 1.0) - d(px, 8.0) - w, ry + (rh - n.lh) / 2.0, w + 1.0, Some(o));
                                 }
                             }
                             if let Some(m) = &r.marker {
                                 let w = m.p.max_content_width();
-                                place_text(m, bar + gw * 2.0 + (marker_w - w) / 2.0, ry + (rh - m.lh) / 2.0, w + 1.0, Some(o));
+                                place_text(m, gw * 2.0 + (marker_w - w) / 2.0, ry + (rh - m.lh) / 2.0, w + 1.0, Some(o));
                             }
                             place_text(&r.text, code_x, ry + (rh - r.text.lh) / 2.0, r.text.p.max_content_width() + 1.0, Some(o));
                         }
