@@ -1610,14 +1610,18 @@ ui.effect(function()
 	local now = sessions.now:get()
 	local known = sessions.work:get()
 	for parent, list in now.children or {} do
+		local away: { string } = {}
 		for _, c in list do
 			local ask = `{c.id}:{c.delegation or ""}`
 			if SETTLED[c.delegation or ""] and not known[c.id] and not asked_work[ask] then
 				asked_work[ask] = true
 				if sessions.away(c) then
-					sessions.load_work(parent, c.id)
+					table.insert(away, c.id)
 				end
 			end
+		end
+		if #away > 0 then
+			sessions.load_work(parent, away)
 		end
 	end
 end)
