@@ -584,7 +584,7 @@ async fn absolute_image_reads_work_from_a_chat_outside_any_checkout() {
     std::fs::create_dir_all(&images).unwrap();
     let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="4" height="4"/>"#;
     std::fs::write(images.join("shot.svg"), svg).unwrap();
-    let image_path = images.join("shot.svg").to_string_lossy().into_owned();
+    let image_path = images.join("shot.svg").to_string_lossy().replace('\\', "/");
     let core = assemble(&temp.path().join("data"), "device-files");
     core.workspace
         .create_space(
