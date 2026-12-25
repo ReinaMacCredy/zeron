@@ -951,6 +951,11 @@ impl MergeQueue {
                 .map(|old| old.pictures.clone())
                 .unwrap_or_default();
             gone.extend(put(&mut pictures, copies.clone()));
+            let undone = project
+                .entries
+                .iter()
+                .rfind(|e| e.branch == new.branch)
+                .is_some_and(|e| e.undone && !matches!(e.state, EntryState::Merged { .. }));
             let entry = Entry {
                 id,
                 branch: new.branch,
@@ -958,7 +963,7 @@ impl MergeQueue {
                 chat: new.chat,
                 asked: new.asked,
                 visible: new.visible || waiting.is_some_and(|at| project.entries[at].visible),
-                undone: waiting.is_some_and(|at| project.entries[at].undone),
+                undone,
                 note: new.note,
                 at: now_ms(),
                 state: EntryState::Waiting,
