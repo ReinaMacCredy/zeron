@@ -352,10 +352,12 @@ impl EngineRpc {
             )
         };
         if command {
-            let full = calling.as_ref().is_none_or(|c| {
-                c.ceiling.is_none_or(|(_, access)| access == AccessMode::FullAccess)
-            });
-            if !full {
+            if calling.is_none() {
+                return Err(refused(
+                    "This tool server has not proved which chat it runs in, so it can't run commands. Start the turn again",
+                ));
+            }
+            if ceiling.is_some_and(|(_, access)| access != AccessMode::FullAccess) {
                 return Err(refused(
                     "A command runs as the person, unconfined: only a chat with full access runs one. Ask the person to give this chat full access, or to run it themselves",
                 ));
@@ -705,11 +707,14 @@ mod tests {
             .await
             .unwrap();
             assert_eq!(allowed, as_from("free", method), "{method}");
-            with_caller(Caller::Agent { chat: None }, async {
+            let refused = with_caller(Caller::Agent { chat: None }, async {
                 rpc.agent_gate(method, open.clone())
             })
-            .await
-            .unwrap();
+            .await;
+            assert!(
+                matches!(&refused, Err(zeron_rpc::RpcError::Failed(m)) if m.contains("has not proved which chat")),
+                "{method}: {refused:?}"
+            );
             assert_eq!(rpc.agent_gate(method, open.clone()).unwrap(), open);
         }
         let dir = tempfile::tempdir().unwrap();
