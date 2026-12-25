@@ -188,10 +188,22 @@ final class ListMove<Section: Hashable, Item: Hashable>: ListMotion<Section, Ite
         self.left = left
         self.came = came
         let top = list.contentOffset.y
-        rows = list.indexPathsForVisibleItems.sorted().compactMap { path in
+        let cells = list.indexPathsForVisibleItems.sorted().compactMap { path -> (item: Item, cell: UICollectionViewCell)? in
             guard let item = source.itemIdentifier(for: path), let cell = list.cellForItem(at: path) else { return nil }
-            let shown = cell.layer.presentation()?.frame ?? cell.frame
-            return Row(item: item, frame: shown.offsetBy(dx: 0, dy: -top), still: cell.snapshotView(afterScreenUpdates: false))
+            return (item, cell)
+        }
+        let same = zip(old, next).prefix { $0 == $1 }.count
+        if let last = cells.last?.item, old.prefix(same).contains(last) {
+            // It all happens below: nothing on the screen moves.
+            rows = []
+        } else {
+            // A still takes longer than all the rest: only for a row that goes, or that the others can push off the screen.
+            let reach = (cells.map(\.cell.frame.height).max() ?? 0) * CGFloat(max(left.count, came.count))
+            rows = cells.map { item, cell in
+                let goes = left.contains(item) || cell.frame.maxY - top <= reach || cell.frame.minY - top >= list.bounds.height - reach
+                let shown = cell.layer.presentation()?.frame ?? cell.frame
+                return Row(item: item, frame: shown.offsetBy(dx: 0, dy: -top), still: goes ? cell.snapshotView(afterScreenUpdates: false) : nil)
+            }
         }
         super.init(list, source)
     }
