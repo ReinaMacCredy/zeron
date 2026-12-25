@@ -2083,6 +2083,9 @@ impl SessionsEngine {
         lock(&self.inner.doc_host).take();
         lock(&self.inner.computer).take();
         lock(&self.inner.mcp_endpoint).take();
+        if let Some(delegations) = self.inner.delegations.get() {
+            delegations.drop_work_back();
+        }
     }
 
     pub fn set_computer(&self, computer: Arc<ComputerRuntime>) {
