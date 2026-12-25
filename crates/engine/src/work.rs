@@ -840,6 +840,8 @@ mod tests {
         let here = root.join("here");
         std::fs::create_dir_all(&here).unwrap();
         run(&here, &["init", "--quiet", "-b", "main"]).await;
+        // (Git for Windows checks files out with CRLF unless told not to.)
+        std::fs::write(here.join(".gitattributes"), "* -text\n").unwrap();
         std::fs::write(here.join(".gitignore"), "build/\n").unwrap();
         std::fs::write(here.join("kept.txt"), "kept\n").unwrap();
         std::fs::write(here.join("edited.txt"), "before\n").unwrap();

@@ -652,6 +652,8 @@ mod tests {
         )
         .await;
         run(&seed, &["init", "--quiet", "-b", "main"]).await;
+        // (Git for Windows checks files out with CRLF unless told not to.)
+        std::fs::write(seed.join(".gitattributes"), "* -text\n").unwrap();
         std::fs::write(seed.join(".gitignore"), "secret.env\n").unwrap();
         std::fs::write(seed.join("kept.txt"), "kept\n").unwrap();
         std::fs::write(seed.join("edited.txt"), "before\n").unwrap();
@@ -836,6 +838,7 @@ mod tests {
         let lib_seed = root.join("lib-seed");
         std::fs::create_dir_all(&lib_seed).unwrap();
         run(&lib_seed, &["init", "--quiet", "-b", "main"]).await;
+        std::fs::write(lib_seed.join(".gitattributes"), "* -text\n").unwrap();
         std::fs::write(lib_seed.join("lib.txt"), "one\n").unwrap();
         run(&lib_seed, &["add", "-A"]).await;
         run(&lib_seed, &["commit", "--quiet", "-m", "lib"]).await;

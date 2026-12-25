@@ -167,6 +167,8 @@ mod tests {
         run(&source, &["init", "-q", "-b", "main"]).await;
         run(&source, &["config", "user.name", "Test"]).await;
         run(&source, &["config", "user.email", "test@example.com"]).await;
+        // (Git for Windows checks files out with CRLF unless told not to.)
+        std::fs::write(source.join(".gitattributes"), "* -text\n").unwrap();
         std::fs::write(source.join("a.md"), "one\n").unwrap();
         run(&source, &["add", "-A"]).await;
         run(&source, &["commit", "-q", "-m", "base"]).await;
