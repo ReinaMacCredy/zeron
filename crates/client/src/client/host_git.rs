@@ -16,11 +16,32 @@ use crate::error::{ClientError, Result};
 
 const CHECKOUTS_FRESH_MS: i64 = 10 * 60_000;
 
-/// The repositories found in a device's projects: which folders were asked, when, and what they said.
+/// What the folders of a device's projects said of their repositories.
+#[derive(Default)]
 pub(super) struct Checkouts {
-    projects: Vec<(String, String)>,
+    /// Questions so far, and the one that these answers are to.
+    asked: u64,
+    answered: u64,
+    /// When every folder last had its say.
     at: i64,
-    found: Vec<(String, String)>,
+    folders: Vec<((String, String), Option<String>)>,
+}
+
+impl Checkouts {
+    /// Each repository, with a project that has it checked out.
+    fn found(&self) -> Vec<(String, String)> {
+        let mut found: Vec<(String, String)> = Vec::new();
+        for ((project_id, _), repository) in &self.folders {
+            if let Some(repository) = repository
+                && !found
+                    .iter()
+                    .any(|(known, _)| known.eq_ignore_ascii_case(repository))
+            {
+                found.push((repository.clone(), project_id.clone()));
+            }
+        }
+        found
+    }
 }
 
 impl Client {
@@ -104,39 +125,45 @@ impl Client {
         device_id: &str,
     ) -> Result<Vec<(String, String)>> {
         let projects = self.git_projects(device_id);
-        let asked = futures::future::join_all(
+        let question = {
+            let mut checkouts = crate::lock(&self.inner.checkouts);
+            let known = checkouts.entry(device_id.to_owned()).or_default();
+            known.asked += 1;
+            known.asked
+        };
+        let replies = futures::future::join_all(
             projects
                 .iter()
                 .map(|(_, path)| self.checkout_repository(device_id, path, None)),
         )
         .await;
-        let mut found: Vec<(String, String)> = Vec::new();
-        let mut unasked = None;
-        for ((project_id, _), reply) in projects.iter().cloned().zip(asked) {
-            match reply {
-                Ok(Some(repository))
-                    if !found
-                        .iter()
-                        .any(|(known, _)| known.eq_ignore_ascii_case(&repository)) =>
-                {
-                    found.push((repository, project_id));
-                }
-                Ok(_) | Err(ClientError::HostError(_)) => {}
-                Err(error) => unasked = Some(error),
-            }
+        let mut checkouts = crate::lock(&self.inner.checkouts);
+        let known = checkouts.entry(device_id.to_owned()).or_default();
+        if question < known.answered {
+            return Ok(known.found());
         }
+        let mut unasked = None;
+        let folders = projects.into_iter().zip(replies).map(|(project, reply)| {
+            let repository = reply.unwrap_or_else(|error| {
+                if !matches!(error, ClientError::HostError(_)) {
+                    unasked = Some(error);
+                }
+                // One that fails once still has what it had.
+                let before = known.folders.iter().find(|(folder, _)| *folder == project);
+                before.and_then(|(_, repository)| repository.clone())
+            });
+            (project, repository)
+        });
+        known.folders = folders.collect();
+        known.answered = question;
+        known.at = match unasked {
+            Some(_) => 0,
+            None => crate::now_ms(),
+        };
+        let found = known.found();
         match unasked {
             Some(error) if found.is_empty() => Err(error),
-            Some(_) => Ok(found),
-            None => {
-                let checkouts = Checkouts {
-                    projects,
-                    at: crate::now_ms(),
-                    found: found.clone(),
-                };
-                crate::lock(&self.inner.checkouts).insert(device_id.to_owned(), checkouts);
-                Ok(found)
-            }
+            _ => Ok(found),
         }
     }
 
@@ -154,7 +181,8 @@ impl Client {
         let checkouts = crate::lock(&self.inner.checkouts);
         let known = checkouts.get(device_id)?;
         let since = crate::now_ms() - CHECKOUTS_FRESH_MS;
-        (known.projects == projects && super::fresh(known.at, since)).then(|| known.found.clone())
+        let folders = known.folders.iter().map(|(folder, _)| folder);
+        (folders.eq(projects.iter()) && super::fresh(known.at, since)).then(|| known.found())
     }
 
     pub async fn pull_request(

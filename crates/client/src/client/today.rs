@@ -4,9 +4,9 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-use futures::StreamExt;
-use serde::de::DeserializeOwned;
+use futures::future::join_all;
 use serde_json::json;
+use tokio::sync::{Mutex, OwnedMutexGuard};
 use zeron_proto::{ChangeRequestFilter, ChangeRequestListItem, TodayRunsRequest, capabilities};
 use zeron_rpc::methods;
 
@@ -16,57 +16,68 @@ use crate::{lock, now_ms};
 
 const RUNS_FRESH_MS: i64 = 30_000;
 const PULL_REQUESTS_FRESH_MS: i64 = 3 * 60_000;
+/// GitHub refused every page: it may be well again soon.
+const REFUSED_FRESH_MS: i64 = 30_000;
 /// How old a page a computer kept may be: it gives that one for a month.
 const KEPT_PAGE_MS: i64 = 10 * 60_000;
-/// Pull requests asked for longer ago than this never come.
-const PULL_REQUESTS_LOST_MS: i64 = 60_000;
 /// How long the list waits for the answer to a question that is out before it asks itself.
 const WAITS_FOR_ANOTHER: Duration = Duration::from_secs(8);
-/// For each the computer starts GitHub's own program.
-const REPOSITORIES_AT_ONCE: usize = 4;
+/// What the card counts of a repository.
+const FILTERS: [ChangeRequestFilter; 2] = [
+    ChangeRequestFilter::Authored,
+    ChangeRequestFilter::Reviewing,
+];
 
 /// What a computer was asked, and which of its answers are shown. The list asks each time it comes on screen.
 #[derive(Default)]
 pub(super) struct Asked {
-    /// Held while a question is out.
-    turn: Arc<tokio::sync::Mutex<()>>,
+    figures: Line,
+    pull_requests: Line,
     /// Questions so far. An answer never covers a later question's; the clock can't tell which that is, it may be set.
     count: u64,
     day_start: i64,
-    runs: Stamp,
-    accounts: Stamp,
-    /// The last time every repository was read.
-    pull_requests: Stamp,
-    /// The question whose pull requests are on their way.
-    awaited: Stamp,
-    /// What is shown of each repository, and since which question.
-    repositories: BTreeMap<String, (u64, Vec<ChangeRequestListItem>)>,
+    /// The question whose runs are shown, and when it was asked.
+    runs: (u64, i64),
+    accounts: u64,
+    /// When every page was last asked for, and how long that will do.
+    pages_read: (i64, i64),
+    /// One for each repository of the computer and each of [`FILTERS`].
+    pages: BTreeMap<PageKey, Page>,
 }
 
-#[derive(Default, Clone, Copy)]
-struct Stamp {
-    question: u64,
-    at: i64,
+type PageKey = (String, usize);
+
+#[derive(Default)]
+struct Page {
+    /// The last question that GitHub answered.
+    github: u64,
+    shown: Option<Vec<ChangeRequestListItem>>,
 }
 
-impl Stamp {
-    fn moves_to(&mut self, question: &Question) -> bool {
-        let later = question.number > self.question;
-        if later {
-            (self.question, self.at) = (question.number, question.at);
+/// Who asks waits for a question that is out, a person who pulls does not.
+#[derive(Default, Clone)]
+struct Line {
+    out: Arc<Mutex<()>>,
+    waits: Arc<Mutex<()>>,
+}
+
+impl Line {
+    /// The outer `None`: another waits already, and asks for both.
+    async fn turn(self, anew: bool) -> Option<Option<OwnedMutexGuard<()>>> {
+        if anew {
+            return Some(self.out.try_lock_owned().ok());
         }
-        later
+        let _waits = self.waits.try_lock_owned().ok()?;
+        let turn = tokio::time::timeout(WAITS_FOR_ANOTHER, self.out.lock_owned());
+        Some(turn.await.ok())
     }
 }
 
-struct Question<'a> {
-    device_id: &'a str,
-    number: u64,
-    at: i64,
-    day_start: i64,
-    /// Nothing kept will do: every folder is asked for its repository again, and GitHub for its pull requests.
-    anew: bool,
-    pull_requests: bool,
+impl Asked {
+    fn next(&mut self) -> u64 {
+        self.count += 1;
+        self.count
+    }
 }
 
 impl Client {
@@ -90,94 +101,25 @@ impl Client {
                 (d.id.clone(), d.capabilities.iter().any(|c| c == page))
             })
             .collect();
-        let asks = hosts
-            .iter()
-            .map(|(device_id, pages)| self.ask_host_for_today(device_id, *pages, anew));
-        let loaded = futures::future::join_all(asks).await;
-        // A host that needed no asking has not failed.
-        if loaded.iter().all(|loaded| *loaded == Some(false)) {
-            self.inner.workspace.set_today_refresh(false);
-            self.inner.recompute_workspace();
-        }
-    }
-
-    /// Whether the host gave its share; `None` when that is there already.
-    async fn ask_host_for_today(&self, device_id: &str, pages: bool, anew: bool) -> Option<bool> {
-        let (turn, before) = self.today_asked(device_id, |asked| (asked.turn.clone(), asked.count));
-        // A person who pulls waits for nobody.
-        let turn = match anew {
-            true => turn.try_lock_owned().ok(),
-            false => tokio::time::timeout(WAITS_FOR_ANOTHER, turn.lock_owned())
-                .await
-                .ok(),
+        let figures = async {
+            let questions = join_all(hosts.iter().map(|(id, _)| self.ask_for_figures(id, anew)));
+            // A computer that needed no asking has not failed, nor one that answered a later question.
+            let failed = hosts
+                .iter()
+                .zip(questions.await)
+                .all(|((id, _), question)| {
+                    question.is_some_and(|question| {
+                        self.today_asked(id, |asked| asked.runs.0 < question)
+                    })
+                });
+            if failed {
+                self.inner.workspace.set_today_refresh(false);
+                self.inner.recompute_workspace();
+            }
         };
-        // A project that came or went is not in the pull requests shown.
-        let same_projects = self.known_repositories(device_id).is_some();
-        let question = self.today_asked(device_id, |asked| {
-            let day = zeron_proto::today::work_day_start(chrono::Local::now()).timestamp_millis();
-            if asked.day_start != day {
-                asked.day_start = day;
-                asked.runs.at = 0;
-            }
-            let now = now_ms();
-            if !anew && (asked.count > before || fresh(asked.runs.at, now - RUNS_FRESH_MS)) {
-                return None;
-            }
-            let shown =
-                same_projects && fresh(asked.pull_requests.at, now - PULL_REQUESTS_FRESH_MS);
-            let awaited = fresh(asked.awaited.at, now - PULL_REQUESTS_LOST_MS);
-            asked.count += 1;
-            let question = Question {
-                device_id,
-                number: asked.count,
-                at: now,
-                day_start: day,
-                anew,
-                pull_requests: pages && (anew || !shown && !awaited),
-            };
-            if question.pull_requests {
-                asked.awaited.moves_to(&question);
-            }
-            Some(question)
-        })?;
-
-        let request = TodayRunsRequest {
-            since_ms: question.day_start,
-            chat_ids: None,
-        };
-        let (runs, accounts) = tokio::join!(
-            self.answer(device_id, methods::GET_TODAY_RUNS, json!(request)),
-            self.answer(device_id, methods::LIST_AGENT_ACCOUNTS, json!({})),
-        );
-        let (loaded, silent) = (runs.is_some(), runs.is_none() && accounts.is_none());
-        let overtaken = self.today_asked(device_id, |asked| {
-            let runs = runs.filter(|_| {
-                asked.day_start == question.day_start && asked.runs.moves_to(&question)
-            });
-            let accounts = accounts.filter(|_| asked.accounts.moves_to(&question));
-            let workspace = &self.inner.workspace;
-            if runs.is_some() {
-                workspace.set_today_refresh(true);
-            }
-            workspace.put_today(device_id, runs, accounts);
-            asked.runs.question > question.number
-        });
-        // The pull requests take seconds more.
-        drop(turn);
-        if !silent {
-            self.inner.recompute_workspace();
-        }
-        if question.pull_requests {
-            if !silent {
-                self.ask_for_pull_requests(&question).await;
-            }
-            self.today_asked(device_id, |asked| {
-                if asked.awaited.question == question.number {
-                    asked.awaited.at = 0;
-                }
-            });
-        }
-        (loaded || !overtaken).then_some(loaded)
+        let paged = hosts.iter().filter(|(_, pages)| *pages);
+        let pull_requests = join_all(paged.map(|(id, _)| self.ask_for_pull_requests(id, anew)));
+        tokio::join!(figures, pull_requests);
     }
 
     fn today_asked<T>(&self, device_id: &str, with: impl FnOnce(&mut Asked) -> T) -> T {
@@ -185,116 +127,181 @@ impl Client {
         with(hosts.entry(device_id.to_owned()).or_default())
     }
 
-    async fn answer<T: DeserializeOwned>(
-        &self,
-        device_id: &str,
-        method: &'static str,
-        params: serde_json::Value,
-    ) -> Option<T> {
-        self.host_call(device_id, method, params).await.ok()
+    /// The runs and the accounts, each shown when it comes. `None` when those shown will do.
+    async fn ask_for_figures(&self, device_id: &str, anew: bool) -> Option<u64> {
+        let line = self.today_asked(device_id, |asked| asked.figures.clone());
+        let turn = line.turn(anew).await?;
+        let (question, at, day_start) = self.today_asked(device_id, |asked| {
+            let day = zeron_proto::today::work_day_start(chrono::Local::now()).timestamp_millis();
+            if asked.day_start != day {
+                asked.day_start = day;
+                asked.runs.1 = 0;
+            }
+            let now = now_ms();
+            let shown = !anew && fresh(asked.runs.1, now - RUNS_FRESH_MS);
+            (!shown).then(|| (asked.next(), now, day))
+        })?;
+        let workspace = &self.inner.workspace;
+        let runs = async {
+            let request = TodayRunsRequest {
+                since_ms: day_start,
+                chat_ids: None,
+            };
+            let runs = self
+                .host_call(device_id, methods::GET_TODAY_RUNS, json!(request))
+                .await;
+            if let Ok(runs) = runs {
+                self.today_asked(device_id, |asked| {
+                    if asked.day_start == day_start && asked.runs.0 < question {
+                        asked.runs = (question, at);
+                        workspace.set_today_refresh(true);
+                        workspace.put_today(device_id, Some(runs), None);
+                    }
+                });
+                self.inner.recompute_workspace();
+            }
+            drop(turn);
+        };
+        let accounts = async {
+            let accounts = self
+                .host_call(device_id, methods::LIST_AGENT_ACCOUNTS, json!({}))
+                .await;
+            if let Ok(accounts) = accounts {
+                self.today_asked(device_id, |asked| {
+                    if asked.accounts < question {
+                        asked.accounts = question;
+                        workspace.put_today(device_id, None, Some(accounts));
+                    }
+                });
+                self.inner.recompute_workspace();
+            }
+        };
+        tokio::join!(runs, accounts);
+        Some(question)
     }
 
-    async fn ask_for_pull_requests(&self, question: &Question<'_>) {
-        let device_id = question.device_id;
-        let known = self.known_repositories(device_id);
-        let repositories = match known.filter(|_| !question.anew) {
+    async fn ask_for_pull_requests(&self, device_id: &str, anew: bool) {
+        let line = self.today_asked(device_id, |asked| asked.pull_requests.clone());
+        let Some(_turn) = line.turn(anew).await else {
+            return;
+        };
+        // `None` too when a project came or went.
+        let known = self.known_repositories(device_id).filter(|_| !anew);
+        let at = now_ms();
+        let question = self.today_asked(device_id, |asked| {
+            let (read, lasts) = asked.pages_read;
+            let shown = known.is_some() && fresh(read, at - lasts);
+            (!shown).then(|| asked.next())
+        });
+        let Some(question) = question else {
+            return;
+        };
+        let repositories = match known {
             Some(known) => known,
             None => match self.pull_request_repositories(device_id).await {
                 Ok(found) => found,
                 Err(_) => return,
             },
         };
-        let repositories: Vec<String> = repositories.into_iter().map(|(name, _)| name).collect();
+        let pages: Vec<PageKey> = repositories
+            .into_iter()
+            .flat_map(|(name, _)| (0..FILTERS.len()).map(move |filter| (name.clone(), filter)))
+            .collect();
         self.show_pull_requests(device_id, |shown| {
-            shown.retain(|name, _| repositories.contains(name));
-        });
-        let mut answers = futures::stream::iter(repositories)
-            .map(|repository| self.ask_for_repository(question, repository))
-            .buffer_unordered(REPOSITORIES_AT_ONCE);
-        let (mut answered, mut refused, mut lost) = (false, false, false);
-        while let Some(answer) = answers.next().await {
-            match answer {
-                Ok(()) => answered = true,
-                // One repository the account can't read does not hide the others.
-                Err(ClientError::HostError(_)) => refused = true,
-                Err(_) => lost = true,
+            shown.retain(|page, _| pages.contains(page));
+            for page in &pages {
+                shown.entry(page.clone()).or_default();
             }
+        });
+        let asks = pages
+            .into_iter()
+            .map(|page| self.ask_for_page(device_id, page, question, anew));
+        let answers = join_all(asks).await;
+        let refused = |answer: &Result<()>| matches!(answer, Err(ClientError::HostError(_)));
+        if answers
+            .iter()
+            .all(|answer| answer.is_ok() || refused(answer))
+        {
+            let lasts = match !answers.is_empty() && answers.iter().all(refused) {
+                true => REFUSED_FRESH_MS,
+                false => PULL_REQUESTS_FRESH_MS,
+            };
+            self.today_asked(device_id, |asked| asked.pages_read = (at, lasts));
         }
-        if !lost && (answered || !refused) {
-            self.today_asked(device_id, |asked| asked.pull_requests.moves_to(question));
-        }
+        self.inner.recompute_workspace();
     }
 
     /// The page the computer kept shows while GitHub is asked for one that is not old.
-    async fn ask_for_repository(&self, question: &Question<'_>, repository: String) -> Result<()> {
-        let device_id = question.device_id;
-        let show = |items| {
-            self.show_pull_requests(device_id, |shown| {
-                let shown = shown.entry(repository.clone()).or_default();
-                if shown.0 <= question.number {
-                    *shown = (question.number, items);
-                }
-            });
+    async fn ask_for_page(
+        &self,
+        device_id: &str,
+        page: PageKey,
+        question: u64,
+        anew: bool,
+    ) -> Result<()> {
+        let (repository, filter) = (page.0.as_str(), FILTERS[page.1]);
+        let ask = |refresh| self.pull_request_page(device_id, repository, filter, None, refresh);
+        let before = self.today_asked(device_id, |asked| {
+            let page = asked.pages.get(&page)?;
+            Some((page.github, page.shown.is_some()))
+        });
+        let Some((github, mut shown)) = before else {
+            return Ok(());
         };
-        if !question.anew {
-            let (items, young) = self.first_pages(device_id, &repository, false).await?;
-            show(items);
-            if young {
-                return Ok(());
+        if !anew || !shown {
+            match ask(false).await {
+                Ok(kept) => {
+                    // The computer's clock may be ahead of this one's.
+                    let young = kept
+                        .fetched_at
+                        .is_none_or(|at| (now_ms() - at.timestamp_millis()).abs() < KEPT_PAGE_MS);
+                    self.show_pull_requests(device_id, |pages| {
+                        // What GitHub answered since is newer than what the computer kept then.
+                        if let Some(page) = pages.get_mut(&page)
+                            && page.github == github
+                        {
+                            page.shown = Some(kept.items);
+                        }
+                    });
+                    if young && !anew {
+                        return Ok(());
+                    }
+                    shown = true;
+                }
+                Err(ClientError::HostError(_)) if anew => {}
+                Err(error) => return Err(error),
             }
         }
-        match self.first_pages(device_id, &repository, true).await {
-            Ok((items, _)) => show(items),
-            // GitHub is out of reach, or the account can't read this one. What is shown stays.
-            Err(ClientError::HostError(_)) => {
-                if !self.today_asked(device_id, |asked| {
-                    asked.repositories.contains_key(&repository)
-                }) {
-                    show(self.first_pages(device_id, &repository, false).await?.0);
+        match ask(true).await {
+            Ok(new) => self.show_pull_requests(device_id, |pages| {
+                if let Some(page) = pages.get_mut(&page)
+                    && page.github < question
+                {
+                    (page.github, page.shown) = (question, Some(new.items));
                 }
-            }
+            }),
+            // GitHub is out of reach, or the account can't read this one. What is shown stays.
+            Err(ClientError::HostError(_)) if shown => {}
             Err(error) => return Err(error),
         }
         Ok(())
     }
 
-    /// The pull requests a repository has for the person, and whether they are not old.
-    async fn first_pages(
-        &self,
-        device_id: &str,
-        repository: &str,
-        refresh: bool,
-    ) -> Result<(Vec<ChangeRequestListItem>, bool)> {
-        let (mut items, mut young) = (Vec::new(), true);
-        for filter in [
-            ChangeRequestFilter::Authored,
-            ChangeRequestFilter::Reviewing,
-        ] {
-            let page = self
-                .pull_request_page(device_id, repository, filter, None, refresh)
-                .await?;
-            // The computer's clock may be ahead of this one's.
-            young &= page
-                .fetched_at
-                .is_none_or(|at| (now_ms() - at.timestamp_millis()).abs() < KEPT_PAGE_MS);
-            items.extend(page.items);
-        }
-        Ok((items, young))
-    }
-
+    /// A page of a repository that is not listed any more has no place to show.
     fn show_pull_requests(
         &self,
         device_id: &str,
-        change: impl FnOnce(&mut BTreeMap<String, (u64, Vec<ChangeRequestListItem>)>),
+        change: impl FnOnce(&mut BTreeMap<PageKey, Page>),
     ) {
         let changed = self.today_asked(device_id, |asked| {
-            change(&mut asked.repositories);
-            let items = asked.repositories.values().flat_map(|(_, items)| items);
+            change(&mut asked.pages);
+            let items = asked.pages.values().filter_map(|page| page.shown.as_ref());
             let workspace = &self.inner.workspace;
-            workspace.put_today_pull_requests(device_id, items.cloned().collect())
+            workspace.put_today_pull_requests(device_id, items.flatten().cloned().collect())
         });
         if changed {
-            self.inner.recompute_workspace();
+            // The computer's pages come all at once.
+            self.inner.presence_changed();
         }
     }
 }

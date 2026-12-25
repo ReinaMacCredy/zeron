@@ -644,6 +644,8 @@ struct HostService {
     today: Mutex<Vec<String>>,
     /// Set, pull requests are not answered.
     prs_held: std::sync::atomic::AtomicBool,
+    /// Set, a project's folder does not say which repository it has.
+    folders_refuse: std::sync::atomic::AtomicBool,
 }
 
 impl HostService {
@@ -714,6 +716,9 @@ impl zeron_rpc::RpcService for HostService {
                 json!({ "runs": runs, "waits": [] })
             }
             m::LIST_AGENT_ACCOUNTS => json!({ "accounts": [], "warnings": [] }),
+            m::GET_CHANGE_REQUEST_REPOSITORY if self.folders_refuse.load(std::sync::atomic::Ordering::Relaxed) => {
+                return Err(zeron_rpc::RpcError::Failed("git did not answer".into()));
+            }
             m::GET_CHANGE_REQUEST_REPOSITORY => json!(params["cwd"].as_str().map(|cwd| cwd.trim_start_matches('/'))),
             m::LIST_CHANGE_REQUEST_PAGE => {
                 while self.prs_held.load(std::sync::atomic::Ordering::Relaxed) {
@@ -972,11 +977,16 @@ async fn a_host_is_asked_for_today_once_however_often_the_list_wants_it() {
     }
     assert_eq!(of(&pulled, "\"refresh\":true"), of(&asked, m::LIST_CHANGE_REQUEST_PAGE), "and GitHub, not what is kept");
 
+    service.folders_refuse.store(true, std::sync::atomic::Ordering::Relaxed);
+    pull().await.unwrap();
+    let needs = client.workspace().today.pull_requests.clone();
+    assert_eq!(needs.map(|prs| prs.count), Some(2), "a folder that fails once keeps its pull requests");
+
     service.prs_held.store(true, std::sync::atomic::Ordering::Relaxed);
     let first = tokio::spawn(pull());
-    until("the figures, before any pull request", 5, || client.workspace().today.prompts == 3).await;
+    until("the figures, before any pull request", 5, || client.workspace().today.prompts == 4).await;
     let second = tokio::spawn(pull());
-    until("the second pull's, while the first still waits", 5, || client.workspace().today.prompts == 4).await;
+    until("the second pull's, while the first still waits", 5, || client.workspace().today.prompts == 5).await;
     assert!(!first.is_finished() && !second.is_finished());
     service.prs_held.store(false, std::sync::atomic::Ordering::Relaxed);
     first.await.unwrap().unwrap();
