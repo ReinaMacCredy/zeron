@@ -7455,6 +7455,7 @@
     "memory": "记忆",
     "memory_line": "{n, plural, other {# 条笔记}} · MEMORY.md",
     "memory_save": "保存",
+    "memory_read_failed": "无法打开笔记：{reason}",
     "home": {
       "placeholder": "给{name}发消息…",
       "more": "展开",
@@ -7515,6 +7516,7 @@
       "need_prompt": "请写下 Bot 要做什么。",
       "need_time": "请按 HH:MM 填写时间。",
       "failed": "无法更改定时任务",
+      "add_failed": "无法添加定时任务：{reason}",
       "runs_on": "这些计划任务在 {device} 上运行，而不是在这台电脑上。"
     },
     "days": {
