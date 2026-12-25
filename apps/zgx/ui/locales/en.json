@@ -7457,6 +7457,7 @@
       "title": "Set up bot",
       "saved": "Saved",
       "saving": "Saving…",
+      "save_failed": "Couldn't save: {reason}",
       "name": "Name",
       "agent": "Agent",
       "model": "Model",

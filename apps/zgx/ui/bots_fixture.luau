@@ -114,7 +114,23 @@ local function done(v: any): any
 end
 
 local KEYS = { "name", "instructions", "pinned", "archived", "unread", "draft", "schedules", "memory", "project" }
+local function refused(why: string): any
+	return {
+		after = function(_self: any, _ok: any, bad: ((any) -> ())?)
+			if bad then
+				bad({ message = why })
+			end
+		end,
+	}
+end
+
+local refuse_update: string? = nil
 store.host.update = function(args: any): any
+	if refuse_update then
+		local why = refuse_update
+		refuse_update = nil
+		return refused(why)
+	end
 	local parts = {}
 	for _, key in KEYS do
 		if args[key] ~= nil then
@@ -188,16 +204,6 @@ store.host.create = function(args: any): any
 	table.insert(bots, bot(id, args.name, { avatar = a, draft = args.draft == true, project = args.project }))
 	publish()
 	return done({ id = id })
-end
-
-local function refused(why: string): any
-	return {
-		after = function(_self: any, _ok: any, bad: ((any) -> ())?)
-			if bad then
-				bad({ message = why })
-			end
-		end,
-	}
 end
 
 local away: string? = nil
@@ -343,6 +349,10 @@ end }
 
 ui.command { id = "fixture.bots_refuse_memory", title = "Fixture: the next memory call fails", menu = "Fixture", run = function()
 	refuse_memory = "The disk can't be read"
+end }
+
+ui.command { id = "fixture.bots_refuse_update", title = "Fixture: the next change to a Bot fails", menu = "Fixture", run = function()
+	refuse_update = "The engine is busy"
 end }
 
 ui.command { id = "fixture.bots_refuse_schedule", title = "Fixture: the next schedule call fails", menu = "Fixture", run = function()

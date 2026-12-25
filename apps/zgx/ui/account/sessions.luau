@@ -243,7 +243,7 @@ end
 
 function M.work_words(err: any): string
 	local word = if type(err) == "string" then err elseif type(err) == "table" or type(err) == "userdata" then err.message else nil
-	if word == "offline" then
+	if word == "offline" or word == "closed" then
 		return ui.t("settings.engine.offline"):get()
 	elseif type(word) ~= "string" or word == "" then
 		return ui.t("settings.devices.try_later"):get()
