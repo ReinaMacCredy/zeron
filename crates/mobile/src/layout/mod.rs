@@ -839,6 +839,8 @@ pub(crate) struct Worker {
     text: Arc<TextSystem>,
     /// What models were called when the first of the rows was made.
     labels_rev: u64,
+    /// The phone's hour then, in seconds from UTC: rows name clock times.
+    zone: i32,
     typo: Typography,
     cache: WidthCache,
     builder: RowBuilder,
@@ -866,6 +868,7 @@ impl Worker {
         Self {
             text: text.clone(),
             labels_rev: zeron_client::catalog::labels_rev(),
+            zone: seams::zone(),
             typo: typography(text),
             cache: WidthCache::new(),
             builder: RowBuilder::default(),

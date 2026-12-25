@@ -554,6 +554,9 @@ fn a_kept_view_shows_what_one_starting_over_shows() {
     pair.kept.labels_rev += 1;
     pair.visit_again(look);
     assert!(pair.step("a model got its name").contains("names"));
+    pair.kept.zone += 3_600;
+    pair.visit_again(look);
+    assert!(pair.step("the phone is in another time zone").contains("names"));
 }
 
 /// The chat's own batches and `workspace_changed` come from different threads. Whichever is faster, a view goes

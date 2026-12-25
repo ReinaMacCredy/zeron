@@ -15,6 +15,7 @@ use crate::client_ffi::CoreClient;
 struct Kept {
     text: Arc<TextSystem>,
     labels_rev: u64,
+    zone: i32,
     cwd: Option<String>,
     /// The rows name its styles by their place in its table.
     typo: Typography,
@@ -43,12 +44,14 @@ impl Worker {
         };
         if !Arc::ptr_eq(&kept.text, &self.text)
             || kept.labels_rev != zeron_client::catalog::labels_rev()
+            || kept.zone != super::seams::zone()
             || kept.cwd != cwd_of(source)
         {
             return;
         }
         let (scale, math) = (self.typo.scale, self.math);
         self.labels_rev = kept.labels_rev;
+        self.zone = kept.zone;
         self.typo = kept.typo;
         self.cache = kept.cache;
         self.builder = kept.builder;
@@ -74,6 +77,7 @@ impl Worker {
         let kept = Kept {
             text: self.text,
             labels_rev: self.labels_rev,
+            zone: self.zone,
             cwd: cwd_of(&source),
             typo: self.typo,
             cache: self.cache,

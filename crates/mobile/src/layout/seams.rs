@@ -196,6 +196,11 @@ pub(crate) fn peer_header(ctx: &mut Ctx, entry: &SessionMessageEntry, senders: &
     core(format!("{}#from", entry.id), &entry.id, strip, copy)
 }
 
+/// The phone's time zone now, in seconds from UTC.
+pub(crate) fn zone() -> i32 {
+    chrono::Local::now().offset().local_minus_utc()
+}
+
 pub(crate) fn clock(ms: i64) -> Option<String> {
     let utc = chrono::DateTime::from_timestamp_millis(ms).filter(|_| ms > 0)?;
     Some(utc.with_timezone(&chrono::Local).format("%-I:%M %p").to_string())
