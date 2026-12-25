@@ -6619,18 +6619,7 @@ impl EngineRpc {
                 let p: ChatParams = parse_params(params)?;
                 let host = self.doc_host.clone();
                 let summary = tokio::task::spawn_blocking(move || {
-                    // A list of another device's chats must not open and sync each one.
-                    if !host.is_host(&p.chat_id) {
-                        return host
-                            .peek_thread_summary(&p.chat_id)
-                            .map_err(|e| RpcError::Failed(e.to_string()));
-                    }
-                    let handle = host
-                        .open(&p.chat_id)
-                        .map_err(|e| RpcError::Failed(e.to_string()))?;
-                    handle
-                        .doc()
-                        .thread_summary()
+                    host.thread_summary(&p.chat_id)
                         .map_err(|e| RpcError::Failed(e.to_string()))
                 })
                 .await

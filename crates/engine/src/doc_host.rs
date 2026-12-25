@@ -2567,14 +2567,8 @@ impl DocHost {
     pub fn transcript_prose(&self, chat_id: &str) -> Option<Vec<zeron_doc::EntryProse>> {
         let live = lock(&self.inner.handles).get(chat_id).cloned();
         match live {
-            Some(handle) => Some(zeron_doc::transcript_prose(handle.doc().doc())),
-            None => self
-                .inner
-                .store
-                .peek_doc(chat_id)
-                .ok()
-                .flatten()
-                .map(|doc| zeron_doc::transcript_prose(&doc)),
+            Some(handle) => Some(self.inner.store.open_chat_prose(chat_id, handle.doc().doc())),
+            None => self.inner.store.chat_prose(chat_id),
         }
     }
 
@@ -2597,18 +2591,53 @@ impl DocHost {
             })
     }
 
-    pub fn peek_thread_summary(&self, chat_id: &str) -> Result<serde_json::Value, EngineError> {
+    /// A list must not open and sync each chat it names: another device's
+    /// chat is only peeked at, and a chat of this device is opened when it
+    /// already is, or when its snapshot is not all the store has of it.
+    pub fn thread_summary(&self, chat_id: &str) -> Result<serde_json::Value, EngineError> {
+        if self.is_host(chat_id) {
+            let store = &self.inner.store;
+            let open = lock(&self.inner.handles).contains_key(chat_id);
+            let whole = !open && !store.has_waiting_updates(chat_id)?;
+            if whole && let Some(summary) = store.kept_summary(chat_id) {
+                return Ok(summary);
+            }
+            if !whole || store.snapshot_epoch(chat_id)? < crate::chat2_host::CHAT2_DOC_EPOCH {
+                return self
+                    .open(chat_id)?
+                    .doc()
+                    .thread_summary()
+                    .map_err(|e| EngineError::Other(e.to_string()));
+            }
+        }
+        self.peek_thread_summary(chat_id)
+    }
+
+    fn peek_thread_summary(&self, chat_id: &str) -> Result<serde_json::Value, EngineError> {
+        let store = &self.inner.store;
         let live = lock(&self.inner.handles).get(chat_id).cloned();
-        let summary = match live {
-            Some(handle) => handle.doc().thread_summary(),
-            None => match self.inner.store.peek_doc(chat_id)? {
-                Some(doc) => zeron_doc::SessionDoc::from_doc(doc).thread_summary(),
-                None => {
-                    return Ok(serde_json::json!({"entryCount": 0, "lastRole": null, "lastText": null}));
-                }
-            },
+        if let Some(handle) = live {
+            return handle
+                .doc()
+                .thread_summary()
+                .map_err(|e| EngineError::Other(e.to_string()));
+        }
+        if let Some(summary) = store.kept_summary(chat_id) {
+            return Ok(summary);
+        }
+        let Some((doc, stored)) = store.peek_stored(chat_id)? else {
+            return Ok(serde_json::json!({"entryCount": 0, "lastRole": null, "lastText": null}));
         };
-        summary.map_err(|e| EngineError::Other(e.to_string()))
+        let summary = zeron_doc::SessionDoc::from_doc(doc)
+            .thread_summary()
+            .map_err(|e| EngineError::Other(e.to_string()))?;
+        // An older document is replaced when its chat is opened here.
+        if let Some(stored) = stored
+            && store.snapshot_epoch(chat_id)? >= crate::chat2_host::CHAT2_DOC_EPOCH
+        {
+            store.keep_summary(chat_id, &stored, &summary);
+        }
+        Ok(summary)
     }
 
     pub fn transcript_entries(&self, doc_id: &str) -> Option<Vec<zeron_doc::SessionMessageEntry>> {
