@@ -255,6 +255,9 @@ local Memory = ui.component(function(props: { bot: () -> store.Bot }): Node
 	local open = ui.use_state(false)
 	local shown = ui.use_state("MEMORY.md")
 	local text = ui.use_state("")
+	local ready = ui.use_state(false)
+	local saving = ui.use_state(false)
+	local said = ui.use_state(nil :: string?)
 	local away = ui.use_state(nil :: string?)
 	local function load()
 		local p = store.host.memory { botId = id, action = "list" }
@@ -272,16 +275,51 @@ local Memory = ui.component(function(props: { bot: () -> store.Bot }): Node
 			end)
 		end
 	end
+	local asked = 0
 	local function read(path: string)
-		shown:set(path)
-		text:set("")
+		asked += 1
+		local mine = asked
+		ui.batch(function()
+			shown:set(path)
+			text:set("")
+			ready:set(false)
+			said:set(nil)
+		end)
 		local p = store.host.memory { botId = id, action = "read", path = path }
 		if p then
 			p:after(function(reply: any)
-				if shown:peek() == path and type(reply) == "table" then
-					text:set(reply.content or "")
+				if asked == mine and type(reply) == "table" then
+					ui.batch(function()
+						text:set(reply.content or "")
+						ready:set(true)
+					end)
 				end
-			end, function() end)
+			end, function(err: any)
+				if asked == mine then
+					said:set(sessions.work_words(err))
+				end
+			end)
+		end
+	end
+	local function save()
+		local p = store.host.memory { botId = id, action = "write", path = shown:peek(), content = text:peek() }
+		if p then
+			ui.batch(function()
+				saving:set(true)
+				said:set(nil)
+			end)
+			p:after(function()
+				ui.batch(function()
+					saving:set(false)
+					open:set(false)
+				end)
+				load()
+			end, function(err: any)
+				ui.batch(function()
+					saving:set(false)
+					said:set(sessions.work_words(err))
+				end)
+			end)
 		end
 	end
 	ui.effect(function()
@@ -327,14 +365,19 @@ local Memory = ui.component(function(props: { bot: () -> store.Bot }): Node
 				return shown:get()
 			end,
 			size = "lg",
+			hold = function(): boolean
+				return saving:get()
+			end,
 			confirm = {
 				label = ui.t("bots.memory_save") :: any,
-				on_click = function()
-					local p = store.host.memory { botId = id, action = "write", path = shown:peek(), content = text:peek() }
-					if p then
-						p:after(load, function() end)
-					end
+				keep_open = true,
+				busy = function(): boolean
+					return saving:get()
 				end,
+				disabled = function(): boolean
+					return not ready:get()
+				end,
+				on_click = save,
 			},
 			ui.column {
 				w_full = true,
@@ -360,13 +403,25 @@ local Memory = ui.component(function(props: { bot: () -> store.Bot }): Node
 							hover = { bg = "$zeron.secondary.hover" },
 							color = "$text.primary",
 							on_click = function()
-								read(path)
+								if not saving:peek() then
+									read(path)
+								end
 							end,
 							ui.text { path, literal = true },
 						}
 					end),
 				},
-				ds.TextArea { value = text, name = ui.t("bots.memory"), rows = 10, max_rows = 18, mono = true, w_full = true },
+				ds.TextArea {
+					value = text,
+					name = ui.t("bots.memory"),
+					error = function(): string?
+						return said:get()
+					end,
+					rows = 10,
+					max_rows = 18,
+					mono = true,
+					w_full = true,
+				},
 			},
 		},
 	})

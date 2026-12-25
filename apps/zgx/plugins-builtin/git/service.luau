@@ -765,7 +765,14 @@ local function unstage(args: any): any
 				git(cwd, { "rm", "-r", "-q", "--cached", "--", ":/" })
 			end
 		elseif has_head then
-			git(cwd, with_paths({ "restore", "--staged" }, paths_of(args)))
+			local paths = table.clone(paths_of(args))
+			local _, files = status_now(cwd)
+			for _, f in files do
+				if f.x == "R" and f.old and table.find(args.paths, f.path) then
+					table.insert(paths, f.old)
+				end
+			end
+			git(cwd, with_paths({ "restore", "--staged" }, paths))
 		else
 			git(cwd, with_paths({ "rm", "-r", "-q", "--cached" }, paths_of(args)))
 		end
@@ -877,9 +884,17 @@ local function push(args: any): any
 	end)
 end
 
+local function check_settled(cwd: string)
+	local waiting = exists(cwd, { "MERGE_HEAD", "REBASE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD" })
+	if next(waiting) ~= nil or run(cwd, { "diff", "--name-only", "--diff-filter=U" }).stdout ~= "" then
+		error("unfinished: Another merge or rebase is waiting here", 0)
+	end
+end
+
 local function pull(args: any): any
 	local cwd = check_cwd(args.cwd)
 	return exclusive(cwd, function(): any
+		check_settled(cwd)
 		local r = run(cwd, { "pull", "--rebase", "--autostash", "--no-edit" }, { timeout = 240 })
 		if r.status ~= 0 then
 			local words = said(r)
@@ -946,13 +961,6 @@ local JOINS: { [string]: { head: string, abort: { string } } } = {
 	cherry_pick = { head = "CHERRY_PICK_HEAD", abort = { "cherry-pick", "--abort" } },
 	revert = { head = "REVERT_HEAD", abort = { "revert", "--abort" } },
 }
-
-local function check_settled(cwd: string)
-	local waiting = exists(cwd, { "MERGE_HEAD", "REBASE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD" })
-	if next(waiting) ~= nil or run(cwd, { "diff", "--name-only", "--diff-filter=U" }).stdout ~= "" then
-		error("unfinished: Another merge or rebase is waiting here", 0)
-	end
-end
 
 -- Runs one of JOINS. On a conflict it is undone, and the answer names the files.
 local function join(cwd: string, kind: string, cmd: { string }): any

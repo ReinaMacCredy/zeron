@@ -161,6 +161,11 @@ async fn stage_unstage_discard_and_commit() {
     let files = by_path(&f.ok("changes", json!({ "cwd": c })).await["files"]);
     assert_eq!(files.keys().collect::<Vec<_>>(), vec!["new.txt"]);
 
+    git(&repo, &["mv", "keep.txt", "moved.txt"]);
+    f.ok("unstage", json!({ "cwd": c, "paths": ["moved.txt"] })).await;
+    assert_eq!(git(&repo, &["diff", "--cached", "--name-only"]), "", "both ends of a rename");
+    std::fs::rename(repo.join("moved.txt"), repo.join("keep.txt")).unwrap();
+
     let refused = f.ask("commit", json!({ "cwd": c, "message": "Again" })).await;
     assert_eq!(refused["reason"], "failed");
     assert!(refused["message"].as_str().unwrap().starts_with("nothing_staged:"), "{refused}");
@@ -683,6 +688,11 @@ async fn joins_ask_git_and_a_conflict_leaves_the_checkout_as_it_was() {
     assert!(refused["message"].to_string().contains("unfinished:"), "{refused}");
     assert_eq!(git(&repo, &["rev-parse", "MERGE_HEAD"]).trim(), theirs, "a merge of yours is never undone");
     git(&repo, &["merge", "--abort"]);
+    let _ = std::process::Command::new("git").args(["rebase", "clash"]).current_dir(&repo).output().unwrap();
+    let refused = f.ask("pull", json!({ "cwd": at })).await;
+    assert!(refused["message"].to_string().contains("unfinished:"), "{refused}");
+    assert!(!git(&repo, &["rev-parse", "REBASE_HEAD"]).is_empty(), "a rebase of yours is never undone");
+    git(&repo, &["rebase", "--abort"]);
 
     assert_eq!(f.ok("reach", json!({ "cwd": at, "branch": "side" })).await["alone"], 0);
     assert_eq!(f.ok("reach", json!({ "cwd": at, "branch": "clash" })).await["alone"], 1);

@@ -227,7 +227,11 @@ fn memory(data_dir: &Path, params: &Json) -> Result<Json, String> {
         }
         "read" => {
             let rel = text(params, "path").unwrap_or("MEMORY.md");
-            let content = std::fs::read_to_string(root.join(note_path(rel)?)).unwrap_or_default();
+            let content = match std::fs::read_to_string(root.join(note_path(rel)?)) {
+                Ok(content) => content,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+                Err(e) => return Err(format!("`{rel}` can't be read: {e}")),
+            };
             Ok(json!({ "path": rel, "content": content }))
         }
         "write" => {
@@ -542,6 +546,25 @@ mod tests {
         assert_eq!(read["content"], "- rule");
         let listed = call(d, methods::BOT_MEMORY, json!({ "botId": "b1" })).unwrap();
         assert_eq!(listed["notes"], json!(["repos/zeron.md"]));
+        let read = |path: &str| {
+            call(
+                d,
+                methods::BOT_MEMORY,
+                json!({ "botId": "b1", "action": "read", "path": path }),
+            )
+        };
+        assert_eq!(read("new.md").unwrap()["content"], "");
+        std::fs::write(
+            bot_dir(d, &json!({ "botId": "b1" }))
+                .unwrap()
+                .join("memory/latin.md"),
+            b"caf\xe9",
+        )
+        .unwrap();
+        assert!(
+            read("latin.md").is_err(),
+            "an unreadable note isn't an empty one"
+        );
         for bad in ["../x.md", "/etc/x.md", "notes.txt"] {
             assert!(
                 call(
