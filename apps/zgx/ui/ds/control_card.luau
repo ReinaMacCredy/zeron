@@ -219,6 +219,45 @@ M.Block = ui.component(function(props: BlockProps): Node
 	end, { w_full = true, min_w = 0 })
 end)
 
+-- A mark for each step of a run, on the top edge of the bar it is in.
+function M.Marks(steps: () -> { any }, running: () -> boolean): Node
+	local list = ui.computed(function(): { any }
+		local out = {}
+		for i, step in steps() do
+			out[i] = { seq = step.seq, live = step.outcome == "running" and running() }
+		end
+		return out
+	end)
+	return ui.row {
+		absolute = true,
+		left = 0,
+		right = 0,
+		top = ui.raw(-1, "over the bar's edge, as the mockup's"),
+		h = 2,
+		gap = ui.raw(2, "the mockup's segments"),
+		pointer_events = "none",
+		ui.each(list, function(step: any): Node
+			local box = { w = 22, h = 2, shrink = 1, min_w = 1, rounded = "$zeron.corner.1", bg = "$accent" }
+			if not step.live then
+				return ui.div(box :: any)
+			end
+			return status.looping(box :: any, function(el)
+				return anime.animate(el, {
+					opacity = {
+						{ to = 0.25, duration = PULSE_MS, ease = "inOut(2)" },
+						{ to = 1, duration = PULSE_MS, ease = "inOut(2)" },
+					},
+					loop = true,
+				})
+			end, PULSE_MS * 2)
+		end, {
+			key = function(step: any): string
+				return `{step.seq}:{step.live}`
+			end,
+		}),
+	}
+end
+
 export type LiveProps = {
 	message: string,
 	chat: string,
@@ -609,7 +648,8 @@ M.Live = ui.component(function(props: LiveProps): Node
 						return size.h * scale()
 					end,
 					shrink = 0,
-					rounded = if browser() then nil else "$zeron.corner.8",
+					rounded = if browser() then nil else "$zeron.corner.10",
+					overflow = "hidden",
 					fit = "fill",
 					aria_hidden = true,
 				},
@@ -685,43 +725,6 @@ M.Live = ui.component(function(props: LiveProps): Node
 		}
 	end
 
-	local function segments(): Node
-		local list = ui.computed(function(): { any }
-			local out = {}
-			for i, step in steps() do
-				out[i] = { seq = step.seq, live = step.outcome == "running" and state:get() == "running" }
-			end
-			return out
-		end)
-		return ui.row {
-			absolute = true,
-			left = 0,
-			right = 0,
-			top = ui.raw(-1, "over the bar's edge, as the mockup's"),
-			h = 2,
-			gap = ui.raw(2, "the mockup's segments"),
-			pointer_events = "none",
-			ui.each(list, function(step: any): Node
-				local box = { w = 22, h = 2, shrink = 1, min_w = 1, rounded = "$zeron.corner.1", bg = "$accent" }
-				if not step.live then
-					return ui.div(box :: any)
-				end
-				return status.looping(box :: any, function(el)
-					return anime.animate(el, {
-						opacity = {
-							{ to = 0.25, duration = PULSE_MS, ease = "inOut(2)" },
-							{ to = 1, duration = PULSE_MS, ease = "inOut(2)" },
-						},
-						loop = true,
-					})
-				end, PULSE_MS * 2)
-			end, {
-				key = function(step: any): string
-					return `{step.seq}:{step.live}`
-				end,
-			}),
-		}
-	end
 	local function replay(): Node
 		local list = ui.computed(steps)
 		return ui.row {
@@ -790,7 +793,9 @@ M.Live = ui.component(function(props: LiveProps): Node
 			line_height = "$font.line.md",
 			ui.show(function(): boolean
 				return not over()
-			end, segments()),
+			end, M.Marks(steps, function(): boolean
+				return state:get() == "running"
+			end)),
 			ui.presence(state, function(now: string): Node
 				local icon, ink, said = "computer-cursor", "$accent", doing
 				if now == "done" then

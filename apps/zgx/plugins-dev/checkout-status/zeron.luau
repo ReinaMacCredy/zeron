@@ -137,9 +137,9 @@
 --       by its own agent on its device ("source_control.ai")
 --
 -- zgx's own plugin API works too (ui.contribute, ui.filter, ui.override);
--- zeron.place is ui.contribute with what's above around it. Some elements
--- are never reachable, whatever the selector: signing in, allowing plugins,
--- plugin and template settings.
+-- zeron.place is ui.contribute with what's above around it. What is typed
+-- into a password field is never a plugin's: no selector finds the field and
+-- no handler hears its keys.
 
 type Call = { id: string, kind: string, tool: string?, item: string?, args: any, chat: string? }
 type Message = { seq: number, from: { id: string, name: string }, data: any, at: number }

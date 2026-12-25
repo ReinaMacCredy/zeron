@@ -252,8 +252,8 @@ M.Card = ui.component(function(props: Props): Node
 				if has.password or has.code
 					then TextField {
 						value = secret,
-						password = has.password,
-						reveal = false,
+						password = true,
+						reveal = if has.password then false else "always",
 						name = s(if has.password then "field.password" else "field.code"),
 						placeholder = if has.password then s("field.password") elseif ask.digits then s("field.digits", { n = ask.digits }) else s("field.code"),
 						inputmode = if has.code then "numeric" else nil,
