@@ -249,6 +249,11 @@ impl MergeQueue {
         *lock(&self.inner.call) = Some(call);
     }
 
+    /// The call holds the engine, which holds this queue: kept past its shutdown, it is never freed.
+    pub(crate) fn disconnect(&self) {
+        lock(&self.inner.call).take();
+    }
+
     pub fn set_pace(&self, pace: Pace) {
         *lock(&self.inner.pace) = pace;
     }
