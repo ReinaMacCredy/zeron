@@ -11,12 +11,12 @@ use zeron_proto::{ChangeRequestFilter, ChangeRequestListItem, TodayRunsRequest, 
 use zeron_rpc::methods;
 
 use super::{Client, fresh};
-use crate::error::{ClientError, Result};
+use crate::error::ClientError;
 use crate::{lock, now_ms};
 
 const RUNS_FRESH_MS: i64 = 30_000;
 const PULL_REQUESTS_FRESH_MS: i64 = 3 * 60_000;
-/// GitHub refused every page: it may be well again soon.
+/// A page refused with nothing to show for it: GitHub may be well again soon.
 const REFUSED_FRESH_MS: i64 = 30_000;
 /// How old a page a computer kept may be: it gives that one for a month.
 const KEPT_PAGE_MS: i64 = 10 * 60_000;
@@ -38,9 +38,9 @@ pub(super) struct Asked {
     day_start: i64,
     /// The question whose runs are shown, and when it was asked.
     runs: (u64, i64),
+    /// The last question whose runs did not come.
+    lost: u64,
     accounts: u64,
-    /// When every page was last asked for, and how long that will do.
-    pages_read: (i64, i64),
     /// One for each repository of the computer and each of [`FILTERS`].
     pages: BTreeMap<PageKey, Page>,
 }
@@ -49,8 +49,12 @@ type PageKey = (String, usize);
 
 #[derive(Default)]
 struct Page {
-    /// The last question that GitHub answered.
+    asked: u64,
+    /// When the last question that was answered was asked, and how long that will do.
+    read: (i64, i64),
+    /// The last questions that GitHub answered, and that the computer answered with what it kept.
     github: u64,
+    kept: u64,
     shown: Option<Vec<ChangeRequestListItem>>,
 }
 
@@ -150,15 +154,23 @@ impl Client {
             let runs = self
                 .host_call(device_id, methods::GET_TODAY_RUNS, json!(request))
                 .await;
-            if let Ok(runs) = runs {
-                self.today_asked(device_id, |asked| {
-                    if asked.day_start == day_start && asked.runs.0 < question {
-                        asked.runs = (question, at);
-                        workspace.set_today_refresh(true);
-                        workspace.put_today(device_id, Some(runs), None);
-                    }
-                });
-                self.inner.recompute_workspace();
+            match runs {
+                Ok(runs) => {
+                    self.today_asked(device_id, |asked| {
+                        if asked.day_start == day_start && asked.runs.0 < question {
+                            asked.runs = (question, at);
+                            // A later question that failed is what the card tells of.
+                            if asked.lost < question {
+                                workspace.set_today_refresh(true);
+                            }
+                            workspace.put_today(device_id, Some(runs), None);
+                        }
+                    });
+                    self.inner.recompute_workspace();
+                }
+                Err(_) => {
+                    self.today_asked(device_id, |asked| asked.lost = asked.lost.max(question))
+                }
             }
             drop(turn);
         };
@@ -185,106 +197,100 @@ impl Client {
         let Some(_turn) = line.turn(anew).await else {
             return;
         };
-        // `None` too when a project came or went.
-        let known = self.known_repositories(device_id).filter(|_| !anew);
-        let at = now_ms();
-        let question = self.today_asked(device_id, |asked| {
-            let (read, lasts) = asked.pages_read;
-            let shown = known.is_some() && fresh(read, at - lasts);
-            (!shown).then(|| asked.next())
-        });
-        let Some(question) = question else {
+        let question = self.today_asked(device_id, Asked::next);
+        let Ok(repositories) = self.checked_out_repositories(device_id, anew).await else {
             return;
         };
-        let repositories = match known {
-            Some(known) => known,
-            None => match self.pull_request_repositories(device_id).await {
-                Ok(found) => found,
-                Err(_) => return,
-            },
-        };
-        let pages: Vec<PageKey> = repositories
+        let mut pages: Vec<PageKey> = repositories
             .into_iter()
             .flat_map(|(name, _)| (0..FILTERS.len()).map(move |filter| (name.clone(), filter)))
             .collect();
         self.show_pull_requests(device_id, |shown| {
             shown.retain(|page, _| pages.contains(page));
-            for page in &pages {
-                shown.entry(page.clone()).or_default();
-            }
+            let now = now_ms();
+            pages.retain(|page| {
+                let (at, lasts) = shown.entry(page.clone()).or_default().read;
+                anew || !fresh(at, now - lasts)
+            });
         });
+        if pages.is_empty() {
+            return;
+        }
         let asks = pages
             .into_iter()
             .map(|page| self.ask_for_page(device_id, page, question, anew));
-        let answers = join_all(asks).await;
-        let refused = |answer: &Result<()>| matches!(answer, Err(ClientError::HostError(_)));
-        if answers
-            .iter()
-            .all(|answer| answer.is_ok() || refused(answer))
-        {
-            let lasts = match !answers.is_empty() && answers.iter().all(refused) {
-                true => REFUSED_FRESH_MS,
-                false => PULL_REQUESTS_FRESH_MS,
-            };
-            self.today_asked(device_id, |asked| asked.pages_read = (at, lasts));
-        }
+        join_all(asks).await;
         self.inner.recompute_workspace();
     }
 
     /// The page the computer kept shows while GitHub is asked for one that is not old.
-    async fn ask_for_page(
-        &self,
-        device_id: &str,
-        page: PageKey,
-        question: u64,
-        anew: bool,
-    ) -> Result<()> {
+    async fn ask_for_page(&self, device_id: &str, page: PageKey, question: u64, anew: bool) {
+        let at = now_ms();
         let (repository, filter) = (page.0.as_str(), FILTERS[page.1]);
         let ask = |refresh| self.pull_request_page(device_id, repository, filter, None, refresh);
         let before = self.today_asked(device_id, |asked| {
-            let page = asked.pages.get(&page)?;
+            let page = asked.pages.get_mut(&page)?;
+            page.asked = question;
             Some((page.github, page.shown.is_some()))
         });
-        let Some((github, mut shown)) = before else {
-            return Ok(());
+        let Some((github, shown)) = before else {
+            return;
         };
-        if !anew || !shown {
-            match ask(false).await {
-                Ok(kept) => {
-                    // The computer's clock may be ahead of this one's.
-                    let young = kept
-                        .fetched_at
-                        .is_none_or(|at| (now_ms() - at.timestamp_millis()).abs() < KEPT_PAGE_MS);
-                    self.show_pull_requests(device_id, |pages| {
-                        // What GitHub answered since is newer than what the computer kept then.
-                        if let Some(page) = pages.get_mut(&page)
-                            && page.github == github
-                        {
-                            page.shown = Some(kept.items);
-                        }
-                    });
-                    if young && !anew {
-                        return Ok(());
-                    }
-                    shown = true;
+        let kept = async {
+            let kept = ask(false).await?;
+            // The computer's clock may be ahead of this one's.
+            let young = kept
+                .fetched_at
+                .is_none_or(|at| (now_ms() - at.timestamp_millis()).abs() < KEPT_PAGE_MS);
+            self.show_pull_requests(device_id, |pages| {
+                // What GitHub answered since is newer than what the computer kept then.
+                if let Some(page) = pages.get_mut(&page)
+                    && page.github == github
+                    && page.kept < question
+                {
+                    (page.kept, page.shown) = (question, Some(kept.items));
                 }
-                Err(ClientError::HostError(_)) if anew => {}
-                Err(error) => return Err(error),
-            }
-        }
-        match ask(true).await {
-            Ok(new) => self.show_pull_requests(device_id, |pages| {
+            });
+            Ok::<_, ClientError>(young)
+        };
+        let new = async {
+            let new = ask(true).await?;
+            self.show_pull_requests(device_id, |pages| {
                 if let Some(page) = pages.get_mut(&page)
                     && page.github < question
                 {
                     (page.github, page.shown) = (question, Some(new.items));
                 }
-            }),
+            });
+            Ok::<_, ClientError>(())
+        };
+        let (shown, answer) = if !anew {
+            match kept.await {
+                Ok(true) => (true, Ok(())),
+                Ok(false) => (true, new.await),
+                Err(error) => (shown, Err(error)),
+            }
+        } else if shown {
+            (true, new.await)
+        } else {
+            // Together: with nothing kept the computer asks GitHub once for both.
+            let (kept, new) = tokio::join!(kept, new);
+            (kept.is_ok(), new)
+        };
+        let read = match answer {
+            Ok(()) => (at, PULL_REQUESTS_FRESH_MS),
             // GitHub is out of reach, or the account can't read this one. What is shown stays.
-            Err(ClientError::HostError(_)) if shown => {}
-            Err(error) => return Err(error),
-        }
-        Ok(())
+            Err(ClientError::HostError(_)) if shown => (at, PULL_REQUESTS_FRESH_MS),
+            Err(ClientError::HostError(_)) => (at, REFUSED_FRESH_MS),
+            Err(_) => (0, 0),
+        };
+        self.today_asked(device_id, |asked| {
+            if let Some(page) = asked.pages.get_mut(&page)
+                && page.asked == question
+            {
+                page.read = read;
+            }
+        });
     }
 
     /// A page of a repository that is not listed any more has no place to show.

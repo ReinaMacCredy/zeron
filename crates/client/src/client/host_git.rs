@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use serde::de::DeserializeOwned;
 use serde_json::json;
 use zeron_proto::{
@@ -15,29 +17,42 @@ use super::Client;
 use crate::error::{ClientError, Result};
 
 const CHECKOUTS_FRESH_MS: i64 = 10 * 60_000;
+/// A folder refused that never said anything may be one the computer hasn't heard of yet.
+const REFUSED_FOLDER_FRESH_MS: i64 = 30_000;
 
 /// What the folders of a device's projects said of their repositories.
 #[derive(Default)]
 pub(super) struct Checkouts {
-    /// Questions so far, and the one that these answers are to.
+    /// Questions so far.
     asked: u64,
+    folders: HashMap<Project, Folder>,
+}
+
+/// Id and path.
+type Project = (String, String);
+
+#[derive(Default)]
+struct Folder {
+    repository: Option<String>,
+    /// The question it last answered, when, and how long that will do.
     answered: u64,
-    /// When every folder last had its say.
-    at: i64,
-    folders: Vec<((String, String), Option<String>)>,
+    read: (i64, i64),
 }
 
 impl Checkouts {
     /// Each repository, with a project that has it checked out.
-    fn found(&self) -> Vec<(String, String)> {
+    fn found(&self, projects: &[Project]) -> Vec<(String, String)> {
         let mut found: Vec<(String, String)> = Vec::new();
-        for ((project_id, _), repository) in &self.folders {
-            if let Some(repository) = repository
+        for project in projects {
+            if let Some(repository) = self
+                .folders
+                .get(project)
+                .and_then(|f| f.repository.as_ref())
                 && !found
                     .iter()
                     .any(|(known, _)| known.eq_ignore_ascii_case(repository))
             {
-                found.push((repository.clone(), project_id.clone()));
+                found.push((repository.clone(), project.0.clone()));
             }
         }
         found
@@ -124,65 +139,74 @@ impl Client {
         &self,
         device_id: &str,
     ) -> Result<Vec<(String, String)>> {
-        let projects = self.git_projects(device_id);
+        self.checked_out_repositories(device_id, true).await
+    }
+
+    /// Asks the folders that have not said lately, or every one `anew`.
+    pub(super) async fn checked_out_repositories(
+        &self,
+        device_id: &str,
+        anew: bool,
+    ) -> Result<Vec<(String, String)>> {
+        let mut asks = self.git_projects(device_id);
         let question = {
             let mut checkouts = crate::lock(&self.inner.checkouts);
             let known = checkouts.entry(device_id.to_owned()).or_default();
+            let now = crate::now_ms();
+            asks.retain(|project| {
+                let read = known.folders.get(project).map(|folder| folder.read);
+                anew || !read.is_some_and(|(at, lasts)| super::fresh(at, now - lasts))
+            });
             known.asked += 1;
             known.asked
         };
         let replies = futures::future::join_all(
-            projects
-                .iter()
+            asks.iter()
                 .map(|(_, path)| self.checkout_repository(device_id, path, None)),
         )
         .await;
+        let projects = self.git_projects(device_id);
         let mut checkouts = crate::lock(&self.inner.checkouts);
         let known = checkouts.entry(device_id.to_owned()).or_default();
-        if question < known.answered {
-            return Ok(known.found());
-        }
+        let now = crate::now_ms();
         let mut unasked = None;
-        let folders = projects.into_iter().zip(replies).map(|(project, reply)| {
-            let repository = reply.unwrap_or_else(|error| {
-                if !matches!(error, ClientError::HostError(_)) {
-                    unasked = Some(error);
+        for (project, reply) in asks.into_iter().zip(replies) {
+            let folder = known.folders.entry(project).or_default();
+            if question < folder.answered {
+                continue;
+            }
+            folder.answered = question;
+            // One that fails once still has what it had.
+            folder.read = match reply {
+                Ok(repository) => {
+                    folder.repository = repository;
+                    (now, CHECKOUTS_FRESH_MS)
                 }
-                // One that fails once still has what it had.
-                let before = known.folders.iter().find(|(folder, _)| *folder == project);
-                before.and_then(|(_, repository)| repository.clone())
-            });
-            (project, repository)
-        });
-        known.folders = folders.collect();
-        known.answered = question;
-        known.at = match unasked {
-            Some(_) => 0,
-            None => crate::now_ms(),
-        };
-        let found = known.found();
+                Err(ClientError::HostError(_)) if folder.repository.is_some() => {
+                    (now, CHECKOUTS_FRESH_MS)
+                }
+                Err(ClientError::HostError(_)) => (now, REFUSED_FOLDER_FRESH_MS),
+                Err(error) => {
+                    unasked = Some(error);
+                    (0, 0)
+                }
+            };
+        }
+        known.folders.retain(|folder, _| projects.contains(folder));
+        let found = known.found(&projects);
         match unasked {
             Some(error) if found.is_empty() => Err(error),
             _ => Ok(found),
         }
     }
 
-    fn git_projects(&self, device_id: &str) -> Vec<(String, String)> {
+    fn git_projects(&self, device_id: &str) -> Vec<Project> {
         self.workspace()
             .projects
             .iter()
             .filter(|p| p.device_id == device_id && p.git_detected)
             .map(|p| (p.id.clone(), p.path.clone()))
             .collect()
-    }
-
-    pub(super) fn known_repositories(&self, device_id: &str) -> Option<Vec<(String, String)>> {
-        let projects = self.git_projects(device_id);
-        let checkouts = crate::lock(&self.inner.checkouts);
-        let known = checkouts.get(device_id)?;
-        let since = crate::now_ms() - CHECKOUTS_FRESH_MS;
-        let folders = known.folders.iter().map(|(folder, _)| folder);
-        (folders.eq(projects.iter()) && super::fresh(known.at, since)).then(|| known.found())
     }
 
     pub async fn pull_request(
