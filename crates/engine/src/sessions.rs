@@ -3388,9 +3388,7 @@ impl SessionsEngine {
                     // impossible for an observer to hold [new message, old status]
                     // — that gap read as unseen-with-no-live-run = a phantom
                     // "completed" flash on every remote send (2026-07-31).
-                    if !self.inner.awaits_person(chat_id, &run_id, None) {
-                        self.set_status(chat_id, SessionStatus::Working, false);
-                    }
+                    self.working_for_steer(chat_id, &run_id, &ledger, &user_id);
                     self.inner.note_message(chat_id, &request.prompt);
                     return Ok(run_id);
                 }
@@ -4101,9 +4099,7 @@ impl SessionsEngine {
             if bootstrap.is_some() {
                 history_sent.store(true, std::sync::atomic::Ordering::Release);
             }
-            if !self.inner.awaits_person(chat_id, &run_id, None) {
-                self.set_status(chat_id, SessionStatus::Working, false);
-            }
+            self.working_for_steer(chat_id, &run_id, &ledger, &user_id);
             self.inner.note_message(chat_id, prompt);
             return Ok(SteerOutcome::Accepted);
         }
@@ -4119,6 +4115,24 @@ impl SessionsEngine {
         }
         self.inner.note_message(chat_id, prompt);
         Ok(SteerOutcome::Accepted)
+    }
+
+    /// The run loop sets the status of a steer it has reached, whose turn may be over already:
+    /// a Working after that end would stand for good.
+    fn working_for_steer(
+        &self,
+        chat_id: &str,
+        run_id: &str,
+        ledger: &Mutex<RoutedSteerLedger>,
+        message_id: &str,
+    ) {
+        if self.inner.awaits_person(chat_id, run_id, None) {
+            return;
+        }
+        let ledger = lock(ledger);
+        if ledger.entries.iter().any(|steer| steer.message_id == message_id) {
+            self.set_status(chat_id, SessionStatus::Working, false);
+        }
     }
 
     pub fn steer_stops_tool(&self, chat_id: &str) -> bool {
