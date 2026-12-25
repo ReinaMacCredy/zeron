@@ -1053,10 +1053,6 @@ mod tests {
         assert!(document.lines[0].len() > 20_000);
     }
 
-    fn highlighted_fragments(source: &str) -> Vec<(&str, HighlightKind)> {
-        highlighted_fragments_at("src/lib.rs", source)
-    }
-
     fn highlighted_fragments_at<'a>(path: &str, source: &'a str) -> Vec<(&'a str, HighlightKind)> {
         let document = highlight(HighlightRequest {
             source,

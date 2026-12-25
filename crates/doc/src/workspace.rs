@@ -996,22 +996,6 @@ mod tests {
         }
     }
 
-    fn space(id: &str, device_id: &str, path: &str) -> Space {
-        Space {
-            id: id.into(),
-            device_id: device_id.into(),
-            path: path.into(),
-            name: None,
-            git_detected: false,
-            git_checked_at: None,
-            checkout_id: None,
-            repository_id: None,
-            github_repo: None,
-            icon: None,
-            created_at: ts(1_500),
-        }
-    }
-
     fn session(chat_id: &str, device_id: &str, status: SessionStatus) -> Session {
         Session {
             last_completed_turn: None,
@@ -1033,19 +1017,6 @@ mod tests {
             blocked_on_wait: false,
             goal: None,
         }
-    }
-
-    fn cross_sync(a: &WorkspaceDoc, b: &WorkspaceDoc) {
-        let a_update = a
-            .doc()
-            .export(ExportMode::updates(&b.doc().oplog_vv()))
-            .expect("export a");
-        let b_update = b
-            .doc()
-            .export(ExportMode::updates(&a.doc().oplog_vv()))
-            .expect("export b");
-        b.doc().import(&a_update).expect("import into b");
-        a.doc().import(&b_update).expect("import into a");
     }
 
     #[test]
