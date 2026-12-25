@@ -175,7 +175,8 @@ impl Client {
         self.register_device_key(&ticket).await
     }
 
-    /// Signing out: the key is revoked where the edge can be reached in time, and forgotten here.
+    /// Signing out: the key is forgotten here, then revoked where the edge can be reached in time. In that order,
+    /// since the app doesn't wait for the edge, and the next sign-in may have kept a new key by the time it answers.
     pub async fn retire_device_key(&self) {
         let Some(store) = lock(&self.inner.device_keys.store).clone() else {
             return;
@@ -187,6 +188,9 @@ impl Client {
                 .and_then(|der| DeviceKey::from_pkcs8(&der))
                 .map(Arc::new)
         });
+        store.clear(&account);
+        let _ = std::fs::remove_file(self.inner.config.data_dir.join(RECORD_FILE));
+        self.redial_links();
         if let Some(key) = key
             && let Ok(bearer) = self.inner.tokens.bearer().await
         {
@@ -203,9 +207,6 @@ impl Client {
                 tracing::warn!("device key: not revoked; it goes with this sign-out anyway");
             }
         }
-        store.clear(&account);
-        let _ = std::fs::remove_file(self.inner.config.data_dir.join(RECORD_FILE));
-        self.redial_links();
     }
 
     async fn register_device_key(&self, ticket: &str) -> Result<DeviceKeyState> {
@@ -298,5 +299,102 @@ impl Client {
         if let Some(live) = self.inner.live() {
             live.relay.redial();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::sync::{Notify, mpsc};
+
+    use super::*;
+    use crate::config::{AuthTokens, ClientConfig};
+
+    #[derive(Default)]
+    struct Kept(Mutex<Option<Vec<u8>>>);
+
+    impl DeviceKeyStore for Kept {
+        fn load(&self, _: &str) -> Option<Vec<u8>> {
+            lock(&self.0).clone()
+        }
+        fn save(&self, _: &str, pkcs8: &[u8]) -> bool {
+            *lock(&self.0) = Some(pkcs8.to_vec());
+            true
+        }
+        fn clear(&self, _: &str) {
+            *lock(&self.0) = None;
+        }
+    }
+
+    /// An edge slow to take a key back: it says when it was asked, and answers when told to.
+    async fn slow_edge() -> (String, mpsc::UnboundedReceiver<()>, Arc<Notify>) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let (asked, was_asked) = mpsc::unbounded_channel();
+        let answer = Arc::new(Notify::new());
+        let answers = answer.clone();
+        tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                let (asked, answers) = (asked.clone(), answers.clone());
+                tokio::spawn(async move {
+                    let mut head = [0; 4096];
+                    let read = socket.read(&mut head).await.unwrap_or(0);
+                    if head[..read].starts_with(b"DELETE /plugin-keys/") {
+                        let _ = asked.send(());
+                        answers.notified().await;
+                        let _ = socket
+                            .write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\n{}")
+                            .await;
+                    }
+                });
+            }
+        });
+        (url, was_asked, answer)
+    }
+
+    #[test]
+    fn a_key_made_while_the_last_one_is_still_being_revoked_stays() {
+        crate::runtime::shared().block_on(async {
+            let (edge, mut was_asked, answer) = slow_edge().await;
+            let dir = tempfile::tempdir().unwrap();
+            let client = Client::new(
+                ClientConfig::new(edge, dir.path()),
+                Credentials::WorkOs {
+                    user_id: "ada".into(),
+                    org_id: "org".into(),
+                    tokens: AuthTokens {
+                        access_token: "without-an-expiry".into(),
+                        refresh_token: "r".into(),
+                    },
+                },
+                Arc::new(crate::events::NullListener),
+            )
+            .unwrap();
+            let store = Arc::new(Kept::default());
+            let keep = |key: &DeviceKey, der: &[u8]| {
+                store.save("ada", der);
+                let record = serde_json::to_vec(&client.record(key)).unwrap();
+                std::fs::write(dir.path().join(RECORD_FILE), record).unwrap();
+            };
+            let (last, der) = DeviceKey::generate().unwrap();
+            keep(&last, &der);
+            let state = client.set_device_key_store(store.clone()).await.unwrap();
+            assert_eq!(state, DeviceKeyState::Confirmed);
+
+            let leaving = client.clone();
+            let leaving = tokio::spawn(async move { leaving.retire_device_key().await });
+            was_asked
+                .recv()
+                .await
+                .expect("the edge is asked to revoke it");
+            // The app left without waiting, and the person signed in again.
+            let (next, der) = DeviceKey::generate().unwrap();
+            keep(&next, &der);
+            answer.notify_one();
+            leaving.await.unwrap();
+
+            assert_eq!(store.load("ada"), Some(der), "its private half");
+            assert_eq!(read_record(dir.path()), Some(client.record(&next)));
+        });
     }
 }
