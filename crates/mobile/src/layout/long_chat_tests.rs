@@ -163,6 +163,47 @@ fn bench_long_chat_passes() {
     }
 }
 
+/// The first frame of a chat opened again, with nothing and with what the view before left.
+#[test]
+#[ignore]
+fn bench_a_second_visit() {
+    println!("p50/p90 in us");
+    for (messages, written) in [(68, 0), (272, 0), (272, 430), (1_470, 0)] {
+        let mut rig = Rig::new(27, 600);
+        let mut messages = long_chat::transcript(messages, &rig.kids);
+        messages.extend((written > 0).then(|| Arc::new(long_chat::running(long_chat::step_at(written)))));
+        let snap = Arc::new(rig.snapshot(&messages));
+        let (text, listener) = (text_system(), worker(393.0).listener.unwrap());
+        let visit = |clock: &mut Clock| {
+            clock.time(|| {
+                let mut view = Worker::new(&text, Arc::new(Shared { frame: Mutex::new(Arc::new(LayoutFrame::empty())) }), listener.clone(), None);
+                (view.width, view.typo.scale) = (393.0, 0.86);
+                let mut source = rig.source();
+                source.snap = Some(snap.clone());
+                view.take_over(&source);
+                view.input = source.input(&mut view.builder.facts).unwrap();
+                view.source = Some(source);
+                view.pass();
+                view
+            })
+        };
+        let [mut anew, mut again, mut left] = [(); 3].map(|_| Clock::default());
+        for _ in 0..10 {
+            rig.client.client.drop_layouts();
+            visit(&mut anew).leave();
+            for _ in 0..3 {
+                let view = visit(&mut again);
+                left.time(|| view.leave());
+            }
+        }
+        rig.client.client.drop_layouts();
+        let view = visit(&mut anew);
+        let frame = view.shared.frame.lock().unwrap().clone();
+        println!("{}, {} rows, {} KB of text, {} KB of widths", long_chat::counts(&messages), frame.row_count(), frame.prepared_heap_bytes() / 1_000, view.cache.stats().bytes / 1_000);
+        println!("  with nothing {anew}  with what was left {again}  leaving {left}");
+    }
+}
+
 fn message(id: &str, role: &str, status: &str, parts: Value) -> Arc<SessionMessageEntry> {
     Arc::new(serde_json::from_value(json!({ "id": id, "role": role, "createdAt": 5_000, "deviceId": "mac", "status": status, "parts": parts })).unwrap())
 }
@@ -194,6 +235,22 @@ fn running(step: usize, lead: &[MessagePart]) -> Arc<SessionMessageEntry> {
     Arc::new(live)
 }
 
+/// How the app shows a chat, and whether a view hears of it before it is given the chat.
+#[derive(Clone, Copy)]
+struct Look {
+    width: f32,
+    scale: f32,
+    math: bool,
+    told_first: bool,
+}
+
+impl Look {
+    fn tell(self, view: &mut Worker) {
+        view.set_scale(self.scale);
+        view.width = self.width;
+    }
+}
+
 /// A view that keeps what it read and laid out, beside one that starts over before each step.
 struct Pair {
     rig: Rig,
@@ -203,12 +260,36 @@ struct Pair {
     pages: Pages,
     anew: Worker,
     before: HashMap<u64, (u64, display::RowDisplay)>,
+    styles: Vec<StyleDesc>,
 }
 
 impl Pair {
     fn new(rig: Rig, messages: Vec<Arc<SessionMessageEntry>>) -> Self {
         let source = rig.source();
-        Self { rig, messages, kept: worker(393.0), source, pages: Pages::default(), anew: worker(393.0), before: HashMap::new() }
+        Self { rig, messages, kept: worker(393.0), source, pages: Pages::default(), anew: worker(393.0), before: HashMap::new(), styles: Vec::new() }
+    }
+
+    /// The kept view closes and another opens on the chat, with every row closed as in one that was never opened.
+    fn visit_again(&mut self, look: Look) {
+        let open = Worker::new(&self.kept.text, Arc::new(Shared { frame: Mutex::new(Arc::new(LayoutFrame::empty())) }), self.kept.listener.clone().unwrap(), None);
+        let mut closed = std::mem::replace(&mut self.kept, open);
+        closed.source = Some(std::mem::replace(&mut self.source, self.rig.source()));
+        closed.leave();
+        let math = MathSettings { enabled: look.math, ..Default::default() };
+        self.kept.set_math(math);
+        if look.told_first {
+            look.tell(&mut self.kept);
+        }
+        self.kept.take_over(&self.source);
+        if !look.told_first {
+            look.tell(&mut self.kept);
+        }
+
+        self.anew.set_math(math);
+        look.tell(&mut self.anew);
+        let anew = &mut self.anew.builder;
+        (anew.expanded, anew.collapsed, anew.detail_open, anew.blobs, anew.blob_rows) = Default::default();
+        anew.html_slots.values().for_each(|slot| slot.uncap());
     }
 
     fn step(&mut self, what: &str) -> BTreeSet<String> {
@@ -234,7 +315,7 @@ impl Pair {
                 break;
             }
         }
-        let old = self.kept.shared.frame.lock().unwrap().clone();
+        let old = self.kept.before.clone().unwrap_or_else(|| self.kept.shared.frame.lock().unwrap().clone());
         let (kept, anew) = (self.kept.pass(), self.anew.pass());
 
         let messages = || snap.entries.iter().map(|e| &e.message);
@@ -246,7 +327,18 @@ impl Pair {
             let (a, b) = (kept.placement(i).unwrap(), anew.placement(i).unwrap());
             assert_eq!((a.key, a.y, a.height, a.kind), (b.key, b.y, b.height, b.kind), "{what}: row {i}");
             assert_eq!(kept.index_of(a.key), anew.index_of(a.key), "{what}: where row {i} is");
-            let [a_row, b_row] = [&kept, &anew].map(|frame| display::RowDisplay { version: 0, ..frame.display(i).unwrap() });
+            let [a_row, b_row] = [&kept, &anew].map(|frame| {
+                let mut row = display::RowDisplay { version: 0, ..frame.display(i).unwrap() };
+                for run in &mut row.runs {
+                    let style = StyleDesc { id: 0, ..frame.styles.iter().find(|style| style.id == run.style).unwrap().clone() };
+                    let at = self.styles.iter().position(|known| *known == style).unwrap_or(self.styles.len());
+                    if at == self.styles.len() {
+                        self.styles.push(style);
+                    }
+                    run.style = at as u16;
+                }
+                row
+            });
             assert!(a_row == b_row, "{what}: row {i} reads {:?} and should read {:?}", a_row.text, b_row.text);
             // The apps keep a drawn row by its key, version and width.
             if let Some((version, row)) = self.before.get(&a.key) {
@@ -301,6 +393,12 @@ fn a_kept_view_shows_what_one_starting_over_shows() {
     let only = |id: &str| BTreeSet::from([id.to_owned()]);
     pair.step("the first look");
 
+    let look = Look { width: 393.0, scale: 1.0, math: true, told_first: false };
+    client.client.rename_session(&kids[2], "The second lane").unwrap();
+    pair.visit_again(look);
+    let laid = pair.step("a child was renamed while the chat was closed");
+    assert!(laid.contains("names") && !laid.contains("m0"), "{laid:?}");
+
     for step in 1..30 {
         let before = versions(&pair.kept.shared.frame.lock().unwrap());
         pair.replace("live", running(step, &lead));
@@ -321,6 +419,31 @@ fn a_kept_view_shows_what_one_starting_over_shows() {
         }
         assert_eq!(pair.step(what), only(&tools.entry_id));
     }
+
+    let mut toggled = only(&tools.entry_id);
+    let searches = |part: &MessagePart| matches!(part, MessagePart::Tool { call: zeron_proto::ToolCall::Mcp { server, .. }, .. } if server == "docs");
+    let asked = pair.messages.iter().find(|m| m.parts.iter().any(searches)).unwrap();
+    let parts: Vec<String> = asked.parts.iter().map(|part| part.id().to_owned()).collect();
+    let tools = pair.kept.shared.frame.lock().unwrap().rows.iter().find(|r| r.core.kind == RowKind::Tools && *r.core.entry_id == *asked.id).unwrap().core.clone();
+    toggled.insert(tools.entry_id.to_string());
+    for w in [&mut pair.kept, &mut pair.anew] {
+        w.builder.expanded.insert(tools.key);
+        for group in (0..9).map(|g| format!("{}#g{g}", tools.entry_id)) {
+            w.builder.expanded.insert(rows::row_key(&group));
+            w.builder.detail_open.extend(parts.iter().flat_map(|part| [format!("{group}/{part}"), format!("{group}/s:{part}")]).map(|line| (rows::row_key(&line), true)));
+        }
+        w.builder.invalidate(tools.key);
+    }
+    let closed = pair.kept.shared.frame.lock().unwrap().total;
+    assert_eq!(pair.step("all of a message stands open"), only(&tools.entry_id));
+    let open = pair.kept.shared.frame.lock().unwrap().total;
+    assert!(open > closed, "{open} open, {closed} closed");
+    assert!(!pair.kept.builder.blobs.is_empty(), "nothing asks its host for a whole result");
+    pair.visit_again(look);
+    assert_eq!(pair.step("it is closed at the next visit"), toggled);
+    assert!(pair.kept.builder.blobs.is_empty(), "a result on its way went to the view before");
+    pair.visit_again(look);
+    assert!(pair.step("a visit to a chat that stayed as it was").is_empty());
 
     client.client.rename_session(&stranger, "Something else").unwrap();
     assert!(pair.step("another chat is renamed").is_empty());
@@ -396,6 +519,41 @@ fn a_kept_view_shows_what_one_starting_over_shows() {
         w.width = 320.0;
     }
     pair.step("a narrower screen");
+
+    let drawn = |pair: &Pair, short: usize| {
+        for w in [&pair.kept, &pair.anew] {
+            let mut slots: Vec<_> = w.builder.html_slots.iter().collect();
+            slots.sort_by_key(|(id, _)| *id);
+            slots.iter().enumerate().for_each(|(i, (_, slot))| drop(slot.set_content(if i % 2 < short { 700.0 } else { 9_000.0 })));
+        }
+    };
+    drawn(&pair, 1);
+    pair.step("the pages are drawn, and every other one is too long");
+    pair.messages.push(message("sum", "assistant", "complete", said("The sum is $x^2 + 1$, and\n\n$$y = \\frac{a}{b}$$")));
+    pair.messages.remove(3);
+    pair.replace("m0", message("m0", "user", "complete", said("Another question")));
+    let look = Look { width: 320.0, ..look };
+    pair.visit_again(look);
+    let laid = pair.step("one came, one went and one was edited while the chat was closed");
+    assert!(laid.contains("sum") && laid.contains("m0") && !laid.contains("names"), "{laid:?}");
+    drawn(&pair, 2);
+    pair.step("this time every page fits");
+    for told_first in [false, true] {
+        let look = Look { told_first, ..look };
+        for (what, look) in [("a wider screen", Look { width: 744.0, ..look }), ("smaller text", Look { scale: 0.86, ..look }), ("formulas as code", Look { math: false, ..look })] {
+            pair.visit_again(look);
+            pair.step(what);
+        }
+        pair.visit_again(look);
+        pair.step("as it was");
+    }
+    pair.messages = pair.messages.iter().map(|m| Arc::new((**m).clone())).collect();
+    pair.replace("sum", message("sum", "assistant", "complete", said("There is no sum.")));
+    pair.visit_again(look);
+    pair.step("the document was replaced");
+    pair.kept.labels_rev += 1;
+    pair.visit_again(look);
+    assert!(pair.step("a model got its name").contains("names"));
 }
 
 /// The chat's own batches and `workspace_changed` come from different threads. Whichever is faster, a view goes
@@ -477,4 +635,74 @@ fn a_view_never_goes_back_to_an_older_snapshot() {
         }
     }
     view.close();
+}
+
+/// The next view of a chat goes on from the rows of the one before, whichever it hears first, its chat or its width.
+/// Two at once share nothing, and the rows go at a memory warning and with the chat.
+#[test]
+fn a_chat_visited_again_keeps_its_rows() {
+    struct Quiet;
+    impl LayoutListener for Quiet {
+        fn frame_ready(&self, _revision: u64) {}
+    }
+    let rig = Rig::new(0, 8);
+    let handle = rig.client.session_handle(&rig.chat).unwrap();
+    let text = text_system();
+    let wait = |what: &str, done: &dyn Fn() -> bool| {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while !done() {
+            assert!(Instant::now() < deadline, "{what}");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    };
+    handle.send(SendRequest::text("How does it work?")).unwrap();
+    wait("the turn did not end", &|| {
+        let chat = handle.snapshot().transcript_messages();
+        chat.len() >= 2 && chat.last().unwrap().status == Some(MessageStatus::Complete)
+    });
+    let visit = |told_first: bool| {
+        let view = TranscriptView::new(text.clone(), Arc::new(Quiet));
+        let tell = || view.set_viewport(393.0, 0.86);
+        if told_first {
+            tell();
+        }
+        assert!(view.attach(rig.client.clone(), rig.chat.clone()));
+        if !told_first {
+            tell();
+        }
+        wait("no text", &|| view.frame().row_count() > 1);
+        view
+    };
+    let leave = |view: Arc<TranscriptView>| {
+        handle.take_layout();
+        view.close();
+        wait("nothing was left with the chat", &|| handle.take_layout().map(|layout| handle.keep_layout(layout)).is_some());
+        view.frame()
+    };
+    let of = |frame: &LayoutFrame| frame.rows.iter().filter(|row| !row.core.entry_id.is_empty()).map(|row| row.core.clone()).collect::<Vec<_>>();
+    let shared = |a: &LayoutFrame, b: &LayoutFrame| of(a).iter().filter(|row| of(b).iter().any(|other| Arc::ptr_eq(row, other))).count();
+
+    let first = leave(visit(true));
+    assert!(of(&first).len() > 1);
+    let second = visit(false);
+    assert_eq!(shared(&first, &second.frame()), of(&first).len());
+    let beside = visit(false);
+    assert_eq!(shared(&first, &beside.frame()), 0);
+    let second = leave(second);
+    let third = leave(visit(true));
+    assert_eq!(shared(&second, &third), of(&second).len());
+    leave(beside);
+
+    kept::drop_kept_layouts(rig.client.clone());
+    assert!(handle.take_layout().is_none());
+    let row = Arc::downgrade(&of(&leave(visit(true)))[0]);
+    assert!(row.upgrade().is_some());
+    drop(handle);
+    let others: Vec<String> = rig.client.client.workspace().sessions.keys().map(ToString::to_string).filter(|id| *id != rig.chat).collect();
+    for id in std::iter::once(&rig.chat).chain(&others) {
+        rig.client.client.open_session(id).unwrap();
+        rig.client.client.close_session(id);
+    }
+    assert!(rig.client.client.session(&rig.chat).is_none(), "the chat is still loaded");
+    wait("its rows stay behind", &|| row.upgrade().is_none());
 }

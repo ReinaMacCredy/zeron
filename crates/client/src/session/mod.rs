@@ -21,6 +21,7 @@ mod tests;
 pub(crate) mod transcript;
 mod host_watch;
 
+use std::any::Any;
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock, Weak};
@@ -225,6 +226,8 @@ pub(crate) struct SessionCore {
     pages_watch: Mutex<Option<tokio_util::sync::CancellationToken>>,
     /// Last open/attach/detach (warm-set eviction order).
     touched_ms: std::sync::atomic::AtomicI64,
+    /// What the last view of this chat laid out, for the next one. The type is the view's own.
+    layout: Mutex<Option<Box<dyn Any + Send>>>,
 }
 
 impl SessionCore {
@@ -316,6 +319,7 @@ impl SessionCore {
             freshness_watch: Mutex::new(None),
             pages_watch: Mutex::new(None),
             touched_ms: std::sync::atomic::AtomicI64::new(now_ms()),
+            layout: Mutex::new(None),
         });
         let weak = Arc::downgrade(&core);
         crate::runtime::shared().spawn(async move {
@@ -957,6 +961,10 @@ impl SessionCore {
 
     pub(crate) fn touched_ms(&self) -> i64 {
         self.touched_ms.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn take_layout(&self) -> Option<Box<dyn Any + Send>> {
+        lock(&self.layout).take()
     }
 
     pub(crate) fn set_token_rate(&self, rate: Option<u32>) {
@@ -1740,6 +1748,15 @@ impl SessionHandle {
             }
         });
         SnapshotWatch { cancel }
+    }
+
+    /// What a view leaves for the next one of this chat. It must not hold the chat or the client, which hold it.
+    pub fn keep_layout(&self, layout: Box<dyn Any + Send>) {
+        let _before = lock(&self.core.layout).replace(layout);
+    }
+
+    pub fn take_layout(&self) -> Option<Box<dyn Any + Send>> {
+        self.core.take_layout()
     }
 
     pub fn composer(&self) -> Arc<ComposerState> {

@@ -407,6 +407,8 @@ impl VisualHub {
             .unwrap()
             .entry(slot.id.clone())
             .or_insert_with(|| {
+                // The next view of a chat knows the height already: without this the row stays as it was drawn before it had a visual.
+                slot.epoch.fetch_add(1, Ordering::Relaxed);
                 VisualSession::spawn(
                     &self.text,
                     slot.clone(),

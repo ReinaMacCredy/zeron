@@ -2211,6 +2211,13 @@ impl Client {
         self.inner.evict_sessions();
     }
 
+    /// Memory is short: what views left with their chats goes.
+    pub fn drop_layouts(&self) {
+        for core in self.inner.cores() {
+            core.take_layout();
+        }
+    }
+
     pub async fn list_harnesses(&self, device_id: &str) -> Vec<HarnessInfo> {
         if let Some(list) = catalog::harnesses_without_asking(device_id) {
             return list;

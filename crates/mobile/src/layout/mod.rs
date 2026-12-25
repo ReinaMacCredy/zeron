@@ -17,6 +17,7 @@ mod markdown;
 mod file_icons;
 pub mod files;
 mod html;
+mod kept;
 mod mcp;
 mod mentions;
 mod rows;
@@ -835,6 +836,9 @@ pub(crate) fn debug_input(entries: Vec<DebugEntry>, working: bool) -> Transcript
 }
 
 pub(crate) struct Worker {
+    text: Arc<TextSystem>,
+    /// What models were called when the first of the rows was made.
+    labels_rev: u64,
     typo: Typography,
     cache: WidthCache,
     builder: RowBuilder,
@@ -844,6 +848,8 @@ pub(crate) struct Worker {
     math: MathSettings,
     math_failures: MathFailures,
     revision: u64,
+    /// The last frame of the view this one took over from, until the first of its own.
+    before: Option<Arc<LayoutFrame>>,
     shared: Arc<Shared>,
     listener: Option<Arc<dyn LayoutListener>>,
     visuals: Option<Arc<crate::visual::VisualHub>>,
@@ -852,12 +858,14 @@ pub(crate) struct Worker {
 
 impl Worker {
     fn new(
-        text: &TextSystem,
+        text: &Arc<TextSystem>,
         shared: Arc<Shared>,
         listener: Arc<dyn LayoutListener>,
         visuals: Option<Arc<crate::visual::VisualHub>>,
     ) -> Self {
         Self {
+            text: text.clone(),
+            labels_rev: zeron_client::catalog::labels_rev(),
             typo: typography(text),
             cache: WidthCache::new(),
             builder: RowBuilder::default(),
@@ -867,6 +875,7 @@ impl Worker {
             math: MathSettings::default(),
             math_failures: MathFailures::default(),
             revision: 0,
+            before: None,
             shared,
             listener: Some(listener),
             visuals,
@@ -879,26 +888,28 @@ impl Worker {
             let (mut dirty, mut read) = (false, false);
             for msg in std::iter::once(first).chain(rx.try_iter()) {
                 match msg {
-                    Msg::Shutdown => return,
+                    Msg::Shutdown => return self.leave(),
                     Msg::Input(input) => {
                         self.input = input;
                         dirty = true;
                         read = false;
                     }
-                    Msg::Follow(source) => self.source = Some(source),
+                    Msg::Follow(source) => {
+                        self.take_over(&source);
+                        self.source = Some(source);
+                        read = true;
+                    }
                     Msg::Snapshot(seat, snap) => {
-                        if let Some(source) = self.source.as_mut().filter(|source| source.seat == seat) {
+                        if let Some(source) = self.source.as_mut().filter(|source| source.seat == seat)
+                            && !source.snap.as_ref().is_some_and(|held| Arc::ptr_eq(held, &snap))
+                        {
                             source.snap = Some(snap);
                             read = true;
                         }
                     }
                     Msg::Workspace => read |= self.source.is_some(),
                     Msg::Viewport { width, scale } => {
-                        if (scale - self.typo.scale).abs() > f32::EPSILON {
-                            self.typo.scale = scale;
-                            self.rebuild();
-                            self.cache = WidthCache::new();
-                        }
+                        self.set_scale(scale);
                         self.width = width;
                         dirty = true;
                     }
@@ -974,6 +985,14 @@ impl Worker {
         }
     }
 
+    fn set_scale(&mut self, scale: f32) {
+        if (scale - self.typo.scale).abs() > f32::EPSILON {
+            self.typo.scale = scale;
+            self.rebuild();
+            self.cache = WidthCache::new();
+        }
+    }
+
     fn set_math(&mut self, math: MathSettings) -> bool {
         if math == self.math {
             return false;
@@ -988,6 +1007,7 @@ impl Worker {
         self.builder.expanded = old.expanded;
         self.builder.collapsed = old.collapsed;
         self.builder.detail_open = old.detail_open;
+        self.builder.folded = old.folded;
         self.builder.visual_slots = old.visual_slots;
         self.builder.html_slots = old.html_slots;
         self.builder.known = old.known;
@@ -1033,7 +1053,7 @@ impl Worker {
         let px = Px(self.typo.scale);
         let mut rows = Vec::with_capacity(placed.len());
         let mut y = 0.0f32;
-        let before = self.shared.frame.lock().unwrap().clone();
+        let before = self.before.take().unwrap_or_else(|| self.shared.frame.lock().unwrap().clone());
         let measured = before.width == self.width && before.scale == self.typo.scale;
         let mut same_order = before.rows.len() == placed.len();
         let mut next = 0;

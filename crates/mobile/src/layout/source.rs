@@ -42,9 +42,9 @@ impl Source {
         Self {
             seat,
             client,
+            snap: Some(handle.snapshot()),
             handle,
             tx,
-            snap: None,
             around: None,
         }
     }

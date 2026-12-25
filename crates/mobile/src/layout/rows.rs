@@ -308,6 +308,8 @@ pub(crate) struct RowBuilder {
     pub expanded: HashSet<u64>,
     pub collapsed: HashSet<u64>,
     pub detail_open: HashMap<u64, bool>,
+    /// The rows a person opened or closed something in.
+    pub folded: HashSet<u64>,
     pub visual_slots: HashMap<String, Arc<crate::visual::VisualSlot>>,
     pub(crate) harness: Option<HarnessId>,
     in_fold: bool,
@@ -381,6 +383,9 @@ impl RowBuilder {
             self.chat_id = input.chat_id.clone();
             self.blobs.clear();
             self.blob_rows.clear();
+        }
+        if let (None, Some(scope)) = (&self.file_scope, &input.files) {
+            self.known.ask_again(scope);
         }
         self.file_scope = input.files.clone();
         let mut out: Vec<Placed> = Vec::with_capacity(self.entries.len() * 2 + 4);
@@ -536,7 +541,30 @@ impl RowBuilder {
         }
     }
 
+    /// As a view opened anew has it: no row stands open and no result is held. What the view held of its client, its
+    /// channel and the chat list stays behind.
+    pub fn put_away(&mut self) {
+        self.expanded.clear();
+        self.collapsed.clear();
+        self.detail_open.clear();
+        for key in std::mem::take(&mut self.folded) {
+            self.lay_again(key);
+        }
+        self.blobs.clear();
+        self.blob_rows.clear();
+        self.wants.clear();
+        self.html_slots.values().for_each(|slot| slot.uncap());
+        self.file_scope = None;
+        self.outside = Outside { rev: self.outside.rev, ..Default::default() };
+    }
+
+    /// A row opened or closed.
     pub fn invalidate(&mut self, key: u64) {
+        self.folded.insert(key);
+        self.lay_again(key);
+    }
+
+    fn lay_again(&mut self, key: u64) {
         for state in self.entries.values_mut() {
             state.stale |= state.rows.iter().any(|p| p.core.key == key);
         }
