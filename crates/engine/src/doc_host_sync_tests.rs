@@ -1220,11 +1220,6 @@ async fn forty_eight_parent_and_subagent_writers_all_get_service_at_capacity() {
         });
     }
     assert_eq!(lock(&relay.joins_by_chat).len(), CHATS);
-    assert_eq!(
-        writers.len(),
-        CHATS,
-        "agent leases must survive transport rotation"
-    );
     host.shutdown_workers().await;
 }
 

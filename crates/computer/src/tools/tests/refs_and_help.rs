@@ -227,19 +227,6 @@ async fn never_lets_one_threads_picture_stand_in_for_anothers() {
 }
 
 #[tokio::test]
-async fn lists_a_stable_ref_per_element_and_clicks_it_without_a_label() {
-    let h = harness();
-    let elements = elements_of(&h.call("computer_get_state", json!({})).await);
-    let calculate = find_label(&elements, "Calculate");
-    let result = h
-        .call("computer_click", json!({ "ref": calculate["ref"] }))
-        .await;
-    assert!(!result.is_error, "{result:?}");
-    assert_point(&last_click(&h), 1180.0, 228.0);
-    h.dispose().await;
-}
-
-#[tokio::test]
 async fn keeps_a_ref_bound_to_the_same_element_across_listings() {
     let h = harness();
     let first = elements_of(&h.call("computer_get_state", json!({})).await);

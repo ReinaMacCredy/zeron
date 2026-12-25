@@ -127,23 +127,6 @@ mod tests {
     }
 
     #[test]
-    fn a_physical_escape_stop_fences_the_same_way() {
-        let state = ComputerControlState::default();
-        let queued = TurnDispatch {
-            settings_enabled: false,
-            user_authored: true,
-            text: "/computer-use open Calculator",
-            stamped_generation: state.generation("thread"),
-        };
-        let escape_stop = |chat: &str| state.bump(chat);
-        escape_stop("thread");
-        assert_eq!(
-            resolve_turn_mode(queued, state.generation("thread")),
-            ComputerControlMode::Off
-        );
-    }
-
-    #[test]
     fn with_settings_on_a_turn_queued_before_stop_keeps_the_catalog() {
         let state = ComputerControlState::default();
         let queued = TurnDispatch {

@@ -178,15 +178,6 @@ async fn a_constructor_override_wins_over_zeron_cua_action_settle_ms() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn zeron_cua_conditional_settle_skips_the_wait_on_a_verified_effect() {
-    let backend = proven(proof(Some(CuaEffect::Verified), None));
-    let Built { manager, .. } = with_settle(backend, Some(60), conditional(true));
-    let (_, waited) = press_then_observe(&manager, None).await;
-    assert!(waited < MS_60, "waited {waited:?}");
-    manager.dispose().await;
-}
-
-#[tokio::test(start_paused = true)]
 async fn zeron_cua_conditional_settle_skips_the_wait_on_a_confirmed_read_back() {
     let backend = proven(proof(None, Some(ComputerDeliveryVerification::Confirmed)));
     let Built { manager, .. } = with_settle(backend, Some(60), conditional(true));

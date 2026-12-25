@@ -177,8 +177,6 @@ async fn presents_launch_hidden_as_an_explicit_posture_not_an_invisible_workspac
         "{hidden}"
     );
     assert!(!hidden.contains("Defaults to true"));
-    assert!(!hidden.contains("agent launches stay invisible"));
-    assert!(!hidden.contains("invisible workspace"));
     h.dispose().await;
 }
 

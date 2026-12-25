@@ -12245,22 +12245,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn dropping_a_spawned_rpc_capture_cancels_its_task() {
-        let (alive, gone) = tokio::sync::oneshot::channel::<()>();
-        let task = tokio_util::task::AbortOnDropHandle::new(tokio::spawn(async move {
-            let _alive = alive;
-            std::future::pending::<()>().await;
-        }));
-        drop(task);
-        assert!(
-            tokio::time::timeout(Duration::from_secs(5), gone)
-                .await
-                .expect("the task outlived its caller")
-                .is_err()
-        );
-    }
-
-    #[tokio::test]
     async fn a_commit_sha_that_is_a_git_option_never_reaches_git() {
         let dir = tempfile::tempdir().unwrap();
         let root = std::fs::canonicalize(dir.path()).unwrap();

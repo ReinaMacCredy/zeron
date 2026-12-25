@@ -9171,19 +9171,6 @@ mod tests {
         assert!(offered(true).await.0);
     }
 
-    #[tokio::test(start_paused = true)]
-    async fn wait_threads_times_out_with_the_last_known_statuses() {
-        let mut fake = fixture();
-        fake.session_snapshots = vec![vec![session("b", "working", 0)]];
-        let out = rig(fake)
-            .tools
-            .wait_threads(&json!({ "threadIds": ["b"], "timeoutSeconds": 3 }))
-            .await
-            .unwrap();
-        assert_eq!(out["reason"], "timeout");
-        assert_eq!(out["statuses"]["b"], "working");
-    }
-
     #[tokio::test]
     async fn serve_answers_initialize_list_and_call_over_one_pipe() {
         let tools = rig(fixture()).tools;

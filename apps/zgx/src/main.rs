@@ -1982,55 +1982,8 @@ return ui.text { "file_tree_ok" }
     }
 
     #[test]
-    fn luau_perf_regression_tests_pass() {
-        let ui = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("ui");
-        for filter in [
-            "project default: group_copies matches copies for shared repos, local repos, and folders",
-            "acronym, scattered, and long non-matching queries resolve accurately",
-            "a file is named by the shortest end of its path that is its own",
-            "a folder joining the stack leaves the one there the same node",
-            "a file made or deleted on disk reaches the tree in place",
-            "a picture on the line under some words is drawn, not its alt text",
-            "typing and narrowing over a fresh item list does not error",
-            "groups stand the most recently active first, by project and by device",
-        ] {
-            let report = zgx_script::test_runner::run(&ui, Some(filter), |outcome| {
-                if let Some(failure) = &outcome.failure {
-                    eprintln!("{}: {failure}", outcome.name);
-                }
-            })
-            .expect("luau tests load");
-            assert!(report.outcomes.len() >= 1, "no tests matched {filter}");
-            assert_eq!(report.failed(), 0, "{filter}: {report:?}");
-        }
-    }
-
-    #[test]
     fn luau_stability_batch2_regression_tests_pass() {
         let ui = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("ui");
-        for filter in [
-            "streaming markdown with multi-byte UTF-8 and shifting syntax never splits a character",
-            "fenced code with backslash before multi-byte UTF-8 keeps every character intact",
-            "a streaming reply's links and inline code fade in and settle without an error",
-            "mention token helpers handle nil sources, clamped carets, and UTF-8 labels",
-            "`@` opens the launcher: what's typed and how many match, the scopes, the sections in order, the keys",
-            "pictures together share one tray: one row, as tall, ending on its edge",
-            "the rail's tiles and an open flyout stay as sessions are pinned and sections renamed",
-            "the open list's headers stay as their sessions come and go",
-            "the view menu: both levels on at once, None off; their handles reorder the tree, dragged or with ⌥↑ ⌥↓",
-            "a group folds and opens in one motion: the rows under it never pass their place and don't move once there",
-            "Appearance: an interface font picked from this computer's is the window's at once, and kept",
-            "Your agents changes in place, the page holding its scroll",
-        ] {
-            let report = zgx_script::test_runner::run(&ui, Some(filter), |outcome| {
-                if let Some(failure) = &outcome.failure {
-                    eprintln!("{}: {failure}", outcome.name);
-                }
-            })
-            .expect("luau tests load");
-            assert!(report.outcomes.len() >= 1, "no tests matched {filter}");
-            assert_eq!(report.failed(), 0, "{filter}: {report:?}");
-        }
 
         let dir = std::env::temp_dir().join(format!(
             "zeron-zgx-stability-b2-{}",

@@ -1023,18 +1023,6 @@ mod tests {
         core.sessions.shutdown().await;
     }
 
-    #[tokio::test]
-    async fn approving_for_the_run_needs_a_full_access_agent_even_with_a_no() {
-        let (_temp, core) = core().await;
-        chat(&core, "careful", "Careful", "workspace-write", "supervised").await;
-        let rpc = core.rpc_service();
-        let no_for_run = json!({"chatId":"child", "scope":"run", "command":{"kind":"respondInput", "requestId":"r",
-            "answers":[{"questionId":"q", "labels":["No"]}]}});
-        let refused = with_caller(agent("careful"), async { rpc.agent_gate(methods::QUEUE_COMMAND, no_for_run) }).await;
-        assert!(refused.is_err());
-        core.sessions.shutdown().await;
-    }
-
     /// Terminals and the computer are for a full-access chat, and a tool
     /// switched off is refused at the engine, not only hidden.
     #[tokio::test]

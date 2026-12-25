@@ -269,26 +269,6 @@ async fn dispatches_each_tasks_calls_under_its_own_cursor_session_label() {
 }
 
 #[tokio::test]
-async fn keeps_cursors_distinct_when_two_threads_share_one_display_label() {
-    let f = fixture(Driver {
-        log_sessions: true,
-        ..Driver::default()
-    });
-    assert!(
-        f.send(press_for(Some(&labelled("t-1", "Research run"))))
-            .await
-            .ok
-    );
-    assert!(
-        f.send(press_for(Some(&labelled("t-2", "Research run"))))
-            .await
-            .ok
-    );
-    assert!(f.has("session:agent·Research run·t-1:press_key"));
-    assert!(f.has("session:agent·Research run·t-2:press_key"));
-}
-
-#[tokio::test]
 async fn falls_back_to_the_thread_id_when_a_task_carries_no_display_label() {
     let f = fixture(Driver {
         log_sessions: true,

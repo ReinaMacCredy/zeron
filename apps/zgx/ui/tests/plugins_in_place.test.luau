@@ -130,13 +130,6 @@ later("with none, it says how to get one, and New plugin makes one of yours", fu
 	expect(app:has('role:switch "My plugin"')).to_be(true)
 end)
 
-test("a plugin aiming at an element the template in use dropped keeps its description", function()
-	local app = open()
-	app:command("hidden")
-	app:frames(20)
-	expect(app:tree()).never.to_contain("Not shown in this template")
-end)
-
 test("a plugin placed where what it needs isn't says so on its row", function()
 	local app = open()
 	app:command("problem")

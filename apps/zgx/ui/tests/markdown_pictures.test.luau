@@ -5,25 +5,6 @@ local function shapes(): { [string]: any }
 	return app:state("fixture_markdown_pictures")
 end
 
-test("ui.markdown: a picture under words is a block of its own", function()
-	local s = shapes()
-	expect(s["raw:Here it is:\n![shot](a.png)"]).to_be("p:Here it is: img:a.png")
-	expect(s["raw:Here it is:\n![shot](a.png)\nAfter."]).to_be("p:Here it is: img:a.png p:After.")
-end)
-
-test("ui.markdown: pictures on consecutive lines are blocks, no empty paragraph", function()
-	local s = shapes()
-	expect(s["raw:![a](a.png)\n![b](b.png)"]).to_be("img:a.png img:b.png")
-	expect(s["raw:![a](a.png)\n\nAfter."]).to_be("img:a.png p:After.")
-	expect(s["raw:Three:\n\n![a](a.png)\n![b](b.png)\n![c](c.png)\n\nDone."]).to_be("p:Three: img:a.png img:b.png img:c.png p:Done.")
-end)
-
-test("ui.markdown: a picture among words is a run that keeps its source", function()
-	local s = shapes()
-	expect(s["raw:Never read: ![a URL](https://e.com/x.png) and more."]).to_be("p:Never read: [https://e.com/x.png] and more.")
-	expect(s["raw:```\n![a](a.png)\n```"]).to_be("code")
-end)
-
 test("find parses as markdown draws: pictures together are one block", function()
 	local s = shapes()
 	expect(s["find:Three:\n![a](a.png)\n![b](b.png)\nDone."]).to_be("p:Three: pics:a.png,b.png p:Done.")

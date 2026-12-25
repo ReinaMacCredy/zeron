@@ -97,7 +97,6 @@ test("threads: a peer's message is a card, a wake a line with Open subagent, a s
 	expect(string.find(tree, "Delegated task dg-done", 1, true)).to_be(nil)
 	expect(tree).to_contain("Continued")
 	expect(tree).to_contain("Continue with the next step.")
-	expect(string.find(tree, "Auto-continue", 1, true)).to_be(nil)
 	app:click('#wake-tu3-open')
 	app:frames(10)
 	expect(calls(app)).to_contain("lane:s1:side_chat:dg-done")

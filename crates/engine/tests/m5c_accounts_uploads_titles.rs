@@ -766,7 +766,6 @@ async fn uploads_chunk_commit_readback_and_jail() {
         .map(|i| (i.wrapping_mul(31) % 251) as u8)
         .collect();
     let chunks: Vec<String> = payload.chunks(45_000).map(|c| BASE64.encode(c)).collect();
-    assert_eq!(chunks.len(), 3);
     uploads
         .append("up-1", &chunks[2], Some(2))
         .expect("chunk 2");

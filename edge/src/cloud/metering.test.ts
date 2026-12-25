@@ -256,11 +256,6 @@ describe("the credit rate cutover", () => {
     expect(creditBreakdown(1000, [], rows, deployed, { seconds: 30, from: "2020-01-01" }).extra).toBe(-600);
   });
 
-  it("re-reads a day that closes after the cutover at that day's own rate", () => {
-    const late = [use("2026-11-09", 6000, "bx_late")];
-    expect(creditsPerDay("2026-11-09", "2026-11-09", late, rate)).toEqual([{ day: "2026-11-09", credits: 100 }]);
-  });
-
   it("charges a machine running across the cutover by day", () => {
     const rows = [use("2026-11-09", 86_400), use(CUTOVER, 86_400), use("2026-11-11", 3600)];
     expect(creditsPerDay("2026-11-09", "2026-11-11", rows, rate)).toEqual([

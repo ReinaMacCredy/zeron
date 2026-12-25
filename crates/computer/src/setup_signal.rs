@@ -290,7 +290,6 @@ mod tests {
                 ..ComputerSetupInput::default()
             };
             assert_eq!(computer_setup_signal(input), expected);
-            assert_eq!(computer_setup_signal(input), expected);
             assert_eq!(
                 computer_setup_signal(ComputerSetupInput {
                     bundle_id: Some(BUNDLE_ID),

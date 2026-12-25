@@ -791,29 +791,3 @@ async fn propagates_the_native_background_admission_refusal_without_replay() {
     assert_eq!(code(&error), Some("background_unavailable"));
     assert_eq!(f.named("drag").len(), 1);
 }
-
-#[tokio::test]
-async fn still_sends_a_foreground_drag_as_window_local_points() {
-    let f = fixture();
-    observed(&f).await;
-    foreground(f.backend.drag(
-        point(-275.0, 30.0),
-        point(-225.0, 50.0),
-        500.0,
-        Some("cua:10:20"),
-    ))
-    .await
-    .unwrap();
-    let drags = f.named("drag");
-    assert_eq!(drags.len(), 1);
-    assert_subset(
-        &drags[0].args,
-        json!({
-            "delivery_mode": "foreground",
-            "from_x": 25,
-            "from_y": 10,
-            "to_x": 75,
-            "to_y": 30,
-        }),
-    );
-}

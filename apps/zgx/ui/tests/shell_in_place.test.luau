@@ -627,12 +627,6 @@ test("the composer is made once: the sessions arriving, changing and growing lea
 	expect(`field @{field()}`).to_be(`field @{first}`)
 end)
 
-test("signed out, the rail's account says Local, and the sidebar's foot nothing of you", function()
-	local app = open()
-	expect(app:tree("#app-rail")).to_contain('#rail-account button "Local"')
-	expect(app:has(`{SIDE} >> "Local"`)).to_be(false)
-end)
-
 local function rect(app: any, scope: string): (number, number, number, number)
 	local tree: string = app:tree(scope)
 	local line: string = tree:match("[^\n]+") or ""

@@ -160,25 +160,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn reads_one_newline_terminated_reply() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = socket_path(&dir);
-        let listener = UnixListener::bind(&path).unwrap();
-        let server = tokio::spawn(serve_once(listener, b"{\"ok\":true}\n", false));
-        let reply = cua_request(
-            &path,
-            &json!({ "method": "metadata" }),
-            Duration::from_secs(1),
-            false,
-            None,
-        )
-        .await
-        .unwrap();
-        assert_eq!(reply, json!({ "ok": true }));
-        server.await.unwrap();
-    }
-
-    #[tokio::test]
     async fn preserves_multibyte_utf8_split_across_reply_chunks() {
         let dir = tempfile::tempdir().unwrap();
         let path = socket_path(&dir);

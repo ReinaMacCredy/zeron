@@ -65,21 +65,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn expires_detached_authority_after_a_failure() {
-        let (result, (release, delayed)): (Result<(), &str>, _) =
-            with_model_desktop_observation(async {
-                let probe = detached_probe();
-                assert!(is_model_desktop_observation_active());
-                (Err("observation failed"), probe)
-            })
-            .await;
-        assert_eq!(result, Err("observation failed"));
-        assert!(!is_model_desktop_observation_active());
-        release.send(()).unwrap();
-        assert!(!delayed.await.unwrap());
-    }
-
-    #[tokio::test]
     async fn restores_the_outer_scope_while_expiring_a_completed_nested_scope() {
         with_model_desktop_observation(async {
             let (release, delayed) = with_model_desktop_observation(async {

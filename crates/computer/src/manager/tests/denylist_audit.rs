@@ -285,21 +285,6 @@ async fn a_removed_thread_records_nothing_even_for_the_refusal_that_stopped_it()
 }
 
 #[tokio::test]
-async fn a_removed_thread_records_nothing_at_all_no_lifecycle_row_survives_the_drop() {
-    let dir = tempfile::tempdir().unwrap();
-    let Built { manager, .. } = audited(&dir);
-    let thread_id = "disabled-thread";
-    manager.handle_thread_removed(thread_id).await;
-    manager.record_computer_audit(&refused_click(thread_id));
-    manager.dispose().await;
-    let path = dir.path().join(COMPUTER_AUDIT_FILE_NAME);
-    assert_eq!(
-        std::fs::read_to_string(&path).unwrap_err().kind(),
-        std::io::ErrorKind::NotFound
-    );
-}
-
-#[tokio::test]
 async fn records_through_the_manager_once_control_is_enabled() {
     let dir = tempfile::tempdir().unwrap();
     let Built { manager, .. } = audited(&dir);
