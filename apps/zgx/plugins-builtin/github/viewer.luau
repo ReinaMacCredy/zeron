@@ -751,7 +751,8 @@ return function(zeron: any, pulls: any): (props: { tab: any }) -> Node
 		-- The diff as GitHub gave it, for Copy diff.
 		local patch = ""
 		local diff_failed = ui.use_state(nil :: string?)
-		local asked_diff = false
+		local asked_diff = ""
+		local diffed = ui.use_state(0)
 		local chosen = ui.use_state("")
 		local open = ui.use_state({} :: { [string]: boolean })
 		local folded = ui.use_state({} :: { [string]: boolean })
@@ -889,16 +890,24 @@ return function(zeron: any, pulls: any): (props: { tab: any }) -> Node
 
 		local function load_diff()
 			local d = detail:peek()
-			if asked_diff or not d then
+			local key = if d then `{d.headRefOid}:{d.baseRefOid}` else asked_diff
+			if key == asked_diff or not d then
 				return
 			end
-			asked_diff = true
+			asked_diff = key
 			diff_failed:set(nil)
 			gh.diff(url, { head = d.headRefOid, base = d.baseRefOid }):after(function(text: any)
+				if asked_diff ~= key then
+					return
+				end
 				patch = if type(text) == "string" then text else ""
 				diffs:set(by_file(patch))
+				diffed:set(diffed:peek() + 1)
 			end, function(err: any)
-				asked_diff = false
+				if asked_diff ~= key then
+					return
+				end
+				asked_diff = ""
 				diff_failed:set(reason(err))
 			end)
 		end
@@ -2029,7 +2038,7 @@ return function(zeron: any, pulls: any): (props: { tab: any }) -> Node
 					local split = w >= SPLIT
 					local code = tab:get() == "code"
 					local l = locale:get()
-					return `{if code then "code" else version:get()}|{narrow}|{split}|{diffs:get() ~= nil}|{if type(l) == "string" then l else "en"}`
+					return `{if code then "code" else version:get()}|{narrow}|{split}|{diffed:get()}|{if type(l) == "string" then l else "en"}`
 				end, function(): Node
 					local d = detail:peek()
 					if not d then
