@@ -1135,7 +1135,8 @@
       "approval": "批准",
       "close": "关闭而不回答",
       "close_esc": "关闭而不回答 · Esc",
-      "multi": "选择一个或多个选项。"
+      "multi": "选择一个或多个选项。",
+      "more": "下面还有"
     },
     "composer_cargo": {
       "remove": "移除 {name}",

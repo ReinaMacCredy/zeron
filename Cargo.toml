@@ -100,7 +100,7 @@ deser-hjson = "2.2"
 plist = "1"
 uuid = { version = "1", features = ["v4", "serde"] }
 
-rusqlite = { version = "0.32", features = ["bundled"] }
+rusqlite = { version = "0.32", features = ["bundled", "blob"] }
 
 # Pinned to mimalloc v2: v3.3.2 retains transient streaming/render churn as permanent RSS on macOS.
 mimalloc = { version = "0.1", features = ["v2"] }

@@ -192,7 +192,7 @@ final class SessionActivityController {
 
     static func ask(_ ask: NeedsYouAsk) -> SessionActivityAsk? {
         guard let q = ask.questions.first else { return nil }
-        let command = ask.approval == nil ? nil : command(q.question)
+        let command = ask.approval == nil ? nil : q.command
         let text = (command ?? q.question).split(whereSeparator: \.isWhitespace).joined(separator: " ")
         var options: [SessionActivityAsk.Option] = []
         // The app never takes a quick answer for a push, a delete or an edit, so the card does not either.
@@ -221,12 +221,6 @@ final class SessionActivityController {
         let width = (UIDevice.current.userInterfaceIdiom == .pad ? 375 : min(screen.width, screen.height)) - 64
         let box = (ask.shown as NSString).boundingRect(with: CGSize(width: width, height: .greatestFiniteMagnitude), options: .usesLineFragmentOrigin, attributes: [.font: font], context: nil)
         return Int((box.height / font.lineHeight).rounded())
-    }
-
-    private static func command(_ question: String) -> String? {
-        guard let start = question.range(of: "wants to run `"),
-              let end = question.range(of: "`. Allow it?", options: .backwards), start.upperBound < end.lowerBound else { return nil }
-        return String(question[start.upperBound..<end.lowerBound])
     }
 
     private static func clip(_ text: String, _ limit: Int) -> String {

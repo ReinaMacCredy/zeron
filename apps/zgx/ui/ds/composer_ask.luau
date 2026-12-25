@@ -34,6 +34,65 @@ export type Approval = {
 }
 export type ApprovalProps = { approval: Approval }
 
+local COMMAND_MAX, COMMAND_MAX_SMALL = 240, 150
+
+-- The command an approval asks about, whole: past its cap it scrolls, and says so until its end is in view.
+M.Command = ui.component(function(props: { command: string, small: boolean? }): Node
+	local inner = ui.ref()
+	local offset = ui.use_state(0)
+	local cap = if props.small then COMMAND_MAX_SMALL else COMMAND_MAX
+	return ui.column {
+		w_full = true,
+		overflow = "hidden",
+		rounded = "$zeron.composer.chip.radius",
+		bg = "$zeron.code.wash",
+		border = 1,
+		border_color = "$zeron.prose.code.edge",
+		ui.scroll {
+			w_full = true,
+			max_h = cap,
+			overscroll = "contain",
+			offset = offset,
+			ui.column {
+				ref = inner,
+				w_full = true,
+				shrink = 0,
+				px = if props.small then "$space.2" else "$space.3",
+				py = if props.small then "$space.1" else "$space.2",
+				SelectionMenu { w_full = true, ui.text {
+					props.command,
+					literal = true,
+					wrap = true,
+					font = "$font.mono",
+					text_size = if props.small then "$font.size.xs" else "$zeron.prose.code.size",
+					line_height = if props.small then "$font.line.xs" else "$zeron.prose.code.line",
+					color = "$text.primary",
+				} },
+			},
+		},
+		ui.show(function(): boolean
+			return (inner.height or 0) - cap - offset:get() > 8
+		end, ui.row {
+			class = "approval-more",
+			role = "button",
+			w_full = true,
+			h = 26,
+			shrink = 0,
+			items = "center",
+			justify = "center",
+			gap = "$space.1",
+			cursor = "pointer",
+			color = "$text.secondary",
+			hover = { bg = "$hover" },
+			on_click = function()
+				offset:set(offset:peek() + cap - 40)
+			end,
+			ui.text { locale.t("ds.composer_ask.more"), text_size = "$font.size.xs", weight = "$font.weight.medium" },
+			Icon { name = "alt-arrow-down", size = 12 },
+		}),
+	}
+end)
+
 local function head(kind: string | () -> string, page: string?, on_close: (() -> ())?, close_hint: (() -> string)?): Node
 	return ui.row {
 		h = 28,
@@ -223,26 +282,7 @@ M.Approval = ui.component(function(props: ApprovalProps): Node
 				weight = "$font.weight.medium",
 				color = "$text.primary",
 			},
-			if a.command
-				then ui.column {
-					w_full = true,
-					px = "$space.3",
-					py = "$space.2",
-					rounded = "$zeron.composer.chip.radius",
-					bg = "$zeron.code.wash",
-					border = 1,
-					border_color = "$zeron.prose.code.edge",
-					SelectionMenu { w_full = true, ui.text {
-						a.command,
-						literal = true,
-						wrap = true,
-						font = "$font.mono",
-						text_size = "$zeron.prose.code.size",
-						line_height = "$zeron.prose.code.line",
-						color = "$text.primary",
-					} },
-				}
-				else nil,
+			if a.command then M.Command { command = a.command } else nil,
 			ui.row {
 				gap = "$space.2",
 				items = "center",

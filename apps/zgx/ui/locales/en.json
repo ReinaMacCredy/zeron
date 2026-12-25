@@ -1135,7 +1135,8 @@
       "approval": "Approval",
       "close": "Close without answering",
       "close_esc": "Close without answering · Esc",
-      "multi": "Select one or more options."
+      "multi": "Select one or more options.",
+      "more": "More below"
     },
     "composer_cargo": {
       "remove": "Remove {name}",

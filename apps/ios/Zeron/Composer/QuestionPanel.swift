@@ -30,6 +30,7 @@ final class QuestionPanel: UIView, UITextFieldDelegate, UITextViewDelegate {
     private let command = UILabel()
     private let well = UIView()
     private let reason = UILabel()
+    private let below = UIButton(type: .system)
     private let options = UIStackView()
     private let other = UITextField()
     private let editor = UITextView()
@@ -155,8 +156,21 @@ final class QuestionPanel: UIView, UITextFieldDelegate, UITextViewDelegate {
         head.alignment = .center
         let foot = UIStackView(arrangedSubviews: [verdict, footer])
         foot.axis = .vertical
-        for v in [scroll, head, foot, fold] as [UIView] { content.addSubview(v) }
-        for v in [card, head, scroll, body, foot, fold] as [UIView] { v.translatesAutoresizingMaskIntoConstraints = false }
+        var pill = UIButton.Configuration.filled()
+        pill.image = UIImage(systemName: "chevron.down", withConfiguration: UIImage.SymbolConfiguration(pointSize: 10.5, weight: .semibold))
+        pill.imagePlacement = .trailing
+        pill.imagePadding = 5
+        pill.baseForegroundColor = Palette.background
+        pill.baseBackgroundColor = Palette.text
+        pill.cornerStyle = .capsule
+        pill.contentInsets = NSDirectionalEdgeInsets(top: 6, leading: 12, bottom: 6, trailing: 11)
+        below.configuration = pill
+        below.isHidden = true
+        below.accessibilityIdentifier = "question-below"
+        below.addAction(UIAction { [weak self] _ in self?.pageDown() }, for: .touchUpInside)
+        scroll.onLayout = { [weak self] in self?.markBelow() }
+        for v in [scroll, below, head, foot, fold] as [UIView] { content.addSubview(v) }
+        for v in [card, head, scroll, below, body, foot, fold] as [UIView] { v.translatesAutoresizingMaskIntoConstraints = false }
         if !bare {
             addSubview(card)
             NSLayoutConstraint.activate([
@@ -189,6 +203,8 @@ final class QuestionPanel: UIView, UITextFieldDelegate, UITextViewDelegate {
             body.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor, constant: -12),
             body.leadingAnchor.constraint(equalTo: scroll.frameLayoutGuide.leadingAnchor, constant: 16),
             body.trailingAnchor.constraint(equalTo: scroll.frameLayoutGuide.trailingAnchor, constant: -16),
+            below.centerXAnchor.constraint(equalTo: scroll.centerXAnchor),
+            below.bottomAnchor.constraint(equalTo: scroll.bottomAnchor, constant: -8),
             foot.topAnchor.constraint(equalTo: scroll.bottomAnchor),
             foot.leadingAnchor.constraint(equalTo: content.leadingAnchor),
             foot.trailingAnchor.constraint(equalTo: content.trailingAnchor),
@@ -241,13 +257,16 @@ final class QuestionPanel: UIView, UITextFieldDelegate, UITextViewDelegate {
         renderDots()
         // A typed answer would cross the relay in the chat document, so a secret is entered on the Mac.
         question.text = q.secretNote.map { "\(q.text)\n\n\($0)" } ?? q.text
-        let line = bare && ask?.approval != nil ? DelegatedAsk.backticked(q.text) : nil
+        let line = bare && ask?.approval != nil ? q.command : nil
         if let line {
             command.font = Fonts.ui(.mono, TypeScale.size(14))
             command.text = line
             question.text = q.text.prefix { $0 != "`" }.trimmingCharacters(in: .whitespacesAndNewlines)
         }
         well.isHidden = line == nil
+        var more = AttributedString("More below")
+        more.font = Fonts.ui(.sansMedium, TypeScale.size(13))
+        below.configuration?.attributedTitle = more
         reason.font = Fonts.ui(.sans, TypeScale.size(14))
         reason.text = note
         reason.isHidden = note == nil
@@ -359,6 +378,18 @@ final class QuestionPanel: UIView, UITextFieldDelegate, UITextViewDelegate {
 
     func textFieldDidBeginEditing(_ textField: UITextField) { reveal() }
     func textViewDidBeginEditing(_ textView: UITextView) { reveal() }
+
+    /// An approval too long for the card says so: what it allows is read before Allow is pressed.
+    private func markBelow() {
+        let hidden = ask?.approval == nil || scroll.contentSize.height - scroll.bounds.maxY < 16
+        if below.isHidden != hidden { below.isHidden = hidden }
+    }
+
+    private func pageDown() {
+        let end = scroll.contentSize.height - scroll.bounds.height
+        let next = min(end, scroll.contentOffset.y + scroll.bounds.height - 48)
+        scroll.setContentOffset(CGPoint(x: 0, y: next), animated: !UIAccessibility.isReduceMotionEnabled)
+    }
 
     private func reveal() {
         guard let field else { return }

@@ -223,8 +223,8 @@
 			// The accent presets a person can choose (crates/theme AccentPreset),
 			// each at this theme's step: lighter on dark.
 			"accents": { "default": "#9277b0", "zeron": "{palette.violet.400}", "orange": "{palette.orange.400}", "amber": "{palette.amber.400}", "green": "{palette.green.400}", "cyan": "{palette.cyan.400}", "blue": "{palette.blue.400}", "pink": "{palette.pink.400}" },
-			// A dialog: the menu's glass, over a deep dim.
-			"dialog": { "tint": "{zeron.menu.tint}", "shadow": "0 24 64 0 #00000080" },
+			// A dialog: solid, over a deep dim.
+			"dialog": { "shadow": "0 24 64 0 #00000080" },
 			// The composer: a darker wash than the window under it (the pill
 			// sits into the glass, as Zeron's does), a faint cool hairline;
 			// opaque, a lifted charcoal.

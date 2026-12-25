@@ -161,11 +161,46 @@ fn only_an_approval_that_deletes_pushes_or_changes_files_is_destructive() {
         "Approve file change",
         "Codex wants to change 2 files"
     ));
-    assert!(!destructive(
-        true,
-        "Approve command",
-        "Codex wants to run `cargo test -p zeron-mobile`. Allow it?"
-    ));
+    let command = |run: &str| {
+        destructive(true, "Approve command", &format!("Codex wants to run `{run}`. Allow it?"))
+    };
+    for run in [
+        "echo `git push`",
+        "git reset --hard HEAD~1",
+        "git -C app clean -fd",
+        "git checkout -- src/main.rs",
+        "git restore .",
+        "git stash drop",
+        "git branch -D old",
+        "mv a.txt b.txt",
+        "truncate -s 0 app.log",
+        "dd if=/dev/zero of=disk.img",
+        "sed -i '' s/a/b/ a.txt",
+        "sed -E --in-place=.bak s/a/b/ a.txt",
+        "perl -pi -e s/a/b/ a.txt",
+        "cargo test 2>&1 | tee out.log",
+        "echo hi > a.txt",
+        "echo hi >>a.txt",
+        "cargo test >& out.log",
+        "cargo test 2>/dev/null >out.log",
+        "cat <<EOF > a.txt\nhi\nEOF",
+        "psql -c 'DROP TABLE users'",
+    ] {
+        assert!(command(run), "{run}");
+    }
+    for run in [
+        "cargo test -p zeron-mobile",
+        "cargo test 2>&1 | tail -20",
+        "npm run build > /dev/null 2>&1",
+        "make -j8 &>/dev/null; echo done >&2",
+        "cargo check 2>/dev/null",
+        "dotnet test > $null",
+        "sed -n 1,5p a.txt",
+        "git status --short",
+        "git branch --show-current",
+    ] {
+        assert!(!command(run), "{run}");
+    }
     assert!(!destructive(false, "Cleanup", "Delete the old branch?"));
 }
 

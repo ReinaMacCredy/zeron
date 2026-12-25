@@ -218,7 +218,7 @@ M.Overlay = ui.component(function(): Node
 		build = function(): Node
 			return Body {}
 		end,
-	}, "menu"))
+	}, "dialog"))
 end)
 
 return M
