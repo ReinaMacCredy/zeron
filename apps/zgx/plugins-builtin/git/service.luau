@@ -421,6 +421,29 @@ local function diff_files(cwd: string, a: string, b: string): { File }
 end
 
 local turns = zeron.store("turns", {})
+local used = zeron.store("used", false)
+local plain = zeron.store("plain", {})
+local running: { [string]: boolean } = {}
+
+local function mark(chat: string, told: boolean)
+	local kept = turns:get() or {}
+	local was = kept[chat]
+	if was and was.told ~= told then
+		kept = table.clone(kept)
+		kept[chat] = table.clone(was)
+		kept[chat].told = told
+		turns:set(kept)
+	end
+end
+
+local function not_plain(cwd: string)
+	local kept = plain:get() or {}
+	if kept[cwd] then
+		kept = table.clone(kept)
+		kept[cwd] = nil
+		plain:set(kept)
+	end
+end
 
 local function changes(args: any): any
 	local cwd = check_cwd(args.cwd)
@@ -1104,23 +1127,43 @@ local function reach(args: any): any
 	return { commits = commits, pushed = commits - own }
 end
 
-local function turn_start(args: any): any
+-- A record's `told`: true while a turn the engine told of runs, false once it's over, nil when a window took it.
+local function turn_start(args: any, told: boolean?, continues: boolean?): any
 	local cwd = check_cwd(args.cwd)
 	local chat = args.chat
 	assert(type(chat) == "string" and chat ~= "", "turn_start needs the chat")
-	local now = os.time()
-	local kept = turns:get() or {}
-	local was = kept[chat]
-	if was and was.cwd == cwd and now - (was.at or 0) < 15 then
-		return was
+	if told and (plain:get() or {})[cwd] then
+		return nil
 	end
-	local tree = exclusive(cwd, function(): string
+	local now = os.time()
+	local was: any = nil
+	local tree = exclusive(cwd, function(): string?
+		was = (turns:get() or {})[chat]
+		if was and was.cwd == cwd then
+			local young = now - (was.at or 0) < 15
+			if (told and (continues or was.told == nil and young)) or (not told and (was.told or young)) then
+				return nil
+			end
+		end
 		local head = run(cwd, { "rev-parse", "-q", "--verify", "HEAD" })
+		if head.status ~= 0 and string.find(head.stderr, "not a git repository", 1, true) then
+			local kept = table.clone(plain:get() or {})
+			kept[cwd] = true
+			plain:set(kept)
+			error(classified(said(head)), 0)
+		end
 		return snapshot(cwd, if head.status == 0 then trim(head.stdout) else nil)
 	end)
-	kept = table.clone(turns:get() or {})
+	if not tree then
+		if told and running[chat] then
+			mark(chat, true)
+		end
+		return was
+	end
+	not_plain(cwd)
+	local kept = table.clone(turns:get() or {})
 	local last = kept[chat]
-	kept[chat] = { cwd = cwd, tree = tree, at = now }
+	kept[chat] = { cwd = cwd, tree = tree, at = now, told = if told then running[chat] == true else nil }
 	local ids = {}
 	for id in kept do
 		table.insert(ids, id)
@@ -1367,7 +1410,11 @@ end
 zeron.serve("status", function(args: any): any
 	local cwd = check_cwd(args.cwd)
 	local s = status(cwd, args.refs == true)
+	not_plain(cwd)
 	if args.watch then
+		if not used:get() then
+			used:set(true)
+		end
 		local ok, why = pcall(keep_watched, cwd)
 		if not ok then
 			print(`watching {cwd}: {why}`)
@@ -1397,4 +1444,23 @@ zeron.serve("reset", reset)
 zeron.serve("tag", tag)
 zeron.serve("delete_branch", delete_branch)
 zeron.serve("reach", reach, { safe = true })
-zeron.serve("turn_start", turn_start)
+zeron.serve("turn_start", function(args: any): any
+	return turn_start(args)
+end)
+zeron.on("turn.started", function(e: any)
+	running[e.chat] = true
+	-- A sub-chat no window lists has no record: the panel never shows it.
+	if type(e.cwd) ~= "string" or not used:get() or (e.parent and not (turns:get() or {})[e.chat]) then
+		return
+	end
+	zeron.task(function()
+		local ok, why = pcall(turn_start, { cwd = e.cwd, chat = e.chat }, true, e.continues)
+		if not ok then
+			print(`turn_start for {e.chat}: {why}`)
+		end
+	end)
+end)
+zeron.on("turn.finished", function(e: any)
+	running[e.chat] = nil
+	mark(e.chat, false)
+end)
