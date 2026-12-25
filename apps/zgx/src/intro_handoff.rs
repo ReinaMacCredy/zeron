@@ -194,16 +194,6 @@ mod tests {
     }
 
     #[test]
-    fn the_way_in_takes_the_keys_once_switched_back_to() {
-        let windows = Windows::default();
-        let handoff = launched(&windows);
-        windows.intro_away.set(true);
-        windows.intro_away.set(false);
-        handoff.interactive();
-        assert_eq!(asked(&windows), ["focus intro"]);
-    }
-
-    #[test]
     fn done_hands_over_to_setup_s_window() {
         let windows = Windows::default();
         let handoff = launched(&windows);

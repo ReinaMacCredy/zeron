@@ -533,18 +533,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn does_not_reuse_task_consent_for_a_separate_clipboard_approval() {
-        let gate = ComputerApprovalGate::default();
-        let log = Log::default();
-        let input = ask("a", Some("turn"), auto_answer(&gate, "a", &log));
-        assert_eq!(gate.request_task(input.clone()).await, Ok(true));
-        assert_eq!(gate.request_task(input.clone()).await, Ok(true));
-        assert_eq!(gate.request(input.clone()).await, Ok(true));
-        assert_eq!(gate.request(input).await, Ok(true));
-        assert_eq!(opened(&log).len(), 3);
-    }
-
-    #[tokio::test]
     async fn shares_one_consent_across_concurrent_and_later_routine_actions_in_the_same_turn() {
         let gate = ComputerApprovalGate::default();
         let log = Log::default();

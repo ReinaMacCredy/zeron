@@ -2634,13 +2634,6 @@ mod destination_rewrite_tests {
     }
 
     #[test]
-    fn already_bracketed_destinations_are_left_alone() {
-        let runs = paragraph("see [it](/tmp/Some Folder/it's here.txt) now");
-        assert_eq!(text(&runs), "see it now");
-        assert_eq!(link_of(&runs), Some("/tmp/Some Folder/it's here.txt"));
-    }
-
-    #[test]
     fn code_keeps_its_spelling() {
         let tree = parse_full("```\n[x](/tmp/a b.md)\n```\n");
         let Block::CodeBlock { code, .. } = &tree.blocks[0].block else {

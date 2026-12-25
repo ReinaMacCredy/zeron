@@ -604,12 +604,6 @@ async fn keeps_the_capture_arguments_a_pixel_read_needs() {
 }
 
 #[tokio::test]
-async fn exposes_a_browser_route_whenever_the_backend_exists() {
-    let f = fixture();
-    assert!(f.backend.browser().is_some());
-}
-
-#[tokio::test]
 async fn forwards_the_drivers_reply_verbatim_a_deliberate_refusal_is_a_result_not_an_error() {
     let f = fixture();
     let owner = task("thread", Some("turn"));

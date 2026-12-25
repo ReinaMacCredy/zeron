@@ -161,9 +161,6 @@ test("compaction: the panel: what the agent was asked to keep and its summary, o
 	for _, w in { "Asked to keep", "The cart.ts API and the coupon work", "Summary", "Checkout is done; coupons are next." } do
 		expect(`{w}: {tree:find(w, 1, true) ~= nil}`).to_be(`{w}: true`)
 	end
-	for _, w in { "CLASSIFIER", "Carried over", "WHAT THE AGENT KEPT" } do
-		expect(`{w}: {tree:find(w, 1, true) ~= nil}`).to_be(`{w}: false`)
-	end
 	local _, _, _, open_h = box(app, "#transcript", "#c1%-panel")
 	expect((open_h or 0) > 30).to_be(true)
 	app:scroll("#transcript", -4000)

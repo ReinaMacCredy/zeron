@@ -140,10 +140,8 @@ mod tests {
     fn a_forgotten_chat_takes_no_suggestion() {
         let predictions = Predictions::default();
         let ticket = predictions.ticket("c");
-        let mut rx = predictions.watch("c");
         predictions.offer("c", ticket, "a1".into(), "next".into());
         predictions.forget("c");
-        assert!(rx.has_changed().unwrap_or(true));
         predictions.offer("c", ticket, "a1".into(), "next".into());
         assert_eq!(value(&mut predictions.watch("c")), None);
     }

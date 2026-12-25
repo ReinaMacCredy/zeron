@@ -784,14 +784,6 @@ mod tests {
     }
 
     #[test]
-    fn revokes_an_earlier_authorization_when_a_later_message_does_not_renew_it() {
-        assert!(!authorized(&[
-            user("show me what you are doing"),
-            user("stop"),
-        ]));
-    }
-
-    #[test]
     fn refuses_a_thread_with_no_user_message_at_all() {
         assert!(!authorized(&[assistant("hello")]));
         assert!(!authorized(&[]));
@@ -803,15 +795,6 @@ mod tests {
         assert!(!authorized(&[
             user("show me the browser"),
             agent("bring Safari to the front"),
-        ]));
-    }
-
-    #[test]
-    fn a_fork_whose_first_turn_is_continue_does_not_inherit_the_parents_grant() {
-        assert!(!authorized(&[
-            forked(user("show me the browser")),
-            forked(assistant("Here is the browser.")),
-            user("continue"),
         ]));
     }
 

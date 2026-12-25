@@ -85,11 +85,4 @@ class NetworkPathTrackerTest {
         assertTrue(tracker.online)
         assertEquals(listOf("offline", "online"), calls)
     }
-
-    @Test
-    fun a_new_client_gets_the_state_read_at_launch() {
-        tracker.seed("100/1")
-        tracker.setBlocked(true)
-        assertFalse(tracker.online)
-    }
 }

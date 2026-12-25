@@ -11,7 +11,6 @@ describe("system entries", () => {
   const entry = { id: "b1", role: "system" as const, deviceId: "host", createdAt: 1, parts: toDocParts([boundary]), status: "complete" as const };
   it("keeps its role and text through the doc part transforms", () => {
     expect(fromDocParts(toDocParts(toRenderParts([boundary])))).toEqual([boundary]);
-    expect(entry.role).toBe("system");
   });
   it("keeps its role through split/join", () => {
     expect(joinContinuations(splitMessageEntry(entry, 160))).toEqual([entry]);

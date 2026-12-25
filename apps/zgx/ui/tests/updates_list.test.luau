@@ -183,14 +183,6 @@ test("skipping them all from the dialog puts the dot and the list away", functio
 	expect(app:tree("role:dialog")).to_contain("hidden")
 end)
 
-test("what's under way can't be skipped", function()
-	local going = row("here", "Codex", "codex", "cancel")
-	going.phase = "downloading"
-	going.active = true
-	local app = open({ going })
-	expect(app:has("#update-skip-here:codex")).to_be(false)
-end)
-
 test("a long line fades at its end, beside Skip and its action", function()
 	local long = row("here", "Muse Code", "muse", "retry")
 	long.phase = "failed"

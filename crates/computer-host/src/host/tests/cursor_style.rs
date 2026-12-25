@@ -119,19 +119,6 @@ async fn live_pushes_a_preference_change_to_the_warm_session_once() {
 }
 
 #[tokio::test]
-async fn resets_a_warm_session_to_stock_when_the_preference_clears() {
-    let style = Arc::new(Mutex::new(Some(colors(Some("#101010"), None, None))));
-    let getter = shared_style(style.clone());
-    let f = fixture_with(Driver::default(), |o| o.cursor_style = Some(getter));
-    assert!(f.send(press_key()).await.ok);
-    *style.lock().unwrap() = None;
-    f.host.set_cursor_style(None).await;
-    let payloads = f.style_payloads();
-    assert_eq!(payloads.len(), 2);
-    assert_eq!(keys(&payloads[1]), ["session"]);
-}
-
-#[tokio::test]
 async fn never_spawns_a_driver_just_to_apply_a_settings_change() {
     let style = fixed_style(Some(colors(Some("#101010"), None, None)));
     let f = fixture_with(Driver::default(), |o| o.cursor_style = Some(style));

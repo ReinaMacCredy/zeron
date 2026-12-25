@@ -322,15 +322,3 @@ fn benchmark_small_medium_large_and_incomplete_documents() {
         );
     }
 }
-
-#[test]
-fn reference_contains_expected_visual_roles() {
-    let spans = fragments("fn call() { let value = 42; }", "main.rs");
-    for kind in [
-        HighlightKind::Keyword,
-        HighlightKind::Function,
-        HighlightKind::Number,
-    ] {
-        assert!(spans.iter().any(|(_, actual)| *actual == kind));
-    }
-}

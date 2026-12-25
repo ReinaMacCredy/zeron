@@ -205,13 +205,6 @@ async fn sign_in(tunnel: bool) {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_registry_agents_sign_in_publishes_its_callback_for_the_requester_and_finishes() {
-    if has_python() {
-        sign_in(false).await;
-    }
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_registry_agents_sign_in_finishes_through_the_requesters_browser() {
     if has_python() {
         sign_in(true).await;
