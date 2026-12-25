@@ -2228,7 +2228,6 @@ impl EngineRpc {
                 current: p.default_branch.as_deref() == Some(name.as_str()),
                 name,
                 worktree_path: None,
-                ..Default::default()
             })
             .collect();
         RpcReply::value(&refs)
@@ -8669,17 +8668,11 @@ impl EngineRpc {
             }
             methods::LIST_REFS => {
                 let p: RepoPathParams = parse_params(params)?;
-                let repo_path = std::path::Path::new(&p.repo_path);
-                let mut refs = self
+                let refs = self
                     .repos
-                    .refs(repo_path)
+                    .refs(std::path::Path::new(&p.repo_path))
                     .await
                     .map_err(|e| RpcError::Failed(e.to_string()))?;
-                if let Some(work_trees) = self.sessions.work_trees()
-                    && let Err(error) = work_trees.annotate_refs(repo_path, &mut refs).await
-                {
-                    tracing::debug!(%error, "listRefs: worktree states unavailable");
-                }
                 RpcReply::value(&refs)
             }
             methods::LIST_GIT_HISTORY => {
