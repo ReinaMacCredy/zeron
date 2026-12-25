@@ -1,7 +1,8 @@
 # Runs cargo on Reina's PC for a chat on the Mac, through Zeron's run_on_device.
 # Usage: ./scripts/pc-cargo.ps1 test -p zeron-engine --lib model_catalogs
 # Quote a bare separator, which PowerShell eats otherwise: ... --lib '--' --skip slow
-# Waits for the PC's turn and for memory (pc-queue.ps1). Exits 75 when the disk is short.
+# Waits for the PC's turn and for memory (pc-queue.ps1). Exits 75 when the disk is short, and 0 when
+# --no-fail-fast ran every test and nothing failed beyond scripts/pc-known-failures.txt.
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $false
 
@@ -99,6 +100,16 @@ if ($failed) {
   $new = @($failed | Where-Object { $_ -notin $known })
   "[pc-cargo] $($failed.Count) failed tests, $($failed.Count - $new.Count) of them always fail on this PC"
   $new | ForEach-Object { "[pc-cargo] new failure: $_" }
+  # Nothing new is a pass, but only when every test ran to its result and each one the results count is a known one:
+  # a crashed file prints no result, and --nocapture can break the line that names a failed test.
+  $results = @($out -match '^test result: ')
+  $counted = ($results | ForEach-Object { if ($_ -match '; (\d+) failed;') { [int]$Matches[1] } } | Measure-Object -Sum).Sum
+  $named = @($out -match '^test .* \.\.\. FAILED$').Count
+  if ($code -eq 101 -and -not $new -and $args -contains '--no-fail-fast' -and
+    $results.Count -eq @($out -match '^running \d+ tests?$').Count -and $counted -eq $named) {
+    '[pc-cargo] nothing new failed: counts as a pass'
+    $code = 0
+  }
 }
 '[pc-cargo] exit {0} after {1:N0} s' -f $code, $clock.Elapsed.TotalSeconds
 exit $code
