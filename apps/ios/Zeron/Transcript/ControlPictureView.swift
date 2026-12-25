@@ -21,6 +21,8 @@ final class ControlPictureView: UIControl {
         ground.layer.maskedCorners = [.layerMinXMinYCorner, .layerMaxXMinYCorner]
         ground.backgroundColor = Palette.chip
         picture.layer.minificationFilter = .trilinear
+        picture.layer.cornerCurve = .continuous
+        picture.clipsToBounds = true
         empty.tintColor = Palette.tertiary
         empty.contentMode = .center
         ring.borderWidth = 2
@@ -79,6 +81,7 @@ final class ControlPictureView: UIControl {
         empty.frame = area
         empty.isHidden = picture.image != nil
         picture.frame = Self.fit(picture.image?.size ?? .zero, in: area, app: stage.app)
+        picture.layer.cornerRadius = stage.app ? 8 : 0
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         ring.frame = area

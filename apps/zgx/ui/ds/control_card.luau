@@ -648,7 +648,8 @@ M.Live = ui.component(function(props: LiveProps): Node
 						return size.h * scale()
 					end,
 					shrink = 0,
-					rounded = if browser() then nil else "$zeron.corner.8",
+					rounded = if browser() then nil else "$zeron.corner.10",
+					overflow = "hidden",
 					fit = "fill",
 					aria_hidden = true,
 				},
