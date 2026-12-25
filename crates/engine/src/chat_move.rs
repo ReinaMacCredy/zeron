@@ -5,8 +5,10 @@ use std::pin::Pin;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
+use tokio::io::AsyncWriteExt;
 
 use crate::EngineError;
+use crate::diff_sync::{SEE_EVERY_EDIT, copy_index, path_argument};
 use crate::repos::Repos;
 
 pub const MAX_BUNDLE_BYTES: u64 = 50 * 1024 * 1024;
@@ -58,6 +60,15 @@ pub(crate) async fn git_output(
     args: &[&str],
     env: &[(&str, &str)],
 ) -> Result<std::process::Output, EngineError> {
+    git_fed(cwd, args, env, &[]).await
+}
+
+async fn git_fed(
+    cwd: &Path,
+    args: &[&str],
+    env: &[(&str, &str)],
+    input: &[u8],
+) -> Result<std::process::Output, EngineError> {
     let mut cmd = tokio::process::Command::new("git");
     #[cfg(windows)]
     {
@@ -66,9 +77,22 @@ pub(crate) async fn git_output(
         cmd.args(["-c", "core.longpaths=true"]);
     }
     cmd.current_dir(cwd).args(args).envs(env.iter().copied());
-    cmd.stdin(std::process::Stdio::null()).kill_on_drop(true);
-    cmd.output()
-        .await
+    cmd.stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .kill_on_drop(true);
+    cmd.stdin(if input.is_empty() {
+        std::process::Stdio::null()
+    } else {
+        std::process::Stdio::piped()
+    });
+    let run = async {
+        let mut child = cmd.spawn()?;
+        if let Some(mut stdin) = child.stdin.take() {
+            let _ = stdin.write_all(input).await;
+        }
+        child.wait_with_output().await
+    };
+    run.await
         .map_err(|e| failed(format!("git {} failed to start: {e}", args[0])))
 }
 
@@ -78,14 +102,73 @@ pub(crate) async fn git(
     env: &[(&str, &str)],
 ) -> Result<String, EngineError> {
     let output = git_output(cwd, args, env).await?;
+    printed(args[0], &output)
+}
+
+fn printed(command: &str, output: &std::process::Output) -> Result<String, EngineError> {
     if !output.status.success() {
         return Err(failed(format!(
-            "git {}: {}",
-            args[0],
+            "git {command}: {}",
             String::from_utf8_lossy(&output.stderr).trim()
         )));
     }
     Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
+}
+
+/// The folder's files as a tree, written through a copy of its index, whose file sizes and times
+/// spare git reading every file.
+pub(crate) async fn files_tree(
+    cwd: &Path,
+    index: &Path,
+    overlooked: bool,
+) -> Result<String, EngineError> {
+    let path = index.to_string_lossy();
+    let env = [("GIT_INDEX_FILE", path.as_ref())];
+    let real = git(
+        cwd,
+        &["rev-parse", "--path-format=absolute", "--git-path", "index"],
+        &[],
+    )
+    .await?;
+    if !copy_index(PathBuf::from(real), index.to_path_buf()).await {
+        git(cwd, &["read-tree", "HEAD"], &env).await?;
+    }
+    let run = async |args: &[&str], input: &[u8]| {
+        let all = [&SEE_EVERY_EDIT[..], args].concat();
+        printed(args[0], &git_fed(cwd, &all, &env, input).await?)
+    };
+    if overlooked {
+        let files = overlooked_files(cwd, &env).await?;
+        if !files.is_empty() {
+            for mark in ["--no-assume-unchanged", "--no-skip-worktree"] {
+                run(&["update-index", mark, "-z", "--stdin"], &files).await?;
+            }
+        }
+    }
+    run(&["add", "-A", ":/"], &[]).await?;
+    run(&["write-tree"], &[]).await
+}
+
+/// The files git was told to overlook, each ended by a NUL. Those that aren't in the folder are
+/// left out: a sparse checkout marks them.
+pub(crate) async fn overlooked_files(
+    cwd: &Path,
+    env: &[(&str, &str)],
+) -> Result<Vec<u8>, EngineError> {
+    let args = ["ls-files", "-v", "-z", "--", ":/"];
+    let listed = git_output(cwd, &args, env).await?;
+    printed(args[0], &listed)?;
+    let mut files = Vec::new();
+    for entry in listed.stdout.split(|byte| *byte == 0) {
+        let [b'a'..=b'z' | b'S', b' ', path @ ..] = entry else {
+            continue;
+        };
+        if cwd.join(path_argument(path)).symlink_metadata().is_ok() {
+            files.extend_from_slice(path);
+            files.push(0);
+        }
+    }
+    Ok(files)
 }
 
 pub(crate) fn is_sha(value: &str) -> bool {
@@ -306,21 +389,8 @@ pub async fn pack(
         )));
     }
     let index = bundle.with_extension("index");
-    let index_path = index.to_string_lossy().to_string();
-    let index_env = [("GIT_INDEX_FILE", index_path.as_str())];
     let snapshot = async {
-        // Seeded from the real index for its stat cache: a fresh one rehashes every file.
-        let real = git(
-            cwd,
-            &["rev-parse", "--path-format=absolute", "--git-path", "index"],
-            &[],
-        )
-        .await?;
-        if tokio::fs::copy(&real, &index).await.is_err() {
-            git(cwd, &["read-tree", "HEAD"], &index_env).await?;
-        }
-        git(cwd, &["add", "-A", ":/"], &index_env).await?;
-        let tree = git(cwd, &["write-tree"], &index_env).await?;
+        let tree = files_tree(cwd, &index, false).await?;
         refuse_lfs(&top, &tree).await?;
         let links = gitlinks(&top, &tree).await?;
         if !links.is_empty() || !staged.is_empty() {

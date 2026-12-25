@@ -23,6 +23,7 @@ use crate::workspace_host::WorkspaceHost;
 mod git_status;
 mod turn_snapshot;
 
+pub(crate) use turn_snapshot::{SEE_EVERY_EDIT, copy_index};
 pub use turn_snapshot::{TreeSnapshot, snapshot_tree};
 
 pub const MAX_PATCH_BYTES: usize = 3 * 1024 * 1024;
@@ -1789,13 +1790,13 @@ fn status_paths(status: &[u8]) -> (Vec<Vec<u8>>, Vec<Vec<u8>>) {
 }
 
 #[cfg(unix)]
-fn path_argument(path: &[u8]) -> OsString {
+pub(crate) fn path_argument(path: &[u8]) -> OsString {
     use std::os::unix::ffi::OsStringExt as _;
     OsString::from_vec(path.to_vec())
 }
 
 #[cfg(not(unix))]
-fn path_argument(path: &[u8]) -> OsString {
+pub(crate) fn path_argument(path: &[u8]) -> OsString {
     OsString::from(String::from_utf8_lossy(path).into_owned())
 }
 

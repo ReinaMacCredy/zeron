@@ -366,7 +366,7 @@ async fn borrow_main(
         &[],
     )
     .await?;
-    if !dirty.is_empty() {
+    if !dirty.is_empty() || !chat_move::overlooked_files(repo, &[]).await?.is_empty() {
         return Ok(None);
     }
     let previous = head_name(repo).await;
@@ -645,22 +645,7 @@ pub async fn fetch_branch(
 }
 
 pub async fn tree_of(cwd: &Path, scratch: &Path) -> Result<String, EngineError> {
-    let index = scratch.to_string_lossy().to_string();
-    let env = [("GIT_INDEX_FILE", index.as_str())];
-    let tree = async {
-        let real = git(
-            cwd,
-            &["rev-parse", "--path-format=absolute", "--git-path", "index"],
-            &[],
-        )
-        .await?;
-        if tokio::fs::copy(&real, scratch).await.is_err() {
-            git(cwd, &["read-tree", "HEAD"], &env).await?;
-        }
-        git(cwd, &["add", "-A", ":/"], &env).await?;
-        git(cwd, &["write-tree"], &env).await
-    }
-    .await;
+    let tree = chat_move::files_tree(cwd, scratch, true).await;
     let _ = tokio::fs::remove_file(scratch).await;
     tree
 }
@@ -673,6 +658,25 @@ pub async fn changed(cwd: &Path) -> Result<bool, EngineError> {
     )
     .await?
     .is_empty())
+}
+
+/// A tree holds only the commit a submodule is at, not the edits inside it.
+async fn submodules_edited(cwd: &Path) -> Result<bool, EngineError> {
+    if !cwd.join(".gitmodules").exists() {
+        return Ok(false);
+    }
+    let args = [
+        "status",
+        "--porcelain=v2",
+        "--ignore-submodules=none",
+        "--untracked-files=normal",
+    ];
+    let status = git(cwd, &args, &[]).await?;
+    Ok(status
+        .lines()
+        .filter(|line| line.starts_with(['1', '2', 'u']))
+        .filter_map(|line| line.split(' ').nth(2))
+        .any(|sub| sub.starts_with('S') && sub.contains(['M', 'U'])))
 }
 
 pub async fn release(
@@ -689,7 +693,7 @@ pub async fn release(
     if !path.is_dir() {
         return Ok(());
     }
-    if tree_of(path, scratch).await? != fetched_tree {
+    if tree_of(path, scratch).await? != fetched_tree || submodules_edited(path).await? {
         return Err(failed(
             "That folder changed after its work was fetched, so it stays as it is.",
         ));
@@ -1079,6 +1083,93 @@ mod tests {
         .await
         .unwrap();
         assert!(!path.exists());
+    }
+
+    #[tokio::test]
+    async fn a_late_edit_that_git_overlooks_keeps_the_jobs_folder() {
+        let rig = rig().await;
+        dirty_feature(&rig.here).await;
+        let lib = rig.root.join("lib");
+        run(
+            &rig.root,
+            &["clone", "--quiet", &rig.there.to_string_lossy(), "lib"],
+        )
+        .await;
+        let scratch = rig.root.join("scratch.index");
+        for (n, case) in ["assumed", "skipped", "same second", "submodule"]
+            .into_iter()
+            .enumerate()
+        {
+            let id = format!("work-{n}");
+            let package = pack(&rig.here, &rig.bundle, &id, Some(&[]), MAX_WORK_BYTES)
+                .await
+                .unwrap();
+            let landed = land_job(&rig.repos, &rig.there, &rig.bundle, &package, true)
+                .await
+                .unwrap();
+            let path = PathBuf::from(&landed.path);
+            let mut late = path.join("edited.txt");
+            match case {
+                "assumed" => {
+                    run(&path, &["update-index", "--assume-unchanged", "edited.txt"]).await;
+                }
+                "skipped" => {
+                    run(&path, &["update-index", "--skip-worktree", "edited.txt"]).await;
+                }
+                "same second" => {
+                    std::fs::write(&late, "third\n").unwrap();
+                    run(&path, &["add", "edited.txt"]).await;
+                }
+                _ => {
+                    let from = lib.to_string_lossy();
+                    let allow = "protocol.file.allow=always";
+                    run(
+                        &path,
+                        &["-c", allow, "submodule", "--quiet", "add", &from, "lib"],
+                    )
+                    .await;
+                    late = path.join("lib").join("edited.txt");
+                }
+            }
+            let fetched = if case == "same second" {
+                run(&path, &["write-tree"]).await
+            } else {
+                tree_of(&path, &scratch).await.unwrap()
+            };
+            std::fs::write(&late, "later\n").unwrap();
+            if case == "same second" {
+                let next = pack(&path, &rig.bundle, "next", Some(&[]), MAX_WORK_BYTES)
+                    .await
+                    .unwrap();
+                let sent = format!("{}:edited.txt", next.snapshot);
+                assert_eq!(run(&path, &["show", &sent]).await, "later");
+            }
+            let released = release(
+                &rig.repos,
+                &rig.there,
+                &path,
+                &landed.place,
+                &fetched,
+                &scratch,
+            )
+            .await;
+            assert!(released.is_err(), "{case}: the edit was not seen");
+            assert!(late.exists(), "{case}: the folder is gone");
+        }
+
+        std::fs::write(rig.there.join("kept.txt"), "kept as it was\n").unwrap();
+        run(
+            &rig.there,
+            &["update-index", "--assume-unchanged", "kept.txt"],
+        )
+        .await;
+        let package = pack(&rig.here, &rig.bundle, "work-9", Some(&[]), MAX_WORK_BYTES)
+            .await
+            .unwrap();
+        let landed = land_job(&rig.repos, &rig.there, &rig.bundle, &package, false)
+            .await
+            .unwrap();
+        assert_eq!(landed.place, Place::Worktree);
     }
 
     #[tokio::test]

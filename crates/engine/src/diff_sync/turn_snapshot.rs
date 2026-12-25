@@ -18,6 +18,20 @@ const MAX_UNTRACKED_LISTING_BYTES: usize = 8 * 1024 * 1024;
 const SNAPSHOT_TIMEOUT: Duration = Duration::from_secs(120);
 /// Coarser than the file times of any file system git runs on.
 const FILE_TIME_GRAIN: Duration = Duration::from_secs(2);
+/// Split-index and submodule refreshes write into the checkout's .git; the rest let git take an edited file for unchanged.
+pub(crate) const SEE_EVERY_EDIT: [&str; 11] = [
+    "--no-optional-locks",
+    "-c",
+    "core.splitIndex=false",
+    "-c",
+    "core.ignoreStat=false",
+    "-c",
+    "core.fsmonitor=false",
+    "-c",
+    "core.trustctime=true",
+    "-c",
+    "core.checkStat=default",
+];
 
 #[cfg(windows)]
 const ALTERNATES_SEPARATOR: char = ';';
@@ -324,7 +338,7 @@ async fn seed_index(root: &Path, store: &ObjectStore, index: &Path) -> bool {
 
 /// Git reads a file again when its time is not older than the index's, so a copy keeps the time of
 /// the original, taken first in case git replaces the original meanwhile.
-async fn copy_index(from: PathBuf, to: PathBuf) -> bool {
+pub(crate) async fn copy_index(from: PathBuf, to: PathBuf) -> bool {
     let copy = move || {
         let copied = std::fs::metadata(&from)
             .and_then(|metadata| metadata.modified())
@@ -397,13 +411,7 @@ async fn snapshot_git(
         use std::os::windows::process::CommandExt;
         cmd.as_std_mut().creation_flags(0x08000000);
     }
-    // Split-index and submodule refreshes write into the checkout's .git; the rest let git take an edited file for unchanged.
-    cmd.arg("--no-optional-locks")
-        .args(["-c", "core.splitIndex=false"])
-        .args(["-c", "core.ignoreStat=false"])
-        .args(["-c", "core.fsmonitor=false"])
-        .args(["-c", "core.trustctime=true"])
-        .args(["-c", "core.checkStat=default"]);
+    cmd.args(SEE_EVERY_EDIT);
     cmd.arg("-C").arg(root).args(args);
     cmd.env("GIT_INDEX_FILE", index);
     store.apply_to(&mut cmd);
