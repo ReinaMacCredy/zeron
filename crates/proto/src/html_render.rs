@@ -9,6 +9,8 @@ pub const RENDER_TOOL: &str = "html_render";
 pub const PREVIEW_TOOL: &str = "html_preview";
 pub const MIN_HEIGHT: u32 = 80;
 pub const MAX_HEIGHT: u32 = 2000;
+/// A page's frame while it loads, when the agent asked for more.
+pub const LOADING_HEIGHT: f32 = 320.0;
 pub const MAX_TITLE_CHARS: usize = 200;
 pub const MAX_HTML_BYTES: usize = 512_000;
 pub const MAX_IMAGE_BYTES: usize = 10 * 1024 * 1024;

@@ -2346,8 +2346,8 @@ fn page_rows_sit_outside_the_fold_and_take_the_height_their_page_reports() {
             }
         }
     };
-    let (id, scrolls) = page_frame(600.0);
-    assert!(!scrolls);
+    let (id, scrolls) = page_frame(320.0);
+    assert!(!scrolls, "it waits at a small height until the page is measured");
     view.set_html_height(id.clone(), 420.0);
     assert_eq!(page_frame(420.0), (id.clone(), false), "a shorter page shrinks its frame");
     view.set_html_height(id.clone(), 900.0);
