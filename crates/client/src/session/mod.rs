@@ -1263,14 +1263,39 @@ fn open_input(
 fn destructive_approval(questions: &[UserInputQuestion]) -> bool {
     const WORDS: &[&str] = &[
         "delete", "remove", "rm", "rmdir", "unlink", "trash", "push", "edit", "multiedit",
-        "notebookedit", "write", "modify", "patch", "apply_patch",
+        "notebookedit", "write", "modify", "patch", "apply_patch", "drop", "truncate", "shred", "dd",
+        "tee", "mv", "move", "cp", "del",
     ];
+    const GIT: &[&str] = &["reset", "clean", "checkout", "restore", "stash", "discard"];
     questions.iter().filter(|q| q.approval).any(|q| {
         let text = format!("{} {}", q.header, q.question).to_lowercase();
+        let words: Vec<&str> = text.split(|c: char| !c.is_alphanumeric() && c != '_').collect();
+        let any = |list: &[&str]| words.iter().any(|word| list.contains(word));
         text.contains("file change")
-            || text
-                .split(|c: char| !c.is_alphanumeric() && c != '_')
-                .any(|word| WORDS.contains(&word))
+            || any(WORDS)
+            || (any(&["git"]) && (any(GIT) || (any(&["branch"]) && any(&["d"]))))
+            || (any(&["sed", "gsed", "perl"]) && edits_in_place(&text))
+            || writes_a_file(&text)
+    })
+}
+
+fn edits_in_place(text: &str) -> bool {
+    text.split_whitespace().any(|word| {
+        word.starts_with("--in-place") || (word.starts_with('-') && !word.starts_with("--") && word.contains('i'))
+    })
+}
+
+/// A shell's ">" into anything but another stream or nowhere.
+fn writes_a_file(text: &str) -> bool {
+    const NOWHERE: &[&str] = &["/dev/null", "/dev/stdout", "/dev/stderr", "/dev/tty", "$null", "nul"];
+    text.split('>').skip(1).any(|after| {
+        let target = after.trim_start_matches([' ', '\t', '|', '"', '\'']);
+        if let Some(stream) = target.strip_prefix('&') {
+            return !stream.starts_with(|c: char| c.is_ascii_digit() || c == '-');
+        }
+        let end = target.find(|c: char| c.is_whitespace() || ";|&()<`\"'".contains(c));
+        let target = &target[..end.unwrap_or(target.len())];
+        !target.is_empty() && !NOWHERE.contains(&target)
     })
 }
 
