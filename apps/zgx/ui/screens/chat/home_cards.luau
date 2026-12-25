@@ -68,7 +68,7 @@ M.needs = ui.computed(function(): { any }
 			meta = meta,
 			waits = item ~= nil,
 			plan = r.kind == "plan",
-			approval = item ~= nil and item.ask ~= nil and item.ask.approval ~= nil,
+			approval = item ~= nil and waiting.kind_of(item) == "approval",
 			danger = r.kind == "failed",
 		})
 	end
