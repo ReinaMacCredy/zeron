@@ -327,10 +327,10 @@ return function(zeron: any, Repo: any, words: any, Target: any)
 				if key == "" then
 					return ui.div {}
 				elseif key == "busy" then
-					return ui.row { w = 28, h = 28, items = "center", justify = "center", progress.ProgressRing { size = 14, tone = "neutral", label = zeron.s("loading") } }
+					return ui.row { pl = "$space.2", w = 36, h = 28, items = "center", justify = "center", progress.ProgressRing { size = 14, tone = "neutral", label = zeron.s("loading") } }
 				end
 				local pull = key == "pull"
-				return Button {
+				return ui.div { pl = "$space.2", Button {
 					id = if pull then "git-page-pull" else "git-page-push",
 					tone = "secondary",
 					size = "sm",
@@ -354,7 +354,7 @@ return function(zeron: any, Repo: any, words: any, Target: any)
 						end
 						return zeron.s(if pull then "pull.button" else "push.button", { n = if s then (if pull then s.behind else s.ahead) or 0 else 0 })
 					end,
-				}
+				} }
 			end, { shrink = 0 })
 		end
 
@@ -457,7 +457,6 @@ return function(zeron: any, Repo: any, words: any, Target: any)
 				},
 				ui.row {
 					w_full = true,
-					gap = "$space.2",
 					items = "center",
 					ui.div {
 						id = "git-page-commit",

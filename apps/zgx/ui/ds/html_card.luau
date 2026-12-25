@@ -790,7 +790,7 @@ local function Sheet(props: any, open: State<boolean>, e: any, live: any): Node
 				end, { w_full = true, grow = 1, min_h = 0 }),
 			}
 		end,
-	}, "menu"))
+	}, "dialog"))
 end
 
 local function theme_now(): string

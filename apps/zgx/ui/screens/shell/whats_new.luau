@@ -381,17 +381,13 @@ local Body = ui.component(function(): Node
 	local fade = ui.use_state(0)
 	local e = entry:peek()
 	local inner = ui.ref()
-	local panel = glass.style({ rounded = "$zeron.dialog.radius" }, "menu")
-	panel.bg = function()
-		return if material.menus_see_through() then "$zeron.dialog.tint" else "$zeron.dialog.solid"
-	end
+	local panel = glass.style({ rounded = "$zeron.dialog.radius" }, "dialog")
 	panel.shadow = "$zeron.dialog.shadow"
 	return ui.column({
 		w_full = true,
 		max_h = 520,
 		overflow = "hidden",
 		bg = panel.bg,
-		backdrop_blur = panel.backdrop_blur,
 		border = panel.border,
 		border_color = panel.border_color,
 		rounded = panel.rounded,
