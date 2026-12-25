@@ -763,6 +763,8 @@ local function code_row(
 						value = code,
 						name = locale.t("ds.provider_card.code_name"),
 						placeholder = locale.t("ds.provider_card.code"),
+						password = true,
+						reveal = "always",
 						size = "sm",
 						autofocus = true,
 						on_enter = finish,

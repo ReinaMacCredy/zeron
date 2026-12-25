@@ -647,6 +647,7 @@ fn script_host_at(cx: &mut WindowContext, path: PathBuf, entry: &str) -> ScriptH
             .app_id(APP_ID)
             .large_heap_goal(150)
             .limits(script_limits())
+            .keep_passwords(true)
             .download_dir(std::env::temp_dir().join("zeron-pane-downloads")),
         &lent,
     );
