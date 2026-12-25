@@ -203,7 +203,7 @@ local function List(host: Host, open: State<boolean>): Node
 				ui.presence(function(): string
 					return c().status or ""
 				end, function(kind: string): Node
-					return if kind == "" then ui.div {} else SessionRow.state(kind :: any)
+					return if kind == "" then ui.div {} else SessionRow.state(kind :: any, c())
 				end, { shrink = 0 }),
 				ui.text {
 					function(): string

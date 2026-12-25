@@ -1,4 +1,5 @@
 local RollText = require("@self/roll_text")
+local Scene = require("@self/scene")
 local status = require("@self/status")
 local locale = require("@self/locale")
 
@@ -7,6 +8,8 @@ export type Props = {
 	seed: number?,
 	sending: (() -> boolean)?,
 	says: ((sending: boolean) -> string?)?,
+	-- What the agent is at: the tool under way (its kind), "text" as it writes its reply, nil while it thinks.
+	doing: (() -> string?)?,
 	rate: (() -> number?)?,
 	-- The turn's output so far ("1.2K"), read on the clock's tick: it adds no frame of its own.
 	tokens: (() -> string?)?,
@@ -43,6 +46,37 @@ local WORDS = {
 }
 local ROTATE = 7
 
+-- The scene and the word of what it's at.
+type Doing = { scene: Scene.Name, word: string? }
+local THINKING: Doing = { scene = "thinking" }
+local RUNNING: Doing = { scene = "building", word = "ds.working.doing.running" }
+local READING: Doing = { scene = "analyzing", word = "ds.working.doing.reading" }
+local SEARCHING: Doing = { scene = "searching", word = "ds.working.doing.searching" }
+local EDITING: Doing = { scene = "writing", word = "ds.working.doing.editing" }
+local DELEGATING: Doing = { scene = "planning", word = "ds.working.doing.delegating" }
+local DOING: { [string]: Doing } = {
+	text = { scene = "generating", word = "ds.working.doing.writing" },
+	exec = RUNNING,
+	git = RUNNING,
+	cloud = RUNNING,
+	script = RUNNING,
+	read = READING,
+	skill = READING,
+	mcp = { scene = "analyzing", word = "ds.working.doing.calling" },
+	search = SEARCHING,
+	glob = SEARCHING,
+	web = SEARCHING,
+	edit = EDITING,
+	write = EDITING,
+	todo = { scene = "planning", word = "ds.working.doing.planning" },
+	agent = DELEGATING,
+	delegate = DELEGATING,
+	thread = DELEGATING,
+	wait = { scene = "thinking", word = "ds.working.doing.waiting" },
+}
+-- How long one stands at the least: calls of a few milliseconds would flick past.
+local STAND_MS = 1000
+
 return ui.component(function(props: Props): Node
 	local now = ui.use_state(ui.now() / 1000)
 	local shown = true
@@ -76,6 +110,31 @@ return ui.component(function(props: Props): Node
 		now:get()
 		return if props.tokens and not sending() then props.tokens() else nil
 	end
+	local function wanted(): Doing
+		local kind = if said() == "waiting" then "wait" elseif props.doing and not sending() then props.doing() else nil
+		return if kind then DOING[kind] or THINKING else THINKING
+	end
+	local doing = ui.use_state(wanted())
+	local stood = ui.now()
+	local function stand(next_doing: Doing)
+		stood = ui.now()
+		doing:set(next_doing)
+	end
+	ui.effect(function()
+		local next_doing = wanted()
+		if next_doing == doing:peek() then
+			return
+		end
+		local left = STAND_MS - (ui.now() - stood)
+		if left <= 0 then
+			stand(next_doing)
+		else
+			-- (Goes when what it's at changes again: the next run waits out the rest.)
+			ui.after(left, function()
+				stand(next_doing)
+			end)
+		end
+	end)
 	return ui.row {
 		h = 26,
 		gap = "$space.2",
@@ -89,7 +148,17 @@ return ui.component(function(props: Props): Node
 				now:set(ui.now() / 1000)
 			end
 		end,
-		status.StatusIcon { kind = "working", size = 16 },
+		-- (Reaching past its slot, which lines its words up with a call's.)
+		ui.div {
+			w = 16,
+			h = 16,
+			shrink = 0,
+			ui.presence(function(): string
+				return doing:get().scene
+			end, function(scene: string): Node
+				return ui.div { m = ui.raw(-3, "reaching past its slot"), Scene.Scene { name = scene :: Scene.Name } }
+			end),
+		},
 		RollText {
 			function(): string
 				local say = said()
@@ -100,7 +169,7 @@ return ui.component(function(props: Props): Node
 				elseif sending() then
 					return locale.s("ds.working.sending")
 				end
-				local word = WORDS[(seed + seconds() // ROTATE) % #WORDS + 1]
+				local word = doing:get().word or WORDS[(seed + seconds() // ROTATE) % #WORDS + 1]
 				return locale.s("ds.working.word", { word = locale.s(word) })
 			end,
 			rolls = function(): boolean
