@@ -6,7 +6,7 @@ on:
 permissions:
   contents: read
 jobs:
-  race-proof:
+  stall-proof:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
@@ -20,17 +20,12 @@ jobs:
           apt-packages: libasound2-dev libfontconfig1-dev libfreetype-dev pkg-config cmake
       - shell: bash {0}
         run: |
-          new=$(git log -1 --format=%H --grep='Two tests timed the machine')
           round() {
-            sed -i 's|^    let detected = inner.repos.is_repo(path).await;|    tokio::time::sleep(Duration::from_secs(2)).await;\n&|' crates/engine/src/spaces.rs
-            sed -i 's|^    wait_for(.. working(&rig.core, &kid), "the child to start").await;|&\n    tokio::time::sleep(Duration::from_millis(400)).await;|' crates/engine/tests/thread_tools.rs
-            git diff --stat "$1" -- crates
-            for i in 1 2 3 4 5; do
-              cargo test --locked -p zeron-engine --lib -- only_changed_git_inputs_run_git 2>&1 | rg 'panicked|assertion|test result|^error' 
-              cargo test --locked -p zeron-engine --test thread_tools -- a_failed_compare_child 2>&1 | rg 'panicked|assertion|test result|^error'
+            for i in $(seq "$1"); do
+              cargo test --locked -p zeron-harness --features native-fixture --test acp_stall 2>&1 | grep -aE 'panicked|watchdog|test result|^error'
             done
           }
-          which rg || sudo apt-get install -y ripgrep >/dev/null
-          echo "== NEW, slowed"; round "$new"
-          git checkout -q "$new^" -- crates/engine/src/spaces.rs crates/engine/tests/thread_tools.rs
-          echo "== OLD, slowed"; round "$new^"
+          echo "== NEW"; round 8
+          fix=$(git log -1 --format=%H --grep='called dead the moment')
+          git checkout -q "$fix^" -- crates/harness/src/acp/mod.rs
+          echo "== OLD code, same test"; round 4
