@@ -790,8 +790,13 @@ async fn a_parents_stop_ends_only_its_turn_and_its_children_still_wake_it() {
 
     // With nothing left running, the stopped parent reads stopped, and the
     // result it wasn't told goes after the person's next turn.
-    rig.send("parent", HarnessId::Mock, "hold more");
-    rig.until("the parent works again", |r| r.status_of("parent") == Some(SessionStatus::Working)).await;
+    let more = rig.send("parent", HarnessId::Mock, "hold more");
+    // (Working alone may still be the turn a's result started, which Stop subagents ended.)
+    rig.until("the parent works again", |r| {
+        r.status_of("parent") == Some(SessionStatus::Working)
+            && r.entries("parent").iter().rev().find(|e| e.role == MessageRole::User).is_some_and(|e| e.id == more)
+    })
+    .await;
     rig.delegate("early", HarnessId::Codex, "quick", "always").await;
     rig.until("early is back again", |r| {
         r.core.sessions.delegations().of_parent("parent").last().is_some_and(|t| t.status.is_settled())
