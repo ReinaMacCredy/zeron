@@ -267,9 +267,14 @@ store.host.schedule = function(args: any): any
 end
 
 local memory: { [string]: string } = { ["MEMORY.md"] = "# Memory\n\n- Reina reads replies in English.", ["people.md"] = "Reina owns the fork." }
+local refuse_memory: string? = nil
 store.host.memory = function(args: any): any
 	if away then
 		return refused(away)
+	elseif refuse_memory then
+		local why = refuse_memory
+		refuse_memory = nil
+		return refused(why)
 	end
 	if args.action == "list" then
 		return done({ notes = { "MEMORY.md", "people.md" } })
@@ -329,6 +334,10 @@ end }
 
 ui.command { id = "fixture.bots_refuse_move", title = "Fixture: the next move is refused", menu = "Fixture", run = function()
 	refuse_move = "This Bot is already moving."
+end }
+
+ui.command { id = "fixture.bots_refuse_memory", title = "Fixture: the next memory call fails", menu = "Fixture", run = function()
+	refuse_memory = "The disk can't be read"
 end }
 
 ui.command { id = "fixture.bots_hold_move", title = "Fixture: moves wait until finished", menu = "Fixture", run = function()
