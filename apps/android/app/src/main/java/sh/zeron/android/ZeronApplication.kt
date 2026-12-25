@@ -7,6 +7,7 @@ import androidx.lifecycle.ProcessLifecycleOwner
 import sh.zeron.android.core.AppModel
 import sh.zeron.android.core.Fonts
 import sh.zeron.android.design.LocalAssets
+import uniffi.zeron_core.dropKeptLayouts
 
 class ZeronApplication : Application() {
     lateinit var model: AppModel
@@ -21,5 +22,11 @@ class ZeronApplication : Application() {
             override fun onStart(owner: LifecycleOwner) = model.onForeground()
             override fun onStop(owner: LifecycleOwner) = model.onBackground()
         })
+    }
+
+    // Not onTrimMemory: Android 14 and later send its background level at every trip to the background, short of memory or not.
+    override fun onLowMemory() {
+        super.onLowMemory()
+        model.client.value?.let { dropKeptLayouts(it) }
     }
 }

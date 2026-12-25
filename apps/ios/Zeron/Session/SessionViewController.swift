@@ -54,9 +54,20 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
         self.chatId = chatId
         self.embedded = embedded
         super.init(nibName: nil, bundle: nil)
+        Self.dropLayoutsWhenMemoryIsShort(app)
     }
 
     required init?(coder: NSCoder) { fatalError() }
+
+    private static var memoryObserver: NSObjectProtocol?
+
+    /// The core keeps what a chat's rows look like after its screen is gone, so no one screen can listen for this.
+    private static func dropLayoutsWhenMemoryIsShort(_ app: AppModel) {
+        guard memoryObserver == nil else { return }
+        memoryObserver = NotificationCenter.default.addObserver(forName: UIApplication.didReceiveMemoryWarningNotification, object: nil, queue: .main) { [weak app] _ in
+            if let client = app?.client { dropKeptLayouts(client: client) }
+        }
+    }
 
     override func viewDidLoad() {
         super.viewDidLoad()

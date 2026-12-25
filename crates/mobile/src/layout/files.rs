@@ -302,6 +302,14 @@ impl Known {
         None
     }
 
+    /// The answers of a view before may be old, and those on their way went to that view.
+    pub fn ask_again(&mut self, scope: &FileScope) {
+        for ((outside, path), answered) in &mut self.asked {
+            *answered = None;
+            (scope.ask)(if *outside { Ask::Outside(path.clone()) } else { Ask::Folder(path.clone()) });
+        }
+    }
+
     pub fn all(&mut self, items: &[Item], scope: &FileScope) -> Option<Vec<Found>> {
         let mut out = Vec::with_capacity(items.len());
         let mut every = true;

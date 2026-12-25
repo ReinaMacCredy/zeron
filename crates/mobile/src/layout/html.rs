@@ -82,6 +82,15 @@ impl HtmlSlot {
         true
     }
 
+    /// The next view loads the page again, and there it may fit.
+    pub fn uncap(&self) {
+        let mut state = self.state.lock().unwrap();
+        if state.capped {
+            *state = Measured::default();
+            self.epoch.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
     fn content(&self) -> Option<f32> {
         self.state.lock().unwrap().content
     }

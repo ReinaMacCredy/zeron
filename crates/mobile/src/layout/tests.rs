@@ -1598,11 +1598,11 @@ fn computer_tools_take_the_desktop_label_and_never_repeat_arguments_in_detail() 
     assert!(!d.text.contains(secret), "neither the label nor the detail rows carry it: {}", d.text);
 }
 
-fn browser_part(id: &str) -> MessagePart {
+pub(super) fn browser_part(id: &str) -> MessagePart {
     computer_part(id, "browser", Some(serde_json::json!({ "action": "open", "url": "https://shop.example/" })), false, None)
 }
 
-fn browser_run(state: zeron_proto::control::ControlState, finished: u32, version: u64) -> zeron_proto::control::ControlSession {
+pub(super) fn browser_run(state: zeron_proto::control::ControlState, finished: u32, version: u64) -> zeron_proto::control::ControlSession {
     use zeron_proto::control::{ControlPlace, ControlSession, ControlStep, StepOutcome};
     let over = state.over();
     ControlSession {
@@ -1821,6 +1821,12 @@ fn visual_rows_take_the_height_their_worker_measures() {
     let widget = display.widgets.iter().find(|w| matches!(&w.kind, display::WidgetKind::Visual { id } if id == "v1")).expect("a visual widget");
     assert!((widget.y + widget.h - row.height).abs() < 0.5, "the widget fills the row below its gap");
     assert!(view.visual("v1".into()).is_some());
+    let rows::Content::Visual(slot) = &frame.rows[0].core.content else { panic!("not a visual") };
+    let measured = slot.snapshot().0;
+    let next_view = crate::visual::VisualHub::new(text_system(), Arc::new(|_| {}));
+    next_view.set_fetch(Arc::new(|_: &str| None), 2.0);
+    next_view.ensure(slot, row.key, 390.0, 1.0);
+    assert_ne!(slot.snapshot().0, measured, "a row that knows its height is drawn again once the next view has its visual");
     let fenced = loop {
         let frame = view.frame();
         if let Some(row) = frame.placement(1).filter(|p| p.kind == RowKind::Visual && p.height > 200.0) {
@@ -2800,6 +2806,12 @@ fn files_a_reply_names_are_cards_once_their_folder_lists_them() {
     assert!(text.iter().any(|t| t.starts_with("The mockup is in two files:") && t.contains("gone.css")), "one missing file keeps the whole paragraph words");
     assert!(text.iter().any(|t| t.starts_with("Both pages:") && t.contains("HTML · 53 KB") && !t.contains("/tmp")), "{text:?}");
     assert_eq!(asked.lock().unwrap().len(), 5, "nothing is asked twice while its answer is fresh");
+    w.builder.put_away();
+    w.input = input(false);
+    assert_eq!(shown(&w.pass()), (text, links), "the next view of the chat has the cards at once");
+    let mut again = asked.lock().unwrap().split_off(5);
+    again.sort();
+    assert_eq!(again, asks, "and asks for all of it again");
 
     let r = |target: &str| files::resolve(target, "/work/atlas").map(|p| (p.path, p.outside));
     assert_eq!(r("src/a.rs:12:3"), Some(("src/a.rs".into(), false)));
