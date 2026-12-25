@@ -2,7 +2,7 @@ import UIKit
 
 final class Toast: UIView {
     private static weak var current: Toast?
-    private let glass = Glass.surface()
+    private let glass = Glass.field()
     private var dismissWork: DispatchWorkItem?
 
     static func show(_ text: String, action: String? = nil, in window: UIWindow?, atTop: Bool = false, above bar: UIView? = nil, lasting: TimeInterval = 4, handler: (() -> Void)? = nil) {
@@ -107,7 +107,7 @@ final class Toast: UIView {
             self.transform = .identity
         }
         Glass.setVisible(glass, true)
-        UIAccessibility.post(notification: .announcement, argument: (glass.contentView.subviews.first?.subviews.first as? UILabel)?.text)
+        UIAccessibility.post(notification: .announcement, argument: (glass.contentView.subviews.last?.subviews.first as? UILabel)?.text)
         let work = DispatchWorkItem { [weak self] in self?.dismiss(animated: true) }
         dismissWork = work
         DispatchQueue.main.asyncAfter(deadline: .now() + time, execute: work)
