@@ -127,12 +127,22 @@ fn control_code(ch: char) -> Option<u8> {
     }
 }
 
+const PASTE_END: &str = "\x1b[201~";
+
 pub fn paste_bytes(text: &str, bracketed: bool) -> Vec<u8> {
     let normalized = text.replace("\r\n", "\n").replace('\n', "\r");
     if bracketed {
         let mut out = b"\x1b[200~".to_vec();
-        out.extend_from_slice(normalized.replace("\x1b[201~", "").as_bytes());
-        out.extend_from_slice(b"\x1b[201~");
+        let mut clean = String::with_capacity(normalized.len());
+        for ch in normalized.chars() {
+            clean.push(ch);
+            // Taken out as it completes, so the text around it can't join into another one.
+            if clean.ends_with(PASTE_END) {
+                clean.truncate(clean.len() - PASTE_END.len());
+            }
+        }
+        out.extend_from_slice(clean.as_bytes());
+        out.extend_from_slice(PASTE_END.as_bytes());
         out
     } else {
         normalized
@@ -244,6 +254,11 @@ mod tests {
     fn pastes_bracket_or_strip_controls() {
         assert_eq!(paste_bytes("a\nb", true), b"\x1b[200~a\rb\x1b[201~");
         assert_eq!(paste_bytes("a\x1b[201~b", true), b"\x1b[200~ab\x1b[201~");
+        assert_eq!(
+            paste_bytes("a\x1b[2\x1b[201~01~b\n", true),
+            b"\x1b[200~ab\r\x1b[201~",
+            "a marker that taking one out would make"
+        );
         assert_eq!(paste_bytes("ls\x03\n", false), b"ls\r");
     }
 }
