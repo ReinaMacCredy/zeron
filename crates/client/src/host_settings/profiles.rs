@@ -1,3 +1,5 @@
+use std::collections::{HashMap, HashSet};
+
 use zeron_proto::{
     AccessMode, AgentProfile, AgentProfileDraft, AgentProfilesSnapshot, HarnessId, ReasoningLevel,
     profile_line,
@@ -66,13 +68,22 @@ fn split(page: &str) -> Option<(&str, Option<&str>)> {
 pub(super) async fn page(client: &Client, device_id: &str, page: &str) -> Result<Page> {
     let snapshot = snapshot(client, device_id).await?;
     if page == "profiles" {
-        let prompt = system_prompt(client, device_id).await.unwrap_or_default();
-        let mut labels = Vec::new();
-        for profile in &snapshot.profiles {
-            let models = client.list_models(device_id, &wire(profile.harness)).await;
-            labels.push(model_label(&models, profile.model.as_deref()));
-        }
-        return Ok(list_page(&snapshot, &labels, &prompt));
+        let named = snapshot.profiles.iter().filter(|p| p.model.is_some());
+        let harnesses: HashSet<HarnessId> = named.map(|p| p.harness).collect();
+        let (prompt, models) = futures::join!(
+            system_prompt(client, device_id),
+            futures::future::join_all(harnesses.into_iter().map(|harness| async move {
+                let models = client.list_models(device_id, &wire(harness)).await;
+                (harness, models)
+            })),
+        );
+        let models: HashMap<_, _> = models.into_iter().collect();
+        let labels: Vec<_> = snapshot
+            .profiles
+            .iter()
+            .map(|p| model_label(models.get(&p.harness)?, p.model.as_deref()))
+            .collect();
+        return Ok(list_page(&snapshot, &labels, &prompt.unwrap_or_default()));
     }
     let (id, field) = split(page).ok_or_else(|| ClientError::NotFound(page.to_owned()))?;
     let profile = snapshot
