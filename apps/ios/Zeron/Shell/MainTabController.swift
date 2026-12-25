@@ -703,7 +703,7 @@ final class MainTabController: UITabBarController, UIGestureRecognizerDelegate, 
         nav.setViewControllers([nav.viewControllers[0], session], animated: !covered)
         guard covered else { return }
         syncAccessory()
-        dismiss(animated: true)
+        dismiss(animated: true) { session.uncovered() }
     }
 }
 
