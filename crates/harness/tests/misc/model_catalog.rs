@@ -195,7 +195,11 @@ fn each_spec_hashes_its_auth_file_contents() {
     let dir = tempfile::tempdir().unwrap();
     let mut command = std::process::Command::new(std::env::current_exe().unwrap());
     command
-        .args(["--exact", "auth_context_child", "--nocapture"])
+        .args([
+            "--exact",
+            "model_catalog::auth_context_child",
+            "--nocapture",
+        ])
         .current_dir(dir.path())
         .env("HOME", dir.path())
         .env("ZERON_MODEL_CONTEXT_TEST_ROOT", dir.path());
@@ -213,10 +217,11 @@ fn each_spec_hashes_its_auth_file_contents() {
         command.env_remove(key);
     }
     let result = command.output().unwrap();
+    let stdout = String::from_utf8_lossy(&result.stdout);
     assert!(
-        result.status.success(),
-        "{}",
-        String::from_utf8_lossy(&result.stdout)
+        result.status.success() && stdout.contains("test result: ok. 1 passed"),
+        "{stdout}\n{}",
+        String::from_utf8_lossy(&result.stderr)
     );
 }
 

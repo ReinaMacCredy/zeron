@@ -14,7 +14,11 @@ fn availability_child() {
 
 fn probe(path: &std::path::Path, override_path: Option<&std::path::Path>, expected: bool) {
     let mut command = std::process::Command::new(std::env::current_exe().unwrap());
-    command.args(["--exact", "availability_child", "--nocapture"]);
+    command.args([
+        "--exact",
+        "claude_availability::availability_child",
+        "--nocapture",
+    ]);
     for key in [
         "HOME",
         "USERPROFILE",
@@ -37,10 +41,10 @@ fn probe(path: &std::path::Path, override_path: Option<&std::path::Path>, expect
         command.env("CLAUDE_CODE_EXECUTABLE", path);
     }
     let output = command.output().unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(
-        output.status.success(),
-        "{}\n{}",
-        String::from_utf8_lossy(&output.stdout),
+        output.status.success() && stdout.contains("test result: ok. 1 passed"),
+        "{stdout}\n{}",
         String::from_utf8_lossy(&output.stderr)
     );
 }
@@ -62,8 +66,14 @@ fn claude_availability_honors_override_without_path_cli() {
 }
 
 fn system_wide_claude_present() -> bool {
+    // Windows also searches the PATH in the registry, which the child's environment can't hide.
+    let on_path = |name: &str| {
+        std::env::var_os("PATH")
+            .is_some_and(|path| std::env::split_paths(&path).any(|dir| dir.join(name).exists()))
+    };
     std::path::Path::new("/opt/homebrew/bin/claude").exists()
         || std::path::Path::new("/usr/local/bin/claude").exists()
+        || cfg!(windows) && (on_path("claude.exe") || on_path("claude.cmd"))
 }
 
 #[test]
