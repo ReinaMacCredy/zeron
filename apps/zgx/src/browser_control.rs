@@ -3063,7 +3063,7 @@ mod tests {
         pane: Rc<Pane>,
         rpc: Rpc,
         sent: std::sync::mpsc::Receiver<String>,
-        _bell: std::os::fd::OwnedFd,
+        _bell: Box<dyn std::any::Any>,
         lines: Vec<std::pin::Pin<Box<dyn Future<Output = ()>>>>,
     }
 
@@ -3079,7 +3079,7 @@ mod tests {
                 pane,
                 rpc,
                 sent,
-                _bell,
+                _bell: Box::new(_bell),
                 lines: Vec::new(),
             }
         }
