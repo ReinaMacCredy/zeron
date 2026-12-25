@@ -295,6 +295,10 @@ impl Pair {
         let anew = &mut self.anew.builder;
         (anew.expanded, anew.collapsed, anew.detail_open, anew.blobs, anew.blob_rows) = Default::default();
         anew.html_slots.values().for_each(|slot| slot.uncap());
+        // Only a view that took something over knows how high the pages came out.
+        if self.kept.before.is_none() {
+            anew.html_slots.clear();
+        }
     }
 
     fn step(&mut self, what: &str) -> BTreeSet<String> {
