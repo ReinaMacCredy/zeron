@@ -192,7 +192,7 @@ fun NeedsYouSheet(model: AppModel, excluding: String?, onDismiss: () -> Unit, on
                         TextButton(onClick = { hideThen { onOpenChat(row.id) } }, modifier = Modifier.padding(horizontal = 12.dp).testTag("needs-you-open-thread")) { Text("Open thread") }
                     }
                 } else {
-                    WaitingList(waiting, inputs, ::open)
+                    WaitingList(waiting, inputs) { open(it) }
                 }
             }
         }
