@@ -735,8 +735,11 @@ mod tests {
         save(&path, &context, &old).unwrap();
         probe.delay.store(true, SeqCst);
         assert_eq!(list(dir.path(), probe, false).await.unwrap(), old);
-        tokio::time::sleep(Duration::from_millis(250)).await;
-        assert_eq!(read(&path, &context), Some(models()));
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while read(&path, &context) != Some(models()) {
+            assert!(std::time::Instant::now() < deadline, "the live list was never saved");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
     }
     #[tokio::test]
     async fn a_forced_list_waits_for_the_probe_over_the_kept_one() {
